@@ -450,7 +450,10 @@ fn wheel_installed_timer_launches_original_daily_root_once() {
     let before = SqliteTaskStore::open_read_only(&db).unwrap();
     let original_run = before.lookup_trigger_run("daily", KEY).unwrap().unwrap();
     assert_eq!(original_run.id, id.run);
-    assert_eq!(before.ready(None, 8).unwrap().ready, [id.clone()]);
+    assert_eq!(
+        before.ready(None, 8).unwrap().ready.as_slice(),
+        std::slice::from_ref(&id)
+    );
     assert_eq!(before.trigger_cursor("daily").unwrap().revision, 1);
     drop(before);
 
