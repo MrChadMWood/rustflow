@@ -1,6 +1,8 @@
 //! A fixture-local source reader, not a stock worker completion attachment.
 #[path = "poll_observation/ordinary_binding.rs"]
 mod ordinary_binding;
+#[path = "../fixtures/sample_orders.rs"]
+mod sample_orders;
 
 use super::{Scratch, durable_database_bytes};
 use flow_model::{
@@ -11,30 +13,18 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{SqliteTaskStore, local_preview::NAMESPACE},
 };
-use serde::{Deserialize, Serialize};
+use sample_orders::{
+    Completed, LIMIT, READER, Refusal, STREAM, V1, V2, cursor, input_pin, observe, schema,
+};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read},
+    io,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
-
-const STREAM: &str = "sample-orders-v1";
-const LIMIT: u64 = 4096;
-const V1: [[&str; 2]; 3] = [
-    ["seq", "uint64"],
-    ["order", "string"],
-    ["quantity", "uint32"],
-];
-const V2: [[&str; 2]; 4] = [
-    ["seq", "uint64"],
-    ["order", "string"],
-    ["quantity", "uint32"],
-    ["currency", "nullable-string"],
-];
 
 // These exports are source snapshots, not poll results: even the snapshot
 // for the empty interval contains the earlier order. The change sequence,
@@ -48,30 +38,6 @@ const SCHEMA_CHANGE: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":2
 const CORRECTION: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":3,
 "columns":[["seq","uint64"],["order","string"],["quantity","uint32"],["currency","nullable-string"]],
 "changes":[{"seq":1,"order":"A-17","quantity":2},{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]}"#;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    stream: String,
-    sealed_through: u64,
-    columns: Vec<[String; 2]>,
-    changes: Vec<Change>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Change {
-    seq: u64,
-    order: String,
-    quantity: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    currency: Option<String>,
-}
-
-struct Completed {
-    capture: EmptyCapture,
-    rows: Option<String>,
-}
 
 impl Completed {
     fn descriptor(&self, deployment: &Deployment, db: &Path, cas: &Path) -> Value {
@@ -87,93 +53,6 @@ impl Completed {
             "window":capture.window, "schema":capture.schema, "poll":poll
         })
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Refusal {
-    Read(io::ErrorKind),
-    Unbounded,
-    SnapshotSubstitution,
-    UnsupportedSnapshot,
-    WrongPredecessor,
-}
-
-fn cursor(seq: u64) -> String {
-    blob_digest(format!("fixture-order-sequence-v1\0{STREAM}\0{seq}").as_bytes())
-}
-
-fn schema(columns: &impl Serialize) -> String {
-    blob_digest(&serde_json::to_vec(&("fixture-order-columns-v1", columns)).unwrap())
-}
-
-fn observe(
-    file: &Path,
-    snapshot_pin: &str,
-    head: &Checkpoint,
-    after: u64,
-    through: u64,
-) -> Result<Completed, Refusal> {
-    if through <= after
-        || (after == 0 && *head != Checkpoint::default())
-        || (after != 0 && head.cursor.as_deref() != Some(cursor(after).as_str()))
-    {
-        return Err(Refusal::WrongPredecessor);
-    }
-    let io = |e: io::Error| Refusal::Read(e.kind());
-    let fd = OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(file)
-        .map_err(io)?;
-    if !fd.metadata().map_err(io)?.is_file() {
-        return Err(Refusal::Unbounded);
-    }
-    let mut bytes = Vec::new();
-    fd.take(LIMIT + 1).read_to_end(&mut bytes).map_err(io)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(Refusal::Unbounded);
-    }
-    if blob_digest(&bytes) != snapshot_pin {
-        return Err(Refusal::SnapshotSubstitution);
-    }
-    let snapshot: Snapshot =
-        serde_json::from_slice(&bytes).map_err(|_| Refusal::UnsupportedSnapshot)?;
-    let v1 = snapshot.columns == V1;
-    if snapshot.stream != STREAM
-        || snapshot.sealed_through != through
-        || (!v1 && snapshot.columns != V2)
-        || snapshot.changes.windows(2).any(|w| w[0].seq >= w[1].seq)
-        || snapshot
-            .changes
-            .iter()
-            .any(|row| row.seq == 0 || row.seq > through || (v1 && row.currency.is_some()))
-    {
-        return Err(Refusal::UnsupportedSnapshot);
-    }
-    let rows: Vec<_> = snapshot
-        .changes
-        .iter()
-        .filter(|row| row.seq > after)
-        .collect();
-    Ok(Completed {
-        capture: EmptyCapture {
-            source: STREAM.into(),
-            expected_revision: head.revision,
-            next_cursor: cursor(through),
-            window: blob_digest(
-                &serde_json::to_vec(&(
-                    "fixture-order-snapshot-range-v1",
-                    STREAM,
-                    after,
-                    through,
-                    snapshot_pin,
-                ))
-                .unwrap(),
-            ),
-            schema: schema(&snapshot.columns),
-        },
-        rows: (!rows.is_empty()).then(|| serde_json::to_string(&rows).unwrap()),
-    })
 }
 
 #[test]

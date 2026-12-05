@@ -12,7 +12,6 @@ use flow_model::{
 };
 use flow_store::native_task::CommandError;
 
-const READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
 const COMMIT: &str = "ordinary-order-poll-accepted";
 const EXACT_ROWS: &[u8] = br#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 
@@ -51,19 +50,7 @@ enum HandoffRefusal {
 
 impl PollPlan<'_> {
     fn inputs(&self, id: &InvocationId) -> String {
-        blob_digest(
-            &serde_json::to_vec(&(
-                "fixture-order-poll-plan-v1",
-                id,
-                STREAM,
-                self.head.revision,
-                &self.head.cursor,
-                self.after,
-                self.through,
-                self.snapshot_pin,
-            ))
-            .unwrap(),
-        )
+        input_pin(id, &self.head, self.after, self.through, self.snapshot_pin)
     }
 
     fn read_for(

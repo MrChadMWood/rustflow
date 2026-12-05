@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "schedule_operator/scheduled_capture.rs"]
+mod scheduled_capture;
+
 use flow_core::schedule::{
     DailyCivilSchedule, DailyCivilSpec, SCHEDULE_EVALUATION_ID_PREFIX, ScheduleWake, TickDecision,
 };

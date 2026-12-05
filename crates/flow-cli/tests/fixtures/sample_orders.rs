@@ -1,0 +1,160 @@
+//! Bounded reader for the private R32-J source snapshots.
+use flow_model::{
+    identity::blob_digest,
+    native_task::{Checkpoint, EmptyCapture},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+pub(crate) const STREAM: &str = "sample-orders-v1";
+pub(crate) const LIMIT: u64 = 4096;
+pub(crate) const READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
+pub(crate) const V1: [[&str; 2]; 3] = [
+    ["seq", "uint64"],
+    ["order", "string"],
+    ["quantity", "uint32"],
+];
+pub(crate) const V2: [[&str; 2]; 4] = [
+    ["seq", "uint64"],
+    ["order", "string"],
+    ["quantity", "uint32"],
+    ["currency", "nullable-string"],
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    stream: String,
+    sealed_through: u64,
+    columns: Vec<[String; 2]>,
+    changes: Vec<Change>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    seq: u64,
+    order: String,
+    quantity: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    currency: Option<String>,
+}
+
+pub(crate) struct Completed {
+    pub(crate) capture: EmptyCapture,
+    pub(crate) rows: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Read(io::ErrorKind),
+    Unbounded,
+    SnapshotSubstitution,
+    UnsupportedSnapshot,
+    WrongPredecessor,
+}
+
+pub(crate) fn cursor(seq: u64) -> String {
+    blob_digest(format!("fixture-order-sequence-v1\0{STREAM}\0{seq}").as_bytes())
+}
+
+pub(crate) fn schema(columns: &impl Serialize) -> String {
+    blob_digest(&serde_json::to_vec(&("fixture-order-columns-v1", columns)).unwrap())
+}
+
+pub(crate) fn input_pin(
+    identity: &impl Serialize,
+    head: &Checkpoint,
+    after: u64,
+    through: u64,
+    snapshot_pin: &str,
+) -> String {
+    blob_digest(
+        &serde_json::to_vec(&(
+            "fixture-order-poll-plan-v1",
+            identity,
+            STREAM,
+            head.revision,
+            &head.cursor,
+            after,
+            through,
+            snapshot_pin,
+        ))
+        .unwrap(),
+    )
+}
+
+pub(crate) fn observe(
+    file: &Path,
+    snapshot_pin: &str,
+    head: &Checkpoint,
+    after: u64,
+    through: u64,
+) -> Result<Completed, Refusal> {
+    if through <= after
+        || (after == 0 && *head != Checkpoint::default())
+        || (after != 0 && head.cursor.as_deref() != Some(cursor(after).as_str()))
+    {
+        return Err(Refusal::WrongPredecessor);
+    }
+    let io = |e: io::Error| Refusal::Read(e.kind());
+    let fd = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(file)
+        .map_err(io)?;
+    if !fd.metadata().map_err(io)?.is_file() {
+        return Err(Refusal::Unbounded);
+    }
+    let mut bytes = Vec::new();
+    fd.take(LIMIT + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Refusal::Unbounded);
+    }
+    if blob_digest(&bytes) != snapshot_pin {
+        return Err(Refusal::SnapshotSubstitution);
+    }
+    let snapshot: Snapshot =
+        serde_json::from_slice(&bytes).map_err(|_| Refusal::UnsupportedSnapshot)?;
+    let v1 = snapshot.columns == V1;
+    if snapshot.stream != STREAM
+        || snapshot.sealed_through != through
+        || (!v1 && snapshot.columns != V2)
+        || snapshot.changes.windows(2).any(|w| w[0].seq >= w[1].seq)
+        || snapshot
+            .changes
+            .iter()
+            .any(|row| row.seq == 0 || row.seq > through || (v1 && row.currency.is_some()))
+    {
+        return Err(Refusal::UnsupportedSnapshot);
+    }
+    let rows: Vec<_> = snapshot
+        .changes
+        .iter()
+        .filter(|row| row.seq > after)
+        .collect();
+    Ok(Completed {
+        capture: EmptyCapture {
+            source: STREAM.into(),
+            expected_revision: head.revision,
+            next_cursor: cursor(through),
+            window: blob_digest(
+                &serde_json::to_vec(&(
+                    "fixture-order-snapshot-range-v1",
+                    STREAM,
+                    after,
+                    through,
+                    snapshot_pin,
+                ))
+                .unwrap(),
+            ),
+            schema: schema(&snapshot.columns),
+        },
+        rows: (!rows.is_empty()).then(|| serde_json::to_string(&rows).unwrap()),
+    })
+}

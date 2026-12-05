@@ -648,6 +648,54 @@ not a fresh read under the old occurrence. This does not enable an installed
 route, schedule or sensor dispatch, backlog selection, destination effects,
 or independent source/landing/target schema evidence.
 
+#### Private timer-admitted empty capture (R32-J)
+
+The [scheduled capture regression](../../../crates/flow-cli/tests/schedule_operator/scheduled_capture.rs)
+uses the existing one-shot Linux timer owner with a source-built
+`flow-local` schedule operator. It discards the timer response and resolves
+the retained evaluation and admitted root before claiming that same native
+invocation. The fixture's catalog cut pins the checked `sample-orders-v1`
+reader, the original run and task, the source predecessor and sealed
+interval, and the independently selected snapshot digest. Its output
+contract is the existing explicit-empty contract for that source revision.
+The fixture reads the actual snapshot after claim, outside SQLite's
+transaction. Only the verified empty result reaches `complete_empty_capture`
+with the original fence; there is no inbox capture submission, second run
+or ordinary scalar result on the capture path.
+
+After discarding the completion response and removing the source, the test
+reopens SQLite and resolves the exact completed-empty receipt by commit,
+revision and window. The original prepared completion replays without
+another claim or source read. A substituted snapshot and changed replay
+window are refused, the latter without changing durable SQLite bytes.
+A separate one-run control pins a noncurrent source predecessor and reaches
+native `Stale` without advancing it. A scalar `False` control on that root
+has an ordinary success receipt, but no exact empty-capture evidence; the
+receipt cannot be replaced with capture. In the positive case, trigger and
+source each advance once, and there is one task, one attempt and no
+landing materialization or consumption.
+
+```sh
+RF_M405_TIMER_PYTHON=/absolute/path/to/python3.14 \
+  cargo test --offline --locked -j1 -p flow-cli --test schedule_operator \
+  scheduled_capture::timer_admitted_attempt_accepts_exact_empty_capture -- --ignored --exact
+```
+
+This is a combined **native fixture**, not matching-wheel capture evidence.
+The installed daily-root bridge only validates and accepts scalar returns.
+Matching-wheel execution needs a trusted provision binding the retained
+timer admission to the same source plan and capture completion contract,
+plus a checked worker-output handoff that prepares explicit empty evidence
+on that claim and resolves the exact accepted receipt after loss. The raw
+catalog root's opaque output digest is not such a guard: the selected
+capture contract must fail closed rather than settle via scalar acceptance.
+A nonempty batch also needs native admission to retain the exact
+materialized-output contract, source-revision pin and write scopes on the
+scheduled root; submitting a separate capture invocation is not a bridge.
+The fixture does not retain a prepared envelope across process death,
+exercise loss during commit, or enable an installed capture route,
+sensor/load, destination, or independent schema evidence.
+
 #### Private shared ordered S3 handoff
 
 The Linux Rust embedding `capture_inbox::ordered_s3` is separate from the
