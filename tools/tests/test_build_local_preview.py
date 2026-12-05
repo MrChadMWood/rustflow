@@ -128,6 +128,7 @@ class LocalPreviewPackage(unittest.TestCase):
             "python/flow_sdk/__init__.py": "from .client import protected\n",
             "python/flow_sdk/client.py": "protected = True\n",
             "python/flow_sdk/local.py": "fixture = 'installed'\n",
+            "python/flow_sdk/local_config.py": "fixture = 'config'\n",
             "python/flow_sdk/_local_worker.py": "fixture = 'worker'\n",
             "python/flow_sdk/_local_repair.py": "fixture = 'repair'\n",
             "python/flow_sdk/_local_object.py": "fixture = 'object'\n",
@@ -249,7 +250,10 @@ class LocalPreviewPackage(unittest.TestCase):
 
     def test_deferral_wheel_plan_and_default_isolation_from_fixture_bytes(self):
         repo = self.root / "source"
-        normal = ("local.py", "_local_cli.py", "_local_worker.py", "_local_repair.py", "_local_object.py")
+        normal = (
+            "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
+            "_local_repair.py", "_local_object.py",
+        )
         extra = ("_local_deferral.py", "_local_deferral_worker.py", "_local_deferral_package.py")
         native = "flow_sdk/_bin/flow-local"
         sidecar = "flow_sdk/_bin/flow-local-deferral"

@@ -86,6 +86,7 @@ _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite or PostgreSQL JSON run/resume with --artifact-root"
+_CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires unconfigured built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
 _LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
 _OBJECT_OMITTED = object()
@@ -1357,8 +1358,13 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _execution_plan(source, *, subset_parameter=None, allow_assets=True):
+def _execution_plan(source, *, subset_parameter=None, allow_assets=True, config=None):
     source = _read_source(source)
+    if config is not None:
+        # Host authoring only; isolated workers/verifiers load just the lowered plan.
+        from .local_config import _lower
+
+        source = _lower(config, source)
     _, tasks = _plan(source, subset_parameter=subset_parameter, allow_assets=allow_assets)
     return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
 
@@ -1398,7 +1404,17 @@ def _execution_request(
     unconfigured_object_postgres=False,
     linked_object_sqlite=False,
     max_attempts=None,
+    config=None,
 ):
+    if config is not None and (
+        command not in ("run", "resume")
+        or not unconfigured_object_sqlite
+        or artifact_root is None
+        or yaml is not None
+        or placement is not None
+        or repair_source is not None
+    ):
+        raise ValueError(_CONFIG_SCOPE_ERROR)
     if type(workers) is not int or workers not in (1, 2):
         raise ValueError("workers must be 1 or 2")
     if yaml is not None and (
@@ -1412,7 +1428,10 @@ def _execution_request(
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
-    plan = _execution_plan(source) if yaml is None else _yaml_execution_plan(source, yaml)
+    plan = (
+        _execution_plan(source, config=config)
+        if yaml is None else _yaml_execution_plan(source, yaml)
+    )
     if yaml is not None and command not in ("run", "resume"):
         _reject_all_done(plan["tasks"])
         if any("retry" in entry for entry in plan["tasks"]):
@@ -1461,7 +1480,10 @@ def _run_request(
     artifact_root=None,
     placement=None,
     max_attempts=None,
+    config=None,
 ):
+    if config is not None and placement is not None:
+        raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None and yaml is None:
         if artifact_root is not None:
             raise ValueError("placement cannot be combined with --artifact-root")
@@ -1477,6 +1499,7 @@ def _run_request(
         artifact_root=artifact_root,
         placement=placement,
         max_attempts=max_attempts,
+        config=config,
         unconfigured_scalar_sqlite=(
             command in ("run", "resume")
             and not postgres
@@ -2140,7 +2163,7 @@ def _run_deferral(command, db, *, postgres, incompatible=False, **execution):
 
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, deferral=False,
+    yaml=None, max_attempts=None, deferral=False, config=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -2158,6 +2181,10 @@ def run(
     persist return values as objects. A success reports "object" with its
     codec and reference; codec failures report a fixed "stage". With one
     worker, pass ``max_attempts=1`` to stop after one attempt and resume later.
+    In unconfigured Python SQLite execution with a private artifact root,
+    ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
+    Bind it by name with ordinary task inputs. Supply only nonsecret values,
+    and retain the original snapshot for exact resume.
     Unconfigured PostgreSQL runs also support built-in JSON v1 with a private
     artifact_root, but not retries, deadlines or max_attempts.
     Pass placement as a dict to choose eligible local workers by task group
@@ -2171,6 +2198,8 @@ def run(
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
     if _deferral_selected(deferral):
+        if config is not None:
+            raise ValueError("config cannot be combined with deferral")
         return _run_deferral(
             "run", db, postgres=postgres, source=source, workers=workers,
             incompatible=any(v is not None for v in (artifact_root, placement, yaml, max_attempts)),
@@ -2186,6 +2215,7 @@ def run(
                 artifact_root=artifact_root,
                 placement=placement,
                 max_attempts=max_attempts,
+                config=config,
             ),
             capture=True,
         ),
@@ -3040,7 +3070,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, deferral=False,
+    yaml=None, max_attempts=None, deferral=False, config=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -3052,6 +3082,9 @@ def resume(
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
     SQLite object plans with one worker may use ``max_attempts=1``.
+    If run used ``config=ConfigSnapshot(...)``, pass the same semantic
+    snapshot again. Its lowered source is part of the exact retained plan;
+    pending consumers read the accepted JSON object, not caller values.
     PostgreSQL object plans support only unconfigured built-in JSON v1 and
     require the original local CAS bytes for pending consumers.
     For an ordinary scalar YAML run, pass the implementation file as source
@@ -3064,6 +3097,8 @@ def resume(
     .report on incomplete work. This command does not wait for retry delays.
     """
     if _deferral_selected(deferral):
+        if config is not None:
+            raise ValueError("config cannot be combined with deferral")
         return _run_deferral(
             "resume", db, postgres=postgres, source=source, workers=workers,
             incompatible=any(v is not None for v in (artifact_root, placement, yaml, max_attempts)),
@@ -3080,6 +3115,7 @@ def resume(
                 artifact_root=artifact_root,
                 placement=placement,
                 max_attempts=max_attempts,
+                config=config,
             ),
             capture=True,
         ),
