@@ -827,6 +827,10 @@ M5 task.
   The separately installed Linux native exporter accepts an owner-provisioned
   file with `catalog export-sqlite … --exact-capture-window FILE`. The stock wheel
   has no catalog command. The destination-confirmation fixture is separate.
+- The [detached reconciled-sensor fixture](reconciled-sensor-fixture.md) uses
+  a private test-only owner handoff, not a CLI selector. It projects original
+  capture, cross-run PASS, scoped no-op audit, independent pending scope and
+  correction Unknown together, without selecting completed-empty evidence.
 - For the exact native consumption selector, build the CLI and Linux fixture
   helper in a private target with `cargo build --offline --locked -j1 -p flow-cli
   --bin flow` and `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run`.
