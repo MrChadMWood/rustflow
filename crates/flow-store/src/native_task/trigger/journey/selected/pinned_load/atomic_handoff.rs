@@ -5,16 +5,21 @@ use flow_model::{
         ConsumptionReconciliationHistory, ProtectedConsumptionHistory, protected_admission,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
+    result_bundle::CheckSlot,
 };
 
+mod exact_version;
 mod gated_worker;
 mod role_association;
 mod split_role_entry;
+
+pub(super) use exact_version::required_check;
 
 pub(super) fn provision<'a>(
     deployment: &'a Deployment,
     recipe: &'a ExactCaptureRequest,
     destination: &'a DestinationPin,
+    required_check: Option<&'a CheckSlot>,
 ) -> Load<'a> {
     Load {
         deployment,
@@ -23,6 +28,7 @@ pub(super) fn provision<'a>(
         recipe,
         intent: &destination.intent,
         admission: &destination.admission,
+        required_check,
     }
 }
 
@@ -37,6 +43,7 @@ pub(super) struct Fixture<'a> {
     pub destination: &'a DestinationPin,
     pub correction: &'a CaptureSelectionRequest<'a>,
     pub worker_cas: Option<&'a LocalArtifacts>,
+    pub version_check: Option<(&'a CheckSlot, &'a LocalArtifacts)>,
     pub merge_sidecar: Option<&'a Path>,
     pub owner_role_association: bool,
 }
@@ -53,6 +60,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         destination,
         correction,
         worker_cas,
+        version_check,
         merge_sidecar,
         owner_role_association,
     } = fixture;
@@ -63,7 +71,13 @@ pub(super) fn check(fixture: Fixture<'_>) {
     };
     let key = &request.key;
     let recipe = read_owned_recipe(owner, &retained.recipe).unwrap();
-    let load = provision(&retained.binding.deployment, &recipe, destination);
+    let required_check = version_check.map(|(slot, _)| slot);
+    let load = provision(
+        &retained.binding.deployment,
+        &recipe,
+        destination,
+        required_check,
+    );
     let writes = load.admission.writes();
     let operation = load.intent.operation();
     let scope = load.intent.scope_digest();
@@ -78,6 +92,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         assert!(binding.pending);
         assert!(binding.run_id.is_none());
         assert_eq!(counts(store, &root.id), (0, 0, 0, 0));
+        assert_eq!(exact_version::attachments(store), 0);
         assert!(store.ready(None, 1).unwrap().ready.is_empty());
         assert!(store.ready_planned_gated(None, 1).unwrap().ready.is_empty());
     };
@@ -138,6 +153,19 @@ pub(super) fn check(fixture: Fixture<'_>) {
     .unwrap();
     let wrong_declaration =
         protected_admission(&selected, operation, wrong_writes.clone()).unwrap();
+    let evaluation = version_check.map(|(slot, cas)| {
+        exact_version::prepare(&mut store, cas, &root.id, key, load, correction);
+        assert!(matches!(
+            store.submit_after_exact_check(root, slot, exact_version::PASS),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+        check_empty(&store);
+        exact_version::PASS
+    });
+    let admit = |store: &mut SqliteTaskStore, candidate: Load<'_>| match evaluation {
+        Some(commit) => candidate.admit_with_check(store, key, Some(commit)),
+        None => candidate.admit(store, key),
+    };
     for substitution in [
         Load {
             recipe: &corrected,
@@ -151,18 +179,24 @@ pub(super) fn check(fixture: Fixture<'_>) {
             admission: &wrong_declaration,
             ..load
         },
-        provision(load.deployment, &wrong_recipe, &wrong_destination),
+        provision(
+            load.deployment,
+            &wrong_recipe,
+            &wrong_destination,
+            required_check,
+        ),
     ] {
         assert!(matches!(
-            substitution.admit(&mut store, key),
+            admit(&mut store, substitution),
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
         check_empty(&store);
     }
 
-    // Fail *after* the invocation and its write declarations are staged,
-    // immediately before the admission ACK. Reopen across the rollback.
-    store.conn.execute_batch(
+    // Fail *after* the invocation, its write declarations, and any check
+    // attachment are staged, immediately before the admission ACK.
+    let check_count = i64::from(required_check.is_some());
+    store.conn.execute_batch(&format!(
         "CREATE TEMP TRIGGER reject_sensor_ack BEFORE UPDATE OF pending ON main.trigger_request_intent
          WHEN NEW.pending = 0 AND EXISTS (
             SELECT 1 FROM trigger_logical_run r
@@ -170,9 +204,11 @@ pub(super) fn check(fixture: Fixture<'_>) {
             JOIN declared_write d USING (run, revision, task)
             WHERE (r.trigger_key, r.request_key) = (NEW.trigger_key, NEW.request_key)
               AND i.gated_dispatch AND i.gated_recipe IS NOT NULL
+              AND (SELECT count(*) FROM sensor_root_check c
+                   WHERE (c.run, c.revision, c.task) = (i.run, i.revision, i.task)) = {check_count}
          ) BEGIN SELECT RAISE(ABORT, 'fixture sensor admission ack'); END;"
-    ).unwrap();
-    let aborted = load.admit(&mut store, key).unwrap_err();
+    )).unwrap();
+    let aborted = admit(&mut store, load).unwrap_err();
     assert!(matches!(
         aborted,
         CommandError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message)))
@@ -181,7 +217,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
     drop(store);
     let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
     check_empty(&store);
-    load.admit(&mut store, key).unwrap(); // Lose the successful admission reply.
+    admit(&mut store, load).unwrap(); // Lose the successful admission reply.
     drop(store);
 
     // The original owner CAS is unavailable to the restarted gated reader.
@@ -228,6 +264,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         ));
     }
     assert_eq!(counts(&reader, &root.id), (1, 1, 1, 0));
+    assert_eq!(exact_version::attachments(&reader), check_count);
     let stored = read_invocation(&reader.conn, &root.id).unwrap().unwrap();
     assert_eq!(&stored.invocation, root);
     assert_eq!(stored.epoch, 0);
@@ -246,7 +283,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
     drop(reader);
 
     let mut replay = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
-    assert_eq!(load.admit(&mut replay, key).unwrap(), root.id);
+    assert_eq!(admit(&mut replay, load).unwrap(), root.id);
     generic_refuses(&mut replay);
     assert!(replay.claim(&root.id, worker, 60_000).unwrap().is_none());
     assert_eq!(counts(&replay, &root.id), (1, 1, 1, 0));
@@ -260,6 +297,9 @@ pub(super) fn check(fixture: Fixture<'_>) {
         recipe.as_request().cut,
     );
     drop(replay);
+    if version_check.is_some() {
+        exact_version::reserve(path, &root.id, key, load);
+    }
     if let Some(cas) = worker_cas {
         gated_worker::check(
             path,

@@ -15,6 +15,7 @@ use std::{path::Path, time::Instant};
 
 pub(super) mod gated_root;
 pub(super) mod selection;
+pub(super) mod version_check;
 
 pub(in crate::native_task) struct Evidence<'a> {
     origin: &'a SensorEvaluationOrigin<'a>,

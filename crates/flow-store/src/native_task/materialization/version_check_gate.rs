@@ -23,9 +23,7 @@ impl SqliteTaskStore {
             invocation.is_valid()
                 && coverage::standalone_output_id(&invocation.id)
                 && valid_key(evaluation_commit)
-                && valid_key(&required.subject_commit)
-                && flow_model::asset::content_ref(&required.contract, "contract").is_ok()
-                && required.subject.validate().is_ok(),
+                && valid_slot(required),
         )?;
         // The selected evaluation, its checked pin and its subject are
         // immutable accepted history. A non-pass snapshot can be retried, while
@@ -63,35 +61,54 @@ impl SqliteTaskStore {
             return Ok(None);
         };
         let evaluator = &receipt.completion.fence.invocation;
-        if receipt.completion.status != OutcomeStatus::Succeeded
-            || evaluator.run != downstream.run
+        if evaluator.run != downstream.run
             || evaluator.revision != downstream.revision
             || evaluator == downstream
         {
             return Ok(None);
         }
-        // read_bundle already checks the accepted digest, canonical bundle,
-        // checked pin and exact accepted subject provenance.
-        let Some(bundle) = self.read_bundle(tx, evaluation_commit)? else {
-            return Ok(None);
-        };
-        let ProposedOutcome::Succeeded { checks, .. } = bundle.proposal() else {
-            return Ok(None);
-        };
-        if !checks.iter().any(|check| {
-            check.verdict == Verdict::Pass
-                && check.contract == required.contract
-                && check.subject == required.subject
-        }) {
-            return Ok(None);
-        }
-        // Match the complete declared slot as well, not a caller-supplied pair
-        // combined with an unrelated subject commit.
-        let pin = coverage::read_contract(tx, evaluator)?.ok_or(CommandError::Format)?;
-        let contract = CheckedOutputContract::parse(&pin).map_err(|_| CommandError::Format)?;
-        Ok(contract
-            .check_slots()
-            .contains(required)
+        Ok(passes(tx, &self.deployment.namespace, required, &receipt)?
             .then(|| evaluator.task.clone()))
     }
+}
+
+pub(in crate::native_task) fn valid_slot(slot: &CheckSlot) -> bool {
+    valid_key(&slot.subject_commit)
+        && flow_model::asset::content_ref(&slot.contract, "contract").is_ok()
+        && slot.subject.validate().is_ok()
+}
+
+/// The shared evidence predicate, not a submission or dispatch policy.
+/// The caller selects the scope and supplies a native receipt from this snapshot.
+pub(in crate::native_task) fn passes(
+    tx: &Connection,
+    namespace: &str,
+    required: &CheckSlot,
+    receipt: &Receipt,
+) -> Result<bool> {
+    if receipt.completion.status != OutcomeStatus::Succeeded {
+        return Ok(false);
+    }
+    // The canonical reader checks the accepted digest, bundle, checked pin
+    // and exact accepted subject provenance.
+    let Some(bundle) = SqliteTaskStore::read_bundle_at(tx, namespace, &receipt.completion.commit)?
+    else {
+        return Ok(false);
+    };
+    let ProposedOutcome::Succeeded { checks, .. } = bundle.proposal() else {
+        return Ok(false);
+    };
+    if !checks.iter().any(|check| {
+        check.verdict == Verdict::Pass
+            && check.contract == required.contract
+            && check.subject == required.subject
+    }) {
+        return Ok(false);
+    }
+    // Match the complete declared slot as well, not a caller-supplied pair
+    // combined with an unrelated subject commit.
+    let evaluator = &receipt.completion.fence.invocation;
+    let pin = coverage::read_contract(tx, evaluator)?.ok_or(CommandError::Format)?;
+    let contract = CheckedOutputContract::parse(&pin).map_err(|_| CommandError::Format)?;
+    Ok(contract.check_slots().contains(required))
 }

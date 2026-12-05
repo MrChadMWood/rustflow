@@ -1898,6 +1898,46 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
   python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-association
 ```
 
+##### Exact-version PASS on the original sensor root
+
+This Linux unit-test-only format-77 policy is selected when the owner
+provisions the original request. The request key commits to the required
+check contract, capture commit, materialization ID and Result ID as well as
+the existing recipe and protected declaration. Omitting the requirement
+does not admit that same request. This is not a retrofit of an already
+admitted unchecked root.
+
+Before inserting the root, the existing admission writer resolves its one
+exact captured materialization and compares it to the required slot. The
+shared exact-version predicate reads the named evaluation's canonical
+native accepted bundle and checked output pin; an accepted evaluator task,
+equal artifact bytes or a verdict for another version is not a PASS for
+this slot. The evaluation can come from retained capture history; the
+ordinary exact-check submission port still requires a same-run/revision
+predecessor and ordinary work has no default check gate.
+
+Missing or inapplicable evidence leaves the original intent pending and
+no root that a worker could claim. An exact PASS admits that one root and
+retains the selected slot and evaluation commit with the admission ACK,
+in the same transaction. Rollback keeps the request pending, and replay
+does not replace the selected evidence even with a different applicable
+PASS. The fixture checks positive reservation after reopen and refuses
+missing, failed, wrong-contract and same-byte corrected evidence in both
+version directions. It ends at one epoch-one **reservation**; a crossed
+worker and unconfirmed completion are refused. No destination dispatch,
+receipt, reconciliation or consumption is recorded.
+
+This does not authenticate the owner or receipt peer, enable a stock v77
+opener, or qualify an installed or PostgreSQL path. Integrating it with the
+separate owner-issued operator/receipt association and destination recovery
+still requires the trusted entry and both independent authority checks.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_requires_exact_capture_pass_before_reservation \
+  -- --exact --test-threads=1
+```
+
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.

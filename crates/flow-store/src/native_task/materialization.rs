@@ -9,7 +9,7 @@ use flow_model::result_bundle::{
 };
 
 #[cfg(target_os = "linux")]
-mod version_check_gate;
+pub(super) mod version_check_gate;
 
 pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
     bundle
