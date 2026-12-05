@@ -956,6 +956,52 @@ rebind the original trusted request; a successor selection is not an exact
 replay. The caller still authenticates the lineage and output's non-TIME
 binding and supplies exact inputs and a body. No public planner is wired here.
 
+### Read-only daily predecessor policy (R32-J / W21–W22)
+
+`partition::predecessor::condition::Daily` uses the existing civil predecessor
+planner and native `AllSuccess` control predicate. It resolves a current or
+one-day-lag requirement in the pinned TIME space, preserving every other
+partition axis. An initial boundary requires explicit seed policy; missing
+evidence does not establish one. This is separate from sparse batch order.
+
+The query names the exact deployment, immutable evidence revision, required
+producer invocation, and evidence type. Task success uses the settled accepted
+receipt. Materialization additionally requires the exact output binding and
+coordinate from that receipt; a successful inline return, a successful receipt
+whose complete output evidence excludes the slot, or another receipt with the
+same artifact bytes cannot satisfy it. A partial read, unknown output evidence,
+or pending/running/held work waits. Only a definitive failure, an explicitly
+closed missing point, or a proven missing output follows the configured
+wait-for-repair, skip, or fail-before-execution policy. The report retains the
+exact reason and distinguishes a policy decision from an executed task outcome.
+
+The Linux SQLite fixture derives the relation from registered partition and
+TIME records and reads genuine native receipts after reopen. Day 10 and day 12
+have successful inline null returns but no materialization; day 11 has an
+accepted failure. The fixture retains the failed view, accepts a fresh day-11
+repair via the existing standalone sliced materialization route, and selects
+that exact receipt at a later view. The failed view does not change. A
+same-byte output from another tenant cannot substitute, and an unrelated
+invocation remains ready and can complete. These are read-side decisions;
+the dependent is not submitted or run by the fixture.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  daily_condition_reopens_exact_failed_and_repaired_native_predecessor -- --test-threads=1
+```
+
+The **fixture controller** selects approved producer and repair invocations
+and retains cut membership and missing-point closure. Those are not stock
+native capabilities. A catalog `captured_at` is observation time, not a
+reopenable outcome cut. The installed ordinary success-edge admission only
+resolves parents within the same run/revision. Cross-run enforcement needs a
+trusted retained association from the ordered workflow/partition and policy
+to the exact compatible producer (including authorized repairs), plus a
+complete outcome view distinguishing unknown from closed absence and held from
+settled. The native admission owner must verify those inputs when reserving a
+dependent and retain the matched reason; this planner alone does not record
+skip/failure, establish non-start, or grant a dispatch or repeat.
+
 ### Sparse accepted-capture ordering (R32-M4-04)
 
 `flow_core::capture_order::plan` expands an `ExactCaptureRequest` into

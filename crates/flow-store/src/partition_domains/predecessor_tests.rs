@@ -5,6 +5,10 @@ use flow_core::partition::predecessor::PredecessorRange;
 use flow_model::partition::window::LocalGrain;
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
+#[path = "predecessor_tests/daily_condition.rs"]
+mod daily_condition;
+
 pub(super) struct Fixture {
     _scratch: Scratch,
     pub(super) path: std::path::PathBuf,
