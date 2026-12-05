@@ -38,6 +38,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "fixtures/local_merge_regroup.rs"]
+mod regroup;
+
 const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const BODY: &str = r#"{"order":1}"#;
 // Match the isolated fixture's existing provider/caller UID and shared GID.
@@ -71,25 +74,23 @@ fn refused(output: Output, code: &str) {
     );
 }
 
-fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str) -> &'static str {
+fn capture_batch(
+    store: &mut SqliteTaskStore,
+    artifacts: &LocalArtifacts,
+    commit: &str,
+    body: &str,
+    capture: &EmptyCapture,
+) -> Invocation {
     let worker = store.register_worker("fixture-extract").unwrap();
-    let window = blob_digest(b"window");
-    let mut capture = EmptyCapture {
-        source: "orders".into(),
-        expected_revision: 0,
-        next_cursor: blob_digest(b"first"),
-        window,
-        schema: schema.into(),
-    };
     let slot = EmptyOutputSlot {
         coordinate: format!("asset_coordinate:sha256:{}", "a".repeat(64)),
         binding: format!("asset_binding:sha256:{}", "b".repeat(64)),
         asset: "orders".into(),
     };
     let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
-    let limit = BODY.len() as u64;
+    let limit = body.len() as u64;
     let deadline = Instant::now() + Duration::from_secs(5);
-    let artifact = artifacts.install(BODY.as_bytes(), limit, deadline).unwrap();
+    let artifact = artifacts.install(body.as_bytes(), limit, deadline).unwrap();
     let bundle = ResultBundle::new(
         NAMESPACE,
         ProposedOutcome::Succeeded {
@@ -103,22 +104,27 @@ fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str
         },
     )
     .unwrap();
-    let mut invocation = Invocation {
+    let invocation = Invocation {
         id: InvocationId {
-            run: "extract-first".into(),
+            run: commit.into(),
             task: "poll".into(),
             revision: "r1".into(),
         },
         definition: blob_digest(b"fixture extraction"),
-        inputs: blob_digest(b"first source window"),
+        inputs: capture.window.clone(),
         output_contract: contract.digest(),
         loss_policy: LossPolicy::Hold,
     };
     store
-        .submit_capture_batch(&invocation, &contract, "orders", 0)
+        .submit_capture_batch(
+            &invocation,
+            &contract,
+            &capture.source,
+            capture.expected_revision,
+        )
         .unwrap();
     let completion = Completion {
-        commit: "original-capture".into(),
+        commit: commit.into(),
         status: OutcomeStatus::Succeeded,
         fence: store
             .claim(&invocation.id, &worker, 60_000)
@@ -130,12 +136,27 @@ fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str
             .unwrap(),
     };
     store
-        .complete_local_capture_batch(&completion, &bundle, &capture, artifacts, limit, deadline)
+        .complete_local_capture_batch(&completion, &bundle, capture, artifacts, limit, deadline)
         .unwrap();
+    invocation
+}
+
+fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str) -> &'static str {
+    let commit = "original-capture";
+    let mut capture = EmptyCapture {
+        source: "orders".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"first"),
+        window: blob_digest(b"first source window"),
+        schema: schema.into(),
+    };
+    let mut invocation = capture_batch(store, artifacts, commit, BODY, &capture);
+    let worker = store.register_worker("fixture-extract").unwrap();
     invocation.id.run = "extract-empty".into();
     invocation.inputs = blob_digest(b"second source window");
     capture.expected_revision = 1;
     capture.next_cursor = blob_digest(b"second");
+    capture.window = invocation.inputs.clone();
     invocation.output_contract = capture.contract_digest().unwrap();
     store.submit(&invocation).unwrap();
     let empty = Completion {
@@ -151,7 +172,7 @@ fn capture(store: &mut SqliteTaskStore, artifacts: &LocalArtifacts, schema: &str
     store.complete_empty_capture(&empty, &capture).unwrap();
     assert!(store.materializations(&empty.commit).unwrap().is_empty());
     assert_eq!(store.checkpoint("orders").unwrap().revision, 2);
-    "original-capture"
+    commit
 }
 
 #[test]
@@ -193,6 +214,67 @@ fn command_as(engine: &Path, cwd: &Path, role: Option<u32>) -> Command {
         command.uid(role).gid(GROUP);
     }
     command
+}
+
+#[derive(serde::Serialize)]
+struct Pins<'a> {
+    operator_uid: u32,
+    receipt_uid: u32,
+    receipt_socket: &'a Path,
+}
+
+fn merge_binding(
+    deployment: &flow_model::native_task::Deployment,
+    id: &InvocationId,
+    intent: &ProtectedConsumptionIntent,
+    resource: &str,
+    roles: &Pins<'_>,
+) -> (Value, String) {
+    let binding = json!({
+        "version":2, "namespace":deployment.namespace, "incarnation":deployment.incarnation,
+        "run":id.run, "revision":id.revision, "task":id.task, "intent":intent.canonical_json(),
+        "destination":json!({
+            "adapter":ADAPTER, "destination_scope":intent.scope_digest(), "resource":resource
+        }).to_string(),
+        "roles":roles,
+    });
+    let identity = blob_digest(
+        &serde_json::to_vec(&(
+            "rustflow/private-orders-merge-binding/v2",
+            ADAPTER,
+            deployment,
+            id,
+            intent.canonical_json(),
+            resource,
+            roles,
+        ))
+        .unwrap(),
+    );
+    (binding, identity)
+}
+
+fn seed_destination(dest: &Path, identity: &str, owner: Option<u32>) {
+    let db = Connection::open(dest).unwrap();
+    if let Some(uid) = owner {
+        assign_role(dest, uid);
+    }
+    fs::set_permissions(dest, fs::Permissions::from_mode(0o640)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE merge_binding (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), identity TEXT NOT NULL) STRICT;
+         CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT;
+         CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL) STRICT;",
+    ).unwrap();
+    db.execute("INSERT INTO merge_binding VALUES (1, ?1)", [identity])
+        .unwrap();
+    db.execute("INSERT INTO orders VALUES (1, ?1)", [BODY.as_bytes()])
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE apply_probe (n INTEGER NOT NULL);
+         INSERT INTO apply_probe VALUES (0);
+         CREATE TRIGGER observe_attempt BEFORE INSERT ON orders
+         BEGIN UPDATE apply_probe SET n = n + 1; END;",
+    )
+    .unwrap();
 }
 
 fn check_original_hold(split: bool) {
@@ -274,6 +356,19 @@ fn check_original_hold(split: bool) {
         ..pending
     };
     let selected = store.plan_capture_inputs(&exact).unwrap();
+    let later = split.then(|| {
+        assert_eq!(
+            artifacts
+                .read_verified(
+                    &input.artifact,
+                    1024,
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .unwrap(),
+            BODY.as_bytes()
+        );
+        regroup::capture_later(&mut store, &artifacts, exact.source)
+    });
     let operation = selected.scope().application_digest(&input.id).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&selected, &operation).unwrap();
     let id = InvocationId {
@@ -282,59 +377,13 @@ fn check_original_hold(split: bool) {
         task: "merge".into(),
     };
     let resource = "warehouse";
-    #[derive(serde::Serialize)]
-    struct Pins<'a> {
-        operator_uid: u32,
-        receipt_uid: u32,
-        receipt_socket: &'a Path,
-    }
     let roles = Pins {
         operator_uid: uid,
         receipt_uid: other_uid,
         receipt_socket: &socket,
     };
-    let binding = json!({
-        "version":2, "namespace":deployment.namespace, "incarnation":deployment.incarnation,
-        "run":id.run, "revision":id.revision, "task":id.task, "intent":intent.canonical_json(),
-        "destination":json!({
-            "adapter":ADAPTER, "destination_scope":intent.scope_digest(), "resource":resource
-        }).to_string(),
-        "roles":roles,
-    });
-    let identity = blob_digest(
-        &serde_json::to_vec(&(
-            "rustflow/private-orders-merge-binding/v2",
-            ADAPTER,
-            &deployment,
-            &id,
-            intent.canonical_json(),
-            resource,
-            &roles,
-        ))
-        .unwrap(),
-    );
-    let db = Connection::open(&dest).unwrap();
-    if split {
-        assign_role(&dest, uid);
-    }
-    fs::set_permissions(&dest, fs::Permissions::from_mode(0o640)).unwrap();
-    db.execute_batch(
-        "CREATE TABLE merge_binding (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), identity TEXT NOT NULL) STRICT;
-         CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT;
-         CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL) STRICT;",
-    ).unwrap();
-    db.execute("INSERT INTO merge_binding VALUES (1, ?1)", [&identity])
-        .unwrap();
-    db.execute("INSERT INTO orders VALUES (1, ?1)", [BODY.as_bytes()])
-        .unwrap();
-    db.execute_batch(
-        "CREATE TABLE apply_probe (n INTEGER NOT NULL);
-         INSERT INTO apply_probe VALUES (0);
-         CREATE TRIGGER observe_attempt BEFORE INSERT ON orders
-         BEGIN UPDATE apply_probe SET n = n + 1; END;",
-    )
-    .unwrap();
-    drop(db);
+    let (binding, identity) = merge_binding(&deployment, &id, &intent, resource, &roles);
+    seed_destination(&dest, &identity, split.then_some(uid));
     let db = Connection::open_with_flags(&dest, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     if split {
         assign_tree(&private, uid);
@@ -464,14 +513,37 @@ fn check_original_hold(split: bool) {
         assert_eq!(applies(), 1);
     };
     assert_held();
-    fs::remove_dir_all(&cas).unwrap();
-    let reader = json!({"binding":binding, "merge_db":dest});
+    let durable_before = fs::read(&dest).unwrap();
     let recovery = json!({
         "binding":binding, "native_db":native,
         "attempt":held.hold.summary.attempt, "hold_generation":held.hold.summary.generation,
         "actor":"fixture-operator", "reason":"original-merge-receipt",
     });
-    let durable_before = fs::read(&dest).unwrap();
+    let independent = if let Some(later) = &later {
+        let independent = regroup::while_held(regroup::Fixture {
+            native: &native,
+            verified: [input, later],
+            cas: &cas,
+            original: &intent,
+            exact: &exact,
+            merge: &merge,
+            cwd: &root.0,
+            endpoint: &endpoint,
+            target: &target,
+            dispatch: &dispatch,
+            recovery: &recovery,
+            held_writes: &held.hold.writes,
+            invoke: &invoke,
+        });
+        assert_held();
+        assert_eq!(read_saved(), saved);
+        assert_eq!(fs::read(&dest).unwrap(), durable_before);
+        Some(independent)
+    } else {
+        None
+    };
+    fs::remove_dir_all(&cas).unwrap();
+    let reader = json!({"binding":binding, "merge_db":dest});
     let mut wrong = recovery.clone();
     wrong["hold_generation"] = json!(held.hold.summary.generation + 1);
     refused(invoke("reconcile", &wrong), "MERGE_BINDING_REFUSED");
@@ -573,6 +645,8 @@ fn check_original_hold(split: bool) {
         assert_eq!(audit.reason.as_str(), "original-merge-receipt");
         assert_eq!(audit.confirmation.canonical_json(), saved.canonical_json());
         assert_eq!(receipt.completion.fence.attempt, held.hold.summary.attempt);
+        assert_eq!(receipt.completion.fence.invocation, id);
+        assert_eq!(receipt.completion.fence.epoch, held.hold.summary.epoch);
         assert_eq!(receipt.completion.outcome, saved.outcome_digest());
         assert_eq!(store.lookup(commit).unwrap().as_ref(), Some(&receipt));
         assert_eq!(store.inspect_held_consumption(&id).unwrap(), None);
@@ -584,6 +658,10 @@ fn check_original_hold(split: bool) {
             Some(commit)
         );
         assert!(store.materializations(commit).unwrap().is_empty());
+        independent
+            .as_ref()
+            .unwrap()
+            .assert_retained(&store, &intent);
         commit.clone()
     } else {
         "none".into()
@@ -594,7 +672,7 @@ fn check_original_hold(split: bool) {
             .checkpoint("orders")
             .unwrap()
             .revision,
-        2
+        if split { 3 } else { 2 }
     );
     assert_eq!(count(), 1);
     assert_eq!(applies(), 1);

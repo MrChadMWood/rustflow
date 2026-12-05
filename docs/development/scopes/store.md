@@ -1278,7 +1278,8 @@ GID 1; no host accounts, privileges, or service configuration are changed.
 
 The test commits the zero-row destination receipt with no receipt listener.
 After the writer exits, it stops the unresolved attempt through native
-cancellation, observes the retained hold on reopen, and removes the CAS.
+cancellation and observes the retained hold on reopen. Before removing the
+CAS, the same test exercises the held-regroup boundary described below.
 It refuses a listener with the expected socket owner and wrong peer UID,
 and the real receipt service refuses a connecting non-operator UID even
 with the exact binding. The receipt UID can read the original SQLite file
@@ -1290,6 +1291,38 @@ target materialization. The destination bytes, singleton receipt count,
 and one apply call are unchanged. This is local split-role recovery only:
 it is not a crash-during-commit, stock/public activation, ordered dispatch,
 or multi-host provisioning result.
+
+##### Held regrouping (R32-J / W25 / P33)
+
+Use the same split-role command above. The fixture selects B1 at cut 2
+after an empty poll and verifies the artifacts of B1 and a later native
+capture B2 with a different landing schema. While B1's original installed
+attempt is held, it reopens native SQLite and submits two fresh planned
+candidates at the existing gated API: B1 under a different operation and
+B1+B2 under a new group and operation. Both keep B1's exact logical
+consumer/application identity and declare a nonoverlapping resource so the
+test isolates the application-key exclusion from write-scope overlap.
+Native preflight reconstructs the exact accepted inputs; both candidates
+remain queued and return `not_admitted` without any destination apply or
+receipt lookup. Look for `native changed-operation not_admitted` and
+`native regrouped not_admitted`. `installed independent accepted` records
+the real installed singleton B2 load to a separately bound target and
+resource in the same native deployment, with one changed row, one apply,
+one authenticated receipt and independent consumption while B1 is held.
+
+The installed sidecar itself refuses the altered `submit` and `reconcile`
+descriptors. Its binding requires exactly one materialization and the
+operation derived from that input's application key. Even a fresh invocation
+with the original singleton and operation cannot reuse the existing
+destination manifest. `serve-receipt` looks up only that deployment-bound
+original operation; it cannot return a grouped receipt, compose singleton
+receipts into one, or reconcile a different selection. Thus the grouped
+arbitration is native, not an installed grouped transport test. The original
+singleton recovers through the authenticated operator/receipt roles after
+CAS removal, preserving the exact attempt and original zero-row receipt.
+B2 remains unconsumed in B1's scope. No second B1 apply, receipt, or target
+materialization is produced. This does not qualify stock CLI/wheel dispatch
+or the full installed R32-J journey.
 
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
