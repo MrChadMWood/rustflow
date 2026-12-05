@@ -85,11 +85,11 @@ function showInvocations(parent, evidence) {
     }
 }
 
-function showFixtureConsumption(parent, point) {
+function showConsumption(parent, point) {
     const {consumer_invocation: consumer, retained_confirmation: confirmation} = point;
     const section = add(parent, "section", "");
-    section.setAttribute("aria-label", "Exact consumption evidence (private fixture)");
-    add(section, "h3", "Exact consumption evidence (private fixture)");
+    section.setAttribute("aria-label", "Exact consumption evidence");
+    add(section, "h3", "Exact consumption evidence");
     const dl = add(section, "dl", "");
     field(dl, "Native consumption", confirmation ? "Confirmed" : "Unknown");
     field(dl, "Capture source", point.source);
@@ -198,7 +198,7 @@ async function start() {
         else if (kind === "run") {
             list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
             showInvocations(detail, v.invocation_evidence);
-            if (v.fixture_consumption) showFixtureConsumption(detail, v.fixture_consumption);
+            if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {

@@ -1,8 +1,8 @@
-use super::{BINDING, CatalogConsumptionSelection, SqliteTaskStore, UNAVAILABLE, publish};
+use super::{BINDING, FORMAT, INVALID, MAX_BYTES, SqliteTaskStore, UNAVAILABLE};
 use flow_model::{
     identity::blob_digest,
     native_consumption::{DestinationEvidence, ProtectedConsumptionIntent, contract_digest},
-    native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
+    native_selection::CaptureSelectionRequest,
     native_task::{
         Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
     },
@@ -13,13 +13,15 @@ use flow_model::{
     },
 };
 use flow_store::{destination_inbox::Inbox, native_artifacts::LocalArtifacts};
-use serde_json::json;
+use rustix::fs::{CWD, Mode, mkfifoat};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
     num::NonZeroU64,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, symlink},
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -166,13 +168,35 @@ fn exact_consumption_static_browser_fixture() {
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
     let mut load = invocation("load", contract_digest(&plan, operation).unwrap());
     load.inputs = plan.digest().into();
-    let selection = CatalogConsumptionSelection {
-        deployment: deployment.clone(),
-        capture: ExactCaptureRequest::from_request(&request).unwrap(),
-        producer_commit: original.completion.commit.clone(),
-        consumer_invocation: load.id.clone(),
-        operation: operation.into(),
+    let pins = |request: &CaptureSelectionRequest<'_>, digest: &str, producer, materialization| {
+        assert_eq!(request.readers.len(), 1);
+        let (schema, reader) = request.readers.first_key_value().unwrap();
+        json!({
+            "format": FORMAT, "workspace": deployment.namespace, "incarnation": deployment.incarnation, "run": RUN,
+            "source": request.source, "source_revision_cut": request.cut, "after": request.after, "limit": request.limit,
+            "schema_digest": schema, "reader_digest": reader, "input_selection_digest": digest,
+            "consumer": request.consumer, "target": request.target, "target_incarnation": request.target_incarnation,
+            "generation": request.generation, "policy_digest": request.policy,
+            "producer_commit": producer, "materialization": materialization, "binding": slot.binding, "coordinate": slot.coordinate,
+            "consumer_run": load.id.run, "consumer_revision": load.id.revision, "consumer_task": load.id.task, "operation": operation,
+        })
     };
+    let selection = pins(
+        &request,
+        plan.digest(),
+        &original.completion.commit,
+        &inputs[0],
+    );
+    let sibling_request = CaptureSelectionRequest {
+        exact_inputs: Some(&sibling_inputs),
+        ..request
+    };
+    let sibling_plan = writer.plan_capture_inputs(&sibling_request).unwrap();
+    let wrong_cut_request = CaptureSelectionRequest { cut: 1, ..request };
+    // Deliberately select a valid earlier cut containing the very same input.
+    let earlier = writer.plan_capture_inputs(&wrong_cut_request).unwrap();
+    assert_eq!(earlier.batches(), plan.batches());
+    assert_ne!(earlier.digest(), plan.digest());
     drop(writer);
     let http = work.join("http");
     let view = |case: &str| {
@@ -180,24 +204,50 @@ fn exact_consumption_static_browser_fixture() {
         fs::create_dir_all(&directory).unwrap();
         directory
     };
-    let export = |dir: &Path, pins: &CatalogConsumptionSelection| {
-        publish(&db, dir, RUN, pins, &slot.binding, &slot.coordinate)
+    let flow = std::env::var_os("CATALOG_TEST_FLOW").unwrap();
+    let pin_file = work.join("selection.json");
+    let command = |dir: &Path, run: &str, file: &Path, extra: &[&str]| {
+        let output = Command::new(&flow)
+            .args(["catalog", "export-sqlite"])
+            .arg(&db)
+            .arg(dir)
+            .args([run, "--exact-consumption"])
+            .arg(file)
+            .args(extra)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if output.status.success() {
+            assert!(frame["data"]["generation"].is_string(), "{frame}");
+            None
+        } else {
+            Some(frame["error"]["code"].as_str().unwrap().to_owned())
+        }
     };
+    let export = |dir: &Path, pins: &Value| {
+        fs::write(&pin_file, serde_json::to_vec(pins).unwrap()).unwrap();
+        command(dir, RUN, &pin_file, &[])
+    };
+    let assert_code = |error: Option<String>, wanted: &str| {
+        assert_eq!(error.as_deref(), Some(wanted));
+    };
+    let substituted = |field: &str, value: Value| {
+        let mut new = selection.clone();
+        new[field] = value;
+        new
+    };
+    let wrong_cut = substituted("source_revision_cut", json!(1));
+    let empty = work.join("refused");
+    fs::create_dir(&empty).unwrap();
     let before = fs::read(&db).unwrap();
-    assert!(export(&view("before"), &selection).is_ok());
+    assert_eq!(export(&view("before"), &selection), None);
+    assert_code(export(&empty, &wrong_cut), UNAVAILABLE.0);
+    assert!(tree(&empty).is_empty());
     assert_eq!(fs::read(&db).unwrap(), before);
 
-    let sibling_request = CaptureSelectionRequest {
-        exact_inputs: Some(&sibling_inputs),
-        ..request
-    };
     let mut writer = SqliteTaskStore::open(&db).unwrap();
-    let sibling_plan = writer.plan_capture_inputs(&sibling_request).unwrap();
-    let wrong_cut_request = CaptureSelectionRequest { cut: 1, ..request };
-    // Deliberately select a valid earlier cut containing the very same input.
-    let earlier = writer.plan_capture_inputs(&wrong_cut_request).unwrap();
-    assert_eq!(earlier.batches(), plan.batches());
-    assert_ne!(earlier.digest(), plan.digest());
     let key = |s| StableKey::new(s).unwrap();
     let writes = WriteSet::new(key(WS), &[WriteScope::Resource(key("warehouse"))]).unwrap();
     writer
@@ -238,48 +288,92 @@ fn exact_consumption_static_browser_fixture() {
     fs::remove_file(&inbox_file).unwrap();
     assert_eq!(fs::read_dir(&source).unwrap().count(), 1);
 
-    let sibling_selection = CatalogConsumptionSelection {
-        capture: ExactCaptureRequest::from_request(&sibling_request).unwrap(),
-        producer_commit: sibling.completion.commit.clone(),
-        ..selection.clone()
-    };
+    let sibling_selection = pins(
+        &sibling_request,
+        sibling_plan.digest(),
+        &sibling.completion.commit,
+        &sibling_inputs[0],
+    );
     let confirmed_view = view("confirmed");
     let before = fs::read(&db).unwrap();
-    assert!(export(&confirmed_view, &selection).is_ok());
-    assert!(export(&view("sibling"), &sibling_selection).is_ok());
+    assert_eq!(export(&confirmed_view, &selection), None);
+    assert_eq!(export(&view("sibling"), &sibling_selection), None);
 
-    let wrong_cut = CatalogConsumptionSelection {
-        capture: ExactCaptureRequest::from_request(&wrong_cut_request).unwrap(),
-        ..selection.clone()
-    };
-    let wrong_operation = CatalogConsumptionSelection {
-        operation: "substituted-operation".into(),
-        ..selection.clone()
-    };
-    let wrong_producer = CatalogConsumptionSelection {
-        producer_commit: sibling.completion.commit.clone(),
-        ..selection.clone()
-    };
-    let empty = work.join("refused");
-    fs::create_dir(&empty).unwrap();
+    let mut wrong_cut_with_digest = wrong_cut.clone();
+    wrong_cut_with_digest["input_selection_digest"] = json!(earlier.digest());
+    let mut missing = selection.clone();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("source_revision_cut");
+    let link = work.join("symlink.json");
+    symlink(&pin_file, &link).unwrap();
+    let fifo = work.join("fifo.json");
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
     for destination in [&empty, &confirmed_view] {
         let saved = tree(destination);
-        for wrong in [&wrong_cut, &wrong_operation, &wrong_producer] {
-            assert_eq!(export(destination, wrong).err(), Some(UNAVAILABLE));
+        for (wrong, code) in [
+            (wrong_cut.clone(), UNAVAILABLE),
+            (wrong_cut_with_digest.clone(), UNAVAILABLE),
+            (
+                substituted("operation", json!("substituted-operation")),
+                UNAVAILABLE,
+            ),
+            (
+                substituted("consumer_run", json!("different-consumer-run")),
+                UNAVAILABLE,
+            ),
+            (
+                substituted("producer_commit", json!(sibling.completion.commit)),
+                UNAVAILABLE,
+            ),
+            (
+                substituted("reader_digest", json!(blob_digest(b"wrong reader"))),
+                UNAVAILABLE,
+            ),
+            (
+                substituted("incarnation", json!("different-incarnation")),
+                UNAVAILABLE,
+            ),
+            (
+                substituted(
+                    "binding",
+                    json!(format!("asset_binding:{}", blob_digest(b"wrong binding"))),
+                ),
+                BINDING,
+            ),
+            (
+                substituted("credential", json!("unexpected-field")),
+                INVALID,
+            ),
+            (missing.clone(), INVALID),
+            (substituted("source_revision_cut", json!("latest")), INVALID),
+        ] {
+            assert_code(export(destination, &wrong), code.0);
             assert_eq!(tree(destination), saved);
         }
-        let wrong_binding = format!("asset_binding:{}", blob_digest(b"wrong binding"));
-        assert_eq!(
-            publish(
-                &db,
-                destination,
-                RUN,
-                &selection,
-                &wrong_binding,
-                &slot.coordinate
-            )
-            .err(),
-            Some(BINDING)
+        let raw = selection.to_string();
+        for bad in [
+            format!("{{\"operation\":\"duplicate\",{}", &raw[1..]),
+            format!("{raw}{}", " ".repeat(MAX_BYTES)),
+        ] {
+            fs::write(&pin_file, bad).unwrap();
+            assert_code(command(destination, RUN, &pin_file, &[]), INVALID.0);
+            assert_eq!(tree(destination), saved);
+        }
+        fs::write(&pin_file, raw).unwrap();
+        assert_code(command(destination, RUN, &link, &[]), INVALID.0);
+        assert_eq!(tree(destination), saved);
+        assert_code(command(destination, RUN, &fifo, &[]), INVALID.0);
+        assert_eq!(tree(destination), saved);
+        assert_code(
+            command(destination, "another-run", &pin_file, &[]),
+            BINDING.0,
+        );
+        assert_eq!(tree(destination), saved);
+        assert_code(
+            command(destination, RUN, &pin_file, &["--invocations", "rev/task"]),
+            "INVALID_ARGUMENTS",
         );
         assert_eq!(tree(destination), saved);
     }

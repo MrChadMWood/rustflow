@@ -46,6 +46,7 @@ fn arity(flag: &OsStr) -> usize {
             | "--cursor-ms"
             | "--max-requests"
             | "--coordinate"
+            | "--exact-consumption"
             | "--input",
         ) => 1,
         _ => 0,
@@ -165,6 +166,26 @@ fn option_index(args: &[OsString], name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_consumption_owns_its_literal_file_path() {
+        let input = [
+            "catalog",
+            "export-sqlite",
+            "db",
+            "snapshot",
+            "run",
+            "--exact-consumption",
+            "--json",
+            "--json",
+        ];
+        let globals = extract(input.map(OsString::from).into());
+        assert_eq!(globals.json, 1);
+        assert_eq!(
+            globals.args,
+            input[..7].iter().map(OsString::from).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn coordinate_owns_its_literal_value_not_a_global_switch() {
