@@ -1,4 +1,6 @@
 //! Finite civil predecessor derivation. No native binding or execution authority.
+pub mod condition;
+
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
