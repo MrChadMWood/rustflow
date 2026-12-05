@@ -855,6 +855,58 @@ pub(super) fn lookup_input(conn: &Connection, scope: &str, id: &str) -> Result<O
         .optional()?)
 }
 
+/// Resolve a native receipt linked by a scoped input index in the caller's
+/// snapshot. The caller must still check the exact applied input(s).
+pub(super) fn read_confirmation(
+    conn: &Connection,
+    namespace: &str,
+    scope: &ConsumptionScope,
+    commit: &str,
+) -> Result<(Receipt, ConsumptionConfirmation)> {
+    require(valid_key(commit))?;
+    let receipt = lookup(conn, namespace, commit)?.ok_or(CommandError::Format)?;
+    if receipt.completion.status != OutcomeStatus::Succeeded {
+        return Err(CommandError::Format);
+    }
+    let id = &receipt.completion.fence.invocation;
+    let (raw, inputs, contract, output, combined, bundle) = conn
+        .query_row(
+            "SELECT a.consumption,i.inputs,i.consumption_contract,i.output_contract,
+            i.combined_plan,a.bundle FROM accepted a JOIN invocation i USING (run,revision,task)
+            WHERE a.commit_id = ?1 AND a.consumption IS NOT NULL AND NOT a.captured",
+            [commit],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<Vec<u8>>>(5)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    let confirmation = ConsumptionConfirmation::parse_retained(&raw, namespace)
+        .map_err(|_| CommandError::Format)?;
+    if confirmation.scope() != scope || confirmation.selection_digest() != inputs {
+        return Err(CommandError::Format);
+    }
+    let outcome = &receipt.completion.outcome;
+    match (combined, bundle, contract) {
+        (Some(plan), Some(bytes), None) => {
+            decode_combined_bundle(conn, namespace, id, &plan, &bytes, outcome, &confirmation)?;
+        }
+        (None, None, Some(pin))
+            if pin == output
+                && confirmation.contract_digest() == pin
+                && confirmation.outcome_digest() == *outcome => {}
+        _ => return Err(CommandError::Format),
+    }
+    Ok((receipt, confirmation))
+}
+
 pub(super) fn validate_completion(
     conn: &Connection,
     completion: &Completion,
