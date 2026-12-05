@@ -217,6 +217,39 @@ retention/compaction, public hosting, and full R32-J qualification.
 
 ### Recorded local run
 
+**PASS** with artifacts built from `f2e61dae23f45d7bd74beedb194569c22cafac42`
+and installer/fixture tooling at `23928d844b4b11c131197ae9cdfaac7185289a26`.
+The transcript above ran with one offline Cargo job and only the loopback
+interface. Both views used just seven GETs each: page, three frontend
+resources, root, run index and detail. The confirmed view read
+`541e1e93ae38fefcde95a5a0f1a14485e17fd4b7defab35d6e6966e7cf36aece`;
+the same-byte sibling was **Unknown** at
+`c922f401b9b63ce6967a1a430ba5af662a349239fe4154bc64ecb302a6391e76`.
+The altered archive refused before extraction. That archive and a
+same-size substituted `source.js` also refused at frontend install. Stock
+`flow-local` substituted under the native `flow` name failed the native
+digest check; neither a fresh destination nor the installed tree was
+changed. Source, wheel, executable, helper and all 16 detached file
+digests rechecked. The installer unit cases passed on CPython 3.11.16
+and 3.14.7; only 3.14.7 was exercised end to end.
+
+Tested on Intel i9-13900K x86-64 Gentoo Linux 2.18, kernel 6.18.48,
+glibc 2.43, GCC 15.3.0, Rust/Cargo 1.98.1, Playwright 1.62.0 and Chromium
+151.0.7922.34. The operator dynamically links the host x86-64 glibc loader,
+`libgcc_s.so.1`, `libm.so.6` and `libc.so.6`. No other host, libc minimum,
+architecture or browser was qualified by this run. These are observed
+identities, not promised reproducible build digests:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source archive | `240750f24b97b3f3aa452f7b808a15f7d7ceabca81d752adc9ad989181d946ed` |
+| Ordinary CPython 3.14 wheel | `5fa9f4bb041e0f962acf6df5cdf28c73b5192da3ba25cae142603188dd66738d` |
+| Installed native operator | `2692cf0ac90ceacc88e70790885a7f1f86c7aa60b5a2c5a7c825bdc0117ae46e` |
+| Native fixture helper | `56efb92ccdc429572cf576a4e82f6452e8d52262b3e71fb0ebffbb211af6dac7` |
+| Detached `static-SHA256SUMS` manifest | `19a518c826c63c1c2f76c4a383d9005ce2d923f0af3cb241a8b72a5204de02b5` |
+
+### Earlier local run
+
 **PASS** at `5a293bc5e9da15681976e677ad6c1d880a588370` (contains
 `acc2dffe45c8a8a182b3a7a78f7369aebdc17e52`), on Intel i9-13900K
 x86-64 Gentoo Linux 2.18 (kernel 6.18.48, glibc 2.43), Rust/Cargo
