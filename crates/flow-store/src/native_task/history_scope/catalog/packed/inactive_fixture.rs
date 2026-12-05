@@ -16,6 +16,29 @@ pub(in crate::native_task::history_scope) fn check_copy(
     completed: &ObjectPin,
     run: &str,
 ) -> Result<Rows> {
+    checked_selection(guard, native, destination, archive, completed, run).map(|(rows, _)| rows)
+}
+
+#[derive(Serialize)]
+pub(in crate::native_task::history_scope) struct Selection {
+    predecessor: ObjectPin,
+    completed: ObjectPin,
+    // Domain/version comes from the enclosing seal. Both completed facts
+    // include the request, capture (original ACK, Parquet and copied ACK
+    // pins), root and page pins. The checked layout transitively pins data.
+    chain: String,
+    layout: ObjectPin,
+    reservation: String,
+}
+
+pub(in crate::native_task::history_scope) fn checked_selection(
+    guard: &ScopeGuard,
+    native: &Path,
+    destination: &Path,
+    archive: &Path,
+    completed: &ObjectPin,
+    run: &str,
+) -> Result<(Rows, Selection)> {
     require(guard.opened.format == SidecarFormat::PackedCatalogFixture)?;
     let original = guard.open_active_native(true)?;
     let sidecar = guard.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -47,22 +70,29 @@ pub(in crate::native_task::history_scope) fn check_copy(
         .as_ref()
         .ok_or(CommandError::Format)?;
 
-    let copy = SqliteTaskStore::open_read_only(native)?;
-    require(!scoped_restore::active(&copy)? && copy.deployment == original.deployment)?;
+    let copy = scoped_restore::preparation::open_closed_target(native)?;
     let dst = open_directory(destination)?;
     let archive = HistoryArchive::open(archive)?;
-    let batch = scoped_restore::pending(&original)?.ok_or(CommandError::Format)?;
+    let original_read = original.conn.unchecked_transaction()?;
+    let namespace = &original.deployment.namespace;
+    let batch =
+        scoped_restore::pending_in(&original_read, namespace)?.ok_or(CommandError::Format)?;
     let pending_pins = guard
         .archive
         .read_batch_references(&batch)?
         .ok_or(CommandError::Format)?;
-    require(scoped_restore::pending(&copy)?.as_ref() == Some(&batch))?;
-
-    let original_read = original.conn.unchecked_transaction()?;
-    let target = copy.conn.unchecked_transaction()?;
+    let target = copy.unchecked_transaction()?;
+    require(!target.query_row(
+        "SELECT active FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2",
+        [
+            &original.deployment.namespace,
+            &original.deployment.incarnation,
+        ],
+        |r| r.get::<_, bool>(0),
+    )?)?;
     restore::validate_schema(&target)?;
     restore::validate_history(&target)?;
-    let namespace = &original.deployment.namespace;
+    require(scoped_restore::pending_in(&target, namespace)?.as_ref() == Some(&batch))?;
     let verify = |(request, capture, candidate, _): &Intent| {
         require(
             capture.deployment == original.deployment
@@ -100,5 +130,21 @@ pub(in crate::native_task::history_scope) fn check_copy(
             && projection == rows,
     )?;
     guard.verify()?;
-    Ok(projection)
+    let digest = |bytes: Vec<u8>| blob_digest(&bytes);
+    Ok((
+        projection,
+        Selection {
+            predecessor: old.2.root.clone(),
+            completed: completed.clone(),
+            chain: digest(scoped_restore::encode(&(&old, &packed))?),
+            layout: layout.clone(),
+            reservation: digest(scoped_restore::encode(&(
+                &batch.source,
+                &batch.batch_id,
+                scoped_restore::Reservation::members(&batch)?,
+                pending_pins.manifest,
+                pending_pins.parquet,
+            ))?),
+        },
+    ))
 }

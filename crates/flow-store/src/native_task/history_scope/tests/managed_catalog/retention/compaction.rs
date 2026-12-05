@@ -605,6 +605,8 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
 
 #[test]
 fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
+    use restore_handoff::packed_seal::CopyPaths;
+
     let f = Fixture::new_format(SidecarFormat::PackedCatalogFixture);
     let scope = f.enroll().unwrap();
     let mut ids = Vec::new();
@@ -731,11 +733,19 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
     let check = |pin: &ObjectPin, run: &str| {
         inactive_fixture::check_copy(&guard, &target, &destination, &archive, pin, run)
     };
+    let paths = CopyPaths {
+        native: &target,
+        destination: &destination,
+        archive: &archive,
+    };
+    let marker = target.with_file_name(native_marker(&target).unwrap());
     assert_eq!(live_bytes(), before);
     assert!(
         check(&renamed, &req.run).is_err(),
         "renamed is not completed"
     );
+    assert!(paths.seal(&guard, &renamed, &req.run).is_err());
+    assert!(!marker.exists(), "an unresolved switch cannot leave a seal");
 
     let complete = guard
         .catalog(
@@ -779,18 +789,85 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
         .is_err(),
         "active native state is not an inactive copy"
     );
-    let copy = SqliteTaskStore::open_read_only(&target).unwrap();
     assert!(
-        guard.check_restore_catalog(&live, &copy).is_err(),
+        guard.check_restore_catalog(&live, &live).is_err(),
         "existing restore preflight still refuses packed pins"
     );
-    assert!(!restore_handoff::active(&copy).unwrap());
-    assert_eq!(copy.deployment(), &f.deployment);
-    assert_eq!(
-        restore_handoff::pending(&copy).unwrap().as_ref(),
-        Some(&pending)
+    let wal = target.with_file_name("inactive.sqlite-wal");
+    assert!(!wal.exists(), "packed readers leave the target closed");
+    let receipt = paths.seal(&guard, &complete, &req.run).unwrap();
+    let sealed = fs::read(&marker).unwrap();
+    assert!(paths.seal(&guard, &complete, &req.run).is_err());
+    assert_eq!(fs::read(&marker).unwrap(), sealed);
+    let reopen = || paths.reopen(&guard, &complete, &req.run, &receipt);
+    assert_eq!(reopen().unwrap(), rows);
+    assert!(paths.reopen(&guard, &old, &req.run, &receipt).is_err());
+    assert!(
+        paths
+            .reopen(&guard, &complete, "another-run", &receipt)
+            .is_err()
     );
-    drop(copy);
+    assert!(
+        restore_handoff::Handoff::reopen(&guard, &target).is_err(),
+        "the packed seal must not enter the scoped activation path"
+    );
+
+    // Neither a byte-identical database/marker placed at the sealed path
+    // nor a byte-identical directory moved underneath it inherits custody.
+    let replace = |path: &Path| {
+        let saved = path.with_extension("original");
+        fs::rename(path, &saved).unwrap();
+        fs::copy(&saved, path).unwrap();
+        assert!(reopen().is_err(), "substituted {}", path.display());
+        fs::rename(saved, path).unwrap();
+    };
+    replace(&target);
+    replace(&marker);
+    fs::write(&wal, []).unwrap();
+    assert!(
+        reopen().is_err(),
+        "a closed seal never ignores a WAL overlay"
+    );
+    fs::remove_file(&wal).unwrap();
+    let original_archive = archive.with_extension("original");
+    fs::rename(&archive, &original_archive).unwrap();
+    fs::create_dir(&archive).unwrap();
+    for pin in &archive_pins {
+        fs::copy(original_archive.join(&pin.path), archive.join(&pin.path)).unwrap();
+    }
+    assert!(reopen().is_err(), "same-byte archive directory substitute");
+    fs::remove_dir_all(&archive).unwrap();
+    fs::rename(original_archive, &archive).unwrap();
+
+    // The same inode with a different valid native snapshot is insufficient
+    // even when the packed verifier alone selects the very same rows.
+    let exact_database = fs::read(&target).unwrap();
+    {
+        let detached = SqliteTaskStore::open(&target).unwrap();
+        detached
+            .conn
+            .execute(
+                "INSERT INTO worker (incarnation, deployment, logical_id)
+                 VALUES ('0123456789fedcba0123456789fedcba', ?1, 'unrelated-worker')",
+                [&f.deployment.incarnation],
+            )
+            .unwrap();
+    }
+    assert_eq!(check(&complete, &req.run).unwrap(), rows);
+    assert!(
+        reopen().is_err(),
+        "valid SQL at a different closed database cut"
+    );
+    fs::write(&target, &exact_database).unwrap();
+    let mut wrong_version = sealed.clone();
+    let version = wrong_version
+        .windows(b"selection/1".len())
+        .position(|b| b == b"selection/1")
+        .unwrap();
+    wrong_version[version + b"selection/".len()] = b'0';
+    fs::write(&marker, wrong_version).unwrap();
+    assert!(reopen().is_err(), "same-inode marker rollback");
+    fs::write(&marker, &sealed).unwrap();
 
     // Substitute a structurally valid ACK in only the candidate database,
     // leaving the exact source SQL and all objects readable.
@@ -824,7 +901,12 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
         check(&complete, &req.run).is_err(),
         "candidate must supply its original ACK"
     );
+    assert!(reopen().is_err());
     set_ack(&ack.sha256);
+    // SQLite may have changed its physical header on the two commits.
+    // Put back the exact sealed closed cut before testing object custody.
+    fs::write(&target, &exact_database).unwrap();
+    assert_eq!(check(&complete, &req.run).unwrap(), rows);
 
     // The origin still has every pin; refusing each omission proves there
     // is no fallback to it (or to the standalone static projection).
@@ -853,6 +935,7 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
             "missing {}",
             path.display()
         );
+        assert!(reopen().is_err(), "sealed copy missing {}", path.display());
         fs::write(&path, bytes).unwrap();
     }
     let packed_file = archive.join(&data.path);
@@ -864,8 +947,33 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
         check(&complete, &req.run).is_err(),
         "same-length packed corruption"
     );
+    assert!(reopen().is_err());
     fs::write(&packed_file, exact_data).unwrap();
     assert_eq!(check(&complete, &req.run).unwrap(), rows);
+    drop(guard);
+    let guard = f.acquire(&scope).unwrap();
+    let receipt = serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(
+        paths.reopen(&guard, &complete, &req.run, &receipt).unwrap(),
+        rows
+    );
+    assert_eq!(fs::read(&marker).unwrap(), sealed);
+    assert!(!wal.exists());
+    let copy = restore_handoff::preparation::open_closed_target(&target).unwrap();
+    assert_eq!(
+        copy.query_row("SELECT incarnation, active FROM deployment", [], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        })
+        .unwrap(),
+        (f.deployment.incarnation.clone(), false)
+    );
+    assert_eq!(
+        restore_handoff::pending_in(&copy, &f.deployment.namespace)
+            .unwrap()
+            .as_ref(),
+        Some(&pending)
+    );
+    drop(copy);
 
     // Reopen the exact run as a static-only consumer without the candidate
     // DB or archive, and without any catalog head or sidecar in that copy.
