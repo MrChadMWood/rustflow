@@ -157,13 +157,19 @@ pub(in crate::native_task::history_scope) fn project(
     })
 }
 
-struct StaticRun<'a> {
-    generation: File,
+struct StaticRun<'a, F> {
+    fetch: F,
     id: &'a str,
 }
 
-impl StaticRun<'_> {
-    fn member(&self, dir: &str, reference: &Value) -> Result<(ObjectPin, Vec<u8>)> {
+impl<F: FnMut(&ObjectPin) -> Result<Vec<u8>>> StaticRun<'_, F> {
+    fn pinned(&mut self, expected: &ObjectPin) -> Result<Vec<u8>> {
+        let bytes = (self.fetch)(expected)?;
+        require(bytes.len() as u64 == expected.size && blob_digest(&bytes) == expected.sha256)?;
+        Ok(bytes)
+    }
+
+    fn member(&mut self, dir: &str, reference: &Value) -> Result<(ObjectPin, Vec<u8>)> {
         let wire: Member =
             serde_json::from_value(reference.clone()).map_err(|_| CommandError::Format)?;
         let expected = ObjectPin {
@@ -174,15 +180,11 @@ impl StaticRun<'_> {
         require(
             valid_pin(&expected) && expected.path == member_path(self.id, dir, &expected.sha256)?,
         )?;
-        let bytes = read_pin(
-            &open_subdir(&self.generation, dir)?,
-            file_name(&expected.path)?,
-            &expected,
-        )?;
+        let bytes = self.pinned(&expected)?;
         Ok((expected, bytes))
     }
 
-    fn page(&self, kind: &str, reference: &Value) -> Result<Value> {
+    fn page(&mut self, kind: &str, reference: &Value) -> Result<Value> {
         let mut envelope: Value = decode(&self.member("pages", reference)?.1)?;
         require(
             envelope.as_object().is_some_and(|fields| fields.len() == 5)
@@ -207,8 +209,27 @@ pub(in crate::native_task::history_scope) fn read_run(
     let id = root_generation(root_pin)?;
     let dst = open_directory(destination)?;
     let generation = open_subdir(&open_subdir(&dst, "generations")?, id)?;
-    let mut root: Value = decode(&read_pin(&generation, "root.json", root_pin)?)?;
-    let view = StaticRun { generation, id };
+    read_run_with(root_pin, run, |expected| {
+        let (dir, name) = expected.path.rsplit_once('/').ok_or(CommandError::Format)?;
+        let bytes = if expected.path == root_pin.path {
+            read_bytes(&generation, name)?
+        } else {
+            read_bytes(&open_subdir(&generation, file_name(dir)?)?, name)?
+        };
+        bytes.ok_or(CommandError::Format)
+    })
+}
+
+/// Fetch only validated generation-local pins. The transport must bound each
+/// read before allocation; this reader still verifies every length and digest.
+pub(in crate::native_task::history_scope) fn read_run_with(
+    root_pin: &ObjectPin,
+    run: &str,
+    fetch: impl FnMut(&ObjectPin) -> Result<Vec<u8>>,
+) -> Result<(ObjectPin, [ObjectPin; 2], Rows)> {
+    let id = root_generation(root_pin)?;
+    let mut view = StaticRun { fetch, id };
+    let mut root: Value = decode(&view.pinned(root_pin)?)?;
     require(
         root["format"] == ROOT_FORMAT
             && root["mode"] == "export"

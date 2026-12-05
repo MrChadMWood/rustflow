@@ -538,9 +538,9 @@ select or deliver a *completed* immutable root pin. The mutable pointer
 alone is not evidence of completion: a rename can precede its durable
 completion record.
 
-The example is local Linux SQLite with a file-only static client; it
-adds no installed/browser or PostgreSQL selector, power-loss or
-performance claim, or reclamation authority.
+The original example uses a file-only client. The [detached GET example
+below](#detached-packed-generation-over-static-http-private-example) uses
+the same private decoder and producer, not the stock browser selector.
 
 #### Verified inactive packed copy (private example)
 
@@ -671,9 +671,61 @@ registry or schema is introduced by this test.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
-  cargo test --offline --locked -j1 -p flow-store --lib \
+cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::history_scope::tests:: -- --test-threads=1
 ```
+
+#### Detached packed generation over static HTTP (private example)
+
+The retained-reader fixture stops the existing managed switch after intent.
+On a freshly acquired guard, an absent or same-length replaced layout or
+packed Parquet file refuses at the last packed check before replacement.
+Each refusal leaves the predecessor's head bytes and inode and the sidecar
+facts unchanged. After the exact objects are restored, the fixture loses the
+rename response. A visible packed root is not yet a serving grant. Replay
+records completion with the same root and head inode, without recapture,
+rerendering or another rename. A real later switch changes the managed head
+to select only a different batch.
+
+The opt-in HTTP case then detaches **verbatim** the completed packed root,
+one run-index page, one run-detail page and two original ACK manifest
+copies, with the later head left as a decoy. With native handles closed and
+the database, control, archive and original destination moved out of their
+configured paths, a stock Python static server serves the detached files on
+loopback. The private client starts from the trusted completed root pin and
+issues exactly five generation-local GETs, in the order above. It returns
+the exact two original typed outcomes (one per batch), both original ACK
+pins, and the original packed-layout pin. There is no lookup of the later
+head, no Parquet download, no session call and no second publication.
+A missing or same-length replaced detail object causes a refusal after the
+third GET, without returning rows or fetching any fallback. Restoring the
+exact bytes makes the same pin readable again.
+
+This is a concrete producer/consumer example for the projection seam:
+`static_fixture::project` consumes the checked two-batch packed scan at
+managed capture; `static_fixture::read_run_with` verifies the resulting
+bounded generation members before returning rows. The stock
+`project_with_invocations` input has no packed layout/row attachment:
+`archives` supplies ACK evidence, and task and invocation points describe
+live-store evidence, not which exact outcomes came from the selected packed
+groups. A production handoff would need the same authenticated completed
+selection (deployment/incarnation, run and native cut, layout pin, ordered
+original ACKs and typed rows), sealed by the existing publisher and
+delivered as an exact root pin to a reader that understands that version.
+The private format already exercises it; the closed stock v1 reader is not
+changed. Static verification trusts the producer's checked projection and
+does not attest that the source Parquet is still reachable.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  detached_packed_generation_reads_exact_retained_rows_over_get_only \
+  -- --ignored --test-threads=1
+```
+
+This checks one bounded run on local Linux SQLite and plain static HTTP. It
+does not qualify stock-browser or installed packed serving, PostgreSQL,
+power-loss durability, activated restore, reclamation, or broader catalog
+discovery and lineage.
 
 ### Durable facts and handoff
 
