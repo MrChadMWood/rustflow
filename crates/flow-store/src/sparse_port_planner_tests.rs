@@ -10,6 +10,7 @@ use flow_core::partition::{
     ports::{
         self, Domain, InputBinding, InvocationPorts, MappingDomains, RegisteredRelation,
         condition::{self, Activity, Coverage, Decision, SliceFacts},
+        pins::RetainedMappedInputs,
     },
 };
 use flow_model::{
@@ -397,13 +398,172 @@ impl Sparse {
         // Even a fresh evidence cut doesn't substitute new membership for
         // the explicitly retained workflow and mapping endpoints.
         assert_eq!(at_new_cut["invocations"], readback["invocations"]);
+        let namespace = original.summary_fields().unwrap();
+        let expected_cut = PortCut {
+            namespace: namespace["workspace_id"].as_str().unwrap(),
+            sequence: original.cut.try_into().unwrap(),
+        };
+        self.with_plan(&fresh, workflow, binding, id, |plan, _, fresh_cut| {
+            assert_eq!(
+                RetainedMappedInputs::verify(plan, expected_cut, &retained, profile.limits)
+                    .unwrap_err(),
+                Error("MAPPED_INPUT_REPLAY_CUT_MISMATCH")
+            );
+            assert_eq!(
+                RetainedMappedInputs::verify(plan, fresh_cut, &retained, profile.limits)
+                    .unwrap_err(),
+                Error("PORT_PINS_MISMATCH")
+            );
+            Ok(())
+        })
+        .unwrap();
+        drop(original);
+        // Use a new read-only connection at the original historical sequence,
+        // not a transaction held across discovery. Selecting this cut is
+        // fixture-only; Snapshot::open itself always opens the current cut.
+        let mut reopened = Snapshot::open(path, profile).unwrap();
+        reopened.cut = expected_cut.sequence.try_into().unwrap();
+        self.check_replayed_inputs(
+            &reopened,
+            workflow,
+            (binding, command, id),
+            expected_cut,
+            &retained,
+        );
         self.check_condition(
-            [active, &before_acceptance, &original, &fresh],
+            [active, &before_acceptance, &reopened, &fresh],
             workflow,
             binding,
             id,
         );
-        assert_eq!(original.connection.total_changes(), 0);
+        assert_eq!(reopened.connection.total_changes(), 0);
+    }
+
+    fn check_replayed_inputs(
+        &self,
+        reader: &Snapshot<'_>,
+        workflow: &str,
+        (binding, command, materialization): (&str, &str, &str),
+        expected_cut: PortCut<'_>,
+        retained: &[u8],
+    ) {
+        let limits = reader.profile.limits;
+        self.with_plan(
+            reader,
+            workflow,
+            binding,
+            materialization,
+            |plan, initial, _| {
+                // Independently configured consumer: no port or invocation is
+                // inferred from a position in the reconstructed plan.
+                let definition = initial["construction"]["definition"]["record_id"]
+                    .as_str()
+                    .unwrap();
+                let invocation = InvocationId {
+                    run: initial["records"]["run"]["record_id"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                    revision: definition.into(),
+                    task: "down".into(),
+                };
+                let down = TaskOwner::new(definition, "down", limits)?;
+                let up = TaskOwner::new(definition, "up", limits)?;
+                let x_port = TaskPort::input(&down, "x", limits)?;
+                let y_port = TaskPort::input(&down, "y", limits)?;
+                let upstream = TaskPort::asset_output(&up, "other", limits)?;
+                let anchor = |index| {
+                    PartitionSelection::parse(
+                        &selection(&self.days, &self.days_time, index),
+                        limits,
+                    )
+                };
+                let x = MappedPortInput {
+                    input: &x_port,
+                    upstream: &upstream,
+                    relation_revision: &self.mapping,
+                    anchors: &[anchor(3)?, anchor(0)?],
+                };
+                let y = MappedPortInput {
+                    input: &y_port,
+                    anchors: &[anchor(1)?],
+                    ..x
+                };
+                let replay = RetainedMappedInputs::verify(plan, expected_cut, retained, limits)?;
+                let ports::Requirements::Required(rows) = replay.input(&invocation, x)? else {
+                    panic!("x has exact required upstream tuples");
+                };
+                let [
+                    (first, accepted),
+                    (second, missing_east),
+                    (third, missing_west),
+                ] = rows.as_slice()
+                else {
+                    panic!("only the three exact configured upstream tuples qualify");
+                };
+                assert_eq!(
+                    [first, second, third].map(|slice| slice.partition().unwrap().member_index()),
+                    [0, 2, 4]
+                );
+                assert_eq!(
+                    *accepted,
+                    ports::Evidence::Accepted(MaterializationPin::new(command, materialization)?)
+                );
+                assert_eq!(*missing_east, ports::Evidence::Missing);
+                assert_eq!(*missing_west, ports::Evidence::Missing);
+                assert_eq!(
+                    replay.input(&invocation, y)?,
+                    &ports::Requirements::NoDependencies
+                );
+                let ordinary = TaskPort::named_output(&up, "other", limits)?;
+                for substituted in [
+                    MappedPortInput {
+                        input: &y_port,
+                        ..x
+                    },
+                    MappedPortInput {
+                        upstream: &ordinary,
+                        ..x
+                    },
+                    MappedPortInput {
+                        relation_revision: &self.excluded,
+                        ..y
+                    },
+                    MappedPortInput {
+                        anchors: &[anchor(0)?, anchor(3)?],
+                        ..x
+                    },
+                ] {
+                    assert_eq!(
+                        replay.input(&invocation, substituted),
+                        Err(Error("MAPPED_INPUT_REPLAY_BINDING_MISMATCH"))
+                    );
+                }
+                let wrong_run = InvocationId {
+                    run: "other-run".into(),
+                    ..invocation
+                };
+                assert_eq!(
+                    replay.input(&wrong_run, x),
+                    Err(Error("MAPPED_INPUT_REPLAY_BINDING_MISMATCH"))
+                );
+                assert_eq!(
+                    RetainedMappedInputs::verify(
+                        plan,
+                        expected_cut,
+                        retained,
+                        flow_model::Limits {
+                            bytes: retained.len() - 1,
+                            ..limits
+                        }
+                    )
+                    .unwrap_err(),
+                    Error("RESOURCE_LIMIT")
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
     }
 
     fn check_condition(
@@ -810,6 +970,7 @@ impl Sparse {
                 inputs: &inputs,
                 outputs: &[],
             }];
+            let mut lookups = Vec::new();
             let plan = ports::plan(
                 &batch,
                 &BTreeSet::from([upstream.clone()]),
@@ -820,6 +981,7 @@ impl Sparse {
                     assert_eq!(port, &upstream);
                     let index = slice.partition().unwrap().member_index();
                     assert!([0, 2, 4].contains(&index), "unexpected historical lookup");
+                    lookups.push(index);
                     if index == 0 {
                         read_acceptance(reader, materialization, binding, port, slice, &hours)
                     } else {
@@ -827,6 +989,14 @@ impl Sparse {
                     }
                 },
             )?;
+            assert_eq!(
+                lookups.as_slice(),
+                if self.executable {
+                    &[0][..]
+                } else {
+                    &[0, 2, 4]
+                }
+            );
             consume(&plan, &initial, cut)
         })();
         operation.finish(&reader.connection, result)

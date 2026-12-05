@@ -282,12 +282,33 @@ adds `c-north` with a matching hour; a fresh reader sees it, but replay at the
 original cut stays byte-identical. Even a fresh evidence cut does not silently
 replace the Definition's pinned mapping endpoints.
 
+For read-only consumption, `ports::pins::RetainedMappedInputs::verify`
+compares the independently resolved plan to the configured workspace cut and
+then to the original `SubmissionPins` bytes, within the existing encoding
+limits. `input` selects by exact invocation and configured input, upstream
+asset port, relation revision and ordered anchors. It returns the existing
+typed `Requirements`: an empty mapping is `NoDependencies`, whereas each
+required tuple retains its own evidence, including `Missing`. It does not
+decode retained bytes as evidence, fall back to sibling ports, or resolve a
+new cut if the expected one is unavailable.
+
+The fixture exercises this handoff on a new read-only connection at the
+original sequence after discovery. It resolves exactly three evidence
+lookups for `x` and none for `y`, then consumes the accepted pin and two
+missing states for `x`, and the empty requirement for `y`. A fresh cut,
+retained bytes from another cut, substitution of the invocation, port,
+relation or anchor order, and an insufficient encoding budget all refuse.
+Historical sequence selection on the reopened workspace reader is
+fixture-only; normal workspace open selects the current cut.
+
 Run `cargo test --offline --locked -j1 -p flow-store --lib planner_` for this
 example and the weekly precedent. This is read-only planner evidence with
 controller-synthetic worker observations, not installed dispatch or persisted
 plan evidence. The fixture supplies the extra anchors and derivation rule;
-production use still needs an authoritative retained rule and per-port anchors,
-plus a trusted planner-to-consumer handoff. No dense coverage is inferred.
+native use still needs authoritative retained rule and per-port anchors, and
+an exact historical reader for the original registry and acceptance cut.
+This read-only check neither loads payloads nor grants dispatch. No dense
+coverage is inferred.
 
 ### Read-only condition on mapped prerequisites (bounded R32-S15)
 
