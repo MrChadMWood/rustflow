@@ -124,6 +124,14 @@ impl ConsumerDefinition {
             .map_err(|_| Refusal::UnavailableDeclaration)?;
         Ok(DeclaredTransform {
             digest: declaration.blob_digest().into(),
+            binding: schema_id(
+                "sample-orders-verified-transform/v1",
+                &(
+                    &self.invocation,
+                    self.object.to_value(),
+                    declaration.to_value(),
+                ),
+            ),
             lineage: read_declaration(&bytes)?,
         })
     }
