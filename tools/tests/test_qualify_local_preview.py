@@ -47,6 +47,23 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(len(pool), 17)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
 
+    def test_fixture_scratch_uses_system_default_or_explicit_path(self):
+        explicit = self.root / "scratch"
+        explicit.mkdir()
+        args = [
+            self.cut, "--out-dir", str(self.root / "evidence"),
+            "--cargo-target-dir", str(self.root / "target"),
+        ]
+        for extra, expected in (([], self.root), (["--tmp-dir", str(explicit)], explicit)):
+            with self.subTest(extra=extra), \
+                    patch.object(qualify.tempfile, "gettempdir", return_value=str(self.root)), \
+                    patch.object(qualify, "preflight") as preflight, \
+                    patch.object(qualify.Gate, "run"):
+                self.assertEqual(qualify.main([*args, *extra]), 0)
+                parsed, env = preflight.call_args.args
+                self.assertEqual(parsed.tmp_dir, expected)
+                self.assertEqual(env["TMPDIR"], str(expected))
+
     def test_postgres_json_runs_once_in_serial_tail_per_interpreter(self):
         spec = qualify.journey("ordinary_postgres_json")
         self.assertEqual(

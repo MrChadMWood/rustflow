@@ -895,8 +895,7 @@ def main(argv=None):
     parser.add_argument(
         "--tmp-dir",
         type=Path,
-        default=Path(os.environ.get("TMPDIR") or "/tmp/opencode"),
-        help="short, existing external fixture scratch path",
+        help="short, existing external fixture scratch path (default: system temp directory)",
     )
     parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"))
     parser.add_argument("--python314", default=shutil.which("python3.14"))
@@ -923,7 +922,8 @@ def main(argv=None):
         parser.error(f"--pg-major must be at least {POSTGRES_MAJOR}")
     try:
         with timed("preflight"):
-            args.tmp_dir = outside(args.tmp_dir)
+            scratch = args.tmp_dir if args.tmp_dir is not None else Path(tempfile.gettempdir())
+            args.tmp_dir = outside(scratch)
             args.out_dir = outside(args.out_dir)
             args.cargo_target_dir = outside(args.cargo_target_dir)
             require(args.tmp_dir.is_dir(), "fixture scratch directory does not exist")

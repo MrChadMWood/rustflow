@@ -114,11 +114,13 @@ python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" \
   --python313 /absolute/path/to/python3.13 \
   --python314 /absolute/path/to/python3.14 \
   --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" \
-  --tmp-dir /tmp/opencode --installed-jobs 2 2>&1 | tee "$QUALIFICATION_LOG"
+  --tmp-dir "$FIXTURE_SCRATCH" --installed-jobs 2 2>&1 | tee "$QUALIFICATION_LOG"
 ```
 
 The paths for evidence, native Cargo cache and short fixture scratch must be
-outside the checkout; the `tee` destination's parent must already exist. Use a
+outside the checkout; the `tee` destination's parent must already exist.
+Omit `--tmp-dir` to use the system temporary directory (normally honoring
+`TMPDIR`); use an existing short external path when socket path limits require it. Use a
 trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython
 3.13 and 3.14 with venv/pip and pidfds, cached offline Cargo inputs, and local
 Docker with preloaded `postgres:16.4` and
