@@ -40,13 +40,18 @@ use wire::{Hello, LIMIT, OWNER, RECEIPT, Spend, WRITER, live};
 // Compile the actual dispatcher source in the only build that owns a
 // writable v77 handle. No copy of its logic or reverse crate dependency.
 #[path = "../../../../../../../../flow-runtime/src/protected_consumption.rs"]
-#[allow(dead_code, reason = "this fixture exercises only the gated dispatcher")]
+#[allow(
+    dead_code,
+    reason = "this fixture exercises gated dispatch and reconciliation"
+)]
 mod protected_consumption;
+mod reconcile;
 
 const GROUP: u32 = 1;
 const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const EXAMPLE: &str = "/sensor-fresh-writer";
 const LEASE: u32 = 60_000;
+const RACE_LEASE: u32 = 8_000;
 
 // This transient ACK is only created by the decorator's fresh native
 // authorize call. It never comes from a hold, retained gate, or wire input.
@@ -60,6 +65,7 @@ struct OwnerCommands<'a> {
     root: &'a Invocation,
     load: Load<'a>,
     worker: &'a str,
+    lease_ms: u32,
     reserved: Option<Fence>,
     acknowledged: &'a Cell<Option<Acknowledged>>,
 }
@@ -75,7 +81,7 @@ impl GatedConsumptionCommands for OwnerCommands<'_> {
     ) -> Result<Option<Fence>> {
         if id != &self.root.id
             || worker != self.worker
-            || lease_ms != LEASE
+            || lease_ms != self.lease_ms
             || admission != self.load.admission
             || intent != self.load.intent
             || self.reserved.is_some()
@@ -345,6 +351,41 @@ fn counts_at(target: &Path) -> (i64, i64, Vec<u8>) {
         .unwrap()
 }
 
+struct ReceiptPeer<'a> {
+    config: &'a Path,
+    observer: &'a Path,
+    socket: &'a Path,
+    namespace: &'a str,
+}
+
+impl ReceiptPeer<'_> {
+    fn read(&self) -> Option<ConsumptionConfirmation> {
+        let mut peer = child(RECEIPT, "serve-receipt", self.config)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(peer.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        if ready.trim_end() != "ready" {
+            let _ = peer.kill();
+            let _ = peer.wait();
+            return None;
+        }
+        // `observe` is lookup-only. The existing destination protocol pins
+        // this client's transport UID (WRITER), not the native audit actor.
+        let result = child(WRITER, "observe", self.observer).output().unwrap();
+        let status = peer.wait().unwrap();
+        if !status.success() || !result.status.success() || self.socket.exists() {
+            return None;
+        }
+        let raw = std::str::from_utf8(&result.stdout).ok()?.trim_end();
+        let confirmation = ConsumptionConfirmation::parse_retained(raw, self.namespace).ok()?;
+        (confirmation.canonical_json() == raw).then_some(confirmation)
+    }
+}
+
 pub(super) fn check(
     path: &Path,
     root: &Invocation,
@@ -352,6 +393,8 @@ pub(super) fn check(
     load: Load<'_>,
     cas: &LocalArtifacts,
 ) {
+    let reconcile = std::env::var_os("RUSTFLOW_TEST_SENSOR_RECONCILE").is_some();
+    let lease_ms = if reconcile { RACE_LEASE } else { LEASE };
     let mut store = SqliteTaskStore::open_sensor_fixture(path, false).unwrap();
     // Exact replay rechecks the committed request, catalog root, selection,
     // full declared writes and the immutable original PASS attachment.
@@ -493,6 +536,7 @@ pub(super) fn check(
         root,
         load,
         worker: &worker,
+        lease_ms,
         reserved: None,
         acknowledged: &acknowledged,
     };
@@ -503,7 +547,7 @@ pub(super) fn check(
             Dispatch {
                 id: &root.id,
                 worker: &worker,
-                lease_ms: LEASE,
+                lease_ms,
                 request: &load.recipe.as_request(),
                 operation: load.intent.operation(),
                 writes: load.admission.writes(),
@@ -522,10 +566,21 @@ pub(super) fn check(
     assert_eq!(counts_at(&target), (1, 1, BATCH_BYTES.to_vec()));
     assert_eq!(counts(&store, &root.id), (1, 1, 1, 1));
     assert!(!GatedConsumptionCommands::authorize_gated_dispatch(&mut store, &fence).unwrap());
-    assert_eq!(
-        store.cancel(&root.id).unwrap(),
-        Cancellation::HeldForRecovery
-    );
+    let terminal = if reconcile {
+        fs::remove_file(&owner_socket).unwrap();
+        fs::remove_file(&config).unwrap();
+        let terminal = reconcile::TerminalTarget::seal(&target, &target_pin);
+        // A real expired lease gives the race an initially non-cancelled
+        // hold. No DB edits, old hold, scratch reuse or simulated clock.
+        reconcile::await_held(&mut store, &root.id);
+        Some(terminal)
+    } else {
+        assert_eq!(
+            store.cancel(&root.id).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+        None
+    };
     drop(store);
     let reader = SqliteTaskStore::open_sensor_fixture(path, true).unwrap();
     let held = reader.inspect_held_consumption(&root.id).unwrap().unwrap();
@@ -535,21 +590,18 @@ pub(super) fn check(
         slot: slot.clone(),
         evaluation_commit: exact_version::PASS.into(),
     };
-    check_sensor_held_pin(
-        path,
-        &SensorHeldPin {
-            deployment: &fence.deployment,
-            invocation: root,
-            recipe: load.recipe,
-            intent: load.intent,
-            writes: load.admission.writes(),
-            attempt: &fence.attempt,
-            epoch: fence.epoch,
-            hold_generation: held.hold.summary.generation,
-            required_pass: Some(&pass),
-        },
-    )
-    .unwrap();
+    let pin = SensorHeldPin {
+        deployment: &fence.deployment,
+        invocation: root,
+        recipe: load.recipe,
+        intent: load.intent,
+        writes: load.admission.writes(),
+        attempt: &fence.attempt,
+        epoch: fence.epoch,
+        hold_generation: held.hold.summary.generation,
+        required_pass: Some(&pass),
+    };
+    check_sensor_held_pin(path, &pin).unwrap();
 
     let receipt_cfg = scratch.path().join("receipt");
     write_config(
@@ -559,21 +611,15 @@ pub(super) fn check(
     );
     let observation_cfg = scratch.path().join("observer");
     write_config(&observation_cfg, &binding, WRITER);
-    let mut receipt = child(RECEIPT, "serve-receipt", &receipt_cfg)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut ready = String::new();
-    BufReader::new(receipt.stdout.take().unwrap())
-        .read_line(&mut ready)
-        .unwrap();
-    assert_eq!(ready.trim_end(), "ready");
-    let result = child(WRITER, "observe", &observation_cfg).output().unwrap();
-    assert!(result.status.success(), "{result:?}");
-    assert!(receipt.wait().unwrap().success());
-    let raw = std::str::from_utf8(&result.stdout).unwrap().trim_end();
-    let confirmation =
-        ConsumptionConfirmation::parse_retained(raw, &fence.deployment.namespace).unwrap();
+    let receipt_peer = ReceiptPeer {
+        config: &receipt_cfg,
+        observer: &observation_cfg,
+        socket: &receipt_socket,
+        namespace: &fence.deployment.namespace,
+    };
+    let confirmation = receipt_peer
+        .read()
+        .expect("genuine original destination confirmation");
     assert!(load.intent.matches_confirmation(&confirmation));
     assert_eq!(confirmation.applied(), load.intent.inputs());
     assert_eq!(confirmation.changed_rows(), 0);
@@ -601,6 +647,18 @@ pub(super) fn check(
         fence.epoch,
         confirmation.receipt_digest(),
     );
+    drop(reader);
+    if let Some(terminal) = &terminal {
+        reconcile::check(
+            path,
+            &pin,
+            &fence,
+            terminal,
+            &receipt_peer,
+            &scratch.path().join("a/s"),
+            confirmation,
+        );
+    }
 }
 
 #[derive(Serialize)]

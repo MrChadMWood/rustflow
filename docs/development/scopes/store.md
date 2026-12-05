@@ -2149,7 +2149,8 @@ held, the separate mapped read-only receipt service returns the exact
 receipt. The apply probe and receipt count stay at one, and the original
 hold and consumption frontier are unchanged. This is a disposable mapped
 Linux proof, not an installed writer, an independent host, a finality check,
-or native reconciliation. No stock command selects the fixture.
+or native reconciliation in observation-only mode. No stock command selects
+the fixture.
 
 ```sh
 cargo build --offline --locked -j1 -p flow-runtime --example sensor_fresh_writer \
@@ -2162,6 +2163,56 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
   python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-fresh-writer \
   "$CARGO_TARGET_DIR/debug/examples/sensor_fresh_writer"
 ```
+
+###### Scoped reconciliation of the fresh sensor no-op
+
+Repeat the mapped command with `--sensor-reconcile` in place of
+`--sensor-fresh-writer`. Use an absolute private `CARGO_TARGET_DIR` and a
+short private `TMPDIR`; run in one offline `-j1` lane. Both flags initialize
+new format-77 and destination databases inside the disposable namespace;
+neither takes a database or receipt supplied by the caller.
+
+The reconciliation mode consumes the same one-shot writer grant. The
+supervisor observes EOF, reaps the successful writer, removes its socket and
+provision, and bind-mounts the original target directory read-only in the
+private namespace before starting the receipt service. It pins the original
+target device/inode and the post-commit database bytes. The existing mapped
+receipt peer opens only read-only and returns the genuine atomic confirmation.
+The lookup client runs the existing receipt-only entry under the destination
+transport UID; it does not have native operator authority. New decisions
+require the terminal target witness and a fresh, identical confirmation
+from that peer. The same genuine receipt without the terminal witness fails.
+This is a bounded conclusion about that disposable target, not evidence
+that a receipt alone rules out late effects at an external destination.
+
+An owner-selected grant binds the exact decision, Definition and original
+PASS. A separate mapped fixture operator (UID 3) endorses only that decision
+commitment on a kernel UID/PID-checked Unix channel. The fixture authenticates
+before calling `reconcile_held`, including on replay; for a fresh decision it
+also rechecks the native original invocation, recipe, PASS, operation,
+complete scopes, attempt and hold generation. Neither the writer nor the
+receipt UID can authorize it. The channel does not accept paths, arbitrary
+receipts or native commands. The existing native transaction performs the
+settlement, not the fixture operator process.
+
+The real lease first expires into a hold. On a second native connection,
+cancellation changes that same hold's reason after verification but before
+the transactional recheck. The stale decision writes nothing. A new exact
+endorsement for the now-cancelled hold settles the original attempt, with
+no change to its generation, scopes, Definition, PASS or receipt. After
+native reopen, exact replay returns the original native result without
+contacting the destination. Crossed actor/UID, write scope, operation,
+receipt, attempt, hold generation and commit are refused. The resulting
+counts are one destination apply and receipt, one native acceptance/audit,
+one input consumption and outbox advance, no target materialization, and an
+unchanged source checkpoint. Look for `SENSOR_FRESH_ZERO_ROW` followed by
+`SENSOR_ORIGINAL_RECONCILED`.
+
+No installed writer or reconciliation entry, stock activation, historical
+hold release, cross-host recovery, or general external finality is exercised.
+The authorization grant and terminal witness are private to the running
+fixture supervisor; reopening the native database is not a supervisor
+restart or production credential recovery.
 
 ###### Held lookup regressions
 

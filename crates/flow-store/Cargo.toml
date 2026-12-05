@@ -16,7 +16,7 @@ rustix.workspace = true
 parquet = { version = "=60.2.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["mount", "net"] }
 
 [features]
 # Native historical lineage API for the opt-in read-only CLI; no format change.

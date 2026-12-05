@@ -1,4 +1,4 @@
-"""Run private merge recovery, sensor association or held lookup in a disposable role namespace."""
+"""Run private merge recovery and sensor fixtures in a disposable role namespace."""
 
 import hashlib
 import os
@@ -47,7 +47,8 @@ def stage(root, source, name):
 
 
 def main():
-    fresh = len(sys.argv) == 4 and sys.argv[2] == "--sensor-fresh-writer"
+    reconcile = len(sys.argv) == 4 and sys.argv[2] == "--sensor-reconcile"
+    fresh = reconcile or (len(sys.argv) == 4 and sys.argv[2] == "--sensor-fresh-writer")
     checked = len(sys.argv) == 5 and sys.argv[2] == "--sensor-pass-runtime"
     runtime = checked or (len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime")
     sparse = len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
@@ -57,7 +58,7 @@ def main():
         "[--sparse | --sparse-associated], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
-        "or the built flow_store unit test and --sensor-fresh-writer FRESH_WRITER",
+        "or the built flow_store unit test and [--sensor-fresh-writer | --sensor-reconcile] FRESH_WRITER",
     )
     association = runtime or fresh or sys.argv[2] == "--sensor-association"
     check(not (association and sparse), "sensor association and sparse are separate modes")
@@ -140,6 +141,8 @@ def main():
         }
         if runtime:
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"
+        if reconcile:
+            env["RUSTFLOW_TEST_SENSOR_RECONCILE"] = "1"
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact", test, "--nocapture",
