@@ -1,4 +1,4 @@
-"""Run private merge recovery or sensor association in a disposable role namespace."""
+"""Run private merge recovery, sensor association or held lookup in a disposable role namespace."""
 
 import hashlib
 import os
@@ -47,12 +47,14 @@ def stage(root, source, name):
 
 
 def main():
+    runtime = len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime"
     check(
-        len(sys.argv) == 3,
+        len(sys.argv) == 3 or runtime,
         "supply the built local_merge_binding test and installed sidecar, "
-        "or the built flow_store unit test and --sensor-association",
+        "or the built flow_store unit test and --sensor-association, "
+        "or the built flow_store unit test and --sensor-runtime SIDECAR HELD_LOOKUP",
     )
-    association = sys.argv[2] == "--sensor-association"
+    association = runtime or sys.argv[2] == "--sensor-association"
     check_namespace()
     check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
     check(
@@ -86,7 +88,10 @@ def main():
             device.touch()
             mount(device, "--bind", f"/dev/{name}")
         stage(root, Path(sys.argv[1]), "fixture")
-        if not association:
+        if runtime:
+            stage(root, Path(sys.argv[3]), "sidecar")
+            stage(root, Path(sys.argv[4]), "sensor-held-lookup")
+        elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
         (root / "merge-fixture").write_text(
             "sensor association\n" if association else "split roles\n"
@@ -103,15 +108,18 @@ def main():
             os.setgroups([])
             os.umask(0o077)
 
+        env = {
+            "TMPDIR": "/tmp",
+            "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
+            "LD_LIBRARY_PATH": "/fixture-libs",
+        }
+        if runtime:
+            env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact", test, "--nocapture",
             ],
-            env={
-                "TMPDIR": "/tmp",
-                "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
-                "LD_LIBRARY_PATH": "/fixture-libs",
-            },
+            env=env,
             preexec_fn=enter,
             close_fds=True,
             timeout=60,

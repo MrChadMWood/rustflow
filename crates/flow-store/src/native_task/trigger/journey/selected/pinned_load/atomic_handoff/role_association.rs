@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+mod trusted_runtime;
+
 // Same mapped deployment boundary as the protected split-role fixture.
 const OWNER_UID: u32 = 0; // mapped to the invoking non-root host UID
 const OPERATOR_UID: u32 = 2;
@@ -320,15 +322,19 @@ fn peer_process() {
 struct RunningPeer(Child, BufReader<ChildStdout>);
 
 impl RunningPeer {
-    fn start(mut cmd: Command) -> Self {
+    fn start(cmd: Command) -> Self {
+        Self::start_ready(cmd, "SENSOR_PEER_READY")
+    }
+
+    fn start_ready(mut cmd: Command, marker: &str) -> Self {
         let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         let mut peer = Self(child, output);
-        peer.await_ready();
+        peer.await_ready(marker);
         peer
     }
 
-    fn await_ready(&mut self) {
+    fn await_ready(&mut self, marker: &str) {
         loop {
             let mut line = String::new();
             assert_ne!(
@@ -336,7 +342,7 @@ impl RunningPeer {
                 0,
                 "peer did not start"
             );
-            if line.trim_end().ends_with("SENSOR_PEER_READY") {
+            if line.trim_end().ends_with(marker) {
                 return;
             }
         }
@@ -391,6 +397,33 @@ pub(super) fn check(
     let held = initial.inspect_held_consumption(&root.id).unwrap().unwrap();
     assert_eq!(counts(&initial, &root.id), (1, 1, 1, 1));
     drop(initial);
+    use crate::native_task::sensor_held_reader::{SensorHeldPin, check_sensor_held_pin};
+    let mut pin = SensorHeldPin {
+        deployment: load.deployment,
+        invocation: root,
+        recipe: load.recipe,
+        intent: load.intent,
+        writes: load.admission.writes(),
+        attempt: &original.attempt,
+        epoch: original.epoch,
+        hold_generation: original.hold_generation,
+    };
+    assert!(check_sensor_held_pin(db, &pin).is_ok());
+    pin.recipe = correction;
+    assert!(matches!(
+        check_sensor_held_pin(db, &pin),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let crossed = Deployment {
+        incarnation: "unapproved-incarnation".to_owned(),
+        ..load.deployment.clone()
+    };
+    pin.recipe = load.recipe;
+    pin.deployment = &crossed;
+    assert!(matches!(
+        check_sensor_held_pin(db, &pin),
+        Err(CommandError::Rejected(Rejection::Inactive))
+    ));
 
     let scratch = Scratch::new("association");
     let network = scratch.path().join("n");
@@ -485,7 +518,11 @@ pub(super) fn check(
     run(&altered, OPERATOR_UID, "association-refused");
     assert!(Slot(&retained).issue(&original, altered).is_err());
 
-    Slot(&retained).revoke(&approved).unwrap();
+    if std::env::var_os("RUSTFLOW_TEST_SENSOR_HELD_LOOKUP").is_some() {
+        trusted_runtime::check(db, &retained, &owner_socket, &approved, correction);
+    } else {
+        Slot(&retained).revoke(&approved).unwrap();
+    }
     assert_eq!(
         Slot(&retained).read(),
         Some(Record::Revoked(approved.clone()))

@@ -1790,7 +1790,7 @@ reopen. No acceptance or consumption is recorded.
 
 This does not run the split-role merge or recover a destination receipt.
 Both `run` and `reconcile` in `orders_merge_operator` use the stock opener,
-which refuses the unit-test-only format 77. They also require
+which refuses private format 77. They also require
 `invocation.definition` to be the operator binding identity, which commits
 to the scoped adapter and independently authenticated receipt role/address.
 The sensor root instead has the catalog task definition. The missing handoff
@@ -1826,9 +1826,9 @@ hold, no reconciliation or accepted consumption, and no new reservation.
 
 The fixture confirms a boundary, not a peer association: it starts no
 receipt server, provisions no destination, and does not simulate revocation.
-The private format variant and checked opener exist only in Linux unit
-tests of `flow-store`, not even in the library linked by the sidecar. A
-consumer needs a reviewed format-77 entry in trusted code and a separate,
+Neither the format-77 unit-test opener nor the separately built passive
+verifier below is in the stock sidecar. A consumer needs a reviewed
+format-77 entry in trusted code and a separate,
 deployment-owner-issued association of the original catalog Definition,
 invocation and exact gated recipe/intent/writes with the approved adapter,
 operator role and receipt peer/address. That association must be checked
@@ -1896,6 +1896,59 @@ fixture=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f \
 unshare --user --map-root-user --map-auto --mount --propagation private \
   --pid --fork --kill-child --net -- \
   python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-association
+```
+
+##### Private runtime entry for a held lookup
+
+The separately built Linux `sensor_held_lookup` example is a one-shot,
+lookup-only proof. Its deployment owner must be UID 0 mapped to a non-root
+host UID in the private fixture namespace. The owner reopens the fixed,
+owner-private active/revoked association slot; on the same authenticated
+Unix session it checks the operator UID and exact association commitment.
+The commitment compares data, not credentials. The owner then verifies the
+original format-77 SQLite file through the native application ID, format,
+WAL and schema checks. In a single read snapshot, the deployment must be
+active, and the original gated recipe, catalog invocation, intent, writes,
+original attempt's deployment and epoch, and live hold generation must match
+the issued record. No native handle or writer crosses that boundary.
+
+The operator authenticates the owner before sending its offer. Only after
+the owner confirms the same offer and native hold does the operator consult
+the existing original-receipt port, which pins the receipt Unix address,
+filesystem and kernel peer UID, and adapter binding. The receipt peer checks
+the operator's kernel UID as before. The test distinguishes no receipt dial
+on authority refusal from no payload to a connected wrong-UID peer. It uses
+one synthetic receipt in a disposable destination fixture to check that the
+trusted port returns the exact confirmation, not to assert a historical
+effect or authorize a resolution. Both databases remain unchanged.
+
+This proof does not attach format 77 to the stock native opener or select a
+different default Cargo format. Only the explicit nondefault
+`sensor-held-lookup-fixture` feature builds the separate example, forwarding
+the passive `sqlite-sensor-held-reader-fixture` feature. The native entry
+does not expose the unit-test opener, accept evaluator results, write or
+migrate a store, or grant dispatch or reconciliation. One serialized
+fixture supervisor owns issue, lookup and revocation; the proof does not
+fence a malicious operator that can directly access the independently
+provisioned receipt service, implement live revocation or rollback
+protection, or qualify an actual destination receipt, effect, finality,
+hold release or installed deployment.
+
+Reuse the non-root mapped namespace and private paths above. Build the
+stock sidecar without either proof feature, in the same offline lane:
+
+```sh
+cargo build --offline --locked -j1 -p flow-runtime --example orders_merge_operator
+cargo build --offline --locked -j1 -p flow-runtime --example sensor_held_lookup \
+  --features sensor-held-lookup-fixture
+cargo test --offline --locked -j1 -p flow-store --lib --no-run
+fixture=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f \
+  -executable -name 'flow_store-*')
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-runtime \
+  "$CARGO_TARGET_DIR/debug/examples/orders_merge_operator" \
+  "$CARGO_TARGET_DIR/debug/examples/sensor_held_lookup"
 ```
 
 Cut publication is a metadata-only operation. This bounded slice

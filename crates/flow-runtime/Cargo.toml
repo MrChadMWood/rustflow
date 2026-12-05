@@ -18,6 +18,13 @@ rustix = { workspace = true, features = ["net"] }
 operator-observation-reader = ["rustix/time"]
 # Explicit offline trusted_builder proof only; no operator or installed feature enables it.
 named-decoder-fixture = ["flow-store/named-decoder-fixture"]
+# Only for the separate local held-lookup proof; never enabled by default.
+sensor-held-lookup-fixture = ["flow-store/sqlite-sensor-held-reader-fixture"]
+
+[[example]]
+name = "sensor_held_lookup"
+path = "private/sensor_held_lookup/main.rs"
+required-features = ["sensor-held-lookup-fixture"]
 
 [lints]
 workspace = true

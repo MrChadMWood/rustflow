@@ -139,6 +139,14 @@ pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
 mod mapped_admission;
 #[cfg(target_os = "linux")]
 mod restore;
+#[cfg(all(
+    target_os = "linux",
+    any(test, feature = "sqlite-sensor-held-reader-fixture")
+))]
+mod sensor_held_reader;
+#[cfg(all(target_os = "linux", feature = "sqlite-sensor-held-reader-fixture"))]
+#[doc(hidden)]
+pub use sensor_held_reader::{SensorHeldPin, check_sensor_held_pin};
 mod trigger;
 mod worker_checkpoint;
 mod write_scope;
@@ -195,7 +203,10 @@ enum NativeSchema {
     Configured,
     #[cfg(all(test, target_os = "linux"))]
     FreshnessFixture,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(
+        target_os = "linux",
+        any(test, feature = "sqlite-sensor-held-reader-fixture")
+    ))]
     SensorFixture,
 }
 
@@ -207,9 +218,15 @@ impl NativeSchema {
             Self::FreshnessFixture if FORMAT_VERSION == 70 => Ok(76),
             #[cfg(all(test, target_os = "linux"))]
             Self::FreshnessFixture => Err(CommandError::Format),
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(
+                target_os = "linux",
+                any(test, feature = "sqlite-sensor-held-reader-fixture")
+            ))]
             Self::SensorFixture if FORMAT_VERSION == 70 => Ok(77),
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(all(
+                target_os = "linux",
+                any(test, feature = "sqlite-sensor-held-reader-fixture")
+            ))]
             Self::SensorFixture => Err(CommandError::Format),
         }
     }
@@ -217,9 +234,13 @@ impl NativeSchema {
     fn install(self, conn: &Connection) -> Result<()> {
         self.version()?;
         install_schema(conn)?;
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(
+            target_os = "linux",
+            any(test, feature = "sqlite-sensor-held-reader-fixture")
+        ))]
         match self {
             Self::Configured => (),
+            #[cfg(test)]
             Self::FreshnessFixture => {
                 conn.execute_batch(include_str!("native_task/freshness_fixture.sql"))?;
             }

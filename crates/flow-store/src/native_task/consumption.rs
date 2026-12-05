@@ -523,25 +523,17 @@ impl SqliteTaskStore {
         scope_digest: &str,
         writes: &WriteSet,
     ) -> Result<Option<ExactCaptureRequest>> {
-        require(id.is_valid() && valid_key(operation) && valid_digest(scope_digest))?;
         let tx = self.conn.unchecked_transaction()?;
-        require_active(&tx, &self.deployment)?;
-        let Some(raw) = read_gated_recipe(&tx, id)? else {
-            return Ok(None);
-        };
-        if super::ordered_consumption::is_ordered_recipe(&raw) {
-            return Ok(None);
-        }
-        let (recipe, intent) = checked_gated_recipe(&tx, &self.deployment.namespace, id, &raw)?;
-        if intent.operation() != operation
-            || intent.scope_digest() != scope_digest
-            || writes.namespace().as_str() != self.deployment.namespace
-            || !write_scope::matches_declaration(&tx, id, Some(writes))?
-        {
-            return Err(Rejection::Conflict.into());
-        }
+        let recipe = recover_planned_gated_recipe(
+            &tx,
+            &self.deployment,
+            id,
+            operation,
+            scope_digest,
+            writes,
+        )?;
         tx.commit()?;
-        Ok(Some(recipe))
+        Ok(recipe)
     }
 
     fn submit_protected_consumption_route(
@@ -627,6 +619,33 @@ impl SqliteTaskStore {
         require(scope.application_digest(materialization).is_ok())?;
         lookup_input(&self.conn, &scope.digest(), materialization)
     }
+}
+
+pub(super) fn recover_planned_gated_recipe(
+    conn: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    operation: &str,
+    scope_digest: &str,
+    writes: &WriteSet,
+) -> Result<Option<ExactCaptureRequest>> {
+    require(id.is_valid() && valid_key(operation) && valid_digest(scope_digest))?;
+    require_active(conn, deployment)?;
+    let Some(raw) = read_gated_recipe(conn, id)? else {
+        return Ok(None);
+    };
+    if super::ordered_consumption::is_ordered_recipe(&raw) {
+        return Ok(None);
+    }
+    let (recipe, intent) = checked_gated_recipe(conn, &deployment.namespace, id, &raw)?;
+    if intent.operation() != operation
+        || intent.scope_digest() != scope_digest
+        || writes.namespace().as_str() != deployment.namespace
+        || !write_scope::matches_declaration(conn, id, Some(writes))?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(Some(recipe))
 }
 
 pub(super) fn read_contract(conn: &Connection, id: &InvocationId) -> Result<Option<String>> {
