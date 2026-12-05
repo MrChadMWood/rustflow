@@ -442,11 +442,15 @@ impl OpenScope {
 }
 
 fn write_marker(dir: &File, name: &str, scope: &str) -> Result<()> {
+    write_sealed_file(dir, name, scope.as_bytes()).map(drop)
+}
+
+fn write_sealed_file(dir: &File, name: &str, bytes: &[u8]) -> Result<Identity> {
     let mut marker = create_file(dir, name).map_err(io_error)?;
-    marker.write_all(scope.as_bytes())?;
+    marker.write_all(bytes)?;
     marker.sync_all()?;
     dir.sync_all()?;
-    Ok(())
+    Ok(regular(fs::fstat(&marker).map_err(io_error)?)?.into())
 }
 
 fn read_marker(dir: &File, name: &str, scope: &str) -> Result<Identity> {

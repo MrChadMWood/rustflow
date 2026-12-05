@@ -579,18 +579,42 @@ and sidecar bytes are unchanged by the copy/check; the old reader's root
 and original archive pins still resolve. Verification is not a lease or a
 durable restore authorization.
 
-**Missing production restore seam:** At inactive-target validation, make
-the existing restore preparation/seal accept one explicitly versioned
-packed selection proof. Its inputs are the exact completed root and
-predecessor facts under the existing publication boundary, and the bound
-inactive target snapshot and its immutable object locators. Reuse the
-existing target identity/seal and reservation-pin records to bind the
-checked cut, including the predecessor's objects, original ACKs, layout,
-packed data and pages; recheck that same cut on reopen. Do not infer the
-selection from a mutable head, add another registry, or reinterpret v1
-roots. Historical capture and reservation incarnations stay original.
-This example neither adds that seal/reopen integration nor makes any
-activation, rebind or reclamation decision.
+**Inactive-only seal/reopen seam:** The test-only
+`restore_handoff::packed_seal::CopyPaths` extends that checked copy under
+the original scope lock. `seal` takes the exact completed root and run,
+reuses the staged restore's closed-file digest (16 MiB fixture limit),
+and exclusively creates and syncs the target marker. Its canonical
+`rustflow.inactive-packed-selection/1` record (16 KiB maximum) binds the
+original enrollment and deployment; exact target locators, directory and
+database identities; the closed database digest; both completed roots and
+a digest of their exact request/capture/candidate facts; and the original
+reservation identity, membership and visible pins. Those facts bind both
+sets of original ACK/Parquet and copied ACK/page pins, and the verified
+layout in turn pins the packed data. Capture and reservation incarnations
+stay original.
+
+The caller retains the original receipt (marker device/inode and digest)
+in trusted custody, apart from the copy being checked. `reopen` takes
+that receipt and the same explicit inputs. It rereads the marker, reruns
+the completed-chain and object checks against a fresh immutable SQLite
+read of the journal-free copy, and requires the reproduced record bytes to
+match. It does not infer the selection from a mutable head or fall back to
+the source objects. The fixture reopens after dropping and reacquiring the
+scope, returning the same four outcomes. It refuses a rename without
+completion, predecessor rollback, wrong run, a same-inode database at a
+different valid SQL cut, journal overlays, marker rollback, byte-identical
+database/marker/archive-directory substitution, and missing or changed
+target pins. No original serving head, sidecar, native authority, or
+reservation changes.
+
+The caller must provision the private, quiescent, already durably copied
+objects; this is not a live or adversarial same-user snapshot protocol.
+There is no discovery or adoption if the trusted receipt is missing,
+including a lost response after marker creation. The marker is not an
+enrollment marker or a restore intent and cannot enter the existing scoped
+activation path. A production caller still needs reviewed durable receipt
+custody and recovery policy. This adds no registry, active restore, rebind,
+installed or serving route, power-loss qualification, or reclamation.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
