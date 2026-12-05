@@ -2,7 +2,7 @@
 # Source-only native proof; not run by stock Cargo or wheel qualification.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-scratch=$(mktemp -d "${TMPDIR:-/tmp/opencode}/rf-definition-native.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/rf-definition-native.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0

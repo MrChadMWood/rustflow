@@ -234,7 +234,7 @@ Run the source-only harness with cached Cargo inputs. It does not add a
 default test target or installed command:
 
 ```sh
-TMPDIR=/tmp/opencode bash tests/installed/ordinary_definition_native_provenance.sh
+TMPDIR=/absolute/path/to/private/scratch bash tests/installed/ordinary_definition_native_provenance.sh
 ```
 
 ## Earlier standalone CLI fixture
