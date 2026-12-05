@@ -1261,14 +1261,8 @@ enum PortOriginFixture {
 #[derive(Clone, Copy)]
 enum PartitionPlannerFixture {
     Weekly,
-    BackfillDaily,
-    #[cfg(target_os = "linux")]
-    BackfillAdmission,
-    #[cfg(target_os = "linux")]
-    BackfillExecution,
-    SparseRegions {
-        executable: bool,
-    },
+    Backfill(Option<weekly_planner_tests::Handoff>),
+    SparseRegions { executable: bool },
     MappedNativeOrigin,
 }
 
@@ -1744,17 +1738,17 @@ fn genuine_fixture_with_lineage(
         #[cfg(target_os = "linux")]
         let backfill_admission = matches!(
             partition_planner,
-            Some(
-                PartitionPlannerFixture::BackfillAdmission
-                    | PartitionPlannerFixture::BackfillExecution
-            )
+            Some(PartitionPlannerFixture::Backfill(Some(_)))
         );
         #[cfg(not(target_os = "linux"))]
         let backfill_admission = false;
         #[cfg(target_os = "linux")]
         let backfill_runtime = matches!(
             partition_planner,
-            Some(PartitionPlannerFixture::BackfillExecution)
+            Some(PartitionPlannerFixture::Backfill(Some(
+                weekly_planner_tests::Handoff::Uncertain
+                    | weekly_planner_tests::Handoff::SlicedAcceptance
+            )))
         )
         .then(weekly_planner_tests::observe_backfill_runtime);
         #[cfg(not(target_os = "linux"))]
@@ -1764,16 +1758,8 @@ fn genuine_fixture_with_lineage(
             Some(PartitionPlannerFixture::Weekly) => {
                 Some(weekly_planner_tests::register(&mut store, &owner))
             }
-            Some(PartitionPlannerFixture::BackfillDaily) => Some(
-                weekly_planner_tests::register_backfill(&mut store, &owner, None),
-            ),
-            #[cfg(target_os = "linux")]
-            Some(PartitionPlannerFixture::BackfillAdmission) => Some(
-                weekly_planner_tests::register_backfill(&mut store, &owner, Some(false)),
-            ),
-            #[cfg(target_os = "linux")]
-            Some(PartitionPlannerFixture::BackfillExecution) => Some(
-                weekly_planner_tests::register_backfill(&mut store, &owner, Some(true)),
+            Some(PartitionPlannerFixture::Backfill(handoff)) => Some(
+                weekly_planner_tests::register_backfill(&mut store, &owner, handoff),
             ),
             _ => None,
         };

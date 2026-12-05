@@ -754,6 +754,55 @@ RF_BACKFILL_PYTHON=/usr/bin/python3.14 cargo test --locked --offline -j1 \
 Use an absolute CPython 3.13+ path, Linux `/usr/bin/timeout` and a private
 temporary directory on a filesystem supporting the native local CAS.
 
+#### Exact sliced acceptance prerequisite
+
+A separate opt-in Linux fixture uses a new workspace, a different weekly
+window and the newly eligible `1551600` UTC-start slice, gated by the accepted
+`1465200` predecessor. It does not retry, re-home or resolve the uncertain
+`342000` case. It reopens the checked plan cut, takes the genuine workspace
+ID as the native deployment and CAS namespace, and resolves the declared
+`up.other` port, exact registered binding, TIME selection and coordinate.
+The canonical sliced required-output contract matches that pair and the
+stable UTC-start reservation. The other declared worker output (`up.result`)
+has equal bytes but fails the plan's binding check.
+
+Even with those pins, `submit_protected_materialized_outputs` rejects the
+fresh sliced declaration before any invocation, claim or reservation exists.
+The fixture exercises the **standalone prerequisite**, not a fallback for
+protected work: the existing standalone submit retains the canonical
+required-output contract and no protected operation binding. Neither a
+protected claim nor an attempt to attach the protected binding to that
+declaration succeeds. One standalone attempt, under its original native
+fence, runs the same ordinary executor and proposes verified bytes for the
+selected port. Native acceptance refuses a crossed binding or coordinate
+from the adjacent slice, a missing artifact, a wrong epoch and digest-only
+success. No receipt or scope release precedes exact acceptance.
+
+After the exact acceptance reply is discarded, a new native connection
+reads the original fenced receipt and exactly one materialization of the
+selected binding, coordinate and artifact. Exact replay resolves without
+artifact I/O or a second claim. No other slot, neighbor or check receives
+credit. This is native standalone materialization evidence only: the
+independent workspace planner still reports the same missing/eligible slice
+and blocked successor at its own cut. The old protected hold is unchanged.
+
+Joining these paths requires a trusted pre-dispatch association of the
+protected operation and canonical required outputs on **one** invocation
+under the genuine namespace. Removing the submit guard alone would not
+suffice: native sliced required-output validation also requires a standalone
+row (`protected_binding IS NULL`). The retained association must be accepted
+and validated by both the shared admission and completion/reopen paths, with
+no digest-only bypass and no release of uncertain original reservations.
+The workspace coverage reader would separately need an authoritative exact
+receipt-to-port/slice read. No shared API, schema, public route or stock
+activation is changed here.
+
+```sh
+RF_BACKFILL_PYTHON=/usr/bin/python3.14 cargo test --locked --offline -j1 \
+  -p flow-store --lib bounded_backfill_sliced_acceptance_requires_a_retained_protected_output_association \
+  -- --ignored --test-threads=1 --nocapture
+```
+
 ### Stable partition write scope
 
 `partition::stable_write::bind_partition_write` derives a stable write scope

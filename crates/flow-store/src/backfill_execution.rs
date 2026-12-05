@@ -1,10 +1,12 @@
-//! Test-only broker at the real ordinary Python executor seam. This is not a
-//! second dispatch route or a bridge that can authorize native acceptance.
+//! Test-only broker at the real ordinary Python executor seam. The broker is
+//! not a production dispatch authority or a bridge into workspace coverage.
 use super::*;
 use flow_model::{
+    artifact_ref::ArtifactRef,
     asset::AssetBinding,
     native_hold::HoldReason,
     native_task::{Completion, OutcomeStatus, Recovery},
+    partition::BoundPartition,
     release::AssetCoordinate,
     result_bundle::{
         AssetWriteScope, Coverage, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
@@ -18,6 +20,9 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+#[path = "backfill_sliced_acceptance.rs"]
+pub(super) mod sliced_acceptance;
 
 const REFUSED: Error = Error("BACKFILL_WORKER_ORIGIN_MISMATCH");
 const DRIVER: &str = include_str!("../../../tests/fixtures/partitions/backfill_executor.py");
@@ -92,29 +97,31 @@ impl Origin {
     }
 }
 
-/// Re-resolve the exact TIME-bound partition at the authenticated historical
-/// cut. The workspace coordinate is distinct from the native stable write key.
-fn worker_offer(
+pub(super) struct ResolvedOutput {
+    pub(super) binding: String,
+    pub(super) coordinate: String,
+    part: BoundPartition,
+}
+
+/// Re-resolve the declared port and exact TIME-bound partition at the checked
+/// cut. The workspace coordinate is distinct from the stable native write key.
+pub(super) fn resolve_output(
     fixed: &FixedSelection<'_, '_>,
-    slice: &CheckedSlice,
-    admission: &Admission,
-) -> (Value, String) {
-    assert_eq!(admission.invocation, slice.invocation);
-    assert_eq!(admission.fence.invocation, slice.invocation.id);
-    assert_eq!(admission.fence.epoch, 1);
-    let origin = slice.worker.as_ref().unwrap();
+    destination: &Value,
+    port: &Value,
+    executable: &Value,
+) -> Result<ResolvedOutput, Error> {
     let limits = fixed.profile.limits;
-    let evidence = json::parse(&slice.inputs, limits).unwrap();
-    let destination = &evidence["destination"];
-    let mut reader = Snapshot::open(fixed.workspace, fixed.profile).unwrap();
+    let mut reader = Snapshot::open(fixed.workspace, fixed.profile)?;
     reader.cut = fixed.sequence;
-    assert_eq!(cut_pin(&reader.summary_fields().unwrap()), *fixed.cut);
+    if cut_pin(&reader.summary_fields()?) != *fixed.cut {
+        return Err(REFUSED);
+    }
     let owner = OwnerStamp {
-        incarnation: text(&fixed.cut["incarnation"]).unwrap().into(),
-        generation: text(&fixed.cut["owner_generation"])
-            .unwrap()
+        incarnation: text(&fixed.cut["incarnation"])?.into(),
+        generation: text(&fixed.cut["owner_generation"])?
             .parse()
-            .unwrap(),
+            .map_err(|_| REFUSED)?,
     };
     let part = partition_domains::resolve(
         &reader.connection,
@@ -122,27 +129,57 @@ fn worker_offer(
         &owner,
         fixed.sequence,
         &object!({"arguments":{"partition":destination["slice"]["partition"]}}),
-    )
-    .unwrap()
-    .unwrap();
-    let record = reader
-        .asset_record(text(&destination["binding"]).unwrap())
-        .unwrap();
-    let asset: AssetBinding = serde_json::from_value(record["record"]["payload"].clone()).unwrap();
-    assert_eq!(asset.asset_key_id, destination["asset"]);
-    assert_eq!(asset.partition.as_ref(), Some(part.coordinate()));
-    assert_eq!(
-        record["record"]["payload"]["target"]["output"],
-        object!({"task_path":"up","output_name":"other"})
-    );
+    )?
+    .ok_or(REFUSED)?;
+    let binding = text(&destination["binding"])?;
+    let record = reader.asset_record(binding)?;
+    let payload = &record["record"]["payload"];
+    let asset: AssetBinding = serde_json::from_value(payload.clone()).map_err(|_| REFUSED)?;
+    if asset.asset_key_id != destination["asset"]
+        || destination["slice"]["asset_key_id"] != asset.asset_key_id
+        || asset.partition.as_ref() != Some(part.coordinate())
+        || payload["target"]["kind"] != "PRODUCED"
+        || payload["target"]["producer_binding_id"] != fixed.request.producer
+        || payload["target"]["output"]
+            != object!({
+                "task_path":port["owner"]["task_path"],"output_name":port["name"],
+            })
+        || port["direction"] != "output"
+        || port["owner"]["definition_id"] != executable["definition"]
+        || !executable["outputs"].as_array().is_some_and(|slots| {
+            slots
+                .iter()
+                .filter(|slot| slot["name"] == port["name"])
+                .count()
+                == 1
+        })
+    {
+        return Err(REFUSED);
+    }
     let coordinate = AssetCoordinate {
         asset_key_id: asset.asset_key_id,
         scope: asset.scope,
         partition: asset.partition,
     }
-    .id(limits)
-    .unwrap();
+    .id(limits)?;
+    Ok(ResolvedOutput {
+        binding: binding.into(),
+        coordinate,
+        part,
+    })
+}
 
+fn worker_offer(
+    fixed: &FixedSelection<'_, '_>,
+    slice: &CheckedSlice,
+    admission: &Admission,
+    evidence: &Value,
+    output: &ResolvedOutput,
+) -> Value {
+    assert_eq!(admission.invocation, slice.invocation);
+    assert_eq!(admission.fence.invocation, slice.invocation.id);
+    assert_eq!(admission.fence.epoch, 1);
+    let origin = slice.worker.as_ref().unwrap();
     // Project the admitted native fence to the worker's ordinary context
     // shape; "up" is the authored callable path, not a new native task ID.
     let binding = object!({
@@ -158,29 +195,36 @@ fn worker_offer(
     task["runtime_context"] = flow_model::runtime_context::invocation(
         &binding,
         &task["configuration"],
-        Some(&part),
-        limits,
+        Some(&output.part),
+        fixed.profile.limits,
     )
     .unwrap();
-    let offer = object!({
+    object!({
         "native":admission,
         "environment":origin.environment,
         "binding":binding,
         "task":task,
-    });
-    (offer, coordinate)
+        "utc_start":evidence["destination"]["utc_start"],
+    })
 }
 
-pub(super) fn check(
-    fixed: FixedSelection<'_, '_>,
+fn execute_and_stage(
+    fixed: &FixedSelection<'_, '_>,
     slice: &CheckedSlice,
-    eligible: &PartitionSelection,
-    admission: Admission,
-    mut native: SqliteTaskStore,
-    database: &Path,
+    admission: &Admission,
+    native: &mut SqliteTaskStore,
     scratch: &Path,
-) {
-    let (mut offer, coordinate) = worker_offer(&fixed, slice, &admission);
+) -> (ResultBundle, crate::native_artifacts::LocalArtifacts) {
+    let evidence = json::parse(&slice.inputs, fixed.profile.limits).unwrap();
+    let port = &evidence["port"];
+    let output = resolve_output(
+        fixed,
+        &evidence["destination"],
+        port,
+        &evidence["executable"],
+    )
+    .unwrap();
+    let mut offer = worker_offer(fixed, slice, admission, &evidence, &output);
     // Single trusted fixture launcher, no cancellation racing frame delivery.
     // Reopening a claim is not itself dispatch evidence.
     let lease = native.renew(&admission.fence, LEASE_MS).unwrap();
@@ -211,17 +255,23 @@ pub(super) fn check(
         }})
     );
 
-    // Stage only the selected producer port's bytes. This is a disposable,
-    // verified local object, not publication or authorization for coverage.
-    let slot = &reply["payload"]["entries"]["output_slots"]["items"][0]["entries"];
-    assert_eq!(slot["output_name"]["value"], "other");
+    // The other declared slot has equal bytes, but the plan names up.other.
+    // Select by the checked name, not byte equality or list position.
+    let slots = reply["payload"]["entries"]["output_slots"]["items"]
+        .as_array()
+        .unwrap();
+    let mut selected = slots.iter().filter_map(|slot| {
+        let entries = &slot["entries"];
+        (entries["output_name"]["value"] == port["name"]).then_some(entries)
+    });
+    let slot = selected.next().unwrap();
+    assert!(selected.next().is_none());
     let scalar = text(&slot["value"]["decimal"])
         .unwrap()
         .parse::<i64>()
         .unwrap();
     let bytes = serde_json::to_vec(&scalar).unwrap();
     let workspace = text(&fixed.cut["namespace"]).unwrap();
-    assert_ne!(workspace, admission.fence.deployment.namespace);
     let root = scratch.join("staging");
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -231,26 +281,19 @@ pub(super) fn check(
     let deadline = || Instant::now() + Duration::from_secs(5);
     let artifact = cas.install(bytes.as_slice(), 32, deadline()).unwrap();
     assert_eq!(cas.read_verified(&artifact, 32, deadline()).unwrap(), bytes);
-    let evidence = json::parse(&slice.inputs, fixed.profile.limits).unwrap();
-    let binding = text(&evidence["destination"]["binding"])
-        .unwrap()
-        .to_owned();
-    let [WriteScope::Asset { asset, partition }] = slice.protected.writes().scopes() else {
-        panic!("expected original sliced asset scope")
-    };
-    let needed = MaterializedOutputContract::new_scoped(vec![ScopedOutputSlot {
-        binding: binding.clone(),
-        coordinate: coordinate.clone(),
-        scope: AssetWriteScope {
-            asset: asset.clone(),
-            partition: partition.clone(),
-        },
-    }])
-    .unwrap();
-    assert!(needed.is_sliced());
-    assert_eq!(&needed.writes(NAMESPACE).unwrap(), slice.protected.writes());
-    assert_ne!(needed.digest(), slice.invocation.output_contract);
-    let bundle = ResultBundle::new(
+    (
+        materialized_bundle(workspace, output.binding, output.coordinate, artifact),
+        cas,
+    )
+}
+
+fn materialized_bundle(
+    workspace: &str,
+    binding: String,
+    coordinate: String,
+    artifact: ArtifactRef,
+) -> ResultBundle {
+    ResultBundle::new(
         workspace,
         ProposedOutcome::Succeeded {
             returned: None,
@@ -262,8 +305,40 @@ pub(super) fn check(
             checks: vec![],
         },
     )
+    .unwrap()
+}
+
+pub(super) fn check(
+    fixed: FixedSelection<'_, '_>,
+    slice: &CheckedSlice,
+    eligible: &PartitionSelection,
+    admission: Admission,
+    mut native: SqliteTaskStore,
+    database: &Path,
+    scratch: &Path,
+) {
+    let (bundle, cas) = execute_and_stage(&fixed, slice, &admission, &mut native, scratch);
+    assert_ne!(bundle.workspace(), admission.fence.deployment.namespace);
+    let [WriteScope::Asset { asset, partition }] = slice.protected.writes().scopes() else {
+        panic!("expected original sliced asset scope")
+    };
+    let [output] = bundle.materialized_outputs().unwrap() else {
+        panic!("expected one staged output")
+    };
+    let needed = MaterializedOutputContract::new_scoped(vec![ScopedOutputSlot {
+        binding: output.binding.clone(),
+        coordinate: output.coordinate.clone(),
+        scope: AssetWriteScope {
+            asset: asset.clone(),
+            partition: partition.clone(),
+        },
+    }])
     .unwrap();
+    assert!(needed.is_sliced());
+    assert_eq!(&needed.writes(NAMESPACE).unwrap(), slice.protected.writes());
+    assert_ne!(needed.digest(), slice.invocation.output_contract);
     assert!(needed.matches(&bundle));
+    let deadline = || Instant::now() + Duration::from_secs(5);
     let commit = format!("backfill:{}", admission.fence.attempt);
     let completion = Completion {
         fence: admission.fence,
@@ -373,5 +448,5 @@ pub(super) fn check(
 #[test]
 #[ignore = "offline private executor fixture: set RF_BACKFILL_PYTHON to absolute CPython 3.13+"]
 fn bounded_backfill_execution_hands_off_exact_proposal_without_coverage() {
-    fixture(PartitionPlannerFixture::BackfillExecution);
+    fixture(PartitionPlannerFixture::Backfill(Some(Handoff::Uncertain)));
 }

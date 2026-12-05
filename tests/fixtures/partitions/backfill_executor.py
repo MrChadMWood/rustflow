@@ -119,7 +119,7 @@ def main():
     partition = task["runtime_context"]["partition_key"]["value"]
     runtime_inputs = {"input_bindings": task["input_bindings"], "partition_key": partition}
     task["permission"] = {"tag": "map", "entries": runtime_inputs}
-    assert scope["decode_value"](partition)["values"] == {"day": 342000}
+    assert scope["decode_value"](partition)["values"] == {"day": int(request["utc_start"])}
     assert time.time_ns() // 1_000_000 < admission["lease_until_ms"]
     sink = ProposalSink()
     assert scope["execute_task"](sink, binding, task, runtime_inputs) == 0

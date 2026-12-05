@@ -7,6 +7,7 @@ use flow_model::{
         Admission, Cancellation, Deployment, Invocation, LossPolicy, Rejection, TaskCommands,
     },
     protected_admission::{OperationBinding, ProtectedAdmission, StableKey, WriteScope, WriteSet},
+    result_bundle::{AssetWriteScope, MaterializedOutputContract, ScopedOutputSlot},
 };
 
 #[path = "backfill_execution.rs"]
@@ -36,6 +37,7 @@ struct CheckedSlice {
     // Recover it from the pinned workspace and compare before another claim.
     inputs: Vec<u8>,
     worker: Option<execution::Origin>,
+    required: Option<ScopedOutputSlot>,
 }
 
 struct Executable {
@@ -89,7 +91,10 @@ impl FixedSelection<'_, '_> {
             &report,
             &producer["record"]["payload"],
             source,
-            self.rules.admission == Some(true),
+            matches!(
+                self.rules.handoff,
+                Some(Handoff::Uncertain | Handoff::SlicedAcceptance)
+            ),
         )?;
         let definition = digest(
             "rustflow/private-backfill-executable/v1",
@@ -114,11 +119,38 @@ impl FixedSelection<'_, '_> {
         )?)?;
         let destination = object!({"asset":asset.as_str(),"partition":partition.as_str(),
             "binding":row["asset_binding"],"slice":row["slice"],"utc_start":row["utc_start"]});
-        let outputs = digest(
-            "rustflow/private-backfill-output/v1",
-            &object!({"destination":destination,"declarations":executable["outputs"]}),
-            limits,
-        )?;
+        let sliced_acceptance = matches!(self.rules.handoff, Some(Handoff::SlicedAcceptance));
+        let namespace = StableKey::new(if sliced_acceptance {
+            text(&self.cut["namespace"])?
+        } else {
+            NAMESPACE
+        })?;
+        let required = if sliced_acceptance {
+            let output = execution::resolve_output(
+                self,
+                &destination,
+                &report["producer_port"],
+                &executable,
+            )?;
+            Some(ScopedOutputSlot {
+                binding: output.binding,
+                coordinate: output.coordinate,
+                scope: AssetWriteScope {
+                    asset: asset.clone(),
+                    partition: Some(partition.clone()),
+                },
+            })
+        } else {
+            None
+        };
+        let outputs = match &required {
+            Some(slot) => MaterializedOutputContract::new_scoped(vec![slot.clone()])?.digest(),
+            None => digest(
+                "rustflow/private-backfill-output/v1",
+                &object!({"destination":destination,"declarations":executable["outputs"]}),
+                limits,
+            )?,
+        };
         let inputs = identity::canonical(
             &object!({"format":"rustflow/private-backfill-attempt-inputs/v1",
                 "selection_digest":identity::blob_digest(self.retained), "cut":self.cut,
@@ -139,7 +171,6 @@ impl FixedSelection<'_, '_> {
             output_contract: outputs,
             loss_policy: LossPolicy::Hold,
         };
-        let namespace = StableKey::new(NAMESPACE)?;
         let writes = WriteSet::new(
             namespace.clone(),
             &[WriteScope::Asset {
@@ -162,6 +193,7 @@ impl FixedSelection<'_, '_> {
             protected,
             inputs,
             worker,
+            required,
         })
     }
 }
@@ -281,8 +313,12 @@ pub(super) fn check(
     fixed: FixedSelection<'_, '_>,
     [eligible, blocked]: [&PartitionSelection; 2],
     pin: &Value,
-    execute: bool,
+    handoff: Handoff,
 ) {
+    if matches!(handoff, Handoff::SlicedAcceptance) {
+        execution::sliced_acceptance::check(fixed, eligible, blocked, pin);
+        return;
+    }
     let scratch = Scratch::new("private-backfill-admission");
     let path = scratch.path().join("native.sqlite");
     let mut native = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
@@ -392,7 +428,7 @@ pub(super) fn check(
     assert_eq!(attempt, admission.fence.attempt);
     assert!(!released);
 
-    if execute {
+    if matches!(handoff, Handoff::Uncertain) {
         execution::check(
             fixed,
             &rebound,
@@ -445,5 +481,5 @@ pub(super) fn check(
 
 #[test]
 fn bounded_backfill_admission_uses_exact_original_slice_and_refuses_nonlaunchable_work() {
-    fixture(PartitionPlannerFixture::BackfillAdmission);
+    fixture(PartitionPlannerFixture::Backfill(Some(Handoff::Admission)));
 }

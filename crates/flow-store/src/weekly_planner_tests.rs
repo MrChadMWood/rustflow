@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 mod backfill_selection;
 #[cfg(target_os = "linux")]
 pub(super) use backfill_selection::observe_backfill_runtime;
-pub(super) use backfill_selection::{BACKFILL_SOURCE, register_backfill};
+pub(super) use backfill_selection::{BACKFILL_SOURCE, Handoff, register_backfill};
 
 pub(super) struct Weekly {
     backfill: Option<backfill_selection::Rules>,
@@ -148,12 +148,13 @@ impl Weekly {
         environment: &Value,
     ) {
         let binding = match &self.backfill {
-            Some(_) => backfill_selection::register_coverage(
+            Some(rules) => backfill_selection::register_coverage(
                 store,
                 path,
                 definition,
                 environment,
                 &self.daily,
+                rules,
             ),
             None => register_producer(
                 store,

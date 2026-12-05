@@ -22,14 +22,30 @@ def down(x, y): return x + y
 "#;
 
 const MEMBERS: [i64; 4] = [259200, 342000, 428400, 514800];
+// A different weekly anchor and slice, never the uncertain 342000 attempt.
+// Use one decimal width throughout so byte-canonical membership order agrees
+// with civil-day order in this fixture.
+#[cfg(target_os = "linux")]
+const ACCEPTANCE_MEMBERS: [i64; 4] = [1465200, 1551600, 1638000, 1724400];
 pub(super) const MAX_REQUESTED: usize = 4;
 const INVENTORY_ROWS: usize = 24;
+
+#[derive(Clone, Copy)]
+pub(in crate::workspace::dependency_tests) enum Handoff {
+    #[cfg(target_os = "linux")]
+    Admission,
+    #[cfg(target_os = "linux")]
+    Uncertain,
+    #[cfg(target_os = "linux")]
+    SlicedAcceptance,
+}
 
 pub(super) struct Rules {
     membership: String,
     predecessor: String,
+    members: [i64; 4],
     #[cfg(target_os = "linux")]
-    admission: Option<bool>,
+    handoff: Option<Handoff>,
 }
 
 fn day(utc: i64) -> Value {
@@ -59,17 +75,26 @@ fn time(space: &str, axis: &str) -> Value {
 pub(crate) fn register_backfill(
     store: &mut Store<'_>,
     owner: &OwnerStamp,
-    admission: Option<bool>,
+    handoff: Option<Handoff>,
 ) -> Weekly {
+    #[cfg(target_os = "linux")]
+    let members = if matches!(handoff, Some(Handoff::SlicedAcceptance)) {
+        ACCEPTANCE_MEMBERS
+    } else {
+        MEMBERS
+    };
     #[cfg(not(target_os = "linux"))]
-    assert!(admission.is_none());
+    let members = {
+        assert!(handoff.is_none());
+        MEMBERS
+    };
     let mut add = |id, kind, payload| asset_record(store, owner, id, kind, payload);
-    let membership = add(333, "partition_membership", membership(None, &MEMBERS, &[]));
-    let daily = add(334, "partition_space", space(&membership, &MEMBERS));
+    let membership = add(333, "partition_membership", membership(None, &members, &[]));
+    let daily = add(334, "partition_space", space(&membership, &members));
     let weekly = add(
         335,
         "partition_space",
-        object!({"axes":["week"],"members":[{"week":day(MEMBERS[0])}]}),
+        object!({"axes":["week"],"members":[{"week":day(members[0])}]}),
     );
     let daily_time = add(336, "partition_time_axis", time(&daily, "day"));
     let weekly_time = add(337, "partition_time_axis", time(&weekly, "week"));
@@ -90,8 +115,9 @@ pub(crate) fn register_backfill(
         backfill: Some(Rules {
             membership,
             predecessor,
+            members,
             #[cfg(target_os = "linux")]
-            admission,
+            handoff,
         }),
         daily,
         daily_time,
@@ -108,18 +134,22 @@ pub(super) fn register_coverage(
     definition: &Value,
     environment: &Value,
     space: &str,
+    rules: &Rules,
 ) -> String {
     let binding = register_producer(
         store,
         definition,
         environment,
         space,
-        coordinate(MEMBERS[0]),
+        coordinate(rules.members[0]),
     );
     let snapshot = Snapshot::open(path, store.profile).unwrap();
     let mut payload = snapshot.asset_record(&binding).unwrap()["record"]["payload"].clone();
     drop(snapshot);
-    for (id, utc) in [341, 342].into_iter().zip(MEMBERS[1..3].iter().copied()) {
+    for (id, utc) in [341, 342]
+        .into_iter()
+        .zip(rules.members[1..3].iter().copied())
+    {
         payload["partition"]["values"] = coordinate(utc);
         asset_record(store, &store.stamp(), id, "asset_binding", payload.clone());
     }
@@ -220,7 +250,13 @@ impl Rules {
                 records: page["records"].as_array().ok_or(Error("CORRUPT_STORE"))?,
                 binding: scope,
             };
-            let range = PredecessorRange::new(LocalGrain::Day, 259200, 604800, 1)?;
+            // Bounds are local civil seconds, not the UTC coordinates.
+            let shift = if self.members == MEMBERS {
+                0
+            } else {
+                2 * 604800
+            };
+            let range = PredecessorRange::new(LocalGrain::Day, 259200 + shift, 604800 + shift, 1)?;
             let order = reader.partition_predecessors(&weekly.daily_time, range)?;
             if order["relation"] != reader.asset_record(&self.predecessor)?["record"]["payload"] {
                 return Err(Error("BACKFILL_PREDECESSOR_RULE_MISMATCH"));
@@ -454,7 +490,7 @@ impl Rules {
         );
         for (i, row) in rows.iter().enumerate() {
             assert_eq!(row["slice"]["partition"], object!(daily(i)));
-            assert_eq!(row["utc_start"], MEMBERS[i].to_string());
+            assert_eq!(row["utc_start"], self.members[i].to_string());
         }
         let pin = object!(MaterializationPin::new(command, materialization).unwrap());
         assert_eq!(rows[0]["materialization"], pin);
@@ -500,13 +536,14 @@ impl Rules {
         assert_eq!(before.connection.total_changes(), 0);
 
         let owner = store.stamp();
-        let successor_days = [342000, 428400, 514800, 601200];
+        let [seed, a, b, c] = self.members;
+        let successor_days = [a, b, c, c + 86400];
         let successor = asset_record(
             store,
             &owner,
             343,
             "partition_membership",
-            membership(Some(&self.membership), &successor_days, &[MEMBERS[0]]),
+            membership(Some(&self.membership), &successor_days, &[seed]),
         );
         let replacement = asset_record(
             store,
@@ -531,11 +568,11 @@ impl Rules {
         let now = cut_pin(&reopened.summary_fields().unwrap());
         assert_eq!(
             reopened.asset_record(&successor).unwrap()["record"]["payload"]["retired_values"],
-            object!([day(MEMBERS[0])])
+            object!([day(seed)])
         );
         assert_eq!(
             reopened.asset_record(&replacement).unwrap()["record"]["payload"]["members"][3],
-            coordinate(601200)
+            coordinate(successor_days[3])
         );
         assert_eq!(
             self.verify(&reopened, weekly, &cut, request, &retained),
@@ -624,7 +661,7 @@ impl Rules {
         assert_eq!(reopened.connection.total_changes(), 0);
         assert_eq!(store.connection.total_changes(), changes);
         #[cfg(target_os = "linux")]
-        if let Some(execute) = self.admission {
+        if let Some(handoff) = self.handoff {
             admission::check(
                 admission::FixedSelection {
                     rules: self,
@@ -638,10 +675,11 @@ impl Rules {
                 },
                 [&daily(1), &daily(2)],
                 &pin,
-                execute,
+                handoff,
             );
-            // Inspect current history as well as the frozen report: neither
-            // the execution proposal nor the native hold created coverage.
+            // Read the workspace's current history as well as the frozen
+            // report. Neither the hold nor the isolated standalone receipt
+            // changes workspace coverage.
             let newest = Snapshot::open(path, profile).unwrap();
             let fresh = self.prepare(&newest, weekly, &now, request).unwrap();
             assert_eq!(
@@ -661,7 +699,7 @@ impl Rules {
 
 #[test]
 fn bounded_backfill_selection_reopens_only_the_original_sparse_daily_cut() {
-    fixture(PartitionPlannerFixture::BackfillDaily);
+    fixture(PartitionPlannerFixture::Backfill(None));
 }
 
 fn fixture(mode: PartitionPlannerFixture) {
