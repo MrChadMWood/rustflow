@@ -153,6 +153,41 @@ impl SqliteTaskStore {
         admission: &ProtectedAdmission,
     ) -> Result<()> {
         require(!contract.is_sliced())?;
+        self.submit_protected_materialized(invocation, contract, admission)
+    }
+
+    // Exercise the existing protected submission transaction without exposing
+    // sliced protected admission to library or installed callers.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn submit_protected_sliced_fixture(
+        &mut self,
+        invocation: &Invocation,
+        contract: &MaterializedOutputContract,
+        admission: &ProtectedAdmission,
+    ) -> Result<()> {
+        use flow_model::protected_admission::WriteScope;
+
+        require(
+            contract.is_sliced()
+                && coverage::standalone_output_id(&invocation.id)
+                && admission.applications().is_empty()
+                && matches!(
+                    admission.writes().scopes(),
+                    [WriteScope::Asset {
+                        partition: Some(_),
+                        ..
+                    }]
+                ),
+        )?;
+        self.submit_protected_materialized(invocation, contract, admission)
+    }
+
+    fn submit_protected_materialized(
+        &mut self,
+        invocation: &Invocation,
+        contract: &MaterializedOutputContract,
+        admission: &ProtectedAdmission,
+    ) -> Result<()> {
         let writes = contract
             .writes(&self.deployment.namespace)
             .map_err(|_| Rejection::Invalid)?;

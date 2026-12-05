@@ -170,9 +170,21 @@ fn check_pin(
         let writes = contract
             .writes(namespace)
             .map_err(|_| CommandError::Format)?;
-        if (contract.is_sliced() && !standalone_output_route(conn, id)?)
-            || !write_scope::matches_declaration(conn, id, Some(&writes))?
-        {
+        if !write_scope::matches_declaration(conn, id, Some(&writes))? {
+            return Err(CommandError::Format);
+        }
+        if contract.is_sliced() && !standalone_output_route(conn, id)? {
+            #[cfg(all(test, target_os = "linux"))]
+            if matches!(
+                writes.scopes(),
+                [flow_model::protected_admission::WriteScope::Asset {
+                    partition: Some(_),
+                    ..
+                }]
+            ) && sliced_root_route(conn, id, true)?
+            {
+                return Ok(RequiredOutputs::Materialized(contract));
+            }
             return Err(CommandError::Format);
         }
         return Ok(RequiredOutputs::Materialized(contract));
@@ -222,15 +234,20 @@ pub(super) fn standalone_output_id(id: &InvocationId) -> bool {
 }
 
 pub(super) fn standalone_output_route(conn: &Connection, id: &InvocationId) -> Result<bool> {
+    sliced_root_route(conn, id, false)
+}
+
+fn sliced_root_route(conn: &Connection, id: &InvocationId, protected: bool) -> Result<bool> {
     Ok(standalone_output_id(id)
         && conn.query_row(
             "SELECT retry_safe = 0 AND retry_delay_ms IS NULL AND predecessors = '[]'
-                AND placement IS NULL AND capture_contract IS NULL AND protected_binding IS NULL
+                AND placement IS NULL AND capture_contract IS NULL
+                AND (protected_binding IS NOT NULL) = ?4
                 AND consumption_contract IS NULL AND protected_consumption IS NULL
                 AND once_only = 0 AND gated_dispatch = 0 AND gated_recipe IS NULL
                 AND combined_plan IS NULL AND preview_materialization_assets IS NULL
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-            params![id.run, id.revision, id.task],
+            params![id.run, id.revision, id.task, protected],
             |r| r.get::<_, bool>(0),
         )?)
 }
@@ -295,6 +312,12 @@ pub(super) fn validate_completion(
     let contract = check_pin(conn, id, &digest, namespace, &raw)?;
     if !bundle.is_some_and(|bundle| contract.matches(bundle)) {
         return Err(Rejection::Conflict.into());
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    if matches!(contract, RequiredOutputs::Materialized(c) if c.is_sliced())
+        && let Some(binding) = protected::read_binding(conn, id)?
+    {
+        protected::validate_attempt_keys(conn, &completion.fence.attempt, &binding, namespace)?;
     }
     Ok(())
 }

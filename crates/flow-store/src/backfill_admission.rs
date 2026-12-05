@@ -93,7 +93,7 @@ impl FixedSelection<'_, '_> {
             source,
             matches!(
                 self.rules.handoff,
-                Some(Handoff::Uncertain | Handoff::SlicedAcceptance)
+                Some(Handoff::Uncertain | Handoff::SlicedAcceptance { .. })
             ),
         )?;
         let definition = digest(
@@ -119,7 +119,8 @@ impl FixedSelection<'_, '_> {
         )?)?;
         let destination = object!({"asset":asset.as_str(),"partition":partition.as_str(),
             "binding":row["asset_binding"],"slice":row["slice"],"utc_start":row["utc_start"]});
-        let sliced_acceptance = matches!(self.rules.handoff, Some(Handoff::SlicedAcceptance));
+        let sliced_acceptance =
+            matches!(self.rules.handoff, Some(Handoff::SlicedAcceptance { .. }));
         let namespace = StableKey::new(if sliced_acceptance {
             text(&self.cut["namespace"])?
         } else {
@@ -315,8 +316,8 @@ pub(super) fn check(
     pin: &Value,
     handoff: Handoff,
 ) {
-    if matches!(handoff, Handoff::SlicedAcceptance) {
-        execution::sliced_acceptance::check(fixed, eligible, blocked, pin);
+    if let Handoff::SlicedAcceptance { protected } = handoff {
+        execution::sliced_acceptance::check(fixed, eligible, blocked, pin, protected);
         return;
     }
     let scratch = Scratch::new("private-backfill-admission");

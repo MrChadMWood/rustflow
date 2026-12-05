@@ -1,5 +1,4 @@
-//! Positive prerequisite for a protected sliced acceptance, not an alternative
-//! way to complete a protected attempt. No such attempt is launched here.
+//! Exact standalone prerequisite and private protected sliced association.
 use super::*;
 
 pub(crate) fn check(
@@ -7,6 +6,7 @@ pub(crate) fn check(
     eligible: &PartitionSelection,
     blocked: &PartitionSelection,
     predecessor: &Value,
+    protected: bool,
 ) {
     let source = BACKFILL_SOURCE.as_bytes();
     assert_eq!(fixed.bind(blocked, source).err(), Some(NOT_ELIGIBLE));
@@ -101,12 +101,36 @@ pub(crate) fn check(
     );
     assert_eq!(counts(), (0, 0, 0, 0));
 
-    // Only the standalone submission is installed; no launch or conversion of
-    // protected work has happened. A native write reservation is not itself
-    // the protected operation binding.
-    native
-        .submit_materialized_outputs(&selected.invocation, &contract)
+    let retained_binding = if protected {
+        // Fault the final declaration write. The exact invocation, both pins
+        // and the scope must roll back together before any claim is possible.
+        raw.execute_batch(
+            "CREATE TRIGGER fixture_abort_declaration AFTER INSERT ON declared_write
+             BEGIN SELECT RAISE(ABORT, 'fixture declaration fault'); END;",
+        )
         .unwrap();
+        assert!(matches!(
+            native.submit_protected_sliced_fixture(
+                &selected.invocation,
+                &contract,
+                &selected.protected,
+            ),
+            Err(CommandError::Sqlite(_))
+        ));
+        raw.execute_batch("DROP TRIGGER fixture_abort_declaration")
+            .unwrap();
+        assert_eq!(counts(), (0, 0, 0, 0));
+        native
+            .submit_protected_sliced_fixture(&selected.invocation, &contract, &selected.protected)
+            .unwrap();
+        Some(selected.protected.binding_pin())
+    } else {
+        native
+            .submit_materialized_outputs(&selected.invocation, &contract)
+            .unwrap();
+        None
+    };
+    assert_eq!(counts(), (1, 0, 0, 0));
     drop(native);
     let mut native = SqliteTaskStore::open(&database).unwrap();
     let rebound = fixed.bind(eligible, source).unwrap();
@@ -115,28 +139,86 @@ pub(crate) fn check(
     assert_eq!(rebound.protected, selected.protected);
     assert_eq!(rebound.required, selected.required);
     assert_eq!(rebound.worker, selected.worker);
-    let retained: (String, Option<String>) = raw
+    let retained: (String, String, Option<String>, String, String) = raw
         .query_row(
-            "SELECT required_outputs, protected_binding FROM invocation",
+            "SELECT i.inputs, i.required_outputs, i.protected_binding, d.name, d.slice
+             FROM invocation i JOIN declared_write d USING (run, revision, task)
+             WHERE d.kind = 'asset'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .unwrap();
-    assert_eq!(retained, (contract.canonical_json(), None));
+    assert_eq!(
+        retained,
+        (
+            rebound.invocation.inputs.clone(),
+            contract.canonical_json(),
+            retained_binding,
+            text(&destination["asset"]).unwrap().into(),
+            text(&destination["partition"]).unwrap().into(),
+        )
+    );
     assert!(matches!(
         native.submit_protected(&rebound.invocation, &rebound.protected),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    assert!(
+    let admission = if protected {
+        assert!(matches!(
+            native.submit_materialized_outputs(&rebound.invocation, &contract),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        let mut crossed = rebound.protected.operation().clone();
+        crossed.operation = StableKey::new("wrong-sliced-operation").unwrap();
+        let crossed =
+            ProtectedAdmission::new(crossed, &[], rebound.protected.writes().clone()).unwrap();
+        assert!(matches!(
+            native.submit_protected_sliced_fixture(&rebound.invocation, &contract, &crossed),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(matches!(
+            native.claim_protected(id, &worker, LEASE_MS, &crossed),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(native.claim(id, &worker, LEASE_MS).unwrap().is_none());
+        assert!(native.ready(None, 1).unwrap().ready.is_empty());
+        assert_eq!(counts(), (1, 0, 0, 0));
+        native
+            .submit_protected_sliced_fixture(&rebound.invocation, &contract, &rebound.protected)
+            .unwrap();
         native
             .claim_protected(id, &worker, LEASE_MS, &rebound.protected)
             .unwrap()
-            .is_none()
-    );
-    assert_eq!(counts(), (1, 0, 0, 0));
-
-    let admission = native.claim(id, &worker, LEASE_MS).unwrap().unwrap();
+            .unwrap()
+    } else {
+        assert!(
+            native
+                .claim_protected(id, &worker, LEASE_MS, &rebound.protected)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(counts(), (1, 0, 0, 0));
+        native.claim(id, &worker, LEASE_MS).unwrap().unwrap()
+    };
+    assert_eq!(admission.invocation, rebound.invocation);
     assert_eq!(admission.fence.deployment.namespace, workspace);
+    let attempt_operation = || {
+        raw.query_row(
+            "SELECT key FROM protected_key WHERE attempt = ?1 AND kind = 'operation'",
+            [&admission.fence.attempt],
+            |r| r.get::<_, String>(0),
+        )
+    };
+    if protected {
+        assert_eq!(
+            attempt_operation().unwrap(),
+            rebound.protected.operation().operation.as_str(),
+        );
+    } else {
+        assert!(matches!(
+            attempt_operation(),
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        ));
+    }
     let (bundle, cas) =
         execute_and_stage(&fixed, &rebound, &admission, &mut native, scratch.path());
     let [output] = bundle.materialized_outputs().unwrap() else {
@@ -249,10 +331,22 @@ pub(crate) fn check(
         [completion.commit.as_str()]
     );
     assert!(reopened.claim(id, &worker, LEASE_MS).unwrap().is_none());
+    if protected {
+        assert!(
+            reopened
+                .claim_protected(id, &worker, LEASE_MS, &rebound.protected)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            attempt_operation().unwrap(),
+            rebound.protected.operation().operation.as_str(),
+        );
+    }
     assert!(released());
     assert_eq!(counts(), (1, 1, 1, 1));
     eprintln!(
-        "standalone sliced prerequisite: workspace={workspace} utc=1551600 attempt={} epoch={} commit={} accepted={} protected=Invalid-before-dispatch",
+        "sliced acceptance: workspace={workspace} utc=1551600 attempt={} epoch={} commit={} accepted={} protected={protected}",
         completion.fence.attempt, completion.fence.epoch, completion.commit, accepted.id,
     );
 }
@@ -261,6 +355,14 @@ pub(crate) fn check(
 #[ignore = "offline private executor fixture: set RF_BACKFILL_PYTHON to absolute CPython 3.13+"]
 fn bounded_backfill_sliced_acceptance_requires_a_retained_protected_output_association() {
     fixture(PartitionPlannerFixture::Backfill(Some(
-        Handoff::SlicedAcceptance,
+        Handoff::SlicedAcceptance { protected: false },
+    )));
+}
+
+#[test]
+#[ignore = "offline private executor fixture: set RF_BACKFILL_PYTHON to absolute CPython 3.13+"]
+fn bounded_backfill_sliced_acceptance_with_original_protected_admission() {
+    fixture(PartitionPlannerFixture::Backfill(Some(
+        Handoff::SlicedAcceptance { protected: true },
     )));
 }
