@@ -8,6 +8,7 @@ use flow_model::{
 };
 
 mod gated_worker;
+mod split_role_entry;
 
 pub(super) fn provision<'a>(
     deployment: &'a Deployment,
@@ -35,6 +36,7 @@ pub(super) struct Fixture<'a> {
     pub destination: &'a DestinationPin,
     pub correction: &'a CaptureSelectionRequest<'a>,
     pub worker_cas: Option<&'a LocalArtifacts>,
+    pub merge_sidecar: Option<&'a Path>,
 }
 
 pub(super) fn check(fixture: Fixture<'_>) {
@@ -49,6 +51,7 @@ pub(super) fn check(fixture: Fixture<'_>) {
         destination,
         correction,
         worker_cas,
+        merge_sidecar,
     } = fixture;
     let expected = TriggerRun {
         id: root.id.run.clone(),
@@ -264,6 +267,9 @@ pub(super) fn check(fixture: Fixture<'_>) {
             &wrong_destination,
             &wrong_writes,
         );
+    }
+    if let Some(binary) = merge_sidecar {
+        split_role_entry::check(binary, path, root, load);
     }
 }
 
