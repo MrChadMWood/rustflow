@@ -605,10 +605,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator wheel_installed_public_manual_schedule_handoff -- --ignored --exact",
-        "covers": "The installed public manual wake uses a provisioned inclusive UTC cut. Inspect returns that exact retained cut for the selected tick; a missing or regressed cut is refused and a same-cut duplicate produces no new candidate.",
-        "limitations": "Only the manual-cut slice on Linux SQLite with a pinned UTC calendar. No DST transitions, downtime catch-up/skip/coalescing or missed-deadline policy, timers, PostgreSQL or restore qualification.",
-        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required; the test provisions its own SQLite deployment."
+        "command": "RF_M405_INSTALLED_FLOW=\"${FLOW:?set FLOW to the exact wheel-installed console script}\" RF_M405_TIMER_PYTHON=\"${PYTHON:?set PYTHON to absolute CPython 3.13+}\" cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator wheel_installed_schedule_timer_restart -- --ignored --exact",
+        "covers": "A real one-shot Linux timerfd wakes the private owner, which calls the wheel-installed public schedule operator. A restarted owner catches up the earlier fold at the inclusive deadline; the gap and expired day advance the cursor without requests. After overlap cancellation, passive resolve and spent, stale, revoked and pinned no-page timer notifications do not admit it. A separate manual wake admits the original fold pair; read-back after discarded reply finds that same invocation.",
+        "limitations": "One trusted owner, fixture UTC clock and pinned synthetic two-offset calendar on Linux SQLite. The timer owner runs from source and the worker is a fixture, not an installed task launcher. No deployed clock or scheduler service, coalescing, injected power loss, PostgreSQL or restore qualification.",
+        "inputs": "Set FLOW to the absolute bin/flow of a fresh offline venv installed from the verified exact-source Linux release wheel and PYTHON to an absolute CPython 3.13+ with Linux timerfd; follow docs/development/schedule-preparation.md. Cached locked Cargo inputs and private temporary storage are required."
       }
     },
     {

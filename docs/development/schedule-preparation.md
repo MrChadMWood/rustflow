@@ -553,13 +553,24 @@ worker claims the exact root, runs a finite pinned task and commits one native
 receipt. Reopen to verify that root cannot be claimed again and that the
 previous, missed, and deferred history remains intact.
 
-These checks do not qualify power-loss recovery, deployed clock health,
-wheel-installed timer operation, Python task launching from a timer, restore,
-PostgreSQL, or multi-host behavior. There is no public timer entry point,
-reconnect loop, automatic backlog drain, failover, or worker authority in
-the timer adapter.
+The exact-wheel variant below replaces the source shim with the installed
+console script; the timer owner is still run from source. Neither check
+qualifies power-loss recovery, deployed clock health, installed Python task
+launching from a timer, restore, PostgreSQL, or multi-host behavior. There
+is no public timer entry point, reconnect loop, automatic backlog drain,
+failover, or worker authority in the timer adapter.
 
-#### Exact-wheel checks for the schedule and ordered inbox operators
+**Execution integration seam.** The durable output of admission is the exact
+native root (`selected.invocation`) for the registered `CatalogTaskCut`, linked
+to `selected.evaluation_id` and `selected.request_key`. A future installed
+launcher needs an independently provisioned binding of those cut pins to the
+ordinary task definition, retained inputs and output contract, and must claim
+that same root through the native worker path. Do not submit a replacement
+logical run or interpret `inspect`, `resolve`, or the wake reply as a grant.
+The fixture worker proves the shape of this seam; it does not supply that
+installed launch binding or the capture inbox.
+
+#### Exact-wheel checks for schedule restart, manual wakes, and ordered inboxes
 
 After the coordinator allocates capacity, use a clean checkout of the chosen
 composition **including these harnesses** and set `SOURCE` independently to
@@ -608,7 +619,7 @@ PY
 )
 sha256sum -- "$1" "$FLOW_LOCAL"
 FLOW="$SCRATCH/venv/bin/flow"
-mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/public-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp"
+mkdir -m 700 "$SCRATCH/schedule-tmp" "$SCRATCH/public-tmp" "$SCRATCH/inspection-tmp" "$SCRATCH/ordered-tmp" "$SCRATCH/timer-tmp"
 RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/schedule-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
@@ -621,6 +632,10 @@ RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/inspection-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_operator_inspects_exact_pending_occurrence_without_admitting_it -- --ignored --exact
+RF_M405_INSTALLED_FLOW="$FLOW" RF_M405_TIMER_PYTHON="$SCRATCH/venv/bin/python" \
+  TMPDIR="$SCRATCH/timer-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
+  cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+  wheel_installed_schedule_timer_restart -- --ignored --exact
 RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/ordered-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test local_capture_inbox \
@@ -641,6 +656,18 @@ own observation and refuses crossed evaluation/request keys and a different
 published cut. The slot is free throughout inspection; the pending request,
 cursor, database/WAL/journal bytes, and retained command bytes stay unchanged.
 
+The timer restart harness uses Linux `timerfd`, a controlled UTC clock port,
+and a separate owner process for each notification. It calls the wheel's
+`bin/flow` for the timer wake and every manual wake, inspection, and resolution.
+It verifies the missed-wake/fold history described above, that pre-dispatch
+cancellation releases the slot without draining it, and that a revoked
+day-5 designation is still refused in a new process. Cursor and command
+bytes, exact pending links, and root lookup distinguish refusal from a
+silent admission. The later manual wake admits the original day-4 request;
+read-back after its discarded reply finds the same invocation. Only the
+fixture worker (not the wheel) claims, runs and completes that invocation.
+Day 5 remains pending after that completion.
+
 The ordered inbox harness provisions a separate SQLite database, local CAS and two
 private inbox files. It verifies ordered capture waits for the retained
 predecessor, admits one successor with epoch one, and resolves its exact
@@ -651,7 +678,7 @@ can fall back to a source-built executable; the Rust test binary is only the
 fixture provisioner and oracle. Run the commands serially; report their
 results separately with the source, wheel and executable digests. These are
 focused SQLite operator controls and do not stand in for the maintained
-matrix, PostgreSQL, scheduler/timer integration, or restore qualification.
+matrix, a packaged timer service, PostgreSQL, or restore qualification.
 
 ### Inactive restore
 
