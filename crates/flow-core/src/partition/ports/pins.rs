@@ -6,13 +6,71 @@ use flow_model::{
     json,
     native_task::{Invocation, InvocationId, valid_digest},
     partition::{PartitionSelection, time::InvocationTimePin},
-    workflow::partitions::ports::{AssetSlice, MaterializationPin, TaskOwner, TaskPort},
+    workflow::partitions::ports::{
+        AssetSlice, MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
+    },
 };
 use serde::Serialize;
 use std::io::{self, Write};
 
 const FORMAT: &str = "rustflow/exact-port-pins/v1";
 const NEW_SUBMISSION_FORMAT: &str = "rustflow/new-submission-port-pins/v1";
+
+/// Read-only access to mapped inputs after exact replay. The caller supplies
+/// the expected cut and port configuration independently of the retained bytes.
+/// The plan must come from trusted registry and acceptance reads at that cut.
+#[derive(Debug)]
+pub struct RetainedMappedInputs<'a> {
+    plan: &'a PortPlan<'a>,
+}
+
+impl<'a> RetainedMappedInputs<'a> {
+    pub fn verify(
+        plan: &'a PortPlan<'a>,
+        expected_cut: PortCut<'_>,
+        retained: &[u8],
+        limits: Limits,
+    ) -> Result<Self, Error> {
+        if plan.basis() != PortPlanBasis::AtCut(expected_cut) {
+            return Err(Error("MAPPED_INPUT_REPLAY_CUT_MISMATCH"));
+        }
+        SubmissionPins::prepare(plan, limits)?.verify_retained(retained)?;
+        Ok(Self { plan })
+    }
+
+    /// Select only the configured invocation and mapped input. The existing
+    /// requirement type preserves both a proved empty mapping and evidence
+    /// missing for a required slice. No further registry or history reads occur.
+    pub fn input(
+        &self,
+        invocation: &InvocationId,
+        configured: MappedPortInput<'_>,
+    ) -> Result<&'a Requirements<'a>, Error> {
+        let mismatch = Error("MAPPED_INPUT_REPLAY_BINDING_MISMATCH");
+        let (_, inputs) = self
+            .plan
+            .batch()
+            .iter()
+            .zip(self.plan.inputs())
+            .find(|(node, _)| node.invocation == invocation)
+            .ok_or(mismatch)?;
+        let input = inputs
+            .iter()
+            .find(|input| input.binding.input == configured.input)
+            .ok_or(mismatch)?;
+        let Selection::Mapped(mapped) = input.binding.selection else {
+            return Err(mismatch);
+        };
+        let actual = mapped.binding();
+        if actual.upstream != configured.upstream
+            || actual.relation_revision != configured.relation_revision
+            || actual.anchors != configured.anchors
+        {
+            return Err(mismatch);
+        }
+        Ok(&input.requirements)
+    }
+}
 
 #[derive(Serialize)]
 struct Payload<'a> {
