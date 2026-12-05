@@ -669,8 +669,10 @@ and the identity mapping. It does not report that a native run wrote the
 observed target version. The accepted correction for `A-17` has its own
 materialization, capture schema and reader. Neither its real cut-3 selection
 nor its observation substituted into the original selection can borrow the
-old evidence. Missing target metadata and a different target snapshot with
-the same schema also refuse. No consumer confirmation is recorded.
+old evidence. A different target snapshot with the same schema refuses.
+An unavailable target keeps the original source and landing evidence but
+leaves the target schema, target version and attached transform Unknown.
+No consumer confirmation is recorded.
 
 With a private absolute Cargo target and TMPDIR and an explicit absolute
 path to `sqlite3` (with JSON CLI output), run the Linux source-built fixture:
@@ -682,13 +684,20 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   -- --ignored --exact --nocapture --test-threads=1
 ```
 
-This is bounded R32-J/R32-W07 evidence, not an installed path, catalog export
-or target receipt. The test owns its disposable target file and grants no
-DDL authority. A deployed path still needs an authenticated exact target
-incarnation/version reader and a trusted binding of independent schema and
-transform evidence to the accepted materialization. Applying a preview and
-recording consumption would separately need the destination authority and
-exact effect receipt; neither follows from this inspection.
+The test-only handoff also feeds the
+[stopped static transform fixture](../../../web/catalog/README.md#private-stopped-schema-and-transform-fixture).
+It binds both static views to the original selection and materialization
+before handing off the allowlisted asset details. Neither a wrong materialization
+at the original cut nor the valid correction at cut 3 can use that handoff.
+
+This is bounded R32-J/R32-W07 evidence, not an installed path, a supported catalog
+selector or a target receipt. The test owns its disposable target file and grants
+no DDL authority. A deployed path still needs an authenticated exact target
+incarnation/version reader and a durable trusted binding of independent schema
+and transform evidence to the accepted materialization. Applying a preview and
+recording consumption would separately need destination authority and an exact
+effect receipt; neither follows from this inspection.
+
 #### Private timer-admitted empty capture (R32-J)
 
 The [scheduled capture regression](../../../crates/flow-cli/tests/schedule_operator/scheduled_capture.rs)

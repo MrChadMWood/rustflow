@@ -1,8 +1,12 @@
 //! Test-only inspection of one accepted batch. No destination operation is issued.
+#[path = "schema_lineage/catalog.rs"]
+mod catalog;
+
 use super::{Completed, LIMIT, STREAM, durable_database_bytes, journey, schema, window};
 use flow_model::{
     identity::blob_digest,
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
+    native_task::TaskCommands,
     observation::{
         Budget,
         event::{STANDARD_SCHEMA, parse_standard},
@@ -246,7 +250,24 @@ impl Original {
             .and_then(|v| u32::try_from(v).ok())
             .ok_or(Refusal::IncompatibleLanding)?;
 
-        let TargetObservation { version, columns } = read_target()?;
+        let mut evidence = json!({
+            "selection":selection.digest(),
+            "source":{"window":source.capture.window, "snapshot":source.snapshot_pin,
+                "schema":source.capture.schema, "columns":source.columns},
+            "landing":{"dataset":LANDING_DATASET, "commit":selected.batch.commit,
+                "materialization":landing.id,
+                "artifact":landing.artifact.to_value(),
+                "schema":schema_id("json-row-shape-v1", &shape), "columns":shape},
+            "reader":selected.reader, "normalization":NORMALIZATION,
+            "target_observation":null, "preview_row":null, "declared_lineage":null
+        });
+        let TargetObservation { version, columns } = match read_target() {
+            Ok(observation) => observation,
+            // The original source and landing have been verified independently.
+            // There is no exact target point to attach the declaration to.
+            Err(Refusal::UnavailableTarget) => return Ok(evidence),
+            Err(refusal) => return Err(refusal),
+        };
         if version != self.target_version {
             return Err(Refusal::WrongTargetVersion);
         }
@@ -269,21 +290,13 @@ impl Original {
         if columns != declared {
             return Err(Refusal::IncompatibleTarget);
         }
-        Ok(json!({
-            "selection":selection.digest(),
-            "source":{"window":source.capture.window, "snapshot":source.snapshot_pin,
-                "schema":source.capture.schema, "columns":source.columns},
-            "landing":{"dataset":LANDING_DATASET, "commit":selected.batch.commit,
-                "materialization":landing.id,
-                "artifact":landing.artifact.to_value(),
-                "schema":schema_id("json-row-shape-v1", &shape), "columns":shape},
-            "reader":selected.reader, "normalization":NORMALIZATION,
-            "target_observation":{"dataset":TARGET_DATASET, "target":TARGET, "incarnation":INCARNATION,
-                "version":version, "columns":columns,
-                "schema":schema_id("sqlite-table-xinfo-v1", &columns)},
-            "preview_row":{"order_id":order_id,"units":units},
-            "declared_lineage":declared_lineage()
-        }))
+        evidence["target_observation"] = json!({
+            "dataset":TARGET_DATASET, "target":TARGET, "incarnation":INCARNATION,
+            "version":version, "columns":columns, "schema":schema_id("sqlite-table-xinfo-v1", &columns)
+        });
+        evidence["preview_row"] = json!({"order_id":order_id,"units":units});
+        evidence["declared_lineage"] = declared_lineage();
+        Ok(evidence)
     }
 
     pub(super) fn check(
@@ -348,11 +361,30 @@ impl Original {
             Err(Refusal::WrongObservation)
         );
         // Missing target evidence cannot be filled in from source or landing.
-        assert_eq!(
-            self.inspect(&selected, original, artifacts, || {
+        let missing = self
+            .inspect(&selected, original, artifacts, || {
                 self.observe_target(&self.target.with_file_name("missing-warehouse.sqlite"))
-            }),
-            Err(Refusal::UnavailableTarget)
+            })
+            .unwrap();
+        for field in ["target_observation", "preview_row", "declared_lineage"] {
+            assert_eq!(missing[field], Value::Null);
+        }
+        let original_id = positive["landing"]["materialization"].as_str().unwrap();
+        let present = catalog::project(&selected, original_id, &positive).unwrap();
+        let unknown = catalog::project(&selected, original_id, &missing).unwrap();
+        assert_eq!(present[..2], unknown[..2]); // same original source and landing
+        assert_eq!(present[2]["id"], unknown[2]["id"]);
+        assert_eq!(
+            catalog::project(&selected, &id, &positive),
+            Err(Refusal::WrongSelection)
+        );
+        assert_eq!(
+            catalog::project(&correction, &id, &positive),
+            Err(Refusal::WrongSelection)
+        );
+        assert_eq!(
+            catalog::project(&correction, &id, &missing),
+            Err(Refusal::WrongSelection)
         );
         // Same target schema does not make a different target snapshot exact.
         let other = self.target.with_file_name("other-warehouse.sqlite");
@@ -385,6 +417,14 @@ impl Original {
             );
         }
         assert_eq!(durable_database_bytes(&self.target), unchanged_target);
+        println!(
+            "CATALOG_TRANSFORM_HANDOFF {}",
+            json!({
+                "deployment":store.deployment(),
+                "selection":selected.digest(),
+                "present":present, "unknown":unknown, "refused_materialization":id
+            })
+        );
     }
 }
 
