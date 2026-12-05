@@ -19,6 +19,8 @@ use std::{
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
+#[cfg(target_os = "linux")]
+mod capture_window;
 mod checked;
 #[cfg(test)]
 mod composition;
@@ -193,6 +195,8 @@ struct Details {
     invocations: Option<Value>,
     exact_check: Option<exact_check::Projection>,
     consumption: Option<Value>,
+    #[cfg(target_os = "linux")]
+    capture_window: Option<capture_window::Projection>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -334,8 +338,14 @@ fn project_with_invocations(
     if let Some(evidence) = details.consumption {
         run_detail["consumption_evidence"] = evidence;
     }
-    // Hash the exact detail we will seal, including selected misses, holds
-    // and the singleton consumption point.
+    #[cfg(target_os = "linux")]
+    if let Some(point) = details.capture_window {
+        run_detail["capture_window"] =
+            serde_json::to_value(point).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    }
+    let exact_capture_window = run_detail.get("capture_window").is_some();
+    // Hash the exact detail we will seal, including selected misses, holds,
+    // and any checked passive points (including backlog gap annotations).
     let mut selection = vec![
         json!(backend.selection_domain()),
         json!(read.deployment),
@@ -411,6 +421,8 @@ fn project_with_invocations(
         },
         if exact_check {
             "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
+        } else if exact_capture_window {
+            "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."
         } else {
             "Native lineage, checks and schemas not evaluated."
         },
@@ -426,7 +438,7 @@ fn project_with_invocations(
         } else {
             "No observation join."
         },
-        scope = if exact_check || exact_consumption {
+        scope = if exact_check || exact_consumption || exact_capture_window {
             ""
         } else {
             " and explicitly selected unpartitioned materializations"

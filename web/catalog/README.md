@@ -766,10 +766,11 @@ M5 task.
 - [Installed exact-consumption inspection](installed-consumption-fixture.md)
   checks the separately installed native exporter and matching static files,
   with a stock-wheel refusal control and no native source on the HTTP side.
-- [Private stopped-service capture point](capture-point-fixture.md) checks a
-  retained original batch, a later completed-empty poll with scoped backlog,
-  and exact destination confirmation in a separate GET-only Chromium fixture.
-  It does not add a `catalog export-sqlite` option or a stock UI field.
+- [Stopped-service capture point](capture-point-fixture.md) checks a typed
+  original batch, a later completed-empty poll without a landing, and a
+  separately scoped bounded pending page in the normal GET-only frontend.
+  The source-built opt-in uses the coherent publisher and adds no
+  `catalog export-sqlite` option. The destination-confirmation fixture is separate.
 - For the exact native consumption selector, build the CLI and Linux fixture
   helper in a private target with `cargo build --offline --locked -j1 -p flow-cli
   --bin flow` and `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run`.
