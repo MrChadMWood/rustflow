@@ -313,6 +313,9 @@ mod gated_fault;
 #[path = "support/combined_consumption.rs"]
 mod combined_consumption;
 
+#[path = "support/destination_no_change.rs"]
+mod destination_no_change;
+
 #[test]
 fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
     let (fixture, mut store) = Fixture::new();
