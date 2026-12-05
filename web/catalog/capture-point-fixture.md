@@ -85,26 +85,69 @@ the exact receipt at the same source revision with the writers closed and
 destination and CAS removed. An equal-byte sibling has a different
 materialization ID and does not inherit confirmation.
 
+## Native SQLite capture-window prerequisite
+
+`read_catalog_export_with_capture_window` composes an exact original
+capture, the retained completed-empty envelope and successful receipt, and an
+independently scoped pending page (including recorded retention gaps) in the
+existing read-only SQLite catalog transaction. The caller pins the deployment,
+original producer commit and exact selection, and the empty commit, source
+revision and window. Both selectors must use the same source and revision cut
+as the empty point, and the original must be older. A pending scan uses its
+own consumer, target incarnation, generation, policy, bounds and readers.
+The native method cannot accept a pending page supplied by a second snapshot.
+
+The [installed observation/backlog fixture](../../docs/development/scopes/runtime.md#private-observed-source-fixture-r32-j)
+checks this after revision 3 is already accepted and the source files are gone.
+At cut 2 the original materialization retains its revision-1 window, observed
+source schema and reader. The successful revision-2 empty receipt binds the
+distinct observed schema and window but has no bundle or landing. The
+revision-3 batch has the same source schema as the empty point; substituting
+it still refuses. The fixture also refuses a genuine cut-1 exact input plan,
+a genuine cut-3 pending page selector mixed into cut 2, the wrong empty
+window, and a different deployment incarnation, with database bytes
+unchanged. An independently scoped scan has the same entries in this fixture
+but a distinct scope and selection digest.
+The accepted run still covers its existing bounded native snapshot; source
+cut 2 scopes the point and its pending scan, not all receipts for the run.
+
 ## Public enabling boundary
 
-There is no new CLI, stable reader format, or public export. The separate
-capture/backlog page does not prove stock catalog rendering for that combined
-point. The [private consumption-only fixture](README.md#private-stopped-service-consumption-point)
-uses the normal publisher and browser for the native consumption cut. A
-public adapter must bind exact capture commit/revision/source, materialization
-and its source schema to the deployment and to a bounded native selection;
-accept empty evidence only for its exact commit, revision and window, including
-the retained schema/outcome; and join backlog and any exact scoped confirmation
-within one pinned native read (or consume an equivalent immutable trusted
-read bundle). The internal consumption cut is not yet composed with backlog,
-completed-empty schema projection, or exact checks.
-`read_completed_empty_capture` currently returns a receipt, not
-the retained envelope for schema discovery. This fixture owns the submitted
-envelope and verifies it; a public exporter must not guess it from current
-checkpoint state or splice a detached point read into another export's cut.
-The destination adapter must independently supply retained exact evidence if
-the view exposes its receipt or changed rows. Do not turn absence, TTL, or
-partial history into a negative result or a retry decision.
+There is no new CLI or static wire format. The private point page above is not
+the normal catalog publisher or browser. The normal asset partition shape
+(`key`, `version`, `schema`, `checks`) has no typed source-window outcome,
+and its `null` version renders as **Unknown**, not “completed-empty.”
+The normal run detail has typed invocation and singleton consumption
+evidence but no capture-window or scoped pending-page field; its reader rejects
+extra fields even in correctly sealed pages. Neither the run receipt nor
+one **Unknown** confirmation can stand in for a pending page. Encoding these
+facts as status text, a synthetic landing partition, or consumption evidence
+would lose their meanings.
+
+The narrow missing contract is a bounded typed point in the normal catalog
+generation that binds, under one native cut:
+
+- The source and source revision, original commit/window and materialization
+  identity, and that input's own observed source schema and reader.
+- The exact completed-empty commit/window/outcome and observed source schema,
+  explicitly without a landing materialization. Preserve Unknown as distinct
+  from a verified empty result. The native window is an opaque source
+  identity; do not invent source snapshot bytes or schema descriptions from it.
+- The separate pending scope, policy, selection digest, scan bounds and
+  continuation, ordered exact entries with each schema and reader, and any
+  recorded gaps. The selection digest alone does not bind those gap annotations.
+  A bounded page is not a global negative claim or a destination receipt.
+
+The adapter must validate the requested pins and coherent selected projection
+before staging a generation and keep the published root and files unchanged
+on wrong/mixed evidence. The normal browser must verify and render the typed
+point using GETs with RustFlow stopped. Neither publication refusal nor that
+browser path is covered by this native prerequisite. The
+[private consumption-only fixture](README.md#private-stopped-service-consumption-point)
+uses the normal publisher and browser only for the independent native
+consumption cut. Destination finality and changed rows require independently
+retained destination evidence. Do not turn absence, TTL or partial history
+into a negative result or retry decision.
 
 This covers one SQLite original batch and ordinary inserted-row confirmation
 through the private inbox. It does not cover no-op or lost-reply composition,

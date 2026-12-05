@@ -147,7 +147,7 @@ impl SqliteTaskStore {
         })
     }
 
-    fn read_catalog_capture_at(
+    pub(super) fn read_catalog_capture_at(
         &self,
         tx: &rusqlite::Transaction<'_>,
         deployment: &Deployment,

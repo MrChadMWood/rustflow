@@ -55,11 +55,11 @@ mod catalog_read;
 pub mod history_scope;
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
-    CatalogAcceptedRun, CatalogAcceptedTask, CatalogConfirmedConsumption,
-    CatalogConsumptionEvidence, CatalogConsumptionPoint, CatalogConsumptionSelection,
-    CatalogExactCheckSelection, CatalogExportConsumption, CatalogExportExactCheck,
-    CatalogInvocationEvidence, CatalogRecoveryHold, CatalogVersionCheckEvidence,
-    MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS,
+    CatalogAcceptedRun, CatalogAcceptedTask, CatalogCaptureWindow, CatalogCaptureWindowSelection,
+    CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
+    CatalogConsumptionSelection, CatalogExactCheckSelection, CatalogExportConsumption,
+    CatalogExportExactCheck, CatalogInvocationEvidence, CatalogRecoveryHold,
+    CatalogVersionCheckEvidence, MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS,
 };
 #[cfg(target_os = "linux")]
 mod local_named_attempt;
