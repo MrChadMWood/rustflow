@@ -2,6 +2,7 @@
 
 use crate::private_operator_config::{read_private_config, read_private_file};
 use crate::runner::trigger_launch::{MAX_RETAINED_BYTES, PreparedRoot, Scalar};
+use crate::schedule_operator::with_retained_admission;
 use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence};
 use flow_model::{
     Error,
@@ -15,6 +16,7 @@ use flow_store::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -43,22 +45,39 @@ def work(value):
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Binding {
+struct Binding {
     version: u8,
-    pub(crate) schedule_profile: PathBuf,
+    schedule_profile: PathBuf,
     retained_inputs: PathBuf,
     evaluation_id: String,
     request_key: String,
 }
 
 impl Binding {
-    pub(crate) fn read(path: &Path) -> Result<Self, Error> {
+    fn read(path: &Path) -> Result<Self, Error> {
         let binding: Self = read_private_config(path, uid(), 4096).map_err(|_| CONFIG)?;
         if binding.version != 1 || !valid_key(&binding.evaluation_id) || binding.request_key != KEY
         {
             return Err(CONFIG);
         }
         Ok(binding)
+    }
+}
+
+pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    match args {
+        [mode, path] if mode == "cut" => cut(Path::new(path)),
+        [mode, path] if mode == "launch" || mode == "resolve" => {
+            let binding = Binding::read(Path::new(path))?;
+            with_retained_admission(
+                &binding.schedule_profile,
+                Box::new(|db, store, schedule, admitted| {
+                    let admitted = admitted.ok_or(Error("DAILY_ROOT_FIXTURE_NO_ADMISSION"))?;
+                    run(&binding, mode == "launch", db, store, schedule, admitted)
+                }),
+            )
+        }
+        _ => Err(Error("INVALID_ARGUMENTS")),
     }
 }
 
@@ -137,7 +156,7 @@ fn retained(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 /// Inert provisioner preflight: derive the fixed plan's pins, not a grant.
-pub(crate) fn cut(path: &Path) -> Result<Value, Error> {
+fn cut(path: &Path) -> Result<Value, Error> {
     let python = wheel_python()?;
     verify_python(&python)?;
     let prepared = PreparedRoot::prepare(&python, &fixed_plan(), "work", &retained(path)?)
@@ -149,7 +168,7 @@ pub(crate) fn cut(path: &Path) -> Result<Value, Error> {
     }))
 }
 
-pub(crate) fn run(
+fn run(
     binding: &Binding,
     launch: bool,
     db: &Path,

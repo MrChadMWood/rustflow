@@ -1,6 +1,5 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
 use crate::private_operator_config::{read_private_config, validate_private_database};
-use crate::trigger_launch_wheel as wheel;
 use flow_core::schedule::{
     DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, ScheduleAdmission,
     ScheduleWake,
@@ -14,7 +13,9 @@ use flow_model::{
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
     native_task::SqliteTaskStore,
-    schedule_wake::{CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake},
+    schedule_wake::{
+        CallerCommandFiles, RetainedWakeAdmission, WakeError, WakeInput, WakeProgress, prepare_wake,
+    },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
 use serde::Deserialize;
@@ -71,38 +72,34 @@ struct Wake {
 
 enum Operation<'a> {
     Wake,
-    Resolve,
+    Resolve(Option<Box<AdmissionReader<'a>>>),
     Inspect {
         evaluation_id: &'a str,
         request_key: &'a str,
     },
-    RootFixture {
-        binding: &'a wheel::Binding,
-        launch: bool,
-    },
 }
 
-pub(crate) fn root_fixture(args: &[OsString]) -> Result<Value, Error> {
-    match args {
-        [mode, path] if mode == "cut" => wheel::cut(Path::new(path)),
-        [mode, path] if mode == "launch" || mode == "resolve" => {
-            let binding = wheel::Binding::read(Path::new(path))?;
-            execute_operation(
-                &binding.schedule_profile,
-                Operation::RootFixture {
-                    binding: &binding,
-                    launch: mode == "launch",
-                },
-            )
-        }
-        _ => Err(Error("INVALID_ARGUMENTS")),
-    }
+type AdmissionReader<'a> = dyn FnOnce(
+        &Path,
+        &SqliteTaskStore,
+        &DailyCivilSchedule<'_>,
+        Option<RetainedWakeAdmission>,
+    ) -> Result<Value, Error>
+    + 'a;
+
+/// Internal consumer of the same read-only, original handoff resolution.
+#[allow(dead_code, reason = "used by flow-local, not the legacy flow binary")]
+pub(crate) fn with_retained_admission(
+    path: &Path,
+    read: Box<AdmissionReader<'_>>,
+) -> Result<Value, Error> {
+    execute_operation(path, Operation::Resolve(Some(read)))
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let (operation, path) = match args {
         [mode, path] if mode == "wake-once" => (Operation::Wake, path),
-        [mode, path] if mode == "resolve" => (Operation::Resolve, path),
+        [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
         [mode, path, evaluation_id, request_key] if mode == "inspect" => {
             let evaluation_id = evaluation_id
                 .to_str()
@@ -236,19 +233,11 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     if store.deployment() != &deployment {
         return Err(INVALID);
     }
-    if let Operation::RootFixture { binding, launch } = operation {
+    if let Operation::Resolve(Some(read)) = operation {
         let admitted = files
             .resolve_admission(&deployment, &schedule, &store, &mut meter)
-            .map_err(wake_error)?
-            .ok_or(Error("DAILY_ROOT_FIXTURE_NO_ADMISSION"))?;
-        return wheel::run(
-            binding,
-            launch,
-            &config.native_db,
-            &store,
-            &schedule,
-            admitted,
-        );
+            .map_err(wake_error)?;
+        return read(&config.native_db, &store, &schedule, admitted);
     }
     let data = if !wake {
         let accepted = files
