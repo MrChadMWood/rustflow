@@ -12,8 +12,8 @@ from pathlib import Path
 from browser_test import UNAVAILABLE, server
 from playwright.sync_api import expect, sync_playwright
 
-FIXTURE = "commands::catalog::fixture_consumption::browser_fixture::exact_consumption_static_browser_fixture"
-POINT = "Exact consumption evidence (private fixture)"
+FIXTURE = "commands::catalog::exact_consumption::browser_fixture::exact_consumption_static_browser_fixture"
+POINT = "Exact consumption evidence"
 FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
 
 
@@ -55,7 +55,7 @@ def check_generation(directory, pins, case):
     different = case == "sibling"
     consumer_receipt = dict(commit=accepted[2], outcome_digest=accepted[3]) if case == "confirmed" else None
     point = dict(
-        format="rustflow.fixture-catalog-consumption/1",
+        format="rustflow.catalog-consumption-evidence/1",
         source=pins["source"], source_revision_cut=pins["cut"], scope_digest=pins["scope_digest"],
         input_selection_digest=pins["sibling_selection_digest" if different else "selection_digest"],
         producer_commit=(sibling if different else original)[2],
@@ -63,7 +63,7 @@ def check_generation(directory, pins, case):
         binding=pins["binding"], coordinate=pins["coordinate"], consumer_invocation=pins["consumer"],
         operation=pins["operation"], retained_confirmation=consumer_receipt,
     )
-    assert detail["fixture_consumption"] == point
+    assert detail["consumption_evidence"] == point
     receipts = pins["receipts"][:2] if case == "before" else pins["receipts"]
     selection = ["rustflow.sqlite-accepted-catalog/1", pins["deployment"], detail, receipts, [], []]
     encoded = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
@@ -143,12 +143,14 @@ def browse(browser, url, run, root, point, paths, *, mixed=False):
 
 
 def main():
-    helper = Path(sys.argv[1]).resolve(strict=True)
+    flow = Path(sys.argv[1]).resolve(strict=True)
+    helper = Path(sys.argv[2]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-static-consumption-") as temp:
         work = Path(temp)
         output = subprocess.check_output(
             [helper, "--exact", "--ignored", "--nocapture", FIXTURE],
-            env=dict(os.environ, CATALOG_TEST_CONSUMPTION_ROOT=str(work)), text=True, timeout=30,
+            env=dict(os.environ, CATALOG_TEST_CONSUMPTION_ROOT=str(work), CATALOG_TEST_FLOW=str(flow)),
+            text=True, timeout=30,
         )
         pins = json.loads(output.split("CATALOG_CONSUMPTION_PINS ", 1)[1].splitlines()[0])
         # The helper exited after removing the SQLite source, CAS and inbox;

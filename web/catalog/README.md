@@ -44,6 +44,65 @@ logical data change is inferred. Archive and observation coverage are unknown
 by default. This is not a warehouse query or a general indexed catalog for
 PostgreSQL, inactive restores, or past as-of reads.
 
+### Export one exact native consumption point
+
+On Linux, use the same exporter with a local operator-provisioned selection:
+
+```sh
+mkdir snapshot
+flow catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
+  --exact-consumption selection.json --json
+python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
+```
+
+Keep `selection.json` outside the served tree. The trust boundary is the
+local operator: use a trusted native database and pins obtained from the
+deployment and the original capture/consumer plan records you control, not
+a download, browser request, or values guessed from display labels. The
+exporter verifies the pins against retained native state; it does not
+authenticate the person supplying them. There is no pin discovery, registry,
+credential exchange, or `latest` lookup. If the original exact plan pins
+are unavailable, use ordinary export without this evidence.
+
+`selection.json` is a regular, non-symlink UTF-8 JSON file (at most 8 KiB).
+Supply every field exactly once, with no other fields. All fields are
+strings except the four integer fields noted below:
+
+| Fields | Source and meaning |
+| --- | --- |
+| `format` | `rustflow.catalog-consumption-pins/1` |
+| `workspace`, `incarnation`, `run` | Exact native deployment and producing run, which must match `PRODUCER_RUN`. |
+| `source`, `source_revision_cut`, `after`, `limit` | Exact source ID and original integer revision/page bounds: `(after, source_revision_cut]`, with `0 <= after < source_revision_cut`, and `1 <= limit <= 32`. |
+| `schema_digest`, `reader_digest`, `policy_digest` | Original SHA-256 pins (`sha256:` and 64 lowercase hex digits) for the input schema, its reader/normalizer contract, and the processing policy. Exactly one schema-to-reader pair is accepted. |
+| `input_selection_digest` | SHA-256 identity from the original exact singleton capture plan, not a hash of this file or an artifact digest. |
+| `producer_commit`, `materialization`, `binding`, `coordinate` | Producing acceptance commit and exact `materialization:sha256:…`, `asset_binding:sha256:…` and `asset_coordinate:sha256:…` IDs for its selected output. |
+| `consumer`, `target`, `target_incarnation`, `generation` | Original consumption scope: logical consumer, target and target incarnation, and nonzero integer scope generation. Not URLs or credentials. |
+| `consumer_run`, `consumer_revision`, `consumer_task`, `operation` | Exact consumer invocation and operation. The consumer run may differ from the producing run. |
+
+This mode replaces, rather than combines with, asset, invocation, check,
+archive or observation selections. The run and exact point are read in one
+read-only SQLite transaction. The exporter reconstructs the original
+selection digest even when there is no scoped confirmation. Malformed pins,
+deployment/run/output mismatches, and source cuts or other pins inconsistent
+with the pinned digest or a retained confirmation refuse before staging or
+switching a generation.
+`INVALID_CATALOG_CONSUMPTION_PINS` means the file or its fields are invalid;
+`CATALOG_CONSUMPTION_BINDING` indicates a run, binding or coordinate mismatch;
+`CATALOG_SELECTION_UNAVAILABLE` means the native selection could not be
+reconstructed exactly or contradicted retained evidence.
+
+Open the selected run to see **Exact consumption evidence**. **Confirmed**
+means the exact linked consumer confirmation was retained in that native
+snapshot. **Unknown** means the snapshot has no confirmation linked to that
+exact input and scope; the selected invocation and operation remain caller
+pins. It does not prove non-consumption or authorize retry.
+Neither is an independent destination receipt read, current finality check
+or permission to mutate. The exporter does not access destination or
+artifact bytes, and the browser reads only the sealed GET-only generation.
+The input source revision and the root's selected native cut digest are
+different identities; neither is a global as-of query. Review the exported
+metadata before sharing a snapshot; static hosting supplies no access control.
+
 ### Read checks for one exact native version
 
 For retained SQLite native materializations with known acceptance identities,
@@ -711,16 +770,18 @@ M5 task.
   retained original batch, a later completed-empty poll with scoped backlog,
   and exact destination confirmation in a separate GET-only Chromium fixture.
   It does not add a `catalog export-sqlite` option or a stock UI field.
-- For the separate exact native consumption point, build the Linux fixture
-  helper in a private target with
-  `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run` and run
-  `python3 -B web/catalog/native_consumption_browser_test.py PATH_TO_FLOW_TEST_EXE`
-  with prepared Playwright and Chromium. It recomputes three native cut digests
+- For the exact native consumption selector, build the CLI and Linux fixture
+  helper in a private target with `cargo build --offline --locked -j1 -p flow-cli
+  --bin flow` and `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run`.
+  Run `python3 -B web/catalog/native_consumption_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`
+  with prepared Playwright and Chromium. The fixture passes its original plan
+  pins through the real CLI. The test recomputes three native cut digests
   and checks **Confirmed**, **Unknown** before acceptance and **Unknown** for a
   same-byte sibling after acceptance. A valid earlier source cut containing
-  the original input and wrong bindings/operation leave both an empty and a
-  published directory unchanged. The browser uses only pinned GETs after
-  writer/helper exit and source removal, and rejects cross-generation bytes.
+  the original input is rejected before and after confirmation. Incorrect
+  scope bindings and malformed files leave both an empty and a published
+  directory unchanged. The browser uses only pinned GETs after writer, CLI
+  and helper exit and source removal, and rejects cross-generation bytes.
 - `cargo test --offline --locked -j 1 -p flow-cli --bin flow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
   creates a private native SQLite fixture with two accepted versions of one
   asset, prepares and accepts a real evaluation of the older version, and

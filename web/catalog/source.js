@@ -142,16 +142,16 @@ function invocationEvidence(v, run, root) {
         && new Set(v.points.map(({invocation: i}) => `${i.revision}/${i.task}`)).size === v.points.length;
 }
 
-// Fixture-only singleton from the native read, never inferred from task
+// Selected singleton from the native read, never inferred from task
 // success, a missing row, or data read independently from another cut.
-function fixtureConsumption(v, root) {
+function consumptionEvidence(v, root) {
     const ref = (s, domain) => typeof s === "string" && s.startsWith(`${domain}:`)
         && digest(s.slice(domain.length + 1));
     return root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
         && shape(v, "format", "source", "source_revision_cut", "scope_digest", "input_selection_digest",
             "producer_commit", "materialization", "binding", "coordinate", "consumer_invocation",
             "operation", "retained_confirmation")
-        && v.format === "rustflow.fixture-catalog-consumption/1"
+        && v.format === "rustflow.catalog-consumption-evidence/1"
         && nativeKey(v.source) && positiveI64(v.source_revision_cut)
         && digest(v.scope_digest) && digest(v.input_selection_digest)
         && nativeKey(v.producer_commit) && ref(v.materialization, "materialization")
@@ -198,10 +198,10 @@ export async function openCatalog() {
             const v = await page(ref, "detail", kind);
             const runField = key => kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, key);
             const hasInvocationEvidence = runField("invocation_evidence");
-            const hasFixtureConsumption = runField("fixture_consumption");
+            const hasConsumptionEvidence = runField("consumption_evidence");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
-            if (hasFixtureConsumption) fields.push("fixture_consumption");
+            if (hasConsumptionEvidence) fields.push("consumption_evidence");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
@@ -209,7 +209,7 @@ export async function openCatalog() {
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
-            if (hasFixtureConsumption) check(fixtureConsumption(v.fixture_consumption, root));
+            if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));
             return v;
         },
     });

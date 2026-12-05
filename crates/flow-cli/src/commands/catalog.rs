@@ -23,8 +23,8 @@ mod checked;
 #[cfg(test)]
 mod composition;
 mod exact_check;
-#[cfg(all(test, target_os = "linux"))]
-mod fixture_consumption;
+#[cfg(target_os = "linux")]
+mod exact_consumption;
 mod invocation_detail;
 #[cfg(target_os = "linux")]
 mod managed;
@@ -98,6 +98,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-consumption") {
+        #[cfg(target_os = "linux")]
+        return exact_consumption::execute(Path::new(db), Path::new(destination), run, rest);
+        #[cfg(not(target_os = "linux"))]
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
     if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-check") {
         return exact_check::execute(Path::new(db), Path::new(destination), run, rest);
     }
@@ -186,8 +192,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
 struct Details {
     invocations: Option<Value>,
     exact_check: Option<exact_check::Projection>,
-    #[cfg(all(test, target_os = "linux"))]
-    fixture_consumption: Option<Value>,
+    consumption: Option<Value>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -325,12 +330,12 @@ fn project_with_invocations(
         );
         run_detail["invocation_evidence"] = evidence;
     }
-    #[cfg(all(test, target_os = "linux"))]
-    if let Some(evidence) = details.fixture_consumption {
-        run_detail["fixture_consumption"] = evidence;
+    let exact_consumption = details.consumption.is_some();
+    if let Some(evidence) = details.consumption {
+        run_detail["consumption_evidence"] = evidence;
     }
     // Hash the exact detail we will seal, including selected misses, holds
-    // and (in the private harness) the singleton consumption point.
+    // and the singleton consumption point.
     let mut selection = vec![
         json!(backend.selection_domain()),
         json!(read.deployment),
@@ -393,9 +398,14 @@ fn project_with_invocations(
     let archived = !manifests.is_empty();
     let source = backend.label();
     let note = format!(
-        "One selected {source} run's accepted tasks{scope}. {}{} {} {}",
+        "One selected {source} run's accepted tasks{scope}. {}{}{} {} {}",
         if exact_points {
             "Exact invocation points only; unlisted invocations unknown. "
+        } else {
+            ""
+        },
+        if exact_consumption {
+            "One exact retained consumption point only; independent destination finality not checked. "
         } else {
             ""
         },
@@ -416,7 +426,7 @@ fn project_with_invocations(
         } else {
             "No observation join."
         },
-        scope = if exact_check {
+        scope = if exact_check || exact_consumption {
             ""
         } else {
             " and explicitly selected unpartitioned materializations"
