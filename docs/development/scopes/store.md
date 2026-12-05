@@ -1094,6 +1094,40 @@ ordinary receipt lookup can still read the historical result. Inactive restore
 validates the audit, references, generation allocation and authority window;
 an assessed release and reconciliation cannot both resolve the same hold.
 
+#### Private SQLite destination no-change merge
+
+The **R32-W10/W11** fixture uses an accepted capture materialization and its
+verified local bytes as input to a separate disposable SQLite orders database.
+The row already has that payload before the first operation, with no receipt.
+The conditional upsert changes zero business rows; its transaction still
+inserts one original receipt binding the operation, target scope, selection,
+exact applied materialization ID and change count. A receipt-insert fault on
+the changing control rolls back the business update. After a successful
+changing merge, lookup returns the original count of one even though the
+target now matches: reading an exact replay is not a first no-op merge.
+
+After the no-op commits, the fixture drops the reply and makes immediate
+lookup unavailable. Native consumption stays pending and the attempt remains
+held after cancellation and reopen. Matching business data with no receipt,
+a receipt for a different target incarnation, and a changed count substituted
+in the original confirmation do not resolve that hold. A read-only adapter
+reopens the original database and looks up the exact operation. The existing
+audited reconciliation accepts that result for the original attempt, without
+the input bytes or another destination application. It consumes the exact
+input without emitting a target materialization. Exact native audit replay
+returns the existing result.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-runtime --test protected_consumption_sqlite destination_no_change::
+```
+
+This is a private native fixture, not an inbox delivery or installed merge
+route. Installed R32-J still needs an approved destination adapter that
+applies the installed consumer's exact pinned inputs, atomically retains the
+original receipt with its effects, and can verify that final result via an
+authorized read-only recovery path. No new receipt type or repeat authority
+is implied.
+
 ### Native trigger acceptance
 
 `SqliteTaskStore` reads a trigger cursor before evaluation and compares its
