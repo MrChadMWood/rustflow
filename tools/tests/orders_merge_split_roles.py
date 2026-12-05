@@ -1,0 +1,111 @@
+"""Run the private SQLite merge recovery test in a disposable mapped namespace."""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
+
+
+def stage(root, source, name):
+    check(source.is_absolute() and source.is_file(), f"expected absolute local ELF: {source}")
+    # These are the trusted, locally built test and sidecar, not supplied task
+    # artifacts. Stage just their loader and shared libraries, not the host tree.
+    linked = subprocess.check_output(
+        ["ldd", str(source)], text=True, env={"PATH": os.defpath, "LC_ALL": "C"}
+    )
+    for line in linked.splitlines():
+        check("not found" not in line, f"{source}: {line}")
+        parts = line.split("=>")
+        path = parts[-1].strip().split()[0]
+        if path.startswith("/"):
+            # The ELF interpreter needs its absolute path. DT_NEEDED
+            # libraries may have come from the host's ld.so cache, which
+            # is intentionally absent from the isolated root.
+            relative = f"fixture-libs/{parts[0].strip()}" if len(parts) == 2 else path.lstrip("/")
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                check(
+                    target.read_bytes() == Path(path).read_bytes(),
+                    f"conflicting ELF dependency: {path}",
+                )
+            else:
+                shutil.copyfile(path, target)
+                target.chmod(0o555)
+    target = root / name
+    shutil.copyfile(source, target)
+    target.chmod(0o555)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    check(hashlib.sha256(target.read_bytes()).hexdigest() == digest, f"stage mismatch: {source}")
+    print(f"{name} sha256={digest}", flush=True)
+
+
+def main():
+    check(len(sys.argv) == 3, "supply the built local_merge_binding test and installed sidecar")
+    check_namespace()
+    check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
+    check(
+        not any(
+            " shared:" in line.split(" - ", 1)[0]
+            for line in Path("/proc/self/mountinfo").read_text().splitlines()
+        ),
+        "the fixture requires private mount propagation",
+    )
+    for kind in ("uid", "gid"):
+        print(f"{kind}_map:\n" + Path(f"/proc/self/{kind}_map").read_text(), end="", flush=True)
+    # The outer random mountpoint stays private; the staged child roles need
+    # traversal in the isolated tree regardless of the caller's umask.
+    os.umask(0o022)
+    with TemporaryDirectory(prefix="rf-merge-split-") as scratch, ExitStack() as mounts:
+        # Keep the 0700 outer directory. The chroot sees the traversable
+        # child directory as /, with no unmapped host ancestors. Use the
+        # backing filesystem so the CAS still enforces its normal FS gate.
+        root = Path(scratch).resolve() / "root"
+        root.mkdir()
+        for name in ("tmp", "dev", "proc"):
+            (root / name).mkdir()
+
+        def mount(target, *args):
+            subprocess.run(["mount", *args, target], check=True)
+            mounts.callback(subprocess.run, ["umount", "--lazy", target], check=True)
+
+        mount(root / "proc", "-t", "proc", "-o", "nosuid,nodev,noexec", "proc")
+        for name in ("null", "urandom"):
+            device = root / "dev" / name
+            device.touch()
+            mount(device, "--bind", f"/dev/{name}")
+        stage(root, Path(sys.argv[1]), "fixture")
+        stage(root, Path(sys.argv[2]), "sidecar")
+        (root / "merge-fixture").write_text("split roles\n")
+
+        def enter():
+            os.chroot(root)
+            os.chdir("/")
+            os.setgroups([])
+            os.umask(0o077)
+
+        subprocess.run(
+            [
+                "/fixture", "--ignored", "--exact",
+                "distinct_uid_reader_recovers_the_original_hold", "--nocapture",
+            ],
+            env={
+                "TMPDIR": "/tmp",
+                "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
+                "LD_LIBRARY_PATH": "/fixture-libs",
+            },
+            preexec_fn=enter,
+            close_fds=True,
+            timeout=60,
+            check=True,
+        )
+
+
+if __name__ == "__main__":
+    main()

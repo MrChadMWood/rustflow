@@ -2,8 +2,9 @@
 //! not a connection or an API. Neither side provisions a database.
 use super::{Binding, CONFIG, UNCONFIRMED};
 use flow_model::{Error, identity::blob_digest, native_consumption::ConsumptionConfirmation};
+use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use std::{path::Path, time::Duration};
+use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
 
 pub(super) const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const READ_RECEIPT: &str = "SELECT confirmation FROM receipts WHERE operation = ?1";
@@ -13,6 +14,21 @@ pub(super) struct Writer(Connection);
 pub(super) struct OriginalReader(Connection);
 
 fn open(path: &Path, binding: &Binding, flags: OpenFlags) -> Result<Connection, Error> {
+    // The receipt account may traverse and read through a provisioned group,
+    // but cannot replace the DB or write the DB or rollback journal.
+    let owner = binding.roles.operator_uid;
+    trusted_parents(path, owner).map_err(|_| CONFIG)?;
+    let parent = fs::symlink_metadata(path.parent().ok_or(CONFIG)?).map_err(|_| CONFIG)?;
+    let db = fs::symlink_metadata(path).map_err(|_| CONFIG)?;
+    if parent.uid() != owner
+        || parent.mode() & 0o7777 != 0o2750
+        || db.uid() != owner
+        || !db.is_file()
+        || db.gid() != parent.gid()
+        || db.mode() & 0o7777 != 0o640
+    {
+        return Err(CONFIG);
+    }
     let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(|_| CONFIG)?;
     conn.busy_timeout(Duration::from_secs(1))

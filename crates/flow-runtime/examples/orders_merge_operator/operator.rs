@@ -20,13 +20,14 @@ use flow_runtime::{
     },
 };
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
+use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     fs,
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -52,6 +53,35 @@ struct BindingConfig {
     intent: String,
     // This is the bounded 8b4a4ab3 selector. It is not an address or proof.
     destination: String,
+    roles: Roles,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Roles {
+    operator_uid: u32,
+    receipt_uid: u32,
+    receipt_socket: PathBuf,
+}
+
+impl Roles {
+    fn validate(&self) -> Result<(), Error> {
+        let valid_uid = |uid| uid != 0 && uid != u32::MAX;
+        if !valid_uid(self.operator_uid)
+            || !valid_uid(self.receipt_uid)
+            || self.operator_uid == self.receipt_uid
+            || !self.receipt_socket.is_absolute()
+            || self.receipt_socket.file_name().is_none()
+            || !self
+                .receipt_socket
+                .components()
+                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+            || rustix::net::SocketAddrUnix::new(&self.receipt_socket).is_err()
+        {
+            return Err(CONFIG);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -68,6 +98,7 @@ struct Binding {
     intent: ProtectedConsumptionIntent,
     writes: WriteSet,
     identity: String,
+    roles: Roles,
 }
 
 impl BindingConfig {
@@ -83,7 +114,8 @@ impl BindingConfig {
             revision: self.revision,
             task: self.task,
         };
-        if self.version != 1
+        self.roles.validate()?;
+        if self.version != 2
             || !id.is_valid()
             || self.destination.len() > 1024
             || !self.destination.trim_start().starts_with('{')
@@ -110,11 +142,13 @@ impl BindingConfig {
         )
         .map_err(|_| CONFIG)?;
         let identity = digest(&(
+            "rustflow/private-orders-merge-binding/v2",
             destination::ADAPTER,
             &deployment,
             &id,
             &self.intent,
             &selection.resource,
+            &self.roles,
         ))?;
         Ok(Binding {
             deployment,
@@ -122,6 +156,7 @@ impl BindingConfig {
             intent,
             writes,
             identity,
+            roles: self.roles,
         })
     }
 }
@@ -132,7 +167,6 @@ struct DispatchConfig {
     binding: BindingConfig,
     native_db: PathBuf,
     merge_db: PathBuf,
-    receipt_socket: PathBuf,
     artifact_root: PathBuf,
     exact_selection: String,
 }
@@ -142,7 +176,6 @@ struct DispatchConfig {
 struct ReceiptConfig {
     binding: BindingConfig,
     merge_db: PathBuf,
-    receipt_socket: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -150,7 +183,6 @@ struct ReceiptConfig {
 struct RecoveryConfig {
     binding: BindingConfig,
     native_db: PathBuf,
-    receipt_socket: PathBuf,
     attempt: String,
     hold_generation: i64,
     actor: String,
@@ -168,9 +200,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
             let binding = cfg.binding.bind()?;
-            private_db(&cfg.merge_db, uid)?;
+            if uid != binding.roles.receipt_uid {
+                return Err(CONFIG);
+            }
             let receipt = destination::OriginalReader::open(&cfg.merge_db, &binding)?;
-            endpoint::serve(&cfg.receipt_socket, uid, &binding, &receipt)?;
+            endpoint::serve(&binding, &receipt)?;
             Ok(json!({"version":1,"status":"served"}))
         }
         Some("reconcile") => recover(load(config, uid)?, uid),
@@ -180,13 +214,18 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 
 fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
     let binding = cfg.binding.bind()?;
-    endpoint::private_endpoint(&cfg.receipt_socket, uid)?;
+    if uid != binding.roles.operator_uid {
+        return Err(CONFIG);
+    }
     let exact = ExactCaptureRequest::parse_retained(&cfg.exact_selection).map_err(|_| CONFIG)?;
     let request = exact.as_request();
     if request.exact_inputs != Some(binding.intent.inputs()) {
         return Err(CONFIG);
     }
     let mut store = native_store(&cfg.native_db, uid, &binding)?;
+    if !submit {
+        check_native_binding(&cfg.native_db, &binding)?;
+    }
     if !submit
         && store
             .recover_planned_gated_consumption(
@@ -203,7 +242,6 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
     }
     let selected = store.plan_capture_inputs(&request).map_err(|_| CONFIG)?;
     let input = binding.selected_input(&selected).ok_or(CONFIG)?;
-    private_db(&cfg.merge_db, uid)?;
     let writer = destination::Writer::open(&cfg.merge_db, &binding)?;
     if submit {
         store
@@ -231,7 +269,7 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
     let mut adapter = Merge {
         writer,
         payload,
-        receipt: ReceiptPort::new(&binding, &cfg.receipt_socket, uid),
+        receipt: ReceiptPort::new(&binding),
     };
     let worker = store
         .register_worker("private-orders-merge")
@@ -257,11 +295,15 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
 
 fn recover(cfg: RecoveryConfig, uid: u32) -> Result<Value, Error> {
     let binding = cfg.binding.bind()?;
+    if uid != binding.roles.operator_uid {
+        return Err(CONFIG);
+    }
     let attempt = key(&cfg.attempt)?;
     let actor = key(&cfg.actor)?;
     let reason = key(&cfg.reason)?;
     let mut store = native_store(&cfg.native_db, uid, &binding)?;
     store.check_reconciliation_authority().map_err(|_| CONFIG)?;
+    check_native_binding(&cfg.native_db, &binding)?;
     let held = store
         .inspect_held_consumption(&binding.id)
         .map_err(|_| UNCONFIRMED)?
@@ -273,7 +315,7 @@ fn recover(cfg: RecoveryConfig, uid: u32) -> Result<Value, Error> {
                 && held.intent == binding.intent
         })
         .ok_or(CONFIG)?;
-    let mut endpoint = ReceiptPort::new(&binding, &cfg.receipt_socket, uid);
+    let mut endpoint = ReceiptPort::new(&binding);
     let confirmation = endpoint
         .lookup_original(&held.intent, &held.hold.writes)
         .ok_or(UNCONFIRMED)?;
@@ -317,17 +359,13 @@ impl Binding {
 
 struct ReceiptPort<'a> {
     binding: &'a Binding,
-    path: &'a Path,
-    uid: u32,
     original: Option<ConsumptionConfirmation>,
 }
 
 impl<'a> ReceiptPort<'a> {
-    fn new(binding: &'a Binding, path: &'a Path, uid: u32) -> Self {
+    fn new(binding: &'a Binding) -> Self {
         Self {
             binding,
-            path,
-            uid,
             original: None,
         }
     }
@@ -341,7 +379,7 @@ impl DestinationLookup for ReceiptPort<'_> {
     ) -> Option<ConsumptionConfirmation> {
         self.original = None;
         if intent == &self.binding.intent && writes == &self.binding.writes {
-            self.original = endpoint::lookup(self.path, self.uid, self.binding).ok();
+            self.original = endpoint::lookup(self.binding).ok();
         }
         self.original.clone()
     }
@@ -422,6 +460,38 @@ fn native_store(path: &Path, uid: u32, binding: &Binding) -> Result<SqliteTaskSt
         return Err(CONFIG);
     }
     Ok(store)
+}
+
+// The native format's immutable invocation definition was set at submission.
+// Pin the role and address through restart without re-submitting or reopening
+// the input selection. This sidecar check is not reconciliation authority.
+fn check_native_binding(path: &Path, binding: &Binding) -> Result<(), Error> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| CONFIG)?;
+    conn.busy_timeout(Duration::from_secs(1))
+        .map_err(|_| CONFIG)?;
+    let matches: bool = conn
+        .query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM invocation WHERE (run, revision, task, definition)
+                    = (?1, ?2, ?3, ?4)
+            )",
+            params![
+                binding.id.run,
+                binding.id.revision,
+                binding.id.task,
+                binding.identity
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|_| CONFIG)?;
+    if !matches {
+        return Err(CONFIG);
+    }
+    Ok(())
 }
 
 fn private_db(path: &Path, uid: u32) -> Result<(), Error> {

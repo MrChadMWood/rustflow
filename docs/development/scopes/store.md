@@ -1163,78 +1163,133 @@ read-only original-receipt endpoint. It does not scan for inputs or schedule
 work. The target order is the fixed singleton `id=1`; this is not a
 general-purpose merge adapter.
 
-The deployment owner invokes this entry under its service UID and supplies
-an absolute path to an owner-only regular JSON config through the existing
-private operator file boundary. **Do not delegate that config path or
-execute the binary under the service UID on an untrusted caller's behalf.**
-Only this owner provisions the config, destination identity and endpoint.
+The deployment owner provisions two distinct non-root Linux UIDs: an
+operator UID for `submit`, `run` and `reconcile`, and a receipt UID for
+`serve-receipt`. Each role supplies an absolute path to its own owner-only
+regular JSON config through the existing private operator file boundary.
+**Do not delegate those configs or execute the binary under either service
+UID on an untrusted caller's behalf.** There is no same-UID fallback.
 The protected intent names the exact stable application key, scope (including
 the target incarnation), fixed input selection and materialization. Its merge
 selector is the strict JSON string shown above; the adapter, scope and complete
 singleton resource declaration must match the deployment binding. A distinct
-binding digest is SHA-256 over the JSON tuple `(adapter, deployment,
-invocation, canonical intent string, resource)` and is pinned in the
-destination. A similar-looking table or matching business row is not evidence.
+binding digest is SHA-256 over the JSON tuple
+`("rustflow/private-orders-merge-binding/v2", adapter, deployment, invocation,
+canonical intent string, resource, roles)` and is pinned in the destination
+and in the immutable native invocation definition. `run` and `reconcile`
+check that original definition before dispatch or receipt lookup. The
+version-2 `binding.roles` object has `operator_uid`, `receipt_uid`, and the
+absolute `receipt_socket`, in that canonical serialization order. Changing
+the address or either role does not rebind a held operation. A similar-looking
+table or matching business row is not evidence.
 
 The three owner-controlled config shapes are concrete in
 `crates/flow-runtime/tests/local_merge_binding.rs`:
 
 - `submit` and `run` take the same `binding`, `native_db`, `merge_db`,
-  `receipt_socket`, `artifact_root`, and `exact_selection` pins. Submission
+  `artifact_root`, and `exact_selection` pins. Submission
   checks the accepted capture history. The runner rematches the native
   planned recipe and uses the existing gated reservation and authorization.
   The writer verifies the original input bytes before dispatch; its FULL
   synchronous rollback-journal transaction stores the result with its
   conditional update. Once the original receipt exists, the same operation
   cannot execute the upsert again.
-- `serve-receipt` takes only `binding`, `merge_db` and `receipt_socket`. It
-  opens the pre-provisioned destination with SQLite `READ_ONLY`. The socket
-  lives in a `0700` service-owned directory; the server and client check the
-  same service UID using kernel peer credentials. The one-shot request
+- `serve-receipt` takes only `binding` and `merge_db`. It opens the
+  pre-provisioned destination with SQLite `READ_ONLY`. The socket is `0660`
+  in a receipt-UID-owned `2710` directory. Provision group traversal/connect
+  for the operator without directory write access. Before sending a request
+  or reading a receipt, the client authenticates the configured receipt UID;
+  before reading a request or sending a receipt, the server authenticates
+  the configured operator UID. Both use Linux `SO_PEERCRED`. Group membership
+  is access, not authority. The one-shot request
   identifies only the configured binding; the service verifies and returns
   only its original receipt. The protocol supplies no path, actor, proof,
   arbitrary query or apply mode, and cannot use the inbox.
-- `reconcile` takes `binding`, `native_db`, `receipt_socket`, an exact held
+- `reconcile` takes `binding`, `native_db`, an exact held
   attempt and generation, and deployment-owned `actor` and `reason`. It
   requires the full native intent and write set before looking up the
   receipt. There is no writer DB or artifact path in this config. Native
   audited reconciliation atomically records consumption on the original
   attempt, releases the hold, and emits no target materialization.
 
-For this disposable deployment, the synchronous writer is the only actor
-allowed to change the destination; neither delayed requests nor edits to
-committed receipts are supported. Keep config, DB and any journal private,
-and do not replace or roll back the DB, copy its identity to another authority,
-or transfer the socket under the same destination incarnation. The reader is
-isolated by process and API, not by a distinct OS account; neither endpoint
-provisioning by an untrusted caller nor production credentials are qualified.
-An unavailable receipt is uncertainty, not permission to repeat. Inspect
-native passive history after ambiguity, rather than repeating a resolution.
+Provision the merge DB as operator-owned `0640` in an operator-owned `2750`
+directory with the same group. That group grants the receipt UID traversal
+and read access, not writes or replacement. Keep the native DB, configs and
+artifacts private, with trusted, traversable ancestors for the socket and
+merge DB. Use the original DELETE-journal database, with no ACL or other
+grant that gives the receipt role write access. The read role never recovers a
+hot journal. The synchronous, approved writer is the only actor allowed to
+change the destination; this contract cannot protect a SQLite file against an
+untrusted process with its owner's write privileges. Do not replace or roll
+back the DB, copy its identity to another authority, edit committed receipts,
+or transfer the socket under the same destination incarnation. The writer's
+apply result or a caller-supplied confirmation never counts as finality.
+Missing or mismatched evidence leaves the native hold in place and cannot
+authorize another application. Inspect native passive history after ambiguity.
 
 Build the sidecar with `cargo build --offline --locked -j1 -p flow-runtime
 --example orders_merge_operator`. Install the sidecar outside the checkout
-and independently verify the installed executable against that exact build.
-Use a matching stock wheel built from the same committed cut and installed in
-a fresh offline Python environment (see the [installed engine
-setup](../schedule-preparation.md)). With the installed paths and a private
-absolute `TMPDIR`, run the focused subprocess fixture:
+and independently verify the executable against that exact build. With a
+private absolute `TMPDIR`, the checked authorization contract runs offline as
+an unprivileged user, without a stock CLI or wheel:
 
 ```sh
+cargo test --offline --locked -j1 -p flow-runtime --example orders_merge_operator -- --ignored
 RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE=/absolute/private/orders_merge_operator \
-RUSTFLOW_TEST_STOCK_LOCAL_ENGINE=/absolute/venv/site/flow_sdk/_bin/flow-local \
 cargo test --offline --locked -j1 -p flow-runtime --test local_merge_binding -- \
-  --ignored --exact configured_merge_recovers_original_zero_row_receipt_after_lost_reply --nocapture
+  --ignored --exact writer_receipt_assertion_cannot_settle_the_original_hold --nocapture
 ```
 
-The stock wheel accepts the exact producer batch and the subsequent
-completed-empty poll but refuses an attempted merge selector.
-The private consumer applies once against a matching target with no receipt,
-loses access to the original receipt until after reopen, and reconciles the
-original zero-row receipt after the artifact store has been removed.
-The fixture checks held no-repeat, endpoint and identity refusal, no inbox
-fallback, and an unchanged destination during read-only recovery. Broader
-R32-J composition (including installed backlog discovery, ordered dispatch,
-multi-host roles, and public activation) is separate.
+The example test checks the exact request and committed zero-row reply through
+the read-only reader and separately exercises each end's real peer-UID check.
+It rejects a foreign UID, foreign binding and substituted receipt. It tests
+components under one UID, not an independently provisioned two-UID service.
+The subprocess test seeds
+native capture and a subsequent empty poll, then commits one real zero-row
+merge and reopens the hold. It rejects the writer posing as the receipt
+listener or asserting the exact saved confirmation and rejects role/address
+substitution. It checks that the attempt stays held, no consumption or target
+materialization is accepted, and the destination is not applied again.
+
+For the positive split-UID check, run the following from the checkout with a
+fresh absolute `CARGO_TARGET_DIR`, a private absolute `TMPDIR`, and
+`installed_merge` set to the absolute path of the byte-verified sidecar built
+above. `TMPDIR` must be on a supported local CAS filesystem (not tmpfs). The
+launcher needs existing Linux unprivileged user/mount/PID/network
+namespaces and subordinate UID/GID mappings (`unshare --map-auto`), plus
+`mount`, `umount`, `ldd` and Python 3. It fails rather than substituting a
+same-UID process if those prerequisites are unavailable.
+
+```sh
+cargo test --offline --locked -j1 -p flow-runtime --test local_merge_binding --no-run
+fixture=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f \
+  -executable -name 'local_merge_binding-*')
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge"
+```
+
+The launcher prints the real parent UID/GID mappings and executable hashes.
+It stages the two trusted local executables and their loader/libraries in a
+private chroot, so all trusted ancestors are mapped without loosening the
+path checks. Only the fixture supervisor has namespace root. The sidecar
+processes use mapped non-root operator UID 2 and receipt UID 1 with shared
+GID 1; no host accounts, privileges, or service configuration are changed.
+
+The test commits the zero-row destination receipt with no receipt listener.
+After the writer exits, it stops the unresolved attempt through native
+cancellation, observes the retained hold on reopen, and removes the CAS.
+It refuses a listener with the expected socket owner and wrong peer UID,
+and the real receipt service refuses a connecting non-operator UID even
+with the exact binding. The receipt UID can read the original SQLite file
+but cannot write it, create a journal beside it, or open native state.
+After those refusals leave the hold untouched, a fresh receipt service and
+operator process reconcile. Passive native reopen proves the original
+attempt, exact confirmation, audited consumption and hold release with no
+target materialization. The destination bytes, singleton receipt count,
+and one apply call are unchanged. This is local split-role recovery only:
+it is not a crash-during-commit, stock/public activation, ordered dispatch,
+or multi-host provisioning result.
 
 ### Native trigger acceptance
 
