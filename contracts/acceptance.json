@@ -911,7 +911,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, a private build target and scratch directory, and RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE pointing to the independently verified flow-local from a matching wheel installed outside the checkout. See docs/development/scopes/runtime.md#private-capture-checkpoint-race-r32-j--w08--p24.",
+        "covers": "Two producer processes submit independently pinned source intervals from the same checkpoint. One original receipt, outbox entry and landing are accepted. A separately admitted native attempt at the old revision is refused as stale without advancing progress, and the winner's exact receipt survives reopen.",
+        "limitations": "Private Linux SQLite capture fixture. The process race does not grant two installed claims; the separately admitted native attempt tests the transactional guard. No scheduled admission, destination application or independent-host recovery."
+      }
     },
     {
       "acceptance_id": "R32-W09",
@@ -2109,7 +2114,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, a private build target and scratch directory, and RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE pointing to the independently verified flow-local from a matching wheel installed outside the checkout. See docs/development/scopes/runtime.md#private-capture-checkpoint-race-r32-j--w08--p24.",
+        "covers": "The installed winner retains its full interval in one accepted checkpoint, receipt, outbox entry and landing. The stale native completion leaves these unchanged. When the shorter interval wins, the fixture re-observes the longer input from the actual accepted cursor and accepts only the remaining suffix.",
+        "limitations": "Private Linux SQLite capture fixture with a native stale-completion control. Winner order is not forced by the installed command. No scheduled admission, destination application or guarantee about unreferenced CAS bytes from the loser."
+      }
     },
     {
       "acceptance_id": "R32-P25",
