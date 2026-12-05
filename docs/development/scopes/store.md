@@ -1324,6 +1324,42 @@ B2 remains unconsumed in B1's scope. No second B1 apply, receipt, or target
 materialization is produced. This does not qualify stock CLI/wheel dispatch
 or the full installed R32-J journey.
 
+##### Sparse captures and the same-target successor (R32-J / W05 / P25)
+
+Append `--sparse` after `"$installed_merge"` in the split-role launcher
+command above. The fixture accepts genuine local artifacts at distinct
+landing partition coordinates P1 and P3, with separate schema/reader pins and
+an exact completed-empty receipt at source revision 2. At cut 2, P1 is still
+pending; cut 3 discovers exactly P1 and P3 in source order. The target is one
+unpartitioned SQLite orders database with unchanged consumer, resource,
+target incarnation, and authenticated peer pins.
+
+The native strict-order read plans two exact singleton operations, not a
+group. P3 waits for the previous nonempty capture, P1, even when the
+installed writer has saved P1's zero-row receipt but its native attempt is
+held. The fixture does not submit P3 until the separate receipt UID helps
+reconcile the original P1 attempt. At the same capture cut the native
+order read now finds P1's exact confirmation digest and reports
+`PredecessorSatisfied` for P3. The read is not dispatch authority.
+
+The next installed `submit` refuses P3 with `MERGE_BINDING_REFUSED` before
+creating an invocation. The destination's checked singleton manifest pins
+P1's invocation and intent; P3's distinct exact invocation and intent need
+a different binding digest even though the target and roles have not
+changed. The receipt-role command with the P3 binding also refuses before
+opening a listener, without consulting native order. The fixture never
+rewrites that manifest or redirects the successor to another database.
+Reopen shows P3 still pending with its original pins, P1's original
+reconciliation unchanged, and exactly one destination apply and receipt.
+There is no empty input or second application.
+
+This isolates a private installed authority gap, not a completed W05
+load sequence. A follow-up needs a reviewed way to authorize successive
+exact operations for one unchanged destination, including receipt access
+for older held operations, and to bind the native ordered predecessor gate
+at installed admission. Neither a successful empty poll nor a satisfied
+passive order read can substitute for either prerequisite.
+
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.

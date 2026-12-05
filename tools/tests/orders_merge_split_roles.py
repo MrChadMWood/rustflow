@@ -48,11 +48,13 @@ def stage(root, source, name):
 
 def main():
     check(
-        len(sys.argv) == 3,
-        "supply the built local_merge_binding test and installed sidecar, "
+        len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] == "--sparse"),
+        "supply the built local_merge_binding test and installed sidecar [--sparse], "
         "or the built flow_store unit test and --sensor-association",
     )
     association = sys.argv[2] == "--sensor-association"
+    sparse = len(sys.argv) == 4
+    check(not (association and sparse), "--sensor-association and --sparse are separate modes")
     check_namespace()
     check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
     check(
@@ -91,11 +93,15 @@ def main():
         (root / "merge-fixture").write_text(
             "sensor association\n" if association else "split roles\n"
         )
-        test = (
-            "native_task::trigger::journey::selected::pinned_load::"
-            "sensor_pinned_load_checks_owner_role_association"
-            if association else "distinct_uid_reader_recovers_the_original_hold"
-        )
+        if association:
+            test = (
+                "native_task::trigger::journey::selected::pinned_load::"
+                "sensor_pinned_load_checks_owner_role_association"
+            )
+        elif sparse:
+            test = "sparse_same_target_successor_requires_destination_authority"
+        else:
+            test = "distinct_uid_reader_recovers_the_original_hold"
 
         def enter():
             os.chroot(root)
