@@ -1,5 +1,5 @@
 //! Source-only, one-shot export using an owner-provisioned Unix-socket reader.
-use super::{Error, NativeBackend, Success, export_selected_with_invocations};
+use super::{Details, Error, NativeBackend, Success, export_selected_with_invocations};
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
 use flow_model::native_task::{Deployment, valid_key};
 use flow_store::native_task::{local_preview::valid_preview_asset_key, preview_materialization};
@@ -95,6 +95,6 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         read,
         None,
         None,
-        None,
+        Details::default(),
     )
 }

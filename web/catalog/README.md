@@ -75,35 +75,47 @@ the same evidence on PostgreSQL. It checks the exact active deployment and
 reads the subject and evaluation in one read-only snapshot. It returns typed
 native evidence; the CLI command above is SQLite-only.
 
-### Exact checks in a stopped static view (private fixture)
+### Export checks for one exact native version
+
+On Linux, use the existing SQLite exporter with an explicit native asset
+binding, coordinate, producing commit, materialization ID, and candidate
+evaluation commit:
+
+```sh
+mkdir snapshot
+flow catalog export-sqlite run.sqlite snapshot RUN \
+  --exact-check ASSET_BINDING_ID ASSET_COORDINATE_ID SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json
+python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
+```
+
+Use the exact `asset_binding:sha256:…` and `asset_coordinate:sha256:…`
+identities from the native output, not a human asset key or partition name.
+The asset index uses the binding ID and the **Partitions** row uses the
+coordinate ID; the exporter does not infer a display name or unpartitioned
+scope. This selects one output and one candidate evaluation instead of
+named preview assets, invocation points, archive batches or observations.
+These options cannot be combined with `--exact-check`.
+
+The run, accepted subject and candidate evaluation are read in one
+deployment-checked SQLite transaction. The selected subject must match the
+producing commit, version, binding and coordinate and have an accepted
+success in `RUN`. If the evaluation is accepted, its receipt must belong
+to the same run. An incoherent selection refuses before writing any export
+files. The view reports verdicts only for that materialization ID **and**
+exact native result ID. An absent evaluation or an accepted evaluation
+without a matching verdict shows **Unknown**, rather than borrowing
+another version's verdict. The native cut digest binds the selected check
+point (including an exact miss) and rendered asset detail; it is not a
+global or historical as-of token.
 
 The Linux test harness accepts two ordinary SQLite materializations with the
 same asset, coordinate, binding and artifact bytes but distinct versions. It
 submits a `PASS` for v1 and later a `FAIL` for v2 through native checked-output
-acceptance. Once the sole writer closes, the harness reads the accepted run
-and explicit check points from the same frozen disposable database. It uses
-the fixture's explicit unpartitioned declaration, checks the coordinate and
-binding, and matches the full native check subject: materialization ID and
-exact result ID. It seals the selected check evidence into the cut digest and
-uses the existing generation publisher and partition **Checks** display.
-Chromium sees v1's `PASS` and v2's `FAIL` only with the matching selection;
-asking for the newer evaluation on v1, or for an absent result, shows
-**Unknown**. Schema and lineage remain **Unknown**. The DB and CAS are gone,
-and the helper has exited before the plain HTTP browser test starts.
-
-This is not an `export-sqlite` option. SQLite's `read_catalog_export` captures
-the active deployment, accepted run and selected archive/invocation evidence
-in one transaction, but its asset selection is preview-run-only and returns
-just `(asset key, materialization ID)`. It cannot supply the ordinary asset
-and partition binding, subject receipt/exact materialization, and selected
-evaluation receipt/verified check bundle (or exact miss) in that same
-transaction. The point command above uses separate reads; running it near
-an export does not establish a shared live cut. The native catalog-read
-boundary needs to return that bounded typed selection from one
-deployment-checked snapshot before the public exporter can attach a check.
-Until then, public static Checks remain **Unknown** for supported assets, and
-ordinary exact asset selection is refused. Neither external JSON, a current
-head nor a matching display name can fill this gap.
+acceptance. The real CLI exports selections with CAS disconnected, then
+Chromium uses only GETs from static HTTP after the DB and all fixture
+RustFlow processes are gone. Schema and lineage remain **Unknown**. The
+export reads metadata only: it does not find a latest version or verdict,
+read artifact data, or grant gate, execution, or recovery authority.
 
 ### Read recovery evidence for one exact native invocation
 
@@ -486,7 +498,8 @@ and identity-bearing (including its namespace); not a display label or URL.
     64 lowercase hex digits: the SHA-256 of the domain-tagged bounded selection
     (deployment, projected run including any exact invocation points and
     their capture time, exact accepted receipt identities, named materialization
-    identities, and any selected archive pins) taken under one native read transaction. It
+    identities, any selected archive pins, or the explicitly selected
+    exact-check point and asset detail as applicable) taken under one native read transaction. It
     identifies these read results, not a global sequence, snapshot signature,
     resumable as-of token, or coverage claim about unselected state. Neither
     kind is a wall clock or an object modification sequence.
@@ -668,14 +681,15 @@ M5 task.
   creates a private native SQLite fixture with two accepted versions of one
   asset, prepares and accepts a real evaluation of the older version, and
   queries exact evidence after closing the writer and removing artifact access.
-- Build the Linux helper with
-  `CARGO_TARGET_DIR=/path/to/private/target cargo test --offline --locked -j 1 -p flow-cli --bin flow --no-run`.
+- Build `flow` and its Linux fixture helper into the same private target with
+  `cargo build --offline --locked -j 1 -p flow-cli --bin flow` and
+  `cargo test --offline --locked -j 1 -p flow-cli --bin flow --no-run`.
   With prepared Playwright, run
-  `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_exact_check_browser_test.py PATH_TO_FLOW_TEST_EXE`.
-  The private fixture checks mismatched commit/version and slot refusal, public
-  export refusal without publication, and exact, wrong-version and missing
-  evaluations from a frozen native cut. Chromium reads the sealed selections
-  over HTTP with no database, CAS, or RustFlow process.
+  `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_exact_check_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`.
+  The fixture checks exact cut digests and refusal of malformed, mismatched
+  or cross-run selectors without creating files or changing a published
+  generation. Chromium reads exact verdicts and Unknown controls over HTTP
+  with no database, CAS, or RustFlow process.
 - `CARGO_TARGET_DIR=/tmp/opencode/m504-static-catalog-target cargo test --offline --locked -j 2 -p flow-inspect catalog::tests`
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
   (prepared Playwright). Uses Python's unmodified static request handler under

@@ -147,7 +147,7 @@ fn postgres_static_generation() {
         &read,
         Vec::new(),
         None,
-        None,
+        Details::default(),
     )
     .unwrap();
     let socket_dir = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
@@ -411,7 +411,12 @@ fn postgres_static_invocation_generations() {
             read,
             None,
             None,
-            Some(json!({"format":"rustflow.catalog-invocation-evidence/1","points":points})),
+            Details {
+                invocations: Some(
+                    json!({"format":"rustflow.catalog-invocation-evidence/1","points":points}),
+                ),
+                ..Details::default()
+            },
         )
         .unwrap();
         serde_json::from_slice::<Value>(&fs::read(destination.join("catalog-v1.json")).unwrap())
