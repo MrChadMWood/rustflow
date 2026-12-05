@@ -6,7 +6,7 @@ use crate::{
     native_artifacts::LocalArtifacts,
     native_task::{
         SqliteTaskStore,
-        daily_predecessor_fixture::{ProducerPoint, Reservation},
+        daily_predecessor_fixture::{LostReservationReply, ProducerPoint, Reservation},
     },
 };
 use flow_core::{
@@ -19,8 +19,8 @@ use flow_model::{
     asset::{AssetPayload, AssetTarget},
     native_hold::{HoldReason, StoppedAndAssessed},
     native_task::{
-        Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus, Receipt,
-        TaskCommands, valid_key,
+        Admission, Completion, Deployment, Invocation, InvocationId, LossPolicy, OutcomeStatus,
+        Receipt, Recovery, Rejection, TaskCommands, valid_key,
     },
     partition::{PartitionSelection, time::InvocationTimePin},
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -507,6 +507,32 @@ fn prepare_reservation(
             materialization,
         }))
     })
+}
+
+/// One fixture-launcher resume of the original request, retained *before*
+/// submission. It contains no attempt ID and is not a departure credential.
+struct LauncherRetry<'a>(Option<(&'a Reservation, &'a str)>);
+
+impl LauncherRetry<'_> {
+    fn check(original: (&Reservation, &str), reopened: (&Reservation, &str)) -> Result<(), Error> {
+        if original != reopened {
+            return Err(Error("DAILY_CUSTODY_RETRY_MISMATCH"));
+        }
+        Ok(())
+    }
+
+    fn reopen(
+        &mut self,
+        reader: &SqliteTaskStore,
+        binding: &Reservation,
+        worker: &str,
+    ) -> Result<LostReservationReply, Error> {
+        let original = self.0.take().ok_or(Error("DAILY_CUSTODY_RETRY_SPENT"))?;
+        Self::check(original, (binding, worker))?;
+        reader
+            .inspect_daily_reservation_after_loss(binding)
+            .map_err(|_| Error("DAILY_CUSTODY_RETRY_VIEW"))
+    }
 }
 
 fn intend(store: &mut Store<'_>, base: &Value, n: usize, assignment: &Value) -> String {
@@ -1062,6 +1088,12 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         ));
         assert_eq!(consumer_state(), (0, 0, 0));
         assert_eq!(highwater(), blocked_highwater);
+        assert_eq!(
+            native
+                .inspect_daily_reservation_after_loss(&reservation)
+                .unwrap(),
+            LostReservationReply::NotObserved
+        );
         assert!(
             writer
                 .claim(&consumer_id, &worker, 60_000)
@@ -1077,6 +1109,7 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
             })
             .unwrap();
 
+        let mut launcher = LauncherRetry(Some((&reservation, &worker)));
         let mut peer = SqliteTaskStore::open(&path).unwrap();
         let barrier = std::sync::Barrier::new(2);
         let admission = std::thread::scope(|scope| {
@@ -1100,12 +1133,120 @@ fn daily_predecessor_custody_reopens_one_authorized_repair_not_same_coordinate_s
         assert!(admission.predecessors.is_empty()); // not a generic same-run edge
         assert_eq!(consumer_state(), (1, 1, 1));
         assert_eq!(highwater(), blocked_highwater + 1);
+        // Commit precedes the reply. The test oracle alone sees the complete
+        // value; the launcher gets a truncated frame and has no attempt ID.
+        let reply = serde_json::to_vec(&admission).unwrap();
+        assert!(serde_json::from_slice::<Admission>(&reply[..1]).is_err());
+        assert_eq!(
+            native
+                .inspect_daily_reservation_after_loss(&reservation)
+                .unwrap(),
+            LostReservationReply::Unconfirmed
+        );
         assert!(
             writer
                 .claim(&consumer_id, &worker, 60_000)
                 .unwrap()
                 .is_none()
         );
+
+        let changed_scope = WriteSet::new(
+            StableKey::new(workspace).unwrap(),
+            &[WriteScope::Resource(
+                StableKey::new("different-sink").unwrap(),
+            )],
+        )
+        .unwrap();
+        let changed = prepare_reservation(
+            &fresh(),
+            &native,
+            &configured,
+            &repaired,
+            &grant,
+            &changed_scope,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            LauncherRetry::check((&reservation, &worker), (&changed, &worker)),
+            Err(Error("DAILY_CUSTODY_RETRY_MISMATCH"))
+        );
+        assert_eq!(
+            LauncherRetry::check((&reservation, &worker), (&reservation, "other-worker")),
+            Err(Error("DAILY_CUSTODY_RETRY_MISMATCH"))
+        );
+        assert!(matches!(
+            native.inspect_daily_reservation_after_loss(&changed),
+            Err(crate::native_task::CommandError::Rejected(
+                Rejection::Conflict
+            ))
+        ));
+
+        // Advance the lease clock for this one attempt, then let the native
+        // recovery writer establish the hold. Reply truncation does not itself
+        // prove non-start, stop, or even that a lease has expired.
+        assert_eq!(
+            db.execute(
+                "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+                [&admission.fence.attempt]
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            writer.recover_expired(&consumer_id).unwrap(),
+            Recovery::Held
+        );
+        drop(writer);
+        drop(native);
+        let native = SqliteTaskStore::open_read_only(&path).unwrap();
+        let exact = prepare_reservation(&fresh(), &native, &configured, &repaired, &grant, &writes)
+            .unwrap()
+            .unwrap();
+        let before_retry = native.inspect_hold(&consumer_id).unwrap().unwrap();
+        assert_eq!(before_retry.summary.attempt, admission.fence.attempt);
+        assert_eq!(before_retry.summary.epoch, admission.fence.epoch);
+        assert_eq!(before_retry.summary.generation, blocked_highwater + 1);
+        assert_eq!(before_retry.writes, writes);
+        assert_eq!(
+            launcher.reopen(&native, &exact, &worker),
+            Ok(LostReservationReply::HeldWithoutReplayAuthority)
+        );
+        assert_eq!(
+            launcher.reopen(&native, &exact, &worker),
+            Err(Error("DAILY_CUSTODY_RETRY_SPENT"))
+        );
+        let mut writer = SqliteTaskStore::open(&path).unwrap();
+        assert!(
+            writer
+                .reserve_daily_predecessor_fixture(&exact, &worker)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            writer
+                .claim(&consumer_id, &worker, 60_000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            writer.renew(&admission.fence, 60_000),
+            Err(crate::native_task::CommandError::Rejected(Rejection::Stale))
+        ));
+        assert_eq!(
+            native.inspect_hold(&consumer_id).unwrap(),
+            Some(before_retry)
+        );
+        assert!(
+            native
+                .read_catalog_invocation(&consumer_id)
+                .unwrap()
+                .unwrap()
+                .accepted
+                .is_none()
+        );
+        assert_eq!(consumer_state(), (1, 1, 1));
+        assert_eq!(highwater(), blocked_highwater + 1);
         for (action, retained) in actions.into_iter().zip(&failed) {
             assert_eq!(
                 reopen(&reopened, &native, &policy(action), retained, None),

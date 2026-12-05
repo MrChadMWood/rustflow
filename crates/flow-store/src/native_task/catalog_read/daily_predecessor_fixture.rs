@@ -12,8 +12,17 @@ pub(crate) struct ProducerPoint {
     pub(crate) receipt: Receipt,
 }
 
+impl PartialEq for ProducerPoint {
+    fn eq(&self, other: &Self) -> bool {
+        self.invocation == other.invocation
+            && self.receipt == other.receipt
+            && self.outputs.canonical_json() == other.outputs.canonical_json()
+    }
+}
+
 /// Handoff from the trusted workspace fixture controller, not a request API.
 /// Consumer inputs pin the checked condition, original and repaired cuts.
+#[derive(PartialEq)]
 pub(crate) struct Reservation {
     pub(crate) deployment: Deployment,
     pub(crate) consumer: Invocation,
@@ -24,9 +33,15 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
-    fn stage(&self, tx: &Connection, deployment: &Deployment, id: &InvocationId) -> Result<()> {
+    fn check_witnesses(
+        &self,
+        tx: &Connection,
+        deployment: &Deployment,
+        id: &InvocationId,
+    ) -> Result<()> {
         if &self.deployment != deployment
             || &self.consumer.id != id
+            || self.writes.namespace().as_str() != deployment.namespace
             || self.failed.invocation.id.run == self.repair.invocation.id.run
             || self.failed.invocation.definition != self.repair.invocation.definition
             || self.failed.invocation.id.revision != id.revision
@@ -58,6 +73,11 @@ impl Reservation {
         {
             return Err(Rejection::Conflict.into());
         }
+        Ok(())
+    }
+
+    fn stage(&self, tx: &Connection, deployment: &Deployment, id: &InvocationId) -> Result<()> {
+        self.check_witnesses(tx, deployment, id)?;
         SqliteTaskStore::prepare_bound_submission(
             &self.consumer,
             None,
@@ -96,6 +116,15 @@ impl ClaimWriter<'_> {
     }
 }
 
+/// Passive observations, never an admission or an attempt credential. A
+/// matching durable row does not identify which launcher request won.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LostReservationReply {
+    NotObserved,
+    Unconfirmed,
+    HeldWithoutReplayAuthority,
+}
+
 impl SqliteTaskStore {
     pub(crate) fn reserve_daily_predecessor_fixture(
         &mut self,
@@ -125,6 +154,46 @@ impl SqliteTaskStore {
         let result = read_point(&tx, deployment, expected, outputs, pinned)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    pub(crate) fn inspect_daily_reservation_after_loss(
+        &self,
+        binding: &Reservation,
+    ) -> Result<LostReservationReply> {
+        use LostReservationReply::*;
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let deployment = &self.deployment;
+        require_active(&tx, deployment)?;
+        let id = &binding.consumer.id;
+        binding.check_witnesses(&tx, deployment, id)?;
+        let observation = match read_invocation(&tx, id)? {
+            None => NotObserved,
+            Some(row) => {
+                if row.invocation != binding.consumer
+                    || row.epoch != 1
+                    || !write_scope::matches_declaration(&tx, id, Some(&binding.writes))?
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                // Use the native current-attempt/reservation join; don't mint
+                // a Fence from its internal attempt label or from row presence.
+                let point = Self::read_catalog_invocation_on(&tx, &deployment.namespace, id, 0)?
+                    .ok_or(CommandError::Format)?;
+                match (row.state.as_str(), point.recovery_hold) {
+                    ("claimed", None) => Unconfirmed,
+                    ("held", Some(CatalogRecoveryHold::Scoped(hold)))
+                        if hold.writes == binding.writes
+                            && hold.summary.reason == HoldReason::PriorDispatchUnresolved =>
+                    {
+                        HeldWithoutReplayAuthority
+                    }
+                    _ => return Err(Rejection::Stale.into()),
+                }
+            }
+        };
+        tx.commit()?;
+        Ok(observation)
     }
 }
 
