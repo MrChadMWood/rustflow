@@ -1,6 +1,8 @@
 //! A fixture-local source reader, not a stock worker completion attachment.
 #[path = "poll_observation/capture_window.rs"]
 mod capture_window;
+#[path = "poll_observation/checkpoint_race.rs"]
+mod checkpoint_race;
 #[path = "poll_observation/ordinary_binding.rs"]
 mod ordinary_binding;
 #[path = "../fixtures/sample_orders.rs"]
