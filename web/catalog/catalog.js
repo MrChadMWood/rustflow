@@ -85,6 +85,32 @@ function showInvocations(parent, evidence) {
     }
 }
 
+function showFixtureConsumption(parent, point) {
+    const {consumer_invocation: consumer, retained_confirmation: confirmation} = point;
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", "Exact consumption evidence (private fixture)");
+    add(section, "h3", "Exact consumption evidence (private fixture)");
+    const dl = add(section, "dl", "");
+    field(dl, "Native consumption", confirmation ? "Confirmed" : "Unknown");
+    field(dl, "Capture source", point.source);
+    field(dl, "Source revision cut", point.source_revision_cut);
+    field(dl, "Consumption scope digest", point.scope_digest);
+    field(dl, "Exact input selection digest", point.input_selection_digest);
+    field(dl, "Producer commit", point.producer_commit);
+    field(dl, "Input materialization", point.materialization);
+    field(dl, "Asset binding", point.binding);
+    field(dl, "Asset coordinate", point.coordinate);
+    field(dl, "Selected consumer invocation", `${consumer.run} / ${consumer.revision} / ${consumer.task}`);
+    field(dl, "Selected operation", point.operation);
+    if (confirmation) {
+        field(dl, "Accepted consumer commit", confirmation.commit);
+        field(dl, "Accepted outcome digest", confirmation.outcome_digest);
+    } else {
+        add(section, "p", "No exact scoped confirmation was visible at this cut. This does not prove non-consumption or permission to retry.");
+    }
+    add(section, "p", "Retained native evidence only; independent destination finality was not checked.");
+}
+
 let busy = false;
 async function action(fn) {
     if (busy) return;
@@ -172,6 +198,7 @@ async function start() {
         else if (kind === "run") {
             list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
             showInvocations(detail, v.invocation_evidence);
+            if (v.fixture_consumption) showFixtureConsumption(detail, v.fixture_consumption);
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {

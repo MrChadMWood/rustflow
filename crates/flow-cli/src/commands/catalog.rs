@@ -23,6 +23,8 @@ mod checked;
 #[cfg(test)]
 mod composition;
 mod exact_check;
+#[cfg(all(test, target_os = "linux"))]
+mod fixture_consumption;
 mod invocation_detail;
 #[cfg(target_os = "linux")]
 mod managed;
@@ -184,6 +186,8 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
 struct Details {
     invocations: Option<Value>,
     exact_check: Option<exact_check::Projection>,
+    #[cfg(all(test, target_os = "linux"))]
+    fixture_consumption: Option<Value>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -321,7 +325,12 @@ fn project_with_invocations(
         );
         run_detail["invocation_evidence"] = evidence;
     }
-    // Hash the exact detail we will seal, including selected misses and holds.
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(evidence) = details.fixture_consumption {
+        run_detail["fixture_consumption"] = evidence;
+    }
+    // Hash the exact detail we will seal, including selected misses, holds
+    // and (in the private harness) the singleton consumption point.
     let mut selection = vec![
         json!(backend.selection_domain()),
         json!(read.deployment),

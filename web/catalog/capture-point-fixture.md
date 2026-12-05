@@ -87,15 +87,17 @@ materialization ID and does not inherit confirmation.
 
 ## Public enabling boundary
 
-There is no new CLI, catalog schema, stable reader format, or public export.
-The separate private browser page does not prove stock catalog rendering. A
+There is no new CLI, stable reader format, or public export. The separate
+capture/backlog page does not prove stock catalog rendering for that combined
+point. The [private consumption-only fixture](README.md#private-stopped-service-consumption-point)
+uses the normal publisher and browser for the native consumption cut. A
 public adapter must bind exact capture commit/revision/source, materialization
 and its source schema to the deployment and to a bounded native selection;
 accept empty evidence only for its exact commit, revision and window, including
 the retained schema/outcome; and join backlog and any exact scoped confirmation
 within one pinned native read (or consume an equivalent immutable trusted
 read bundle). The internal consumption cut is not yet composed with backlog,
-completed-empty schema projection, exact checks, or static publication.
+completed-empty schema projection, or exact checks.
 `read_completed_empty_capture` currently returns a receipt, not
 the retained envelope for schema discovery. This fixture owns the submitted
 envelope and verifies it; a public exporter must not guess it from current

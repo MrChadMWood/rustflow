@@ -142,6 +142,26 @@ function invocationEvidence(v, run, root) {
         && new Set(v.points.map(({invocation: i}) => `${i.revision}/${i.task}`)).size === v.points.length;
 }
 
+// Fixture-only singleton from the native read, never inferred from task
+// success, a missing row, or data read independently from another cut.
+function fixtureConsumption(v, root) {
+    const ref = (s, domain) => typeof s === "string" && s.startsWith(`${domain}:`)
+        && digest(s.slice(domain.length + 1));
+    return root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
+        && shape(v, "format", "source", "source_revision_cut", "scope_digest", "input_selection_digest",
+            "producer_commit", "materialization", "binding", "coordinate", "consumer_invocation",
+            "operation", "retained_confirmation")
+        && v.format === "rustflow.fixture-catalog-consumption/1"
+        && nativeKey(v.source) && positiveI64(v.source_revision_cut)
+        && digest(v.scope_digest) && digest(v.input_selection_digest)
+        && nativeKey(v.producer_commit) && ref(v.materialization, "materialization")
+        && ref(v.binding, "asset_binding") && ref(v.coordinate, "asset_coordinate")
+        && shape(v.consumer_invocation, "run", "revision", "task") && Object.values(v.consumer_invocation).every(nativeKey)
+        && nativeKey(v.operation)
+        && nullable(c => shape(c, "commit", "outcome_digest") && nativeKey(c.commit) && digest(c.outcome_digest),
+            v.retained_confirmation);
+}
+
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
@@ -176,9 +196,12 @@ export async function openCatalog() {
         },
         async detail(kind, id, ref) {
             const v = await page(ref, "detail", kind);
-            const hasInvocationEvidence = kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, "invocation_evidence");
+            const runField = key => kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, key);
+            const hasInvocationEvidence = runField("invocation_evidence");
+            const hasFixtureConsumption = runField("fixture_consumption");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
+            if (hasFixtureConsumption) fields.push("fixture_consumption");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
@@ -186,6 +209,7 @@ export async function openCatalog() {
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
+            if (hasFixtureConsumption) check(fixtureConsumption(v.fixture_consumption, root));
             return v;
         },
     });
