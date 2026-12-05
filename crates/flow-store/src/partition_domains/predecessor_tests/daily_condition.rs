@@ -298,12 +298,13 @@ fn daily_condition_reopens_exact_failed_and_repaired_native_predecessor() {
     )
     .unwrap();
     let producer = |day: i64, tenant: &str, run, task, materializes| {
+        let utc = (day * DAY).to_string();
         let i = space
             .space()
             .members
             .iter()
             .position(|m| {
-                m["day"]["decimal"] == (day * DAY).to_string() && m["tenant"]["value"] == tenant
+                m["day"]["decimal"].as_str() == Some(utc.as_str()) && m["tenant"]["value"] == tenant
             })
             .unwrap();
         Producer::new(
