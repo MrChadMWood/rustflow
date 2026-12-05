@@ -2,6 +2,7 @@ use super::*;
 use crate::native_history::compaction_fixture::layout_path;
 use crate::native_task::{history_scope::restore_handoff, restore};
 use catalog::packed::{ROOT_FORMAT, inactive_fixture, read_head, static_fixture};
+use restore_handoff::packed_seal::CopyPaths;
 use std::{io::Read, os::unix::fs::MetadataExt};
 
 fn copies(generation: &str, manifests: &[Vec<u8>]) -> serde_json::Value {
@@ -603,10 +604,66 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
     assert_eq!(observed_head(&f, "packed"), sealed);
 }
 
+const PACKED_CHILD_ENV: &str = "RUSTFLOW_TEST_PACKED_SEAL_CHILD";
+const PACKED_CHILD_TEST: &str =
+    "native_task::history_scope::tests::managed_catalog::retention::compaction::packed_seal_child";
+const PACKED_EXIT: i32 = 73;
+
+#[test]
+fn packed_seal_child() {
+    let Ok(args) = std::env::var(PACKED_CHILD_ENV) else {
+        return;
+    };
+    let (root, target, scope, deployment, pin, run, marker_only): (
+        PathBuf,
+        PathBuf,
+        String,
+        Deployment,
+        ObjectPin,
+        String,
+        bool,
+    ) = serde_json::from_str(&args).unwrap();
+    let owner = Locators {
+        native: root.join("native.sqlite"),
+        archive: root.join("archive"),
+        destination: root.join("catalog"),
+        control: root.join("control"),
+    };
+    let guard = ScopeGuard::acquire_format(
+        owner,
+        &scope,
+        &deployment,
+        SidecarFormat::PackedCatalogFixture,
+    )
+    .unwrap();
+    let paths = CopyPaths {
+        native: &target.join("inactive.sqlite"),
+        destination: &target.join("catalog"),
+        archive: &target.join("archive"),
+    };
+    let _receipt = paths
+        .seal(&guard, &pin, &run, || {
+            if marker_only {
+                std::process::exit(PACKED_EXIT);
+            }
+        })
+        .unwrap();
+    // The real producer committed and synced the receipt. The outer
+    // caller receives no receipt, and no guard destructors run here.
+    std::process::exit(PACKED_EXIT);
+}
+
 #[test]
 fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
-    use restore_handoff::packed_seal::CopyPaths;
+    checked_inactive_packed_copy(false);
+}
 
+#[test]
+fn packed_marker_without_owner_intent_has_no_recovery_authority() {
+    checked_inactive_packed_copy(true);
+}
+
+fn checked_inactive_packed_copy(marker_only: bool) {
     let f = Fixture::new_format(SidecarFormat::PackedCatalogFixture);
     let scope = f.enroll().unwrap();
     let mut ids = Vec::new();
@@ -744,7 +801,7 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
         check(&renamed, &req.run).is_err(),
         "renamed is not completed"
     );
-    assert!(paths.seal(&guard, &renamed, &req.run).is_err());
+    assert!(paths.seal(&guard, &renamed, &req.run, || {}).is_err());
     assert!(!marker.exists(), "an unresolved switch cannot leave a seal");
 
     let complete = guard
@@ -795,11 +852,76 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
     );
     let wal = target.with_file_name("inactive.sqlite-wal");
     assert!(!wal.exists(), "packed readers leave the target closed");
-    let receipt = paths.seal(&guard, &complete, &req.run).unwrap();
+    let recover = || paths.recover(f.paths.clone(), &scope, &f.deployment, &complete, &req.run);
+    let exact_database = fs::read(&target).unwrap();
+    drop(guard);
+    assert!(matches!(recover(), Err(CommandError::Format)));
+    let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", PACKED_CHILD_TEST])
+        .env(
+            PACKED_CHILD_ENV,
+            serde_json::to_string(&(
+                f.root.path(),
+                scratch.path(),
+                &scope,
+                &f.deployment,
+                &complete,
+                &req.run,
+                marker_only,
+            ))
+            .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(outcome.status.code(), Some(PACKED_EXIT), "{outcome:?}");
     let sealed = fs::read(&marker).unwrap();
-    assert!(paths.seal(&guard, &complete, &req.run).is_err());
+    let sealed_identity = fs::metadata(&marker).unwrap().ino();
+    let journaled = fs::read(&sidecar).unwrap();
+    let recovered = recover();
+    assert_eq!(fs::read(&sidecar).unwrap(), journaled);
+    assert_eq!(fs::read(&target).unwrap(), exact_database);
+    assert_eq!(fs::read(&head).unwrap(), served);
+    assert_eq!(live_bytes(), before);
+    assert!(!wal.exists());
+
+    let guard = f.acquire(&scope).unwrap();
+    assert!(paths.seal(&guard, &complete, &req.run, || {}).is_err());
     assert_eq!(fs::read(&marker).unwrap(), sealed);
+    assert_eq!(fs::metadata(&marker).unwrap().ino(), sealed_identity);
+    assert_eq!(fs::read(&sidecar).unwrap(), journaled);
+    if marker_only {
+        assert!(matches!(recovered, Err(CommandError::Format)));
+        assert_eq!(journaled, facts, "the orphan is not adopted");
+        assert_eq!(
+            inactive_fixture::check_copy(
+                &guard,
+                &target,
+                &destination,
+                &archive,
+                &complete,
+                &req.run
+            )
+            .unwrap(),
+            rows,
+            "a fully checked copy and original marker are still insufficient"
+        );
+        return;
+    }
+    assert_ne!(journaled, facts, "the child must have retained the receipt");
+    let (receipt, recovered_rows) = recovered.unwrap();
+    assert_eq!(recovered_rows, rows);
+    let receipt_value = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(
+        receipt_value,
+        json!({
+            "marker": {"dev": fs::metadata(&marker).unwrap().dev(), "ino": sealed_identity},
+            "digest": blob_digest(&sealed),
+        })
+    );
     let reopen = || paths.reopen(&guard, &complete, &req.run, &receipt);
+    let check = |pin: &ObjectPin, run: &str| {
+        inactive_fixture::check_copy(&guard, &target, &destination, &archive, pin, run)
+    };
     assert_eq!(reopen().unwrap(), rows);
     assert!(paths.reopen(&guard, &old, &req.run, &receipt).is_err());
     assert!(
@@ -841,7 +963,6 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
 
     // The same inode with a different valid native snapshot is insufficient
     // even when the packed verifier alone selects the very same rows.
-    let exact_database = fs::read(&target).unwrap();
     {
         let detached = SqliteTaskStore::open(&target).unwrap();
         detached
@@ -951,11 +1072,23 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
     fs::write(&packed_file, exact_data).unwrap();
     assert_eq!(check(&complete, &req.run).unwrap(), rows);
     drop(guard);
-    let guard = f.acquire(&scope).unwrap();
-    let receipt = serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let saved_target = target.with_extension("original");
+    fs::rename(&target, &saved_target).unwrap();
+    fs::copy(&saved_target, &target).unwrap();
+    assert!(
+        recover().is_err(),
+        "the retained receipt cannot adopt a byte-identical replacement"
+    );
+    fs::rename(saved_target, &target).unwrap();
+    assert!(
+        paths
+            .recover(f.paths.clone(), &scope, &f.deployment, &old, &req.run)
+            .is_err()
+    );
     assert_eq!(
-        paths.reopen(&guard, &complete, &req.run, &receipt).unwrap(),
-        rows
+        serde_json::to_value(recover().unwrap().0).unwrap(),
+        receipt_value,
+        "fresh recovery returns the same original receipt"
     );
     assert_eq!(fs::read(&marker).unwrap(), sealed);
     assert!(!wal.exists());
@@ -989,7 +1122,7 @@ fn checked_inactive_packed_copy_reopens_only_the_completed_run() {
         )
     );
 
-    assert_eq!(fs::read(&sidecar).unwrap(), facts);
+    assert_eq!(fs::read(&sidecar).unwrap(), journaled);
     assert_eq!(fs::read(&head).unwrap(), served);
     assert_eq!(live_bytes(), before);
     assert!(restore_handoff::active(&live).unwrap());
