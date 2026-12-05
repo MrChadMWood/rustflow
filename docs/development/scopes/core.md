@@ -1002,6 +1002,55 @@ settled. The native admission owner must verify those inputs when reserving a
 dependent and retain the matched reason; this planner alone does not record
 skip/failure, establish non-start, or grant a dispatch or repeat.
 
+#### Checked custody for one cross-run repair
+
+The Linux unit-test contract exercises one prior-day `up.result`
+materialization from a separate native run for a workspace workflow's `down`
+task. It separates four authorities:
+
+- **Producer:** At the selected workspace sequence, reopen the validated
+  immutable workflow intention (Definition, Plan, Run, task commands and
+  TIME-bound anchor) and the registered produced asset binding. The fixture
+  submitter derives the separate native declaration from that planned
+  producer, the required prior-day assignment and the reviewed native run
+  identity. The native reader checks that declaration, the settled receipt and,
+  on success, its complete one-slot outcome bundle in one read transaction.
+- **Condition:** The trusted fixture controller selects the consumer,
+  original producer, registered output slot and wait-for-repair, skip or
+  fail-before-execution action. The civil planner proves the prior coordinate
+  from the consumer's retained assignment. A same-coordinate, same-byte
+  success from another native run is not an approved producer.
+- **Cut:** The controller retains the one-point revision and exact receipt
+  (or unresolved classification) separately from the workspace sequence.
+  The point is not a timestamp or a query for the latest outcome; reopening
+  an unresolved point does not refresh it. A receipt without the checked
+  success bundle refuses rather than becoming a successful or absent output.
+- **Repair:** The controller reviews a named native replacement against
+  the exact original settled failure. Accepted failure under an unreleased
+  producer scope still waits; the fixture separately exercises the existing
+  stopped-and-assessed release before repair selection. The replacement's
+  native declaration commits to the original failure point and the same
+  producer Definition and required coordinate/output. Naming an already
+  accepted, unbound run as a repair cannot supply that declaration. Reopen
+  checks the original failure and the exact accepted repair; the original
+  cut and its configured action stay unchanged.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  daily_predecessor_custody -- --test-threads=1
+```
+
+The controller is a trusted test harness, not a stock policy/repair issuer
+or a durable cut owner. It supplies the producer proposals without running
+a worker process. Workspace and native SQLite reads are distinct;
+there is no cross-database transaction, authoritative missing-point closure,
+durable grant issuance or arbitration, archive/restore reader, artifact
+availability guarantee, PostgreSQL, or installed route. Production still
+needs deployment-owned condition/repair issuance and retention, an
+authoritative exact historical outcome view, and verification at the
+existing reservation boundary. This fixture never submits the consumer or
+records a skip/failure as an executed outcome.
+
 ### Sparse accepted-capture ordering (R32-M4-04)
 
 `flow_core::capture_order::plan` expands an `ExactCaptureRequest` into

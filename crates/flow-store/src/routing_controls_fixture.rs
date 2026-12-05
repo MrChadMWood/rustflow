@@ -16,6 +16,26 @@ pub(super) fn pending(
     p: &OperationalProfile,
     finish: impl FnOnce(&mut Store<'_>, &Value),
 ) -> (Scratch, std::path::PathBuf, Value) {
+    with_construction(p, |store, command, path| {
+        store
+            .begin_workflow(
+                command,
+                &event("run", 9),
+                &object!({"up":event("command",10),"down":event("command",20)}),
+            )
+            .unwrap();
+        eprintln!(
+            "INDEPENDENT_FIXTURE {} pending public V1 writer",
+            path.display()
+        );
+        finish(store, command);
+    })
+}
+
+pub(super) fn with_construction(
+    p: &OperationalProfile,
+    finish: impl FnOnce(&mut Store<'_>, &Value, &Path),
+) -> (Scratch, std::path::PathBuf, Value) {
     let scratch = Scratch::new("routing-controls");
     let path = scratch.path().join("workspace");
     initialize(&path, &event_id("command").unwrap(), p).unwrap();
@@ -115,18 +135,7 @@ pub(super) fn pending(
         .unwrap();
     let command = object!({"schema_version":1,"command_id":event("command",9),"workspace":state(&store.connection).unwrap()["workspace_id"],"operation":"run_workflow",
         "arguments":{"construction_id":construction,"construction_request_digest":constructed["request_digest"],"targets":[{"task_path":"down","output_name":"result"}]},"profile_id":p.profile_id,"trust_grants":[],"expected_incarnation":owner.incarnation});
-    store
-        .begin_workflow(
-            &command,
-            &event("run", 9),
-            &object!({"up":event("command",10),"down":event("command",20)}),
-        )
-        .unwrap();
-    eprintln!(
-        "INDEPENDENT_FIXTURE {} pending public V1 writer",
-        path.display()
-    );
-    finish(&mut store, &command);
+    finish(&mut store, &command, &path);
     (scratch, path, command)
 }
 

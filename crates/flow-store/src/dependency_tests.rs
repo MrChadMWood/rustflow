@@ -4984,6 +4984,9 @@ def down(payload): return payload + 22
         std::fs::remove_dir_all(path).unwrap();
     }
 }
+#[cfg(target_os = "linux")]
+#[path = "daily_predecessor_custody.rs"]
+mod daily_predecessor_custody;
 #[path = "routing_controls_fixture.rs"]
 pub(super) mod routing_controls_fixture;
 #[path = "routing_independent_tests.rs"]
