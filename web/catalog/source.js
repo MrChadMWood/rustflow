@@ -15,6 +15,7 @@ const digest = s => typeof s === "string" && s.startsWith("sha256:") && hex(s.sl
 const decimal = s => typeof s === "string" && s.length > 0 && s.length <= 20
     && !/[^0-9]/.test(s) && (s === "0" || s[0] !== "0") && (s.length < 20 || s <= "18446744073709551615");
 const nativeKey = s => typeof s === "string" && s.length > 0 && s.length <= 128 && !/[^a-zA-Z0-9_.:-]/.test(s);
+const invocationId = v => shape(v, "run", "revision", "task") && Object.values(v).every(nativeKey);
 const positiveI64 = s => decimal(s) && s !== "0" && s.length <= 19
     && (s.length < 19 || s <= "9223372036854775807");
 const nonnegativeI64 = s => s === "0" || positiveI64(s);
@@ -226,6 +227,69 @@ async function captureWindow(v, root) {
     return scope.digest === `sha256:${await sha256(bytes)}`;
 }
 
+// This version hashes the whole run detail using sorted object keys (the
+// publisher's serde_json Value ordering). Only bounded ASCII identifiers
+// and exact JSON integers are admitted by this projection's schema.
+function canonical(v) {
+    if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+    if (v !== null && typeof v === "object") {
+        return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`;
+    }
+    return JSON.stringify(v);
+}
+
+async function reconciledSensor(run, id, root) {
+    const v = run.reconciled_sensor;
+    const n = root.native;
+    const [range] = root.indexes.run;
+    if (!(root.mode === "export" && n.cut_kind === "selected-native-sha256"
+        && root.coverage.native === "partial" && root.coverage.archive === "unknown"
+        && root.coverage.observed === "unknown" && root.coverage.archive_watermark === null
+        && root.coverage.observed_watermark === null && !root.archives.length && root.observation === null
+        && !root.indexes.asset.length && root.indexes.run.length === 1 && range.first === id && range.last === id
+        && run.label === id && run.attempts === null && run.source_url === null && run.lineage === null
+        && run.status === "One selected reconciled load; overall run state not evaluated"
+        && shape(v, "format", "deployment", "captured_ms", "original", "attached_pass", "reconciliation",
+            "independent_pending", "correction", "completed_empty")
+        && v.format === "rustflow.catalog-reconciled-sensor/1" && v.completed_empty === "not_selected"
+        && shape(v.deployment, "namespace", "incarnation") && Object.values(v.deployment).every(nativeKey)
+        && v.deployment.namespace === n.workspace && v.deployment.incarnation === n.incarnation
+        && positiveI64(v.captured_ms) && BigInt(v.captured_ms) / 1000n === BigInt(root.freshness.captured_at)
+        && root.freshness.stale_after_seconds === null)) return false;
+    const captured = c => shape(c, "producer", "commit", "outcome_digest", "source", "cut", "revision", "window",
+        "source_schema", "reader", "selection_digest", "materialization", "result")
+        && invocationId(c.producer) && nativeKey(c.commit) && nativeKey(c.source)
+        && [c.outcome_digest, c.window, c.source_schema, c.reader, c.selection_digest].every(digest)
+        && positiveI64(c.cut) && positiveI64(c.revision) && cmpDecimal(c.revision, c.cut) <= 0
+        && contentRef(c.materialization, "materialization") && contentRef(c.result, "result");
+    const {original: o, attached_pass: pass, reconciliation: a, independent_pending: p, correction: c} = v;
+    if (!(captured(o)
+        && shape(pass, "evaluator", "evaluation_commit", "contract", "verdict") && pass.verdict === "pass"
+        && invocationId(pass.evaluator) && pass.evaluator.run !== id && pass.evaluator.run !== o.producer.run
+        && nativeKey(pass.evaluation_commit) && contentRef(pass.contract, "contract")
+        && shape(a, "invocation", "commit", "consumer", "scope_digest", "outcome_digest", "receipt_digest",
+            "original_attempt", "hold_generation", "resolution_generation", "status", "changed_rows", "target_materialization")
+        && invocationId(a.invocation) && a.invocation.run === id
+        && [a.commit, a.consumer, a.original_attempt].every(nativeKey)
+        && [a.scope_digest, a.outcome_digest, a.receipt_digest].every(digest)
+        && positiveI64(a.hold_generation) && positiveI64(a.resolution_generation)
+        && cmpDecimal(a.hold_generation, a.resolution_generation) < 0
+        && a.status === "reconciled_noop" && a.changed_rows === 0 && a.target_materialization === null
+        && shape(p, "consumer", "scope_digest", "policy_digest", "selection_digest", "materialization", "after", "limit", "next_after")
+        && nativeKey(p.consumer) && p.consumer !== a.consumer && p.scope_digest !== a.scope_digest
+        && [p.scope_digest, p.policy_digest, p.selection_digest].every(digest)
+        && p.selection_digest !== o.selection_digest
+        && p.materialization === o.materialization && nonnegativeI64(p.after) && cmpDecimal(p.after, o.revision) < 0
+        && uint(p.limit) && p.limit >= 1 && p.limit <= 32
+        && nullable(s => positiveI64(s) && cmpDecimal(s, o.revision) >= 0 && cmpDecimal(s, o.cut) < 0, p.next_after)
+        && shape(c, "capture", "check", "consumption") && c.check === "unknown" && c.consumption === "unknown"
+        && captured(c.capture) && c.capture.source === o.source && cmpDecimal(c.capture.revision, o.cut) > 0
+        && c.capture.materialization !== o.materialization
+        && new Set([o.commit, pass.evaluation_commit, a.commit, c.capture.commit]).size === 4)) return false;
+    const selected = canonical(["rustflow.sqlite-reconciled-sensor-catalog/1", run]);
+    return n.read_cut === await sha256(new TextEncoder().encode(selected));
+}
+
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
@@ -264,10 +328,12 @@ export async function openCatalog() {
             const hasInvocationEvidence = runField("invocation_evidence");
             const hasConsumptionEvidence = runField("consumption_evidence");
             const hasCaptureWindow = runField("capture_window");
+            const hasReconciledSensor = runField("reconciled_sensor");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
             if (hasCaptureWindow) fields.push("capture_window");
+            if (hasReconciledSensor) fields.push("reconciled_sensor");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
@@ -277,6 +343,8 @@ export async function openCatalog() {
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
+            if (hasReconciledSensor) check(!hasInvocationEvidence && !hasConsumptionEvidence && !hasCaptureWindow
+                && await reconciledSensor(v, id, root), "Invalid reconciled sensor detail");
             return v;
         },
     });

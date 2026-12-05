@@ -647,7 +647,7 @@ The fixture verifies refusal for a different mapped inode owner and for a
 linked or nonempty journal sidecar. Restoring the authorized input reproduces
 the same allowlisted evidence apart from the observation timestamp.
 
-#### Remaining static projection
+#### Detached static fixture
 
 The existing joined v1 read still refuses the real cut: revision 1 is
 nonempty, revision 2 is a correction, and the cross-run evaluator's inputs
@@ -655,24 +655,14 @@ are not the load's selection digest. No alternate or fabricated empty receipt
 can represent this journey. The standalone consumption detail does not join
 the capture/attachment or explain the audited zero-row reconciliation.
 
-The minimal shared change is one optional, versioned run detail
-(`reconciled_sensor`, on the consumer run) projected from this typed handoff.
-Use the selected deployment and captured time in the native root, seal the
-whole detail into the selected-cut digest, and validate the detail against the
-root and selected consumer invocation in the existing frontend. Display the
-referenced producer and cross-run evaluator with their exact IDs, the
-independent pending input with its own scope, the audit with zero changed
-rows and no materialization, the correction's two Unknowns, and
-“completed-empty evidence not selected”. Keep native coverage partial, with
-no archive/observation join or claim of independent destination finality.
-Use the existing page seals, generation preparation and atomic root switch.
-The current `export_selected_with_invocations` expects a `CatalogAcceptedRun`
-containing native receipts; share its lower publication stage after typed
-projection instead of forging run receipts or adding a parallel publisher.
-For the detached check, remove the original database/sidecars and remaining
-source files after export, then reuse the static Chromium GET-only harness
-to navigate one pinned generation. Invalid selectors or projection errors
-must leave the last published generation untouched. This change requires
-coordination with the shared publisher/frontend owners; no shared schema,
-CLI, browser generation, installed/production route or qualification is
-provided by the native handoff.
+The [reconciled-sensor fixture](../../web/catalog/reconciled-sensor-fixture.md)
+uses `--sensor-timer-reconcile-static` to run the separate, test-only publisher
+as the same mapped owner before native cleanup. It passes only exact in-memory
+selectors in a new 0600 file; the publisher reads the same stopped database.
+Only the finished sealed static generation leaves that scratch. After the
+scratch is removed, Chromium navigates the consumer run over GET-only static
+HTTP. The optional, versioned `reconciled_sensor` detail preserves the
+cross-run PASS, audited zero-row confirmation, unrelated pending scope,
+correction Unknowns and explicit completed-empty omission. Coverage is
+partial. There is no stock format-77 CLI, installed/production route, or
+qualification claim.

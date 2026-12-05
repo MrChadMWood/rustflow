@@ -23,7 +23,12 @@ use flow_model::{
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     protected_admission::{StableKey, WriteScope},
 };
-use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::PermissionsExt};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU64,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    process::Command,
+};
 
 const SENSOR: &str = "select-scheduled-orders";
 const POLL: &str = "select-orders-original";
@@ -102,6 +107,58 @@ fn fresh_format77_timer_capture_reconciles_original_checked_load() {
     );
     assert!(std::env::var_os("RUSTFLOW_TEST_SENSOR_RECONCILE").is_some());
     exercise(true);
+}
+
+fn publish_for_detached_browser(path: &Path, pins: &settled_sensor_fixture::Selection<'_>) {
+    // Only selection operands from this run cross into the separate test
+    // process. Both children share the mapped owner and the original stopped DB.
+    let original = pins.original;
+    let file = path.with_file_name("static-selection.json");
+    let input = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    serde_json::to_writer(
+        input,
+        &serde_json::json!({
+            "workspace": original.deployment.namespace,
+            "incarnation": original.deployment.incarnation,
+            "consumer_run": original.consumer_invocation.run,
+            "consumer_revision": original.consumer_invocation.revision,
+            "consumer_task": original.consumer_invocation.task,
+            "operation": original.operation,
+            "original_recipe": original.capture.canonical_json(),
+            "producer_commit": original.producer_commit,
+            "required_check": pins.required_check,
+            "evaluation_commit": pins.evaluation_commit,
+            "confirmation_commit": pins.confirmation_commit,
+            "correction_recipe": pins.correction.canonical_json(),
+            "correction_commit": pins.correction_commit,
+            "independent_consumer": pins.independent_consumer,
+        }),
+    )
+    .unwrap();
+    let status = Command::new("/reconciled-static-publisher")
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "commands::catalog::reconciled_sensor::reconciled_sensor_static_browser_fixture",
+        ])
+        .env_clear()
+        .env("LD_LIBRARY_PATH", "/fixture-libs")
+        .env("CATALOG_TEST_RECONCILED_DB", path)
+        .env("CATALOG_TEST_RECONCILED_PINS", &file)
+        .env(
+            "CATALOG_TEST_RECONCILED_OUTPUT",
+            "/reconciled-static/catalog",
+        )
+        .status()
+        .unwrap();
+    fs::remove_file(file).unwrap();
+    assert!(status.success(), "reconciled static publisher: {status}");
 }
 
 fn exercise(reconcile: bool) {
@@ -1014,6 +1071,9 @@ fn exercise(reconcile: bool) {
         &encoded["reconciliation"]["invocation"],
         "revision run task",
     );
+    if std::env::var_os("RUSTFLOW_TEST_SENSOR_STATIC").is_some() {
+        publish_for_detached_browser(&path, &pins);
+    }
     assert_eq!(database_digest(), before);
     println!(
         "FRESH_FORMAT77_TIMER_SENSOR_RECONCILED producer={} input={} result={} check={} sensor={} selection={} load={} receipt={} passive_exact=true single_snapshot=true correction=unknown independent_consumer=pending capture_window=refused",

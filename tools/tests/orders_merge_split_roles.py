@@ -1,6 +1,7 @@
 """Run private merge recovery and sensor fixtures in a disposable role namespace."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -47,7 +48,13 @@ def stage(root, source, name):
 
 
 def main():
-    timer = len(sys.argv) == 4 and sys.argv[2] == "--sensor-timer-reconcile"
+    with ExitStack() as detached:
+        run(detached)
+
+
+def run(detached):
+    static = len(sys.argv) == 6 and sys.argv[2] == "--sensor-timer-reconcile-static"
+    timer = static or (len(sys.argv) == 4 and sys.argv[2] == "--sensor-timer-reconcile")
     reconcile = timer or (len(sys.argv) == 4 and sys.argv[2] == "--sensor-reconcile")
     fresh = reconcile or (len(sys.argv) == 4 and sys.argv[2] == "--sensor-fresh-writer")
     checked = len(sys.argv) == 5 and sys.argv[2] == "--sensor-pass-runtime"
@@ -60,12 +67,25 @@ def main():
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
         "or the built flow_store unit test and "
-        "[--sensor-fresh-writer | --sensor-reconcile | --sensor-timer-reconcile] FRESH_WRITER",
+        "[--sensor-fresh-writer | --sensor-reconcile | --sensor-timer-reconcile] FRESH_WRITER "
+        "or --sensor-timer-reconcile-static FRESH_WRITER PUBLISHER BROWSER_PYTHON",
     )
     association = runtime or fresh or sys.argv[2] == "--sensor-association"
     check(not (association and sparse), "sensor association and sparse are separate modes")
     check_namespace()
     check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
+    if static:
+        check(__debug__, "the detached fixture requires enabled Python assertions")
+        browser_python = Path(sys.argv[5])
+        check(
+            browser_python.is_absolute() and browser_python.is_file(),
+            "expected absolute browser Python",
+        )
+        links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
+        check(
+            [link["ifname"] for link in links] == ["lo"],
+            "expected a loopback-only network namespace",
+        )
     check(
         not any(
             " shared:" in line.split(" - ", 1)[0]
@@ -104,6 +124,11 @@ def main():
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
+        if static:
+            stage(root, Path(sys.argv[4]), "reconciled-static-publisher")
+            catalog = root / "reconciled-static/catalog"
+            catalog.parent.mkdir(mode=0o700)
+            catalog.mkdir(mode=0o700)
         (root / "merge-fixture").write_text(
             "sensor fresh writer\n"
             if fresh
@@ -150,6 +175,8 @@ def main():
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"
         if reconcile:
             env["RUSTFLOW_TEST_SENSOR_RECONCILE"] = "1"
+        if static:
+            env["RUSTFLOW_TEST_SENSOR_STATIC"] = "1"
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact", test, "--nocapture",
@@ -157,6 +184,34 @@ def main():
             env=env,
             preexec_fn=enter,
             close_fds=True,
+            timeout=60,
+            check=True,
+        )
+        if static:
+            from web.catalog.reconciled_sensor_browser_test import verify
+
+            # No native path is transferred. Check the finished seal and
+            # copy only verified static members once all test children exit.
+            check(
+                {p.name for p in (root / "proc").iterdir() if p.name.isdecimal()} == {"1"},
+                "native process survived the fixture",
+            )
+            _, _, _, files = verify(catalog)
+            host = Path(
+                detached.enter_context(TemporaryDirectory(prefix="rf-reconciled-static-"))
+            ).resolve()
+            for name in sorted(files):
+                out = host / "catalog" / name
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(catalog / name, out)
+            removed = root.parent
+
+    if static:
+        check(not os.path.lexists(removed), "native fixture scratch survived cleanup")
+        subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+        browser_test = Path(__file__).resolve().parents[2] / "web/catalog/reconciled_sensor_browser_test.py"
+        subprocess.run(
+            [browser_python, "-B", browser_test, host, "--removed-source", removed],
             timeout=60,
             check=True,
         )
