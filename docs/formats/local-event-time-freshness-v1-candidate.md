@@ -444,12 +444,10 @@ releases the retained export.
 This is a checked **historical-input contract**, not a positive freshness
 verdict for the sample. The sample's seal is a change-sequence bound, not an
 event-time complete-before assertion. The local raw-byte copy is not a
-source-owner-issued hold on authenticated event-time testimony. To qualify the
-sample, the authorized source owner must issue a durable locator for the
-original cut with explicit event-time testimony, and the independent policy
-owner must issue the exact held policy and trusted digest. The existing
-format-76 preparation consumes a held authenticated workspace source and
-separate policy; its atomic attachment path accepts standalone materialization
+source-owner-issued hold on authenticated event-time testimony. The original
+sample is left unchanged; the next fixture uses a separate, fresh source.
+The existing format-76 preparation consumes a held authenticated workspace
+source and separate policy; its atomic attachment path accepts standalone materialization
 completions, not capture completions that also advance a checkpoint. An
 authorized capture attachment would need a reviewed binding at that existing
 fenced acceptance boundary, not a second acceptance, a backfilled receipt, or
@@ -463,3 +461,56 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   workspace::freshness::native_point::observed_sample::observed_sample_freshness_reopens_exact_historical_input_without_issuing_hold \
   -- --exact --test-threads=1
 ```
+
+### R32-M4-02: owner-issued event-time attestation for a fresh capture
+
+The [timestamped capture fixture](../../crates/flow-store/src/freshness/capture_attestation.rs)
+uses a new bounded stream, `timestamped-sample-orders-v1`. Its first event
+and the source owner's observation use sampled UTC Unix seconds, not native
+receipt clocks, sequence numbers, or times retrofitted onto the earlier sample.
+The fixture source owns the complete append stream: it closes the first event's
+time window, explicitly attests completeness strictly before the observation
+second, and does not introduce earlier events when it appends to the next
+window. The sequence seal by itself still makes no such claim.
+
+The source owner publishes the exact snapshot together with a separate attestation
+in a protected no-replace hold. The independent policy owner publishes a second
+hold for the planned invocation/landing, pinned snapshot and observation,
+required exclusive horizon, expiry and explicit evaluation time. The test
+provisions the two exact digests from those owners, not from the accepted
+bundle, source head, or archive. This is the same trusted local test UID in
+separate fixture roles, not credentialed production issuers. The consumer
+reuses the checked format-76 policy binding and fixed-horizon evaluator:
+the original deployment, fence/commit, cut 1, window, cursor, schema and exact
+materialization/Result must all agree; the held snapshot reproduces the
+landing length and digest. The positive verdict is `FRESH` for that explicit
+evaluation time, not a rolling freshness verdict.
+
+The reader reopens those holds and the original version after cut 2 advances
+the same coordinate and the live source and CAS are removed. A sequence seal
+in place of testimony, a wrong source or policy pin, a later cut or subject,
+and even an independently pinned policy naming the wrong invocation revision
+refuse. Acknowledging the exact original manifest and Parquet batch does not
+satisfy custody, even if one of the holds is unavailable. The original
+format-76 receipt has no attachment and the disposition is `Retain`.
+
+**Remaining transaction gap:** `complete_local_capture_batch` verifies the
+capture-bound outcome and calls `complete_prepared` with the capture (and no
+freshness operand). Format-76 `complete_freshness` expects the bare standalone
+bundle digest, supplies no capture, and accepts `Prepared` only from the
+authenticated workspace-source custody path. It cannot commit these two
+capture-owner operands together with the original result, checkpoint
+advance and outbox row. A shared change would need to authorize these exact
+operands for that single fenced transaction and reconcile its attachment by the
+original commit. This fixture does not retrofit a receipt, use a second
+acceptance, transfer custody or release either hold. No stock format, installed
+route or public dispatch changes.
+
+```sh
+FRESHNESS_KEEP_CAPTURE_ATTESTATION=1 cargo test --offline --locked -j1 -p flow-store --lib \
+  owner_attested_capture_keeps_original_event_time_cut_and_custody \
+  -- --test-threads=1 --nocapture
+```
+
+The optional environment variable preserves the stopped test scratch, including
+the original receipt, archive and both fixture holds, for evidence review.
