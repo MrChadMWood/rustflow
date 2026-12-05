@@ -22,6 +22,7 @@ const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 mod checked;
 #[cfg(test)]
 mod composition;
+mod exact_check;
 mod invocation_detail;
 #[cfg(target_os = "linux")]
 mod managed;
@@ -95,6 +96,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-check") {
+        return exact_check::execute(Path::new(db), Path::new(destination), run, rest);
+    }
     let (assets, observation) = match rest.iter().position(|a| a == "--observation") {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
@@ -169,8 +173,17 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         read,
         archive_root,
         observation,
-        invocation_evidence,
+        Details {
+            invocations: invocation_evidence,
+            ..Details::default()
+        },
     )
+}
+
+#[derive(Default)]
+struct Details {
+    invocations: Option<Value>,
+    exact_check: Option<exact_check::Projection>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -183,7 +196,7 @@ fn export_selected_with_invocations(
     read: CatalogAcceptedRun,
     archive_root: Option<&Path>,
     observation: Option<observed::Capture>,
-    invocation_evidence: Option<Value>,
+    details: Details,
 ) -> Result<Success, Error> {
     if archive_root.is_some() == read.archives.is_empty() {
         return Err(ARCHIVE_UNAVAILABLE);
@@ -218,7 +231,7 @@ fn export_selected_with_invocations(
         &read,
         manifest_bytes,
         observation,
-        invocation_evidence,
+        details,
     )?;
     let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
     switch_root(
@@ -257,7 +270,7 @@ fn project(
         read,
         manifest_bytes,
         observation,
-        None,
+        Details::default(),
     )
 }
 
@@ -268,7 +281,7 @@ fn project_with_invocations(
     read: &CatalogAcceptedRun,
     manifest_bytes: Vec<Vec<u8>>,
     observation: Option<observed::Capture>,
-    invocation_evidence: Option<Value>,
+    details: Details,
 ) -> Result<Projection, Error> {
     let manifests = manifest_bytes
         .into_iter()
@@ -301,26 +314,36 @@ fn project_with_invocations(
     }
     let mut run_detail = json!({"id":run,"label":run,"status":"Retained accepted tasks only; overall run state not evaluated",
         "source_url":null,"attempts":attempts,"lineage":null});
-    let exact_points = invocation_evidence.is_some();
-    if let Some(evidence) = invocation_evidence {
+    let exact_points = details.invocations.is_some();
+    if let Some(evidence) = details.invocations {
         run_detail["status"] = json!(
             "Retained accepted tasks and exact invocation points only; overall run state not evaluated"
         );
         run_detail["invocation_evidence"] = evidence;
     }
     // Hash the exact detail we will seal, including selected misses and holds.
-    let selected = serde_json::to_vec(&json!([
-        backend.selection_domain(),
-        read.deployment,
-        run_detail,
-        receipts,
-        read.assets,
-        read.archives
-            .iter()
-            .map(|b| (&b.batch_id, &b.manifest))
-            .collect::<Vec<_>>()
-    ]))
-    .map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    let mut selection = vec![
+        json!(backend.selection_domain()),
+        json!(read.deployment),
+        run_detail.clone(),
+        json!(receipts),
+        json!(read.assets),
+        json!(
+            read.archives
+                .iter()
+                .map(|b| (&b.batch_id, &b.manifest))
+                .collect::<Vec<_>>()
+        ),
+    ];
+    let exact_check = details.exact_check.is_some();
+    if let Some(check) = &details.exact_check {
+        selection.push(json!([
+            "rustflow.catalog-exact-check/1",
+            check.evidence,
+            check.asset_detail
+        ]));
+    }
+    let selected = serde_json::to_vec(&selection).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
     let digest = identity::blob_digest(&selected);
     let cut = &digest["sha256:".len()..];
     for (asset, version) in &read.assets {
@@ -334,6 +357,16 @@ fn project_with_invocations(
             }),
         )?;
         asset_rows.push(json!({"id":asset, "label":asset, "detail":detail}));
+    }
+    if let Some(check) = details.exact_check {
+        let id = check.asset_detail["id"].clone();
+        let detail = seal(
+            &mut pages,
+            generation,
+            PageKind::AssetDetail,
+            check.asset_detail,
+        )?;
+        asset_rows.push(json!({"id":id, "label":id, "detail":detail}));
     }
     let asset_ranges = ranges(&mut pages, generation, PageKind::AssetIndex, asset_rows)?;
     let detail = seal(&mut pages, generation, PageKind::RunDetail, run_detail)?;
@@ -351,11 +384,16 @@ fn project_with_invocations(
     let archived = !manifests.is_empty();
     let source = backend.label();
     let note = format!(
-        "One selected {source} run's accepted tasks and explicitly selected unpartitioned materializations. {}Native lineage, checks and schemas not evaluated. {} {}",
+        "One selected {source} run's accepted tasks{scope}. {}{} {} {}",
         if exact_points {
             "Exact invocation points only; unlisted invocations unknown. "
         } else {
             ""
+        },
+        if exact_check {
+            "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
+        } else {
+            "Native lineage, checks and schemas not evaluated."
         },
         if archived {
             format!(
@@ -368,7 +406,12 @@ fn project_with_invocations(
             "Observation source captured independently: no shared observation snapshot or cross-source identity join."
         } else {
             "No observation join."
-        }
+        },
+        scope = if exact_check {
+            ""
+        } else {
+            " and explicitly selected unpartitioned materializations"
+        },
     );
     let root = json!({"format":FORMAT,"mode":"export","generation":generation,
         "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
