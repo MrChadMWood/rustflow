@@ -16,15 +16,15 @@ use std::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::Path,
     time::{Duration, Instant},
 };
 
 pub(super) const MAX_RECEIPT: usize = 4096;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) fn private_endpoint(path: &Path, uid: u32) -> Result<(), Error> {
-    if endpoint_mode(path, uid).ok() == Some(0o600) {
+fn receipt_endpoint(binding: &Binding) -> Result<(), Error> {
+    let roles = &binding.roles;
+    if endpoint_mode(&roles.receipt_socket, roles.receipt_uid).ok() == Some(0o660) {
         Ok(())
     } else {
         Err(CONFIG)
@@ -33,17 +33,13 @@ pub(super) fn private_endpoint(path: &Path, uid: u32) -> Result<(), Error> {
 
 /// Serve the one provisioned binding, with no access to the native store,
 /// input bytes, or merge writer.
-pub(super) fn serve(
-    path: &Path,
-    uid: u32,
-    binding: &Binding,
-    reader: &destination::OriginalReader,
-) -> Result<(), Error> {
-    private_endpoint(path, uid)?;
+pub(super) fn serve(binding: &Binding, reader: &destination::OriginalReader) -> Result<(), Error> {
+    receipt_endpoint(binding)?;
+    let path = &binding.roles.receipt_socket;
     // Never adopt or remove a preexisting socket.
     let listener = UnixListener::bind(path).map_err(|_| CONFIG)?;
     let result = (|| {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|_| CONFIG)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o660)).map_err(|_| CONFIG)?;
         // Readiness is separate from destination confirmation.
         writeln!(io::stdout().lock(), "ready").map_err(|_| UNCONFIRMED)?;
         let mut ready = [PollFd::new(&listener, PollFlags::IN)];
@@ -54,31 +50,20 @@ pub(super) fn serve(
         if poll(&mut ready, Some(&timeout)).map_err(|_| UNCONFIRMED)? != 1 {
             return Err(UNCONFIRMED);
         }
-        let (mut stream, _) = listener.accept().map_err(|_| UNCONFIRMED)?;
-        if !socket_peercred(&stream).is_ok_and(|c| c.uid.as_raw() == uid) {
-            return Err(UNCONFIRMED);
-        }
-        let mut request = [0; 72]; // sha256: + 64 hex digits + one overflow byte
-        if frame(&mut stream, &mut request)? != binding.identity.as_bytes() {
-            return Err(UNCONFIRMED);
-        }
-        let receipt = reader.read(binding)?.canonical_json();
-        write(&mut stream, receipt.as_bytes())
+        let (stream, _) = listener.accept().map_err(|_| UNCONFIRMED)?;
+        serve_connection(stream, binding, reader)
     })();
     let _ = fs::remove_file(path);
     result
 }
 
-pub(super) fn lookup(
-    path: &Path,
-    uid: u32,
-    binding: &Binding,
-) -> Result<ConsumptionConfirmation, Error> {
-    private_endpoint(path, uid)?;
+pub(super) fn lookup(binding: &Binding) -> Result<ConsumptionConfirmation, Error> {
+    receipt_endpoint(binding)?;
+    let path = &binding.roles.receipt_socket;
     let metadata = fs::symlink_metadata(path).map_err(|_| UNCONFIRMED)?;
     if !metadata.file_type().is_socket()
-        || metadata.uid() != uid
-        || metadata.mode() & 0o7777 != 0o600
+        || metadata.uid() != binding.roles.receipt_uid
+        || metadata.mode() & 0o7777 != 0o660
     {
         return Err(UNCONFIRMED);
     }
@@ -91,15 +76,55 @@ pub(super) fn lookup(
     )
     .map_err(|_| UNCONFIRMED)?;
     connect(&fd, &address).map_err(|_| UNCONFIRMED)?;
-    if !socket_peercred(&fd).is_ok_and(|c| c.uid.as_raw() == uid) {
-        return Err(UNCONFIRMED);
-    }
-    let mut stream = UnixStream::from(fd);
+    let stream = UnixStream::from(fd);
     stream.set_nonblocking(false).map_err(|_| UNCONFIRMED)?;
+    request_original(stream, binding)
+}
+
+fn request_original(
+    mut stream: UnixStream,
+    binding: &Binding,
+) -> Result<ConsumptionConfirmation, Error> {
+    authenticate(&stream, binding.roles.receipt_uid)?;
     write(&mut stream, binding.identity.as_bytes())?;
+    read_reply(&mut stream, binding)
+}
+
+fn serve_connection(
+    mut stream: UnixStream,
+    binding: &Binding,
+    reader: &destination::OriginalReader,
+) -> Result<(), Error> {
+    authenticate(&stream, binding.roles.operator_uid)?;
+    check_request(&mut stream, &binding.identity)?;
+    let receipt = reader.read(binding)?.canonical_json();
+    write(&mut stream, receipt.as_bytes())
+}
+
+fn read_reply(
+    stream: &mut UnixStream,
+    binding: &Binding,
+) -> Result<ConsumptionConfirmation, Error> {
     let mut reply = [0; MAX_RECEIPT + 1];
-    let raw = std::str::from_utf8(frame(&mut stream, &mut reply)?).map_err(|_| UNCONFIRMED)?;
+    let raw = std::str::from_utf8(frame(stream, &mut reply)?).map_err(|_| UNCONFIRMED)?;
     destination::parse_confirmation(binding, raw)
+}
+
+fn authenticate(fd: impl std::os::fd::AsFd, expected_uid: u32) -> Result<(), Error> {
+    if socket_peercred(fd).is_ok_and(|c| c.uid.as_raw() == expected_uid) {
+        Ok(())
+    } else {
+        Err(UNCONFIRMED)
+    }
+}
+
+fn check_request(stream: &mut UnixStream, identity: &str) -> Result<(), Error> {
+    let mut request = [0; 72]; // sha256: + 64 hex digits + one overflow byte
+    if frame(stream, &mut request)? == identity.as_bytes() {
+        Ok(())
+    } else {
+        Err(UNCONFIRMED)
+    }
 }
 
 fn frame<'a>(stream: &mut UnixStream, buf: &'a mut [u8]) -> Result<&'a [u8], Error> {
@@ -141,5 +166,138 @@ fn remaining(deadline: Instant) -> Result<Duration, Error> {
         Err(UNCONFIRMED)
     } else {
         Ok(time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operator::{BindingConfig, Roles};
+    use flow_model::{
+        identity::blob_digest,
+        native_consumption::{ConsumptionScope, ProtectedConsumptionIntent},
+    };
+    use rusqlite::Connection;
+    use serde_json::json;
+    use std::{num::NonZeroU64, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "private credential contract fixture requires a non-root Linux UID"]
+    fn exact_original_requires_the_configured_peer_and_binding() {
+        let uid = rustix::process::geteuid().as_raw();
+        assert_ne!(uid, 0, "the contract fixture runs without root");
+        let foreign = if uid == 42_000 { 42_001 } else { 42_000 };
+        let root = Scratch(
+            std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("rf-role-read-{}", std::process::id())),
+        );
+        fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
+        fs::set_permissions(&root.0, fs::Permissions::from_mode(0o2750)).unwrap();
+        let scope = ConsumptionScope::new("test", "load", "orders", "test-target", NonZeroU64::MIN)
+            .unwrap();
+        let input = format!("materialization:{}", blob_digest(b"accepted input"));
+        let intent: ProtectedConsumptionIntent = serde_json::from_value(json!({
+            "scope": scope, "inputs": [input], "selection": blob_digest(b"exact selection"),
+            "operation": scope.application_digest(&input).unwrap(),
+        }))
+        .unwrap();
+        let mut binding = BindingConfig {
+            version: 2,
+            namespace: "test".into(),
+            incarnation: "test-deployment".into(),
+            run: "run".into(),
+            revision: "rev".into(),
+            task: "load".into(),
+            intent: intent.canonical_json(),
+            destination: json!({
+                "adapter": destination::ADAPTER, "destination_scope": scope.digest(),
+                "resource": "orders"
+            })
+            .to_string(),
+            roles: Roles {
+                operator_uid: uid,
+                receipt_uid: foreign,
+                receipt_socket: root.0.join("receipt.sock"),
+            },
+        }
+        .bind()
+        .unwrap();
+        let db = root.0.join("orders.db");
+        let conn = Connection::open(&db).unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o640)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE merge_binding (singleton INTEGER PRIMARY KEY, identity TEXT);
+             CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL);
+             CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL);
+             INSERT INTO orders VALUES (1, X'6f72646572');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO merge_binding VALUES (1, ?1)",
+            [&binding.identity],
+        )
+        .unwrap();
+        let mut writer = destination::Writer::open(&db, &binding).unwrap();
+        let reader = destination::OriginalReader::open(&db, &binding).unwrap();
+        assert!(reader.read(&binding).is_err());
+        writer.apply(&binding, b"order").unwrap();
+        drop(writer);
+        let exact = reader.read(&binding).unwrap();
+        assert_eq!(exact.changed_rows(), 0);
+        assert!(intent.matches_confirmation(&exact));
+        let unchanged = fs::read(&db).unwrap();
+
+        // Exercise each end's real SO_PEERCRED check separately. Neither
+        // this socketpair nor the SQL open simulates a second UID deployment.
+        let (peer, _) = UnixStream::pair().unwrap();
+        assert!(authenticate(&peer, binding.roles.operator_uid).is_ok());
+        assert_eq!(
+            authenticate(&peer, binding.roles.receipt_uid),
+            Err(UNCONFIRMED)
+        );
+        let (client, mut writer_peer) = UnixStream::pair().unwrap();
+        write(&mut writer_peer, exact.canonical_json().as_bytes()).unwrap();
+        assert_eq!(request_original(client, &binding), Err(UNCONFIRMED));
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        write(&mut client, binding.identity.as_bytes()).unwrap();
+        binding.roles.operator_uid = foreign;
+        assert_eq!(
+            serve_connection(server, &binding, &reader),
+            Err(UNCONFIRMED)
+        );
+        binding.roles.operator_uid = uid;
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        write(&mut client, blob_digest(b"foreign binding").as_bytes()).unwrap();
+        assert_eq!(
+            serve_connection(server, &binding, &reader),
+            Err(UNCONFIRMED)
+        );
+
+        let (mut client, server) = UnixStream::pair().unwrap();
+        write(&mut client, binding.identity.as_bytes()).unwrap();
+        serve_connection(server, &binding, &reader).unwrap();
+        assert_eq!(read_reply(&mut client, &binding).unwrap(), exact);
+
+        let assertion = ConsumptionConfirmation::for_intent(
+            &intent,
+            &blob_digest(b"substituted destination receipt"),
+            0,
+        )
+        .unwrap();
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        write(&mut server, assertion.canonical_json().as_bytes()).unwrap();
+        assert_eq!(read_reply(&mut client, &binding), Err(UNCONFIRMED));
+        assert_eq!(fs::read(&db).unwrap(), unchanged);
     }
 }
