@@ -145,6 +145,53 @@ must select original retained evidence, not run a current factory. General
 Definition execution, merge conflicts/source locations (R32-S19), resources,
 YAML, PostgreSQL and secret/environment lookups are not covered here.
 
+### Exact ordinary-source handoff (development only)
+
+[`_ordinary_definition.py`](../../python/flow_sdk/_ordinary_definition.py)
+checks a passive `DAG.definition` proposal against one complete ordinary plan:
+`configuration.result → consume.config`, with both tasks declaring required
+default JSON v1 outputs. It uses `ConfigSnapshot` and the existing literal
+lowerer, then validates the entire source. It reconstructs the expected
+proposal with the same `DAG` emitter and never imports or evaluates the supplied
+source. It checks the whole proposal, not just the edge: alternate
+implementations, outputs, resources, policies and extra sections refuse. The
+synthetic module and policy/environment labels are proposal vocabulary, not
+proof that the worker imported that module or satisfied a runtime policy. The
+older example's inline scalar consumer is intentionally **not** admitted by
+this projection. Omitted config continues to use the unchanged ordinary path.
+
+Keep the canonical proposal for authoring provenance. Keep the returned worker
+source as-is for the ordinary SQLite `run` and exact `resume`, supplying a
+private CAS but **not** `--config` a second time. The proposal identifies the
+source after config lowering and before annotation; the returned source adds a
+comment with `sha256:` plus SHA-256 over the canonical proposal prefixed by
+`rustflow/local/ordinary-config-definition/v1\0`. Canonicalization uses sorted
+JSON object keys, compact separators, and ASCII escapes; arrays keep their
+order. The ordinary worker verifies the complete annotated source and task
+entries. The native plan revision pins those bytes, including the proposal
+digest, and rejects changed source, changed config, or an omitted annotation
+before dispatch. Neither the factory nor the proposal is needed for recovery.
+This is a checked source handoff, not a native retained Definition or a
+signature authenticating the author.
+
+**Why stock Definition submission stays disabled.** The wheel builder
+(`tools/build_local_preview.py`, `PYTHON_MODULES` and `PREVIEW_INIT`) omits
+`authoring.py` as well as its lazy dependencies `blueprint.py` and `_manifest.py`.
+Copying the checkout initializer would also bring in `client.py` and its native
+command surface. More importantly, `child::verify_declarations` in the ordinary
+runner validates source and ordinary task entries, not a common Definition
+record. The common `workflow::validate_definition` requires a native record
+and `OperationalProfile`; it does not validate that an ordinary worker will run
+the body represented by a proposal. Unconfigured SQLite resume checks the
+retained ordinary plan, not a common Definition or an attempt's runtime
+environment; the environment report describes the original launch only.
+Shipping declarations alone would not solve these gaps. Before enabling direct
+installed Definition submission, the installed producer and validator must
+agree on supported contracts and bind the verified Definition, exact worker
+implementation, and applicable runtime provenance to retained execution
+evidence. Do not derive those from caller labels or re-run the factory on
+resume.
+
 ## Earlier standalone CLI fixture
 
 The fixture-only lowerer is retained for the installed CLI example. It uses
@@ -241,6 +288,8 @@ TMPDIR=/tmp/opencode /path/to/python -E -s -B \
 # Its fresh installed subprocesses use -I and never import that SDK.
 TMPDIR=/tmp/opencode PYTHONPATH="$PWD/python" /path/to/python -s -B \
   tests/installed/ordinary_typed_config_definition.py /absolute/path/to/preview.whl
+TMPDIR=/tmp/opencode PYTHONPATH="$PWD/python" /path/to/python -s -B \
+  tests/installed/ordinary_definition_handoff.py /absolute/path/to/preview.whl
 ```
 
 The installed checks use clean venvs with no network or source SDK imports.
