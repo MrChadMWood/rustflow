@@ -24,7 +24,8 @@ pub(super) fn project(
     // asset/materialization ID. Even the positive carries no effect receipt.
     let source_id = format!("source-snapshot:{}", source.snapshot_pin);
     let point_id = format!("target-schema-point:{}", selection.digest());
-    let (version, schema, transform) = if let Some((target, declaration)) = &evidence.target {
+    let (version, schema, transform) = if let Some(target) = &evidence.target {
+        let declaration = &evidence.declaration;
         let [columns] = declaration.lineage["legacy_columns"]
             .as_array()
             .map(Vec::as_slice)
