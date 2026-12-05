@@ -11,9 +11,10 @@ use flow_model::{
     protected_admission::{ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
 
+#[derive(Clone)]
 pub(super) struct DestinationPin {
-    intent: ProtectedConsumptionIntent,
-    admission: ProtectedAdmission,
+    pub(super) intent: ProtectedConsumptionIntent,
+    pub(super) admission: ProtectedAdmission,
 }
 
 impl DestinationPin {

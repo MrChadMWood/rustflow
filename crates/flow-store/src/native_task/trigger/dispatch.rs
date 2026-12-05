@@ -15,11 +15,19 @@ impl SqliteTaskStore {
     /// position as a delivery watermark.
     pub fn pending_trigger_requests(&self, limit: u32) -> Result<Vec<DiscoveredTriggerRequest>> {
         require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        let private_prefix: Option<&str> = None;
+        #[cfg(all(test, target_os = "linux"))]
+        let private_prefix = if matches!(self.schema, super::super::NativeSchema::SensorFixture) {
+            Some(super::sensor_fixture::gated_root::PREFIX)
+        } else {
+            private_prefix
+        };
         let mut query = self.conn.prepare(
             "SELECT position, trigger_key, request_key, payload FROM trigger_request_intent i
              WHERE pending = 1
                AND substr(CAST(request_key AS BLOB), 1, length(?2)) <> ?2
                AND substr(payload, 1, length(?3)) <> ?3
+               AND (?4 IS NULL OR substr(i.request_key, 1, length(?4)) <> ?4)
                AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration s
                                WHERE s.trigger_key = i.trigger_key)
              ORDER BY position LIMIT ?1",
@@ -29,7 +37,8 @@ impl SqliteTaskStore {
             params![
                 limit,
                 SCHEDULE_TICK_KEY_PREFIX.as_bytes(),
-                SCHEDULE_REQUEST_PREFIX
+                SCHEDULE_REQUEST_PREFIX,
+                private_prefix,
             ],
         )
     }

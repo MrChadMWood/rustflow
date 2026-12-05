@@ -12,6 +12,7 @@ use flow_model::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::PermissionsExt};
 
+mod atomic_handoff;
 mod protected_handoff;
 
 const SOURCE: &str = "orders";
@@ -203,16 +204,7 @@ fn load_preflight(
     if root.id != binding.root {
         return Err(Rejection::Conflict.into());
     }
-    let cas = LocalArtifacts::open(owner.root, owner.namespace).map_err(CommandError::Artifact)?;
-    let raw = cas
-        .read_verified(
-            &retained.recipe,
-            ExactCaptureRequest::MAX_BYTES as u64,
-            deadline(),
-        )
-        .map_err(CommandError::Artifact)?;
-    let raw = std::str::from_utf8(&raw).map_err(|_| Rejection::Invalid)?;
-    let recipe = ExactCaptureRequest::parse_retained(raw).map_err(CommandError::Selection)?;
+    let recipe = read_owned_recipe(owner, &retained.recipe)?;
     if recipe.as_request().exact_inputs.map(<[_]>::len) != Some(1) {
         return Err(Rejection::Invalid.into());
     }
@@ -221,6 +213,21 @@ fn load_preflight(
         return Err(Rejection::Conflict.into());
     }
     Ok((root, recipe, selection))
+}
+
+fn read_owned_recipe(
+    owner: OwnerCustody<'_>,
+    reference: &ArtifactRef,
+) -> Result<ExactCaptureRequest> {
+    if reference.workspace_id() != owner.namespace {
+        return Err(Rejection::Conflict.into());
+    }
+    let cas = LocalArtifacts::open(owner.root, owner.namespace).map_err(CommandError::Artifact)?;
+    let raw = cas
+        .read_verified(reference, ExactCaptureRequest::MAX_BYTES as u64, deadline())
+        .map_err(CommandError::Artifact)?;
+    let raw = std::str::from_utf8(&raw).map_err(|_| Rejection::Invalid)?;
+    ExactCaptureRequest::parse_retained(raw).map_err(CommandError::Selection)
 }
 
 #[test]
@@ -319,15 +326,29 @@ fn retain_recipe(cas: &LocalArtifacts, raw: &str) -> ArtifactRef {
 
 #[test]
 fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
-    exercise_sensor_load(false);
+    exercise_sensor_load(Exercise::Ordinary);
 }
 
 #[test]
 fn sensor_pinned_load_checks_typed_same_root_protected_admission_prerequisite() {
-    exercise_sensor_load(true);
+    exercise_sensor_load(Exercise::Lookalike);
 }
 
-fn exercise_sensor_load(protected: bool) {
+#[test]
+fn sensor_pinned_load_atomically_admits_original_gated_root() {
+    exercise_sensor_load(Exercise::AtomicGated);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exercise {
+    Ordinary,
+    Lookalike,
+    AtomicGated,
+}
+
+fn exercise_sensor_load(exercise: Exercise) {
+    let protected = exercise != Exercise::Ordinary;
+    let atomic = exercise == Exercise::AtomicGated;
     // Unlike the older format-specific cases, a skipped run must not be
     // mistaken for positive evidence here.
     assert_eq!(FORMAT_VERSION, 70);
@@ -405,28 +426,37 @@ fn exercise_sensor_load(protected: bool) {
         ),
     );
     store.publish_catalog_task_cut(&cut).unwrap();
-    let allowed = [TriggerRequest::for_catalog_task(LOAD_KEY, &cut).unwrap()];
     // The catalog issuer pre-binds one exact recipe to the root. The logical
     // ID is deterministic, so this does not require creating a run/task.
     let recipe = ExactCaptureRequest::from_request(&exact).unwrap();
     let original_record = recipe.canonical_json();
     let deployment = store.deployment().clone();
+    let key = if atomic {
+        atomic_handoff::provision(&deployment, &recipe, destination.as_ref().unwrap())
+            .request_key(&cut.digest().unwrap())
+            .unwrap()
+    } else {
+        LOAD_KEY.into()
+    };
+    let allowed = [TriggerRequest::for_catalog_task(&key, &cut).unwrap()];
     let root = cut
-        .invocation(&trigger_run_id(&deployment.namespace, LOAD.trigger, LOAD.key).unwrap())
+        .invocation(&trigger_run_id(&deployment.namespace, LOAD.trigger, &key).unwrap())
         .unwrap();
     let retained = RetainedLoad {
         binding: LoadBinding {
             deployment: deployment.clone(),
             trigger: LOAD.trigger.into(),
             occurrence: LOAD.occurrence.into(),
-            key: LOAD.key.into(),
+            key,
             root: root.id.clone(),
         },
         recipe: retain_recipe(&owner_cas, &original_record),
     };
     // Trusted fixture provisioning happens before the evaluator offers any
     // intent. It does not submit a destination task or create another run.
-    let declaration = destination.map(|destination| destination.bind(&retained));
+    let declaration = destination
+        .as_ref()
+        .map(|destination| destination.clone().bind(&retained));
     drop(owner_cas);
 
     let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
@@ -437,7 +467,7 @@ fn exercise_sensor_load(protected: bool) {
         end: 2,
         evidence: backlog.digest(),
     }];
-    let selection = EvaluatorSelection::check(SelectionInput {
+    let selection_input = SelectionInput {
         deployment: &deployment,
         trigger: RESTART_TRIGGER,
         occurrence: RESTART_EVALUATION,
@@ -450,20 +480,68 @@ fn exercise_sensor_load(protected: bool) {
         windows: &windows,
         max_requests: 1,
         allowed: &allowed,
-    })
-    .unwrap();
-    let fence = claim(&mut store, &worker, selection.invocation());
-    let (completion, bundle) = offer(&cas, &fence, EVALUATOR_COMMIT, &allowed);
-    selection
-        .complete(
-            &mut store,
-            selection.invocation(),
-            &completion,
-            &bundle,
-            &cas,
-            deadline(),
-        )
-        .unwrap(); // Discard evaluation reply; recover by occurrence after reopen.
+    };
+    let selection = (!atomic).then(|| EvaluatorSelection::check(selection_input).unwrap());
+    let (completion, bundle) = if let Some(selection) = &selection {
+        let fence = claim(&mut store, &worker, selection.invocation());
+        let (completion, bundle) = offer(&cas, &fence, EVALUATOR_COMMIT, &allowed);
+        selection
+            .complete(
+                &mut store,
+                selection.invocation(),
+                &completion,
+                &bundle,
+                &cas,
+                deadline(),
+            )
+            .unwrap();
+        (completion, bundle)
+    } else {
+        let detached = TriggerEvaluation {
+            trigger: selection_input.trigger.into(),
+            id: selection_input.occurrence.into(),
+            expected_revision: cursor.revision,
+            next_cursor: vec![2],
+            requests: allowed.to_vec(),
+        };
+        assert!(matches!(
+            store.accept_trigger_evaluation(&detached),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        let unissued = identity("unissued-capture-evaluator", &definition);
+        let unissued = EvaluatorSelection::check(SelectionInput {
+            evaluator: SelectedEvaluator {
+                id: &unissued,
+                definition: &definition,
+            },
+            ..selection_input
+        })
+        .unwrap();
+        let fence = claim(&mut store, &worker, unissued.invocation());
+        let (completion, bundle) = offer(&cas, &fence, "unissued-commit", &allowed);
+        assert!(matches!(
+            unissued.complete(
+                &mut store,
+                unissued.invocation(),
+                &completion,
+                &bundle,
+                &cas,
+                deadline(),
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        assert!(store.lookup("unissued-commit").unwrap().is_none());
+        assert_eq!(store.trigger_cursor(LOAD.trigger).unwrap(), cursor);
+
+        let mut owner = authority::Authority::vacant(&deployment, LOAD.trigger, 0);
+        let (_, issued) = owner.issue(selection_input).unwrap();
+        let fence = claim(&mut store, &worker, &issued);
+        let (completion, bundle) = offer(&cas, &fence, EVALUATOR_COMMIT, &allowed);
+        owner
+            .complete(&mut store, &issued, &completion, &bundle, &cas, deadline())
+            .unwrap();
+        (completion, bundle)
+    }; // Discard evaluation reply; recover by occurrence after reopen.
     drop(store);
 
     let mut store = SqliteTaskStore::open_sensor_fixture(&path, false).unwrap();
@@ -508,6 +586,23 @@ fn exercise_sensor_load(protected: bool) {
         },
     );
     store.publish_catalog_task_cut(&alternate_cut).unwrap();
+    if atomic {
+        atomic_handoff::check(atomic_handoff::Fixture {
+            store,
+            path: &path,
+            owner: OwnerCustody {
+                namespace: OWNER,
+                root: owner_root,
+            },
+            retained: &retained,
+            root: &root,
+            request: &allowed[0],
+            worker: &worker,
+            destination: destination.as_ref().unwrap(),
+            correction: &corrected_exact,
+        });
+        return;
+    }
     drop(store);
 
     let reader = SqliteTaskStore::open_sensor_fixture(&path, true).unwrap();
@@ -728,7 +823,10 @@ fn exercise_sensor_load(protected: bool) {
         run
     );
     assert_eq!(
-        selection.replay(&mut store, &completion, &bundle).unwrap(),
+        selection
+            .unwrap()
+            .replay(&mut store, &completion, &bundle)
+            .unwrap(),
         Receipt { completion }
     );
     assert_eq!(

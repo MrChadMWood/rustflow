@@ -25,7 +25,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
+pub(super) fn keys(writes: &WriteSet) -> Vec<(&str, &str, &str)> {
     let mut keys: Vec<_> = writes
         .scopes()
         .iter()

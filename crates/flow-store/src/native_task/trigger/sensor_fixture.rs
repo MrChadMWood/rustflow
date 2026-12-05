@@ -13,6 +13,7 @@ use flow_model::{identity::blob_digest, result_bundle::ResultBundle};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{path::Path, time::Instant};
 
+pub(super) mod gated_root;
 pub(super) mod selection;
 
 pub(in crate::native_task) struct Evidence<'a> {
@@ -22,6 +23,8 @@ pub(in crate::native_task) struct Evidence<'a> {
     bundle: &'a ResultBundle,
     /// Only the verified CAS path can supply a fresh proposal.
     prepared: Option<TriggerEvaluation>,
+    /// Only an issued evaluator selection may accept a gated root request.
+    issued_selection: bool,
 }
 
 impl SqliteTaskStore {
@@ -98,6 +101,7 @@ impl SqliteTaskStore {
             completion,
             bundle,
             prepared: None,
+            issued_selection: false,
         };
         evidence.check_target(&self.deployment, completion, bundle)?;
         Ok(evidence)
@@ -130,6 +134,9 @@ impl Evidence<'_> {
         bundle: &ResultBundle,
     ) -> Result<()> {
         let evaluation = self.prepared.as_ref().ok_or(Rejection::Conflict)?;
+        if !self.issued_selection && evaluation.requests.iter().any(gated_root::reserves) {
+            return Err(Rejection::Conflict.into());
+        }
         self.check_target(deployment, completion, bundle)?;
         sensor::check_retained_invocation(tx, self.origin, self.invocation)?;
         require(
@@ -197,6 +204,9 @@ pub(in crate::native_task) fn require_attachment(
 }
 
 pub(super) fn require_unbound(tx: &Connection, evaluation: &TriggerEvaluation) -> Result<()> {
+    if evaluation.requests.iter().any(gated_root::reserves) {
+        return Err(Rejection::Conflict.into());
+    }
     let bound: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM sensor_acceptance
          WHERE (trigger_key, evaluation_id) = (?1, ?2))",
@@ -304,7 +314,7 @@ pub(super) fn require_sensor_acceptance(
     conn: &Connection,
     trigger: &str,
     occurrence: &str,
-) -> Result<()> {
+) -> Result<TriggerEvaluation> {
     let digest: String = conn
         .query_row(
             "SELECT evaluation_digest FROM sensor_acceptance
@@ -318,5 +328,5 @@ pub(super) fn require_sensor_acceptance(
     if evaluation_digest(&evaluation)? != digest {
         return Err(CommandError::Format);
     }
-    Ok(())
+    Ok(evaluation)
 }
