@@ -1,7 +1,19 @@
 use super::*;
 
+mod detached_http;
+
 #[test]
 fn retained_packed_reader_reopens_its_exact_chain_after_managed_switch() {
+    check_retained_packed_reader(false);
+}
+
+#[test]
+#[ignore = "requires Python 3 and a disposable loopback static HTTP origin"]
+fn detached_packed_generation_reads_exact_retained_rows_over_get_only() {
+    check_retained_packed_reader(true);
+}
+
+fn check_retained_packed_reader(detached: bool) {
     let f = Fixture::new_format(SidecarFormat::PackedCatalogFixture);
     let scope = f.enroll().unwrap();
     let mut ids = [
@@ -29,33 +41,100 @@ fn retained_packed_reader_reopens_its_exact_chain_after_managed_switch() {
     let batches = load_batches();
     let rows = batches.clone().map(|batch| batch.events);
     let acks = batches.each_ref().map(|b| b.manifest.clone().unwrap());
-    let (root, layout) = {
-        let mut guard = f.acquire(&scope).unwrap();
-        let mut writer = guard.open_active_native(false).unwrap();
-        let layout = guard
-            .archive
-            .pack_two::<CommandError>(&batches, |link| {
-                writer.write(|_, _| {
-                    guard.verify_authority()?;
-                    link()?;
-                    Ok(())
+    let read_current = || read_head(f.paths.clone(), &scope, &f.deployment);
+    let (root, layout, data) = {
+        let layout = {
+            let guard = f.acquire(&scope).unwrap();
+            let mut writer = guard.open_active_native(false).unwrap();
+            guard
+                .archive
+                .pack_two::<CommandError>(&batches, |link| {
+                    writer.write(|_, _| {
+                        guard.verify_authority()?;
+                        link()?;
+                        Ok(())
+                    })
                 })
-            })
-            .unwrap();
+                .unwrap()
+        };
+        let acquire = || f.acquire(&scope).unwrap();
         let packed = CatalogRequest {
             packed_layout: Some(layout.clone()),
             batches: ids.to_vec(),
             ..request("packed", &ids[0], Some(predecessor.clone()))
         };
         let archive = HistoryArchive::open(&f.paths.archive).unwrap();
-        let root = guard
-            .publish_catalog(&packed, |read, acks| {
-                static_fixture::project(&archive, &packed, read, acks)
+        let head = f.paths.destination.join("catalog-v1.json");
+        let original_head = fs::read(&head).unwrap();
+        let original_inode = fs::metadata(&head).unwrap().ino();
+        assert!(matches!(
+            acquire().catalog(
+                &packed,
+                |read, acks| static_fixture::project(&archive, &packed, read, acks),
+                |at| if at == Boundary::Intent {
+                    Err(CommandError::Format)
+                } else {
+                    Ok(())
+                },
+            ),
+            Err(CatalogPublicationError::Refused(CommandError::Format))
+        ));
+        let no_render = |_, _: &[Vec<u8>]| panic!("must replay the original intent");
+        let descriptor: serde_json::Value =
+            serde_json::from_slice(&assert_pin(&f.paths.archive, &layout)).unwrap();
+        let data: ObjectPin = serde_json::from_value(descriptor["data"].clone()).unwrap();
+        let parked = f.root.path().join("before-switch");
+        let journal = f.paths.control.join(SIDECAR);
+        let intent = fs::read(&journal).unwrap();
+        for pin in [&layout, &data] {
+            let path = f.paths.archive.join(&pin.path);
+            let mut substitute = assert_pin(&f.paths.archive, pin);
+            fs::rename(&path, &parked).unwrap();
+            for replaced in [false, true] {
+                if replaced {
+                    substitute[0] ^= 1;
+                    fs::write(&path, &substitute).unwrap();
+                }
+                let mut reached = false;
+                assert!(matches!(
+                    acquire().catalog(&packed, no_render, |at| {
+                        assert!(at == Boundary::Renaming);
+                        reached = true;
+                        Ok(())
+                    }),
+                    Err(CatalogPublicationError::Refused(CommandError::Io(ref err)))
+                        if err.kind() == io::ErrorKind::InvalidData
+                ));
+                assert!(reached, "must refuse at the pre-replacement packed check");
+                assert_eq!(fs::read(&head).unwrap(), original_head);
+                assert_eq!(fs::metadata(&head).unwrap().ino(), original_inode);
+                assert_eq!(fs::read(&journal).unwrap(), intent);
+            }
+            fs::rename(&parked, &path).unwrap();
+        }
+        assert!(matches!(
+            acquire().catalog(&packed, no_render, |at| {
+                if at == Boundary::Renamed {
+                    return Err(CommandError::Format);
+                }
+                Ok(())
+            }),
+            Err(CatalogPublicationError::Unknown(_))
+        ));
+        let switched = observed_head(&f, "packed");
+        let switched_inode = fs::metadata(&head).unwrap().ino();
+        assert_ne!(switched_inode, original_inode);
+        assert!(read_current().is_err(), "a visible root is not completion");
+        let root = acquire()
+            .catalog(&packed, no_render, |at| {
+                assert!(!matches!(at, Boundary::Renaming | Boundary::Renamed));
+                Ok(())
             })
             .unwrap();
-        (root, layout)
+        assert_eq!(root, switched);
+        assert_eq!(fs::metadata(&head).unwrap().ino(), switched_inode);
+        (root, layout, data)
     };
-    let read_current = || read_head(f.paths.clone(), &scope, &f.deployment);
     assert_eq!(read_current().unwrap(), (root.clone(), rows.clone()));
 
     // Carry the completed immutable root and the independent original SQL
@@ -70,21 +149,16 @@ fn retained_packed_reader_reopens_its_exact_chain_after_managed_switch() {
         Ok(packed)
     };
     assert_eq!(reopen().unwrap(), rows);
-    let descriptor: serde_json::Value =
-        serde_json::from_slice(&assert_pin(&f.paths.archive, &layout)).unwrap();
-    let data: ObjectPin = serde_json::from_value(descriptor["data"].clone()).unwrap();
     let archive = HistoryArchive::open(&f.paths.archive).unwrap();
     let originals = batches
         .each_ref()
         .map(|batch| archive.read_batch_references(batch).unwrap().unwrap());
     let old_root = assert_pin(&f.paths.destination, &predecessor);
     let old: serde_json::Value = serde_json::from_slice(&old_root).unwrap();
-    let retained = [&layout, &data]
-        .into_iter()
-        .chain(originals.iter().flat_map(|r| [&r.manifest, &r.parquet]));
     let identities = || {
-        retained
-            .clone()
+        [&layout, &data]
+            .into_iter()
+            .chain(originals.iter().flat_map(|r| [&r.manifest, &r.parquet]))
             .map(|pin| {
                 assert_pin(&f.paths.archive, pin);
                 fs::metadata(f.paths.archive.join(&pin.path)).unwrap().ino()
@@ -140,4 +214,9 @@ fn retained_packed_reader_reopens_its_exact_chain_after_managed_switch() {
     assert_eq!(fs::read(&journal).unwrap(), facts);
     assert_eq!(observed_head(&f, "later"), next);
     assert_eq!(identities(), before);
+    drop(archive);
+
+    if detached {
+        detached_http::check(&f, &root, &original.run, (layout, acks, rows));
+    }
 }
