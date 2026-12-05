@@ -662,7 +662,7 @@ that projection. The fixture reads three independent schema observations:
 | --- | --- |
 | Source | The retained sealed export is reopened for `(0, 1]`; its byte digest, schema and capture window must agree with the original native selection. |
 | Landing | The original accepted commit and materialization supply the CAS pin. Verified bytes must also match the source reader's encoded rows. The JSON observation has a string and two integer fields; its encoding does not declare the source's integer widths. |
-| Target | The independently provisioned SQLite snapshot's byte version and `PRAGMA table_xinfo` column metadata, read with a separate read-only connection. The target describes `order_id`, `units`, and `warehouse_note`, not the source or landing field names. |
+| Target | A separately authorized, retained SQLite image for the exact target incarnation. Its verified byte version is the image digest, not its `PRAGMA table_xinfo` schema identity. The target independently describes `order_id`, `units`, and `warehouse_note`. |
 
 The exact capture producer is
 [`inbox_capture::accept`](../../../crates/flow-cli/src/bin/local_preview/inbox_capture.rs):
@@ -689,7 +689,7 @@ After matching that immutable consumer to the exact producer read, the
 fence-accepts the two full references as required slots of an existing native
 named-return result. Acceptance verifies both objects in the owner's dedicated
 local CAS, separate from landing storage. The fixture operator independently
-pins the owner's original admission fence and exact commit, the recipient
+pins the owner's original admission fence, commit and outcome, the recipient
 invocation and the CAS root. The owner invocation revision binds the recipient
 and original capture point. A caller's offered commit is not the source of
 those trusted pins. The accepted result is the record for the pair; there is
@@ -711,17 +711,35 @@ If either original object is removed, inspection refuses even though the
 native receipt can still name it and a later valid event with identical parsed
 lineage remains available. There is no latest-pointer or digest fallback.
 
-The sample preview converts `A-17` to `order_id = 17` and copies `quantity = 2`
-to `units`. The Definition does not authenticate the target snapshot: a mixed
-source snapshot and a different target byte version with the same target schema
-both refuse. An unavailable target keeps the verified declaration and original
-source/landing evidence, but the projected target schema, version and attached
-transform stay Unknown. The custody attempts only retain metadata; no ordered
-consumer attempt is dispatched. Neither the declaration nor the schema
-observation proves a target write, row causality or consumption.
+The Definition does not authorize a target read. A separate
+[fixture warehouse owner](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/schema_lineage/historical_target.rs)
+holds a self-contained SQLite image under a full local `ArtifactRef` in its
+own CAS. A separate fenced native named result retains the canonical
+descriptor. Its subject binds the target and incarnation, fixed schema
+reader, original capture cut, and verified consumer invocation, Definition
+and declaration. The operator provisions the target reader with that owner's
+exact fence, commit, outcome and CAS root independently of transform custody. The
+read-only inspector resolves the descriptor from accepted native history;
+it does not take a target path, version guess or owner decision from the
+request. It verifies the held byte count and digest before giving those
+same bytes to an isolated query-only SQLite connection through a sealed
+anonymous file, with no reopen of the original target path and no WAL.
+
+The original image remains readable with the live target path offline. A
+genuine owner result for a different target incarnation, a substituted
+descriptor, a different cut, or same-schema replacement image bytes at the
+original locator all refuse. Missing descriptor or image bytes leave the
+target schema, version and attached transform Unknown, without weakening
+the independently verified source, landing or declaration. The positive
+sample preview converts `A-17` to `order_id = 17` and copies `quantity = 2` to
+`units`. The fixture checks the query-only write refusal and that inspection
+leaves the native database and both target databases unchanged. No ordered
+consumer attempt is dispatched; none of this proves a target write, row
+causality, destination finality or consumption.
 
 With a private absolute Cargo target and TMPDIR and an explicit absolute
-path to `sqlite3` (with JSON CLI output), run the Linux source-built fixture:
+path to `sqlite3` (with JSON and `-deserialize` support), run the Linux
+source-built fixture:
 
 ```sh
 export RUSTFLOW_TEST_SCHEMA_SQLITE3="$(command -v sqlite3)"
@@ -736,16 +754,17 @@ The publisher test verifies the digest over the native cut and its allowlisted
 asset details before writing a generation. Substituting the cut-2 digest into
 the cut-1 projection cannot switch the published root.
 
-This is bounded R32-J/R32-W07/R32-W17 evidence, not an installed path, a supported
-catalog selector or a target receipt. The same trusted fixture UID plays
-operator and producer, supplies the trusted owner pin and keeps the owner CAS
-out of collection. The managed workflow/saved-plan retention roots do not
-cover this native ordered row or traverse opaque Definition bytes. A named
-receipt does not itself prevent collection, authorize a reader or provide a
-revocation service. Production still needs deployable owner/operator
-authorization and handoff, retention/restore that preserves the exact native
-joins and both objects, and independently authorized historical source and
-target readers.
+This is bounded R32-J/R32-W07/R32-W17 evidence, not an installed path, a
+supported catalog selector or a target application receipt. One trusted
+fixture UID provisions the separate grants and keeps both CAS roots out of
+collection. The existing managed retention roots do not follow the ordered
+row or the opaque snapshot descriptor. The remaining deployment contract
+must establish who may attest an immutable image for a specific target
+incarnation and version, how a read-only grantee is bound to that exact
+version (without latest or write access), and who keeps the version,
+descriptor and native joins reachable through retirement and restore.
+Neither the native receipt alone nor a schema fingerprint supplies that
+version custody or reader authorization.
 The fixture owns its disposable target file and grants no DDL authority.
 Applying a transform and recording consumption still needs separate
 destination authority and an exact effect receipt.

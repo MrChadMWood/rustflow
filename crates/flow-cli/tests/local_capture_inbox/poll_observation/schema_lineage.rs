@@ -3,11 +3,14 @@
 mod catalog;
 #[path = "schema_lineage/consumer_definition.rs"]
 mod consumer_definition;
+#[path = "schema_lineage/historical_target.rs"]
+mod historical_target;
 #[path = "schema_lineage/owner_retention.rs"]
 mod owner_retention;
 
 use self::{
     consumer_definition::{ConsumerDefinition, deadline, policy},
+    historical_target::{Column, TargetObservation},
     owner_retention::OwnerPin,
 };
 use super::{
@@ -26,15 +29,14 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, File},
     num::NonZeroU64,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    process::{Command, Output},
     time::{Duration, Instant},
 };
 
@@ -69,9 +71,7 @@ pub(super) struct Original {
     later_declaration: ArtifactRef,
     source: PathBuf,
     source_version: String,
-    sqlite: PathBuf,
-    target: PathBuf,
-    target_version: String,
+    target: historical_target::Fixture,
 }
 
 #[derive(PartialEq, Eq)]
@@ -110,6 +110,7 @@ struct Checked<'a> {
 
 struct DeclaredTransform {
     digest: String,
+    binding: String,
     lineage: Value,
 }
 
@@ -128,34 +129,6 @@ enum Refusal {
     UnavailableTarget,
     WrongTargetVersion,
     IncompatibleTarget,
-}
-
-#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Column {
-    cid: i64,
-    name: String,
-    #[serde(rename = "type")]
-    affinity: String,
-    notnull: i64,
-    dflt_value: Option<String>,
-    pk: i64,
-    hidden: i64,
-}
-
-struct TargetObservation {
-    version: String,
-    columns: Vec<Column>,
-}
-
-fn sqlite(executable: &Path, database: &Path, flags: &[&str], sql: &str) -> Output {
-    Command::new(executable)
-        .args(["-batch", "-bail", "-init", "/dev/null"])
-        .args(flags)
-        .arg(database)
-        .arg(sql)
-        .output()
-        .unwrap()
 }
 
 fn schema_id<T: Serialize>(encoding: &str, description: &T) -> String {
@@ -269,21 +242,6 @@ fn check_unbound_policy(
     unbound
 }
 
-fn target_version(path: &Path) -> Result<String, Refusal> {
-    let unavailable = |_| Refusal::UnavailableTarget;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .map_err(unavailable)?;
-    if !file.metadata().map_err(unavailable)?.is_file() {
-        return Err(Refusal::IncompatibleTarget);
-    }
-    let bytes = flow_inspect::header::read_bounded(file, 64 * 1024)
-        .map_err(|_| Refusal::IncompatibleTarget)?;
-    Ok(blob_digest(&bytes))
-}
-
 impl Original {
     pub(super) fn retain(
         sqlite3: &Path,
@@ -356,20 +314,9 @@ impl Original {
         fs::copy(root.join("source.json"), &source).unwrap();
         let source_version = blob_digest(super::ORIGINAL);
 
-        // Independent fixture provisioning. The warehouse declares its own
-        // shape (including an unpopulated field), without seeing source bytes
-        // or the transform. Inspection below gets only a read-only connection.
-        let target = root.join("warehouse.sqlite");
-        let result = sqlite(
-            sqlite3,
-            &target,
-            &[],
-            "CREATE TABLE orders(\
-             order_id INTEGER PRIMARY KEY, units INTEGER NOT NULL, warehouse_note TEXT\
-             ) STRICT;",
-        );
-        assert!(result.status.success(), "{:?}", result.stderr);
-        let target_version = target_version(&target).unwrap();
+        let verified = owner.resolve(writer, &custody, &native).unwrap();
+        let target =
+            historical_target::Fixture::provision(sqlite3, root, writer, &native, &verified);
         Self {
             native,
             owner,
@@ -378,34 +325,8 @@ impl Original {
             later_declaration,
             source,
             source_version,
-            sqlite: sqlite3.into(),
             target,
-            target_version,
         }
-    }
-
-    fn observe_target(&self, path: &Path) -> Result<TargetObservation, Refusal> {
-        let version = target_version(path)?;
-        if version != self.target_version {
-            return Err(Refusal::WrongTargetVersion);
-        }
-        // This is a sealed, single-owner disposable file, not a moving
-        // deployment database. No writers or WAL participate in the read.
-        let result = sqlite(
-            &self.sqlite,
-            path,
-            &["-readonly", "-json"],
-            "PRAGMA main.table_xinfo('orders');",
-        );
-        if !result.status.success() {
-            return Err(Refusal::UnavailableTarget);
-        }
-        if target_version(path)? != version {
-            return Err(Refusal::WrongTargetVersion);
-        }
-        let columns =
-            serde_json::from_slice(&result.stdout).map_err(|_| Refusal::IncompatibleTarget)?;
-        Ok(TargetObservation { version, columns })
     }
 
     fn inspect<'a>(
@@ -414,7 +335,7 @@ impl Original {
         native: &'a NativePoint,
         source_path: &Path,
         artifacts: &LocalArtifacts,
-        target_path: &Path,
+        target_commit: &str,
     ) -> Result<Checked<'a>, Refusal> {
         let custody = LocalArtifacts::open(&self.custody_root, NAMESPACE)
             .map_err(|_| Refusal::UnavailableDefinition)?;
@@ -493,14 +414,19 @@ impl Original {
             target: None,
             preview: None,
         };
-        let target = match self.observe_target(target_path) {
-            Ok(observation) => observation,
-            // The original source and landing have been verified independently.
-            // The declaration remains checked. There is no observed target
-            // version to present alongside it.
-            Err(Refusal::UnavailableTarget) => return Ok(evidence),
-            Err(refusal) => return Err(refusal),
-        };
+        let target =
+            match self
+                .target
+                .reader
+                .observe(store, native, &evidence.declaration, target_commit)
+            {
+                Ok(observation) => observation,
+                // The original source and landing have been verified independently.
+                // The declaration remains checked. There is no observed target
+                // version to present alongside it.
+                Err(Refusal::UnavailableTarget) => return Ok(evidence),
+                Err(refusal) => return Err(refusal),
+            };
         // Match an adapter-specific declaration, not inferred compatibility
         // based on matching names or the existence of a digest.
         let declared = [
@@ -532,7 +458,13 @@ impl Original {
         corrected: &Completed,
         corrected_reader: &str,
     ) {
-        let unchanged_target = durable_database_bytes(&self.target);
+        let target_fixture = &self.target;
+        let unchanged_target = durable_database_bytes(&target_fixture.db);
+        let unchanged_other = durable_database_bytes(&target_fixture.other_db);
+        let unchanged_image = fs::read(&target_fixture.image).unwrap();
+        let unchanged_descriptor = fs::read(&target_fixture.descriptor).unwrap();
+        let ordinary_target = target_fixture.db.with_file_name("offline-warehouse.sqlite");
+        fs::rename(&target_fixture.db, &ordinary_target).unwrap();
         let commit = &self.native.receipt.completion.commit;
         let selected = select(store, &self.native.request, commit);
         assert!(selected == self.native);
@@ -566,11 +498,18 @@ impl Original {
                 Err(flow_model::Error("ARTIFACT_UNAVAILABLE"))
             );
         }
-        let inspect = |point, source, target| self.inspect(store, point, source, artifacts, target);
-        let positive = inspect(&selected, &self.source, &self.target).unwrap();
+        let inspect = |point, source| {
+            self.inspect(store, point, source, artifacts, historical_target::ORIGINAL)
+        };
+        let positive = inspect(&selected, &self.source).unwrap();
         let source = &positive.source.capture.schema;
         let landing = &positive.landing_schema;
         let target = positive.target.as_ref().unwrap();
+        assert_eq!(
+            target.version,
+            blob_digest(unchanged_target[0].as_ref().unwrap())
+        );
+        assert_eq!(unchanged_image, *unchanged_target[0].as_ref().unwrap());
         let transform = &positive.declaration;
         let target_schema = schema_id("sqlite-table-xinfo-v1", &target.columns);
         assert_eq!(source, &schema(&super::V1));
@@ -610,7 +549,7 @@ impl Original {
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
         assert_eq!(
-            inspect(&correction, &self.source, &self.target).err(),
+            inspect(&correction, &self.source).err(),
             Some(Refusal::UnboundDefinition)
         );
 
@@ -635,13 +574,13 @@ impl Original {
             Some(Refusal::UnboundDefinition)
         );
         assert_eq!(
-            inspect(&later, &self.source, &self.target).err(),
+            inspect(&later, &self.source).err(),
             Some(Refusal::UnboundDefinition)
         );
         let mixed_source = self.source.with_file_name("mixed-source.json");
         fs::write(&mixed_source, super::CORRECTION).unwrap();
         assert_eq!(
-            inspect(&selected, &mixed_source, &self.target).err(),
+            inspect(&selected, &mixed_source).err(),
             Some(Refusal::WrongObservation)
         );
 
@@ -693,44 +632,78 @@ impl Original {
         );
         let unbound = check_unbound_policy(store, &selected, &self.later_declaration);
         assert_eq!(
-            inspect(&unbound, &self.source, &self.target).err(),
+            inspect(&unbound, &self.source).err(),
             Some(Refusal::UnboundDefinition)
         );
-        let missing_path = self.target.with_file_name("missing-warehouse.sqlite");
-        let missing = inspect(&selected, &self.source, &missing_path).unwrap();
+        // A genuine target-owner receipt for another target incarnation
+        // cannot supply authority, nor can a digest offered as a descriptor.
+        for offer in [
+            historical_target::OTHER,
+            blob_digest(&unchanged_descriptor).as_str(),
+            ORIGINAL_CUSTODY,
+        ] {
+            assert_eq!(
+                self.inspect(store, &selected, &self.source, artifacts, offer)
+                    .err(),
+                Some(Refusal::UnboundOwner)
+            );
+        }
+        assert_eq!(
+            target_fixture
+                .other_reader
+                .observe(store, &selected, transform, historical_target::OTHER)
+                .err(),
+            Some(Refusal::UnboundOwner)
+        );
+        assert_eq!(
+            target_fixture
+                .reader
+                .observe(store, &later, transform, historical_target::ORIGINAL)
+                .err(),
+            Some(Refusal::UnboundOwner)
+        );
+        // Simulate loss of the held image without changing its receipt or
+        // its original bytes. There is no fallback to a live or other target.
+        let offline = target_fixture.image.with_file_name("offline-target-image");
+        fs::rename(&target_fixture.image, &offline).unwrap();
+        let missing = inspect(&selected, &self.source).unwrap();
         assert!(missing.target.is_none() && missing.preview.is_none());
         assert_eq!(missing.declaration.digest, transform.digest);
+        assert_eq!(missing.source.capture, positive.source.capture);
+        assert_eq!(missing.landing_schema, positive.landing_schema);
         let present = catalog::project(original_id, &positive).unwrap();
         let unknown = catalog::project(original_id, &missing).unwrap();
         assert_eq!(
             catalog::project(id, &positive),
             Err(Refusal::WrongSelection)
         );
-        // Same target schema does not make a different target snapshot exact.
-        let other = self.target.with_file_name("other-warehouse.sqlite");
-        fs::copy(&self.target, &other).unwrap();
-        let result = sqlite(
-            &self.sqlite,
-            &other,
-            &[],
-            "INSERT INTO orders (order_id, units) VALUES (99, 1);",
-        );
-        assert!(result.status.success(), "{:?}", result.stderr);
-        let other_schema = sqlite(
-            &self.sqlite,
-            &other,
-            &["-readonly", "-json"],
-            "PRAGMA main.table_xinfo('orders');",
-        );
-        assert!(other_schema.status.success());
+        // This other image was independently retained and has the same
+        // columns and length; placing it at the original locator still fails.
+        fs::copy(&target_fixture.other_image, &target_fixture.image).unwrap();
         assert_eq!(
-            serde_json::from_slice::<Vec<Column>>(&other_schema.stdout).unwrap(),
-            target.columns
-        );
-        assert_eq!(
-            inspect(&selected, &self.source, &other).err(),
+            inspect(&selected, &self.source).err(),
             Some(Refusal::WrongTargetVersion)
         );
+        fs::remove_file(&target_fixture.image).unwrap();
+        fs::rename(&offline, &target_fixture.image).unwrap();
+        let offline = target_fixture
+            .descriptor
+            .with_file_name("offline-target-descriptor");
+        fs::rename(&target_fixture.descriptor, &offline).unwrap();
+        let missing_descriptor = inspect(&selected, &self.source).unwrap();
+        assert!(missing_descriptor.target.is_none() && missing_descriptor.preview.is_none());
+        assert_eq!(missing_descriptor.declaration.binding, transform.binding);
+        fs::copy(&target_fixture.other_descriptor, &target_fixture.descriptor).unwrap();
+        assert_eq!(
+            inspect(&selected, &self.source).err(),
+            Some(Refusal::UnboundOwner)
+        );
+        fs::remove_file(&target_fixture.descriptor).unwrap();
+        fs::rename(&offline, &target_fixture.descriptor).unwrap();
+        let restored = inspect(&selected, &self.source).unwrap();
+        let restored = restored.target.unwrap();
+        assert_eq!(restored.version, target.version);
+        assert_eq!(restored.columns, target.columns);
         // The original object is absent even though the original Definition
         // and the later compatible event remain in the CAS. Nothing may
         // fall back to the checked-in declaration or that newer event.
@@ -745,12 +718,12 @@ impl Original {
         drop(custody);
         remove(&declaration);
         assert_eq!(
-            inspect(&selected, &self.source, &self.target).err(),
+            inspect(&selected, &self.source).err(),
             Some(Refusal::UnavailableDeclaration)
         );
         remove(&definition.object);
         assert_eq!(
-            inspect(&selected, &self.source, &self.target).err(),
+            inspect(&selected, &self.source).err(),
             Some(Refusal::UnavailableDefinition)
         );
         let (retained_definition, retained_declaration) =
@@ -770,9 +743,22 @@ impl Original {
                     .is_none()
             );
         }
-        assert_eq!(durable_database_bytes(&self.target), unchanged_target);
+        fs::rename(ordinary_target, &target_fixture.db).unwrap();
+        assert_eq!(durable_database_bytes(&target_fixture.db), unchanged_target);
+        assert_eq!(
+            durable_database_bytes(&target_fixture.other_db),
+            unchanged_other
+        );
+        assert_eq!(fs::read(&target_fixture.image).unwrap(), unchanged_image);
+        assert_eq!(
+            fs::read(&target_fixture.descriptor).unwrap(),
+            unchanged_descriptor
+        );
         println!(
             "Reopened owner-retained consumer Definition and declaration; refused byte-identical alternate receipt, substituted locator, correction, same-materialization cut 2, mixed source/target, substituted Definition, unbound policy and missing declaration/Definition"
+        );
+        println!(
+            "Read owner-authorized historical target image with its live path offline; refused other incarnation, substituted descriptor and same-schema bytes; missing descriptor/image kept target Unknown"
         );
         println!(
             "CATALOG_TRANSFORM_HANDOFF {}",

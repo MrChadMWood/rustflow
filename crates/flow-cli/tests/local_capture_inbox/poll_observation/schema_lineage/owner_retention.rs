@@ -8,7 +8,7 @@ use flow_model::{
     Limits,
     artifact_ref::ArtifactRef,
     identity::blob_digest,
-    native_task::{Completion, Fence, Invocation, InvocationId, LossPolicy, TaskCommands},
+    native_task::{Completion, Invocation, InvocationId, LossPolicy, TaskCommands},
     ordinary_object::{CodecId, ObjectCodec},
     result_bundle::{NamedReturnBundle, NamedReturnContract},
     workflow::partitions::ports::TaskOwner,
@@ -23,10 +23,10 @@ const TASK: &str = "retain-transform";
 const DEFINITION: &str = "definition";
 const DECLARATION: &str = "declaration";
 
-fn contract() -> NamedReturnContract {
+pub(super) fn contract(owner: &str, task: &str, slots: &[&str]) -> NamedReturnContract {
     let task = TaskOwner::new(
-        &format!("definition:{}", blob_digest(OWNER.as_bytes())),
-        TASK,
+        &format!("definition:{}", blob_digest(owner.as_bytes())),
+        task,
         Limits {
             bytes: 128,
             depth: 4,
@@ -37,9 +37,9 @@ fn contract() -> NamedReturnContract {
     .unwrap();
     NamedReturnContract::new(
         task,
-        [DEFINITION, DECLARATION]
-            .into_iter()
-            .map(|name| {
+        slots
+            .iter()
+            .map(|&name| {
                 (
                     name.into(),
                     ObjectCodec {
@@ -64,8 +64,95 @@ fn subject(consumer: &InvocationId, selected: &NativePoint) -> String {
 /// survive reopen; both full references come from native accepted history.
 pub(super) struct OwnerPin {
     pub(super) consumer: InvocationId,
-    fence: Fence,
-    commit: &'static str,
+    result: FencedResult,
+}
+
+/// Lookup authority retained by the fixture operator, not a locator accepted
+/// from an inspection request. Both private owners use the same native check.
+pub(super) struct FencedResult {
+    completion: Completion,
+}
+
+impl FencedResult {
+    pub(super) fn accept(
+        store: &mut SqliteTaskStore,
+        custody: &LocalArtifacts,
+        contract: &NamedReturnContract,
+        revision: String,
+        commit: &str,
+        slots: Vec<(String, ArtifactRef)>,
+    ) -> Self {
+        let task = contract.task();
+        let invocation = Invocation {
+            id: InvocationId {
+                run: commit.into(),
+                revision: revision.clone(),
+                task: task.task_path().into(),
+            },
+            definition: task
+                .definition_id()
+                .strip_prefix("definition:")
+                .unwrap()
+                .into(),
+            inputs: revision,
+            output_contract: contract.digest(),
+            loss_policy: LossPolicy::Hold,
+        };
+        let bundle =
+            NamedReturnBundle::new_named(&store.deployment().namespace, contract, slots).unwrap();
+        store.submit_named_returns(&invocation, contract).unwrap();
+        let worker = store.register_worker(commit).unwrap();
+        let admission = store
+            .claim(&invocation.id, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(admission.invocation, invocation);
+        let completion = Completion {
+            fence: admission.fence,
+            commit: commit.into(),
+            status: bundle.status(),
+            outcome: bundle.outcome_digest(),
+        };
+        let receipt = store
+            .complete_named_bundle(
+                &completion,
+                &bundle,
+                &NamedReturnStorage::default().with_local(custody),
+                2 * LIMIT,
+                deadline(),
+            )
+            .unwrap();
+        assert_eq!(receipt.completion, completion);
+        Self { completion }
+    }
+
+    pub(super) fn matches_subject(&self, revision: &str) -> bool {
+        self.completion.fence.invocation.revision == revision
+    }
+
+    pub(super) fn lookup(
+        &self,
+        store: &SqliteTaskStore,
+        offered_commit: &str,
+        contract: &NamedReturnContract,
+    ) -> Result<NamedReturnBundle, Refusal> {
+        if offered_commit != self.completion.commit
+            || store.deployment() != &self.completion.fence.deployment
+        {
+            return Err(Refusal::UnboundOwner);
+        }
+        let (receipt, bundle) = store
+            .lookup_named_bundle(offered_commit)
+            .map_err(|_| Refusal::UnavailableNativeEvidence)?
+            .ok_or(Refusal::UnboundOwner)?;
+        if receipt.completion != self.completion {
+            return Err(Refusal::UnboundOwner);
+        }
+        contract
+            .validate_bundle(&bundle)
+            .map_err(|_| Refusal::UnboundOwner)?;
+        Ok(bundle)
+    }
 }
 
 impl OwnerPin {
@@ -82,57 +169,23 @@ impl OwnerPin {
         definition
             .resolve(store, custody, selected, declaration)
             .unwrap();
-        let contract = contract();
+        let contract = contract(OWNER, TASK, &[DEFINITION, DECLARATION]);
         let revision = subject(&definition.invocation, selected);
-        let invocation = Invocation {
-            id: InvocationId {
-                run: commit.into(),
-                revision: revision.clone(),
-                task: TASK.into(),
-            },
-            definition: blob_digest(OWNER.as_bytes()),
-            inputs: revision,
-            output_contract: contract.digest(),
-            loss_policy: LossPolicy::Hold,
-        };
-        let bundle = NamedReturnBundle::new_named(
-            &selected.deployment.namespace,
+        let result = FencedResult::accept(
+            store,
+            custody,
             &contract,
+            revision,
+            commit,
             vec![
                 (DEFINITION.into(), definition.object.clone()),
                 (DECLARATION.into(), declaration.clone()),
             ],
-        )
-        .unwrap();
-        store.submit_named_returns(&invocation, &contract).unwrap();
-        let worker = store.register_worker(commit).unwrap();
-        let admission = store
-            .claim(&invocation.id, &worker, 60_000)
-            .unwrap()
-            .unwrap();
-        assert_eq!(admission.invocation, invocation);
-        let pin = Self {
+        );
+        Self {
             consumer: definition.invocation.clone(),
-            fence: admission.fence,
-            commit,
-        };
-        let completion = Completion {
-            fence: pin.fence.clone(),
-            commit: pin.commit.into(),
-            status: bundle.status(),
-            outcome: bundle.outcome_digest(),
-        };
-        let receipt = store
-            .complete_named_bundle(
-                &completion,
-                &bundle,
-                &NamedReturnStorage::default().with_local(custody),
-                2 * LIMIT,
-                deadline(),
-            )
-            .unwrap();
-        assert_eq!(receipt.completion, completion);
-        pin
+            result,
+        }
     }
 
     pub(super) fn references(
@@ -140,19 +193,11 @@ impl OwnerPin {
         store: &SqliteTaskStore,
         offered_commit: &str,
     ) -> Result<(ConsumerDefinition, ArtifactRef), Refusal> {
-        if offered_commit != self.commit || store.deployment() != &self.fence.deployment {
-            return Err(Refusal::UnboundOwner);
-        }
-        let (receipt, bundle) = store
-            .lookup_named_bundle(offered_commit)
-            .map_err(|_| Refusal::UnavailableNativeEvidence)?
-            .ok_or(Refusal::UnboundOwner)?;
-        if receipt.completion.fence != self.fence || receipt.completion.commit != self.commit {
-            return Err(Refusal::UnboundOwner);
-        }
-        contract()
-            .validate_bundle(&bundle)
-            .map_err(|_| Refusal::UnboundOwner)?;
+        let bundle = self.result.lookup(
+            store,
+            offered_commit,
+            &contract(OWNER, TASK, &[DEFINITION, DECLARATION]),
+        )?;
         let slots = bundle.proposal().slots();
         Ok((
             ConsumerDefinition {
@@ -169,10 +214,13 @@ impl OwnerPin {
         custody: &LocalArtifacts,
         selected: &NativePoint,
     ) -> Result<DeclaredTransform, Refusal> {
-        if self.fence.invocation.revision != subject(&self.consumer, selected) {
+        if !self
+            .result
+            .matches_subject(&subject(&self.consumer, selected))
+        {
             return Err(Refusal::UnboundDefinition);
         }
-        let (definition, declaration) = self.references(store, self.commit)?;
+        let (definition, declaration) = self.references(store, &self.result.completion.commit)?;
         definition.resolve(store, custody, selected, &declaration)
     }
 }
