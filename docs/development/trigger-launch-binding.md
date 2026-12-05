@@ -225,22 +225,14 @@ remaining raw-root behavior: after its reply is discarded and the source and
 CAS removed, the original scalar receipt is recovered on passive reopen, with
 one task and attempt and no capture evidence.
 
-The shared writer seam is SQLite
-`native_task::trigger::catalog::SqliteTaskStore::admit_occurrence`. In the same
-transaction as `insert_run` and occurrence acknowledgment it currently calls
-raw `insert_task`, which retains the cut's opaque digests, not `required_outputs`,
-the declared write set or `capture_contract`. `submit_capture_batch` installs
-these for a standalone invocation, but its `placement::prepare_bound_submission`
-refuses the reserved trigger-run ID (`Invalid`). Using that API on a second run
-or attaching rows after admission cannot authorize the original root. A shared
-change must have the trusted provisioner supply and verify the typed bindings
-against the registered cut, retain them on that original root before making it
-claimable, and check them in exact admission replay/overlap and stopped/restore
-history validation (`check_planned` and `validate_schedule_history`, which
-currently requires zero scopes). Keep the existing `bundle::complete_with`
-coverage and checkpoint guards; the observed batch conflict is already reached
-at required-output validation, before the separate capture-pin/source CAS check.
-Do not substitute the catalog digest for either guard.
+The wheel's ordinary `admit_occurrence` route retains opaque digests, not
+`required_outputs`, declared writes or `capture_contract`. `submit_capture_batch`
+installs those for a standalone invocation but refuses a reserved trigger-run
+ID (`Invalid`). Using it on a second run or attaching rows after admission
+cannot authorize the original root. The observed conflict reaches required
+output validation before the capture-pin/source CAS check. The separate
+[private native test](#private-native-nonempty-batch) exercises the typed
+admission prerequisite; it is not available to the wheel's command.
 
 With the verified wheel and environment above, run the matching-wheel
 prerequisite and the independent existing ordinary native acceptance regression:
@@ -259,3 +251,43 @@ progress, an exact original receipt after reopen, and stale/changed-evidence
 refusals for the native route with a trusted pre-claim binding. Its receipt is
 not evidence for the scheduled root. Neither test activates stock dispatch or
 qualifies installed nonempty capture, sensor load, or destination effects.
+
+## Private native nonempty batch
+
+A Linux `flow-store` unit test provisions one sealed `(0, 1]` poll with one
+local whole-asset output. It uses the normal retained daily wake and the same
+`admit_occurrence` transaction, but supplies owner-trusted typed operands for a
+reserved private reader cut. Scalar/manual admission cannot use that cut
+without these operands. The cut commits to the deployment, original run/task,
+exact predecessor checkpoint, source/window/schema and proposed batch
+(including the reference to the exact output bytes). The transaction verifies
+the registered cut and live predecessor, then retains the canonical output
+contract, native write scope and source/revision capture contract on the
+original hold-on-loss root, together with occurrence admission and
+acknowledgment. No other worker can observe a partially admitted root. Exact
+replay checks those declarations and does not recheck the now-advanced live
+source head or repair missing binding rows.
+
+The test worker checks the original claim and compares its bounded observation
+and exact output proposal with the retained cut before using the existing
+verified local batch completion. Generic native completion still enforces
+required coverage, write scopes, source revision and the live fence; it is not
+a replacement for that trusted reader's exact scheduled-input check.
+The test injects an admission rollback after all rows are staged, refuses
+changed pins, a crossed claim, stale fence, missing object, scalar and empty
+substitutes, and then accepts one genuine batch. With the source and CAS
+removed, read-only reopen resolves the original receipt, capture and one
+attempt. Exact completion replay returns the same receipt, not a second
+source advance.
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib \
+  native_task::trigger::catalog::scheduled_batch::tests::atomically_admits_and_accepts_one_exact_nonempty_scheduled_batch \
+  -- --exact --test-threads=1
+```
+
+No wheel or installed batch authority, generic scheduler, stock schema
+change, inactive restore of this private batch history, or destination
+confirmation is included. Stock schedule resolution and restore do not
+interpret this private binding as ordinary scalar history. The matching-wheel
+scalar and completed-empty handoffs above keep their separate scope.
