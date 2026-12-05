@@ -262,7 +262,7 @@ mod tests {
         let mut writer = destination::Writer::open(&db, &binding, None, None).unwrap();
         let reader = destination::OriginalReader::open(&db, &binding, None).unwrap();
         assert!(reader.read(&binding).is_err());
-        writer.apply(&binding, b"order").unwrap();
+        writer.apply(&binding, b"order", || true).unwrap();
         drop(writer);
         let exact = reader.read(&binding).unwrap();
         assert_eq!(exact.changed_rows(), 0);
