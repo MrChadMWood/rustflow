@@ -451,6 +451,10 @@ impl ReceiptOperation {
             "validate_saved_plan" => Self::Fields(saved_plan_validation::FIELDS),
             "decide_workflow_branch" => Self::Fields(workflow_branches::DECISION_FIELDS),
             "skip_workflow_branch_task" => Self::Fields(workflow_branches::SKIP_FIELDS),
+            #[cfg(test)]
+            dependency_tests::TEST_MAPPED_ATTACHMENT_OPERATION => {
+                Self::Fields(dependency_tests::TEST_MAPPED_ATTACHMENT_FIELDS)
+            }
             "approve_trusted_compile" => Self::Fields(&[
                 "intent_id",
                 "record_id",

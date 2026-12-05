@@ -1,8 +1,6 @@
 //! Bounded S11 planner and S15 readback; no dispatch or schema change.
 use super::{
-    weekly_planner_tests::{
-        fixture_tzif, read_acceptance, read_asset_key, read_workflow, register_producer,
-    },
+    weekly_planner_tests::{fixture_tzif, read_asset_key, read_workflow, register_producer},
     *,
 };
 use flow_core::partition::{
@@ -16,9 +14,11 @@ use flow_core::partition::{
 use flow_model::{
     asset::AssetPayload,
     native_task::InvocationId,
-    partition::{MappingRelation, PartitionSelection, PinnedSpace, time::utc_value},
+    partition::{
+        MappingRelation, PartitionSelection, PinnedSpace, time::utc_value, window::TimeWindowQuery,
+    },
     workflow::partitions::ports::{
-        MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
+        AssetSlice, MappedPortInput, MaterializationPin, PortCut, TaskOwner, TaskPort,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "sparse_mapped_execution.rs"]
 mod mapped_execution;
 #[path = "sparse_mapped_plan_record.rs"]
-mod mapped_plan_record;
+pub(super) mod mapped_plan_record;
 
 const SOURCE: [(i64, &str); 5] = [
     (259200, "a-east"),
@@ -84,11 +84,121 @@ struct SparsePolicy {
 
 #[derive(Clone, Copy)]
 enum SparseEvidence<'a> {
-    Fixture(&'a str),
+    Fixture {
+        materialization: &'a str,
+        expected_lookups: &'a [usize],
+    },
     /// One exact registered materialization from the only upstream child in
     /// this workflow. A different assigned source member is outside this
     /// selection, not proof of absence across the asset or other workflows.
     SelectedChild(&'a str),
+}
+
+/// An exact cut on a connection whose transaction and read budget are owned by
+/// the caller. Issuance uses its writer transaction, not a second reader.
+struct MappingCut<'a> {
+    c: &'a Connection,
+    p: &'a OperationalProfile,
+    cut: i64,
+    owner: OwnerStamp,
+    workspace: String,
+}
+
+impl<'a> MappingCut<'a> {
+    fn new(context: ContextInspection<'a>) -> Result<Self, Error> {
+        let summary = context.summary_fields()?;
+        Ok(Self {
+            c: context.connection,
+            p: context.profile,
+            cut: context.cut,
+            owner: OwnerStamp {
+                incarnation: record_text(&summary["incarnation"])?.into(),
+                generation: record_text(&summary["generation"])?
+                    .parse()
+                    .map_err(|_| Error("CORRUPT_STORE"))?,
+            },
+            workspace: record_text(&summary["workspace_id"])?.into(),
+        })
+    }
+
+    fn asset(&self, id: &str) -> Result<read_operation::ReadValue, Error> {
+        let record = assets::registered_view(self.c, self.p, &self.owner, self.cut, id)?;
+        assets::validate_registered_closure(self.c, self.p, &self.owner, self.cut, id)?;
+        Ok(record)
+    }
+
+    fn completion(&self, command: &str) -> Result<read_operation::ReadValue, Error> {
+        let completion = task_completions::read(self.c, self.p, command)?
+            .ok_or(Error("MAPPED_RECORD_ACCEPTANCE_UNAVAILABLE"))?;
+        if !(1..=self.cut).contains(&positive_sequence(&completion["committed_sequence"])?)
+            || positive_sequence(&completion["owner_generation"])? > self.owner.generation
+            || completion["incarnation"] != self.owner.incarnation
+        {
+            return Err(Error("MAPPED_RECORD_ACCEPTANCE_UNAVAILABLE"));
+        }
+        Ok(completion)
+    }
+
+    fn asset_key(&self, binding: &str, upstream: &TaskPort) -> Result<String, Error> {
+        let binding = self.asset(binding)?;
+        let target = &binding["payload"]["target"];
+        if target["kind"] != "PRODUCED"
+            || target["output"]["task_path"] != upstream.owner().task_path()
+            || target["output"]["output_name"] != upstream.name()
+            || self.asset(record_text(&target["producer_binding_id"])?)?["payload"]["definition_id"]
+                != upstream.owner().definition_id()
+        {
+            return Err(Error("SPARSE_PORT_BINDING_MISMATCH"));
+        }
+        Ok(record_text(&binding["payload"]["asset_key_id"])?.into())
+    }
+
+    fn acceptance(
+        &self,
+        id: &str,
+        binding: &str,
+        upstream: &TaskPort,
+        slice: &AssetSlice,
+        hours: &PinnedSpace,
+    ) -> Result<Option<MaterializationPin>, Error> {
+        let record = match self.asset(id) {
+            Ok(record) => record,
+            Err(Error("ASSET_RECORD_NOT_FOUND" | "CONTEXT_NOT_AT_CUT")) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let payload = &record["payload"];
+        let command = record_text(&payload["producer_command_id"])?;
+        let completion = self.completion(command)?;
+        let selected = slice.partition().ok_or(Error("SPARSE_SELECTION_MISSING"))?;
+        if selected.time_axis_binding_id().is_none()
+            || PartitionSelection::parse(
+                &completion["command"]["arguments"]["partition"],
+                self.p.limits,
+            )? != *selected
+            || completion["command"]["arguments"]["task_path"] != upstream.owner().task_path()
+            || completion["outputs"][upstream.name()]["result"]["record_id"] != payload["result_id"]
+            || payload["asset_key_id"] != slice.asset_key_id()
+            || payload["asset_binding_id"] != binding
+            || payload["definition_id"] != upstream.owner().definition_id()
+            || payload["partition"]
+                != object!({"space_revision_id":hours.id(),"values":selected.member(hours)?})
+        {
+            return Err(Error("MAPPED_RECORD_ACCEPTANCE_MISMATCH"));
+        }
+        Ok(Some(MaterializationPin::new(command, id)?))
+    }
+}
+
+fn record_text(value: &Value) -> Result<&str, Error> {
+    value.as_str().ok_or(Error("CORRUPT_STORE"))
+}
+
+fn positive_sequence(value: &Value) -> Result<i64, Error> {
+    record_text(value)?
+        .parse()
+        .ok()
+        .filter(|&sequence| sequence > 0 && exact_sequence(Some(value), sequence))
+        .ok_or(Error("CORRUPT_STORE"))
 }
 
 #[test]
@@ -374,6 +484,19 @@ impl Sparse {
         let retained = plan(&original).unwrap();
         let original_cut = original.cut;
         let namespace = original.summary_fields().unwrap();
+        let window = day_window(
+            &Snapshot::open(path, profile).unwrap(),
+            &self.hours_time,
+            259200,
+        )
+        .unwrap();
+        assert_eq!(
+            window["utc_intervals"],
+            object!([
+                {"start_utc":"259200","end_utc":"266400","offset_seconds":"0"},
+                {"start_utc":"266400","end_utc":"342000","offset_seconds":"3600"}
+            ])
+        );
 
         // Keep this actual reader open across discovery. The candidate would
         // populate y's previously empty day, but it cannot change this cut.
@@ -1006,17 +1129,16 @@ impl Sparse {
     }
 
     fn derive(
-        reader: &Snapshot<'_>,
+        reader: &MappingCut<'_>,
         hours: &PinnedSpace,
         middle: &PinnedSpace,
         days: &PinnedSpace,
         policy: &SparsePolicy,
         limits: flow_model::Limits,
     ) -> Result<MappingRelation, Error> {
-        let mut charge = |n| read_operation::step(&reader.connection, n);
-        let rename = reader.asset_record(&policy.static_rename)?;
-        let AssetPayload::Mapping(rename) =
-            flow_model::asset::parse_record(&rename["record"], limits)?
+        let mut charge = |n| read_operation::step(reader.c, n);
+        let rename = reader.asset(&policy.static_rename)?;
+        let AssetPayload::Mapping(rename) = flow_model::asset::parse_record(&rename, limits)?
         else {
             return Err(Error("INVALID_PARTITION_MAPPING"));
         };
@@ -1026,36 +1148,60 @@ impl Sparse {
         let mut by_day_region = BTreeMap::new();
         for (target, member) in middle.space().members.iter().enumerate() {
             let day = utc_value(&member["date"], &mut charge)?;
-            let region = member["region"]["value"].as_str().unwrap();
-            assert_eq!(member["region"]["tag"], "text");
-            by_day_region.insert((day, region), target);
+            let region = record_text(&member["region"]["value"])?;
+            if member["region"]["tag"] != "text"
+                || by_day_region.insert((day, region), target).is_some()
+            {
+                return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
+            }
+        }
+        let axis = reader.asset(&policy.window_time_axis)?;
+        let AssetPayload::TimeAxis(axis) = flow_model::asset::parse_record(&axis, limits)? else {
+            return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
+        };
+        let fields = axis.fields(limits, &mut charge)?;
+        let (space, calendar) = partition_domains::time_axis::compile(
+            reader.c,
+            reader.p,
+            &reader.owner,
+            reader.cut,
+            &fields,
+        )?;
+        if space.id() != hours.id() {
+            return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
         }
         let mut pairs = Vec::new();
         for (local, day) in policy.windows {
-            let window = day_window(reader, &policy.window_time_axis, local)?;
-            match (local, day) {
-                (259200, 259200) => {
-                    assert_eq!(window["subset"]["member_indices"], object!([0, 1, 2]));
-                    assert_eq!(
-                        window["utc_intervals"],
-                        object!([
-                            {"start_utc":"259200","end_utc":"266400","offset_seconds":"0"},
-                            {"start_utc":"266400","end_utc":"342000","offset_seconds":"3600"}
-                        ])
-                    );
-                }
-                (345600, 342000) => {
-                    assert_eq!(window["subset"]["member_indices"], object!([3, 4]));
-                }
+            let expected: &[usize] = match (local, day) {
+                (259200, 259200) => &[0, 1, 2],
+                (345600, 342000) => &[3, 4],
                 _ => return Err(Error("SPARSE_UNSUPPORTED_WINDOW")),
+            };
+            let request = object!({"axis_binding_id":policy.window_time_axis,"grain":"DAY",
+                "anchor_local_seconds":local.to_string(),"preceding_grains":"0"});
+            let query = TimeWindowQuery::parse(&request, reader.p.limits, &mut charge)?;
+            let intervals = calendar.resolve_local_window(query.window, limits, &mut charge)?;
+            let subset = flow_core::partition::window::select(
+                &space,
+                fields.axis(),
+                &intervals,
+                limits,
+                &mut charge,
+            )?;
+            if subset.member_indices() != expected {
+                return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
             }
-            for index in window["subset"]["member_indices"].as_array().unwrap() {
+            for &source in subset.member_indices() {
                 charge(1)?;
-                let source = index.as_u64().unwrap() as usize;
-                let region = &hours.space().members[source]["region"];
-                assert_eq!(region["tag"], "text");
-                if let Some(&target) = by_day_region.get(&(day, region["value"].as_str().unwrap()))
-                {
+                let region = &hours
+                    .space()
+                    .members
+                    .get(source)
+                    .ok_or(Error("CORRUPT_STORE"))?["region"];
+                if region["tag"] != "text" {
+                    return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
+                }
+                if let Some(&target) = by_day_region.get(&(day, record_text(&region["value"])?)) {
                     pairs.push((source, target));
                 }
             }
@@ -1125,19 +1271,30 @@ impl Sparse {
             PortCut<'_>,
         ) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.with_policy_plan(
-            reader,
-            workflow,
-            binding,
-            &self.policy(variant, reader.profile.limits)?,
-            SparseEvidence::Fixture(materialization),
-            consume,
-        )
+        let operation = reader.read_operation()?;
+        let result = (|| {
+            let expected_lookups: &[usize] = match variant {
+                _ if self.executable => &[0],
+                FixtureSelection::OtherAnchors => &[0, 2, 4, 0, 2],
+                _ => &[0, 2, 4],
+            };
+            Self::with_policy_plan(
+                &MappingCut::new(reader.context_inspection())?,
+                workflow,
+                binding,
+                &self.policy(variant, reader.profile.limits)?,
+                SparseEvidence::Fixture {
+                    materialization,
+                    expected_lookups,
+                },
+                consume,
+            )
+        })();
+        operation.finish(&reader.connection, result)
     }
 
     fn with_policy_plan<T>(
-        &self,
-        reader: &Snapshot<'_>,
+        reader: &MappingCut<'_>,
         workflow: &str,
         binding: &str,
         policy: &SparsePolicy,
@@ -1148,194 +1305,190 @@ impl Sparse {
             PortCut<'_>,
         ) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let operation = reader.read_operation()?;
-        let result = (|| {
-            let p = reader.profile;
-            let c = &reader.connection;
-            let header = reader.summary_fields()?;
-            let owner = OwnerStamp {
-                incarnation: header["incarnation"].as_str().unwrap().to_owned(),
-                generation: header["generation"].as_str().unwrap().parse().unwrap(),
-            };
-            let cut = PortCut {
-                namespace: header["workspace_id"].as_str().unwrap(),
-                sequence: reader.cut.try_into().unwrap(),
-            };
-            let (initial, definition) = read_workflow(reader, &owner, workflow)?;
-            let definition_id = definition["record_id"].as_str().unwrap();
-            let tasks = definition["payload"]["tasks"].as_array().unwrap();
-            let consumer = tasks.iter().find(|task| task["path"] == "down").unwrap();
-            let expected = object!({"kind":"output","task_path":"up","output_name":"other","mapping_relation_id":self.mapping});
-            for name in ["x", "y"] {
-                if consumer["bindings"][name] != expected {
-                    return Err(Error("SPARSE_PORT_BINDING_MISMATCH"));
-                }
+        let p = reader.p;
+        let c = reader.c;
+        let cut = PortCut {
+            namespace: &reader.workspace,
+            sequence: reader.cut.try_into().map_err(|_| Error("CORRUPT_STORE"))?,
+        };
+        valid_intent(workflow)?;
+        let initial =
+            workflows::initial(c, p, workflow)?.ok_or(Error("PLANNER_WORKFLOW_MISSING"))?;
+        if initial["command"]["workspace"] != reader.workspace
+            || initial["incarnation"] != reader.owner.incarnation
+            || positive_sequence(&initial["committed_sequence"])? > reader.cut
+            || positive_sequence(&initial["owner_generation"])? > reader.owner.generation
+        {
+            return Err(Error("CONTEXT_NOT_AT_CUT"));
+        }
+        let definition = &initial["construction"]["definition"];
+        let definition_id = record_text(&definition["record_id"])?;
+        let consumer = flow_model::task_context::select_task(definition, "down", p.limits)?;
+        let relation = record_text(&consumer["bindings"]["x"]["mapping_relation_id"])?;
+        let expected = object!({"kind":"output","task_path":"up","output_name":"other","mapping_relation_id":relation});
+        for name in ["x", "y"] {
+            if consumer["bindings"][name] != expected {
+                return Err(Error("SPARSE_PORT_BINDING_MISMATCH"));
             }
-            let upstream = TaskPort::asset_output(
-                &TaskOwner::new(definition_id, "up", p.limits)?,
-                "other",
-                p.limits,
-            )?;
-            let consumer = TaskOwner::new(definition_id, "down", p.limits)?;
-            let x = TaskPort::input(&consumer, "x", p.limits)?;
-            let y = TaskPort::input(&consumer, "y", p.limits)?;
-            let asset_key = read_asset_key(reader, binding, &upstream)?;
+        }
+        let upstream = TaskPort::asset_output(
+            &TaskOwner::new(definition_id, "up", p.limits)?,
+            "other",
+            p.limits,
+        )?;
+        let consumer = TaskOwner::new(definition_id, "down", p.limits)?;
+        let x = TaskPort::input(&consumer, "x", p.limits)?;
+        let y = TaskPort::input(&consumer, "y", p.limits)?;
+        let asset_key = reader.asset_key(binding, &upstream)?;
 
-            let assigned = &initial["command"]["arguments"]["task_partitions"];
-            let load_bound = |value: &Value| {
-                partition_domains::resolve(
-                    c,
-                    p,
-                    &owner,
-                    reader.cut,
-                    &object!({"arguments":{"partition":value}}),
-                )?
-                .ok_or(Error("SPARSE_SELECTION_MISSING"))
-            };
-            // These are the retained task assignments, not caller-supplied
-            // replacements chosen by current membership.
-            assert_eq!(assigned["up"], self.assignments()["up"]);
-            assert_eq!(assigned["down"], self.assignments()["down"]);
-            let hour_bound = load_bound(&assigned["up"])?;
-            let day_bound = load_bound(&assigned["down"])?;
-            let load_space =
-                |id| PinnedSpace::from_record(&reader.asset_record(id)?["record"], p.limits);
-            let hours = load_space(&self.hours)?;
-            let middle = load_space(&policy.intermediate_space)?;
-            let days = load_space(&self.days)?;
-            let record = reader.asset_record(&self.mapping)?;
-            let sequence: i64 = c
-                .query_row(
-                    "SELECT created_sequence FROM records WHERE record_id=?1",
-                    [&self.mapping],
-                    |row| row.get(0),
-                )
-                .map_err(db_error)?;
-            let limits = flow_model::Limits {
-                bytes: p.limits.bytes.min(8192),
-                ..p.limits
-            };
-            if hour_bound.time_axis().map(|pin| pin.binding_id())
-                != Some(policy.window_time_axis.as_str())
-            {
-                return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
-            }
-            let derived = Self::derive(reader, &hours, &middle, &days, policy, limits)?;
-            if record["record"]["payload"] != serde_json::to_value(derived).unwrap() {
-                return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
-            }
+        let assigned = &initial["command"]["arguments"]["task_partitions"];
+        let load_bound = |value: &Value| {
+            partition_domains::resolve(
+                c,
+                p,
+                &reader.owner,
+                reader.cut,
+                &object!({"arguments":{"partition":value}}),
+            )?
+            .ok_or(Error("SPARSE_SELECTION_MISSING"))
+        };
+        // These are the retained task assignments, not caller-supplied
+        // replacements chosen by current membership.
+        let hour_bound = load_bound(&assigned["up"])?;
+        let day_bound = load_bound(&assigned["down"])?;
+        let load_space = |id| PinnedSpace::from_record(&*reader.asset(id)?, p.limits);
+        let source_assignment = PartitionSelection::parse(&assigned["up"], p.limits)?;
+        let target_assignment = PartitionSelection::parse(&assigned["down"], p.limits)?;
+        let hours = load_space(source_assignment.space_revision_id())?;
+        let middle = load_space(&policy.intermediate_space)?;
+        let days = load_space(target_assignment.space_revision_id())?;
+        let record = reader.asset(relation)?;
+        let sequence: i64 = c
+            .query_row(
+                "SELECT created_sequence FROM records WHERE record_id=?1",
+                [relation],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        let limits = flow_model::Limits {
+            bytes: p.limits.bytes.min(8192),
+            ..p.limits
+        };
+        if hour_bound.time_axis().map(|pin| pin.binding_id())
+            != Some(policy.window_time_axis.as_str())
+        {
+            return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
+        }
+        let derived = Self::derive(reader, &hours, &middle, &days, policy, limits)?;
+        if record["payload"] != object!(derived) {
+            return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
+        }
 
-            let source_assignment = PartitionSelection::parse(&assigned["up"], p.limits)?;
-            let select = |input, anchors| {
-                ports::select_mapped(
-                    MappedPortInput {
-                        input,
-                        upstream: &upstream,
-                        relation_revision: &self.mapping,
-                        anchors,
-                    },
-                    MappingDomains {
-                        source_asset_key_id: &asset_key,
-                        source: Domain {
-                            space: &hours,
-                            time: hour_bound.time_axis(),
-                        },
-                        target: Domain {
-                            space: &days,
-                            time: day_bound.time_axis(),
-                        },
-                    },
-                    RegisteredRelation {
-                        namespace: cut.namespace,
-                        record: &record["record"],
-                        registered_at: sequence.try_into().unwrap(),
-                    },
-                    cut,
-                    limits,
-                    &mut |n| read_operation::step(c, n),
-                )
-            };
-            let x_slices = select(&x, &policy.x_anchors)?;
-            let y_slices = select(&y, &policy.y_anchors)?;
-            let inputs = [
-                InputBinding {
-                    input: &x,
+        let select = |input, anchors| {
+            ports::select_mapped(
+                MappedPortInput {
+                    input,
                     upstream: &upstream,
-                    selection: ports::Selection::Mapped(&x_slices),
+                    relation_revision: relation,
+                    anchors,
                 },
-                InputBinding {
-                    input: &y,
-                    upstream: &upstream,
-                    selection: ports::Selection::Mapped(&y_slices),
+                MappingDomains {
+                    source_asset_key_id: &asset_key,
+                    source: Domain {
+                        space: &hours,
+                        time: hour_bound.time_axis(),
+                    },
+                    target: Domain {
+                        space: &days,
+                        time: day_bound.time_axis(),
+                    },
                 },
-            ];
-            let invocation = InvocationId {
-                run: initial["records"]["run"]["record_id"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-                revision: definition_id.to_owned(),
-                task: "down".into(),
-            };
-            let batch = [InvocationPorts {
-                invocation: &invocation,
-                owner: &consumer,
-                inputs: &inputs,
-                outputs: &[],
-            }];
-            let selected_child = if let SparseEvidence::SelectedChild(id) = evidence {
-                let slice = flow_model::workflow::partitions::ports::AssetSlice::new(
-                    &asset_key,
-                    Some(source_assignment),
-                )?;
-                let pin = read_acceptance(reader, id, binding, &upstream, &slice, &hours)?
-                    .ok_or(Error("MAPPED_RECORD_ACCEPTANCE_UNAVAILABLE"))?;
-                if initial["task_commands"]["up"] != pin.commit() {
+                RegisteredRelation {
+                    namespace: cut.namespace,
+                    record: &record,
+                    registered_at: sequence.try_into().map_err(|_| Error("CORRUPT_STORE"))?,
+                },
+                cut,
+                limits,
+                &mut |n| read_operation::step(c, n),
+            )
+        };
+        let x_slices = select(&x, &policy.x_anchors)?;
+        let y_slices = select(&y, &policy.y_anchors)?;
+        let inputs = [
+            InputBinding {
+                input: &x,
+                upstream: &upstream,
+                selection: ports::Selection::Mapped(&x_slices),
+            },
+            InputBinding {
+                input: &y,
+                upstream: &upstream,
+                selection: ports::Selection::Mapped(&y_slices),
+            },
+        ];
+        let invocation = InvocationId {
+            run: record_text(&initial["records"]["run"]["record_id"])?.into(),
+            revision: definition_id.to_owned(),
+            task: "down".into(),
+        };
+        let batch = [InvocationPorts {
+            invocation: &invocation,
+            owner: &consumer,
+            inputs: &inputs,
+            outputs: &[],
+        }];
+        let selected_child = if let SparseEvidence::SelectedChild(id) = evidence {
+            let slice = AssetSlice::new(&asset_key, Some(source_assignment))?;
+            let pin = reader
+                .acceptance(id, binding, &upstream, &slice, &hours)?
+                .ok_or(Error("MAPPED_RECORD_ACCEPTANCE_UNAVAILABLE"))?;
+            if initial["task_commands"]["up"] != pin.commit() {
+                return Err(Error("MAPPED_RECORD_ACCEPTANCE_MISMATCH"));
+            }
+            Some((slice, pin))
+        } else {
+            None
+        };
+        let mut lookups = Vec::new();
+        let plan = ports::plan(
+            &batch,
+            &BTreeSet::from([upstream.clone()]),
+            cut,
+            16,
+            &mut |actual_cut, port, slice| {
+                if actual_cut != cut || port != &upstream {
                     return Err(Error("MAPPED_RECORD_ACCEPTANCE_MISMATCH"));
                 }
-                Some((slice, pin))
-            } else {
-                None
-            };
-            let mut lookups = Vec::new();
-            let plan = ports::plan(
-                &batch,
-                &BTreeSet::from([upstream.clone()]),
-                cut,
-                16,
-                &mut |actual_cut, port, slice| {
-                    assert_eq!(actual_cut, cut);
-                    assert_eq!(port, &upstream);
-                    let index = slice.partition().unwrap().member_index();
-                    match evidence {
-                        SparseEvidence::Fixture(id) => {
-                            assert!([0, 2, 4].contains(&index), "unexpected historical lookup");
-                            lookups.push(index);
-                            if index == 0 {
-                                read_acceptance(reader, id, binding, port, slice, &hours)
-                            } else {
-                                Ok(None)
-                            }
+                let index = slice
+                    .partition()
+                    .ok_or(Error("SPARSE_SELECTION_MISSING"))?
+                    .member_index();
+                match evidence {
+                    SparseEvidence::Fixture {
+                        materialization, ..
+                    } => {
+                        assert!([0, 2, 4].contains(&index), "unexpected historical lookup");
+                        lookups.push(index);
+                        if index == 0 {
+                            reader.acceptance(materialization, binding, port, slice, &hours)
+                        } else {
+                            Ok(None)
                         }
-                        SparseEvidence::SelectedChild(_) => Ok(selected_child
-                            .as_ref()
-                            .filter(|(assigned, _)| assigned == slice)
-                            .map(|(_, pin)| pin.clone())),
                     }
-                },
-            )?;
-            if matches!(evidence, SparseEvidence::Fixture(_)) {
-                let expected: &[usize] = if self.executable {
-                    &[0]
-                } else if policy.y_anchors[0].member_index() == 0 {
-                    &[0, 2, 4, 0, 2]
-                } else {
-                    &[0, 2, 4]
-                };
-                assert_eq!(lookups.as_slice(), expected);
-            }
-            consume(&plan, &initial, cut)
-        })();
-        operation.finish(&reader.connection, result)
+                    SparseEvidence::SelectedChild(_) => Ok(selected_child
+                        .as_ref()
+                        .filter(|(assigned, _)| assigned == slice)
+                        .map(|(_, pin)| pin.clone())),
+                }
+            },
+        )?;
+        if let SparseEvidence::Fixture {
+            expected_lookups, ..
+        } = evidence
+        {
+            assert_eq!(lookups, expected_lookups);
+        }
+        consume(&plan, &initial, cut)
     }
 }
