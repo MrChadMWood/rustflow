@@ -91,10 +91,23 @@ def _u64(value):
     return int(value)
 
 
+def _valid_version(text):
+    historical = 'Rustflow development 0.0.0 (identity lf/1; unqualified)'
+    alpha = r'RustFlow [0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+ \(identity lf/1\)'
+    return text == historical or re.fullmatch(alpha, text) is not None
+
+
+def _valid_text(operation, text):
+    if operation in ('version', '--version'):
+        return _valid_version(text)
+    return text.startswith('Rustflow development')
+
+
 def _validate(sample):
     raw=bytes.fromhex(sample['stdout_hex']); mode=sample['mode']
     if mode=='plain':
-        if not raw.decode('utf-8').startswith('Rustflow development'):raise ValueError('INVALID_TEXT_RESPONSE')
+        if not _valid_text(sample['operation'], raw.decode('utf-8').removesuffix('\n')):
+            raise ValueError('INVALID_TEXT_RESPONSE')
         return
     def pairs(items):
         result={}
@@ -112,7 +125,8 @@ def _validate(sample):
     if response.get('outcomes')!={key:'NOT_APPLICABLE' for key in ('execution','required_outputs','checks','publication','shutdown')}:
         raise ValueError('INVALID_OUTCOMES')
     data=response.get('data')
-    if not isinstance(data,dict) or not isinstance(data.get('text'),str) or not data['text'].startswith('Rustflow development'):
+    if (not isinstance(data,dict) or not isinstance(data.get('text'),str)
+            or not _valid_text(sample['operation'], data['text'])):
         raise ValueError('INVALID_RESPONSE_DATA')
     if mode=='json':
         if 'startup_observation' in data:raise ValueError('UNEXPECTED_OPTIONAL_OBSERVATION')

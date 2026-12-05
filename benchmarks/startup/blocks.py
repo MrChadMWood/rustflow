@@ -91,9 +91,7 @@ def _validate_primary(row):
     """Check complete command-specific terminal semantics, in addition to EOF/reap."""
     raw = bytes.fromhex(row['stdout_hex'])
     if row['operation'] == '--version':
-        historical = b'Rustflow development 0.0.0 (identity lf/1; unqualified)\n'
-        alpha = rb'RustFlow [0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+ \(identity lf/1\)\n'
-        if raw != historical and not re.fullmatch(alpha, raw):
+        if not raw.endswith(b'\n') or not measure._valid_version(raw[:-1].decode('utf-8')):
             raise ValueError('INVALID_PRIMARY_VERSION')
     else:
         # These required public sections and the final complete sentence distinguish
@@ -103,7 +101,11 @@ def _validate_primary(row):
                 or not all(section in text for section in (
                     '\nflow init --workspace DIR', '\nflow run|compile SOURCE',
                     '\nflow help|version --json --startup-observation'))
-                or not text.endswith('current health NOT_EVALUATED.\n')):
+                or not text.endswith((
+                    'current health NOT_EVALUATED.\n',
+                    'HTTP plan pages remain ordinary-workflow archives, not saved-plan inspection. '
+                    'See docs/formats/bound-workflow-plans.md.\n',
+                ))):
             raise ValueError('INVALID_PRIMARY_HELP')
 
 
