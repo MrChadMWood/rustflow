@@ -6,6 +6,8 @@ use crate::native_task::{InvocationId, MAX_TRIGGER_REQUESTS, TriggerCursor, Trig
 use flow_model::native_task::{LossPolicy, valid_digest, valid_key};
 use std::collections::BTreeMap;
 
+pub(in crate::native_task::trigger) mod authority;
+
 const MAX_WINDOWS: usize = 8;
 
 /// Half-open offset window of one ordered observation feed. `evidence` is
@@ -51,6 +53,10 @@ pub(in crate::native_task::trigger) struct EvaluatorSelection<'a> {
 
 impl<'a> EvaluatorSelection<'a> {
     pub fn check(input: SelectionInput<'a>) -> Result<Self> {
+        Self::check_with_generation(input, None)
+    }
+
+    fn check_with_generation(input: SelectionInput<'a>, generation: Option<u64>) -> Result<Self> {
         require(
             valid_digest(input.evaluator.definition)
                 && valid_key(input.feed)
@@ -69,7 +75,15 @@ impl<'a> EvaluatorSelection<'a> {
         }
         // Counts and fixed-width integers frame the variable sections. Request
         // policy is a set; sort it without changing the worker's result order.
-        let mut bytes = b"rustflow/native/sensor-fixture-selection/v1\0".to_vec();
+        let mut bytes = match generation {
+            None => b"rustflow/native/sensor-fixture-selection/v1\0".to_vec(),
+            Some(generation) => {
+                require(generation != 0)?;
+                let mut bytes = b"rustflow/native/sensor-fixture-issued-selection/v1\0".to_vec();
+                bytes.extend_from_slice(&generation.to_be_bytes());
+                bytes
+            }
+        };
         bytes.extend_from_slice(input.evaluator.definition.as_bytes());
         bytes.extend_from_slice(input.feed.as_bytes());
         bytes.push(0);

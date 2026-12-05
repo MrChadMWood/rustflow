@@ -2,7 +2,7 @@ use super::*;
 use crate::native_task::{
     FORMAT_VERSION, Fence,
     trigger::sensor_fixture::selection::{
-        EvaluatorSelection, ObservationWindow, SelectedEvaluator, SelectionInput,
+        EvaluatorSelection, ObservationWindow, SelectedEvaluator, SelectionInput, authority,
     },
 };
 
@@ -24,8 +24,7 @@ fn identity(run: &str, definition: &str) -> InvocationId {
     }
 }
 
-fn claim(store: &mut SqliteTaskStore, worker: &str, selection: &EvaluatorSelection<'_>) -> Fence {
-    let invocation = selection.invocation();
+fn claim(store: &mut SqliteTaskStore, worker: &str, invocation: &Invocation) -> Fence {
     store.submit(invocation).unwrap();
     let admission = store
         .claim(&invocation.id, worker, 60_000)
@@ -140,7 +139,7 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
         .invocation(),
         selection.invocation()
     );
-    let fence = claim(&mut store, &worker, &selection);
+    let fence = claim(&mut store, &worker, selection.invocation());
     let override_request = TriggerRequest::for_catalog_task(items[0], &alternate).unwrap();
     let unauthorized_key =
         TriggerRequest::for_catalog_task("other-key", &restart_cut(items[0])).unwrap();
@@ -177,7 +176,7 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
         ..input
     })
     .unwrap();
-    let late_fence = claim(&mut store, &worker, &late);
+    let late_fence = claim(&mut store, &worker, late.invocation());
     // The worker's order is preserved, independent of policy's set ordering.
     let original = [allowed[1].clone(), allowed[0].clone()];
     let (completion, bundle) = offer(&cas, &fence, EVALUATOR_COMMIT, &original);
@@ -246,7 +245,7 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
         ..input
     })
     .unwrap();
-    let wrong_fence = claim(&mut store, &worker, &wrong);
+    let wrong_fence = claim(&mut store, &worker, wrong.invocation());
     let changed_id = identity("fixture-poll-replacement", &changed_offer.definition);
     let changed = EvaluatorSelection::check(SelectionInput {
         cursor: &head,
@@ -257,7 +256,7 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
         ..input // Same original occurrence. A definition change cannot reopen it.
     })
     .unwrap();
-    let changed_fence = claim(&mut store, &worker, &changed);
+    let changed_fence = claim(&mut store, &worker, changed.invocation());
     for (candidate, fence, commit, rejection) in [
         (&late, &late_fence, "late-worker", Rejection::Stale),
         (&wrong, &wrong_fence, "wrong-cursor", Rejection::Stale),
@@ -368,4 +367,282 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
     for r in delivered {
         assert_eq!(reader.lookup(&r.completion.commit).unwrap(), Some(r));
     }
+}
+
+#[test]
+fn revoked_sensor_binding_cannot_accept_but_original_receipt_replays() {
+    if FORMAT_VERSION != 70 {
+        return;
+    }
+    let scratch = Scratch::new("sensor-authority");
+    let path = scratch.path().join("sensor.sqlite");
+    let mut store = SqliteTaskStore::initialize_sensor_fixture(&path, RESTART_WORKSPACE).unwrap();
+    let cas = LocalArtifacts::initialize(scratch.path(), RESTART_WORKSPACE).unwrap();
+    let deployment = store.deployment().clone();
+    let worker = store.register_worker("authority-evaluator").unwrap();
+    let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
+    let definition = definition_pin("approved v1");
+    let id = identity("authority-first", &definition);
+    let windows = [ObservationWindow {
+        start: 0,
+        end: 3,
+        evidence: &blob_digest(b"original observed items"),
+    }];
+    let [first, next, denied] =
+        ["original-item", "next-item", "published-but-not-approved"].map(|key| {
+            let cut = restart_cut(key);
+            store.publish_catalog_task_cut(&cut).unwrap();
+            TriggerRequest::for_catalog_task(key, &cut).unwrap()
+        });
+    let original = SelectionInput {
+        deployment: &deployment,
+        trigger: RESTART_TRIGGER,
+        occurrence: "authority-first-occurrence",
+        cursor: &cursor,
+        evaluator: SelectedEvaluator {
+            id: &id,
+            definition: &definition,
+        },
+        feed: "observed-items",
+        windows: &windows,
+        max_requests: 1,
+        allowed: std::slice::from_ref(&first),
+    };
+    let mut owner = authority::Authority::vacant(&deployment, RESTART_TRIGGER, 0);
+    let (original_generation, original_invocation) = owner.issue(original).unwrap();
+    let fence = claim(&mut store, &worker, &original_invocation);
+    let (committed, original_bundle) = offer(
+        &cas,
+        &fence,
+        "authority-original-commit",
+        std::slice::from_ref(&first),
+    );
+    owner
+        .complete(
+            &mut store,
+            &original_invocation,
+            &committed,
+            &original_bundle,
+            &cas,
+            deadline(),
+        )
+        .unwrap(); // Ignore the ACK.
+    let head = store.trigger_cursor(RESTART_TRIGGER).unwrap();
+    assert_eq!(head.revision, 1);
+    assert_eq!(head.value, vec![2]);
+    assert_eq!(original_generation, 1);
+    owner.revoke(&original_invocation).unwrap();
+
+    let late_id = identity("authority-late", &definition);
+    let later_windows = [ObservationWindow {
+        start: 3,
+        end: 4,
+        evidence: &blob_digest(b"next observed items"),
+    }];
+    let late = SelectionInput {
+        cursor: &head,
+        occurrence: "authority-next-occurrence",
+        evaluator: SelectedEvaluator {
+            id: &late_id,
+            ..original.evaluator
+        },
+        windows: &later_windows,
+        allowed: std::slice::from_ref(&next),
+        ..original
+    };
+    let (late_generation, late_invocation) = owner.issue(late).unwrap();
+    let late_fence = claim(&mut store, &worker, &late_invocation);
+    let (stale, stale_bundle) = offer(
+        &cas,
+        &late_fence,
+        "authority-stale-commit",
+        std::slice::from_ref(&next),
+    );
+    owner.revoke(&late_invocation).unwrap();
+    assert!(matches!(
+        owner.complete(
+            &mut store,
+            &late_invocation,
+            &stale,
+            &stale_bundle,
+            &cas,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(store.lookup(&stale.commit).unwrap(), None);
+    // While vacant, a historical issued binding still cannot create a receipt.
+    assert!(matches!(
+        authority::replay(&mut store, late_generation, late, &stale, &stale_bundle),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    drop(store);
+
+    let reference = crate::native_task::bundle::artifact_return(&original_bundle).unwrap();
+    fs::remove_file(
+        scratch
+            .path()
+            .join(RESTART_WORKSPACE)
+            .join(reference.local_blob_name().unwrap()),
+    )
+    .unwrap();
+    let mut store = SqliteTaskStore::open_sensor_fixture(&path, false).unwrap();
+    let outbox = store.pending_outcomes(4).unwrap();
+    let intents = store.discover_trigger_requests(0, 4).unwrap();
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0].request, first);
+
+    let replacement = definition_pin("approved v2");
+    let replacement_id = identity("authority-new", &replacement);
+    let fresh = SelectionInput {
+        evaluator: SelectedEvaluator {
+            id: &replacement_id,
+            definition: &replacement,
+        },
+        ..late // Same live cursor, occurrence, windows and exact allowed pair.
+    };
+    let (fresh_generation, fresh_invocation) = owner.issue(fresh).unwrap();
+    assert_eq!(fresh_generation, 3);
+    assert!(matches!(
+        owner.revoke(&late_invocation),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    // Revocation is not an expired task lease or a changed cursor. The
+    // old fence is still live and the replacement uses the same poll.
+    store.renew(&late_fence, 60_000).unwrap();
+    assert!(matches!(
+        owner.complete(
+            &mut store,
+            &late_invocation,
+            &stale,
+            &stale_bundle,
+            &cas,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(store.lookup(&stale.commit).unwrap(), None);
+
+    let fence = claim(&mut store, &worker, &fresh_invocation);
+    let (substituted, bad_bundle) = offer(
+        &cas,
+        &fence,
+        "authority-unapproved-commit",
+        std::slice::from_ref(&denied),
+    );
+    assert!(matches!(
+        owner.complete(
+            &mut store,
+            &fresh_invocation,
+            &substituted,
+            &bad_bundle,
+            &cas,
+            deadline()
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(store.lookup(&substituted.commit).unwrap(), None);
+    let (accepted, fresh_bundle) = offer(
+        &cas,
+        &fence,
+        "authority-fresh-commit",
+        std::slice::from_ref(&next),
+    );
+    assert!(matches!(
+        store.complete_local_bundle(&accepted, &fresh_bundle, &cas, 32 * 1024, deadline()),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(store.lookup(&accepted.commit).unwrap(), None);
+    assert_eq!(store.trigger_cursor(RESTART_TRIGGER).unwrap(), head);
+    assert_eq!(store.pending_outcomes(4).unwrap(), outbox);
+    assert_eq!(store.discover_trigger_requests(0, 4).unwrap(), intents);
+    assert!(
+        store
+            .lookup_trigger_evaluation(RESTART_TRIGGER, late.occurrence)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        owner
+            .complete(
+                &mut store,
+                &fresh_invocation,
+                &accepted,
+                &fresh_bundle,
+                &cas,
+                deadline()
+            )
+            .unwrap()
+            .completion,
+        accepted
+    );
+    drop(store);
+
+    let mut store = SqliteTaskStore::open_sensor_fixture(&path, false).unwrap();
+    let final_head = store.trigger_cursor(RESTART_TRIGGER).unwrap();
+    let final_intents = store.discover_trigger_requests(0, 4).unwrap();
+    let final_outbox = store.pending_outcomes(4).unwrap();
+    assert_eq!(final_head.revision, 2);
+    assert_eq!(final_head.value, vec![2]);
+    assert_eq!(final_intents.len(), 2);
+    assert_eq!(final_intents[0], intents[0]);
+    assert_eq!(final_intents[1].request, next);
+    assert_eq!(final_outbox.len(), 2);
+    assert_eq!(
+        store
+            .lookup_trigger_evaluation(RESTART_TRIGGER, fresh.occurrence)
+            .unwrap(),
+        Some(TriggerEvaluation {
+            trigger: RESTART_TRIGGER.into(),
+            id: fresh.occurrence.into(),
+            expected_revision: head.revision,
+            next_cursor: final_head.value.clone(),
+            requests: vec![next],
+        })
+    );
+    assert_eq!(
+        store.lookup(&accepted.commit).unwrap(),
+        Some(Receipt {
+            completion: accepted
+        })
+    );
+    assert!(matches!(
+        authority::replay(
+            &mut store,
+            fresh_generation,
+            original,
+            &committed,
+            &original_bundle
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(
+        authority::replay(
+            &mut store,
+            original_generation,
+            original,
+            &committed,
+            &original_bundle
+        )
+        .unwrap(),
+        Receipt {
+            completion: committed
+        }
+    );
+    assert_eq!(store.trigger_cursor(RESTART_TRIGGER).unwrap(), final_head);
+    assert_eq!(
+        store.discover_trigger_requests(0, 4).unwrap(),
+        final_intents
+    );
+    assert_eq!(store.pending_outcomes(4).unwrap(), final_outbox);
+    let stored: (i64, i64) = store
+        .conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM attempt), (SELECT count(*) FROM sensor_acceptance)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (3, 2)); // Original, revoked, replacement; only two accepted.
 }
