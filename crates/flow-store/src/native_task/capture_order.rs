@@ -7,7 +7,7 @@ use flow_core::capture_order::{
 };
 use flow_model::{
     identity::blob_digest,
-    native_consumption::{ConsumptionConfirmation, ConsumptionScope},
+    native_consumption::ConsumptionScope,
     native_selection::ExactCaptureRequest,
     native_task::{CaptureBatchPage, EmptyCapture, MAX_CAPTURE_BATCH_PAGE},
 };
@@ -374,7 +374,8 @@ fn confirmations(
     }
     let mut confirmed = BTreeMap::new();
     for (commit, ids) in by_commit {
-        let confirmation = confirmation(conn, order, &commit)?;
+        let (_, confirmation) =
+            super::consumption::read_confirmation(conn, order.namespace, order.scope, &commit)?;
         for id in ids {
             if !confirmation.applied().contains(&id) {
                 return Err(CommandError::Format);
@@ -383,62 +384,4 @@ fn confirmations(
         }
     }
     Ok(confirmed)
-}
-
-fn confirmation(
-    conn: &Connection,
-    order: &AuthorizedOrder<'_>,
-    commit: &str,
-) -> Result<ConsumptionConfirmation> {
-    require(valid_key(commit))?;
-    let receipt = lookup(conn, order.namespace, commit)?.ok_or(CommandError::Format)?;
-    if receipt.completion.status != OutcomeStatus::Succeeded {
-        return Err(CommandError::Format);
-    }
-    let id = &receipt.completion.fence.invocation;
-    conn.query_row(
-        "SELECT a.consumption,i.inputs,i.consumption_contract,i.output_contract,
-        i.combined_plan,a.bundle FROM accepted a JOIN invocation i USING (run,revision,task)
-        WHERE a.commit_id = ?1 AND a.consumption IS NOT NULL AND NOT a.captured",
-        [commit],
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<Vec<u8>>>(5)?,
-            ))
-        },
-    )
-    .optional()?
-    .ok_or(CommandError::Format)
-    .and_then(|(raw, inputs, contract, output, combined, bundle)| {
-        let confirmation = ConsumptionConfirmation::parse_retained(&raw, order.namespace)
-            .map_err(|_| CommandError::Format)?;
-        if confirmation.scope() != order.scope || confirmation.selection_digest() != inputs {
-            return Err(CommandError::Format);
-        }
-        let outcome = &receipt.completion.outcome;
-        match (combined, bundle, contract) {
-            (Some(plan), Some(bytes), None) => {
-                super::consumption::decode_combined_bundle(
-                    conn,
-                    order.namespace,
-                    id,
-                    &plan,
-                    &bytes,
-                    outcome,
-                    &confirmation,
-                )?;
-            }
-            (None, None, Some(pin))
-                if pin == output
-                    && confirmation.contract_digest() == pin
-                    && confirmation.outcome_digest() == *outcome => {}
-            _ => return Err(CommandError::Format),
-        }
-        Ok(confirmation)
-    })
 }

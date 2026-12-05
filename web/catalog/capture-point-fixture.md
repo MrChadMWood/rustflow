@@ -52,6 +52,39 @@ falling back to current data. The digest binds the selected fixture bytes;
 it is neither a signature nor a globally reusable historical token.
 Missing confirmation displays **Unknown** independently of backlog membership.
 
+## Native SQLite consumption cut
+
+The separate internal `read_catalog_export_with_consumption` reads the existing
+accepted run, batch pins and requested invocation points together with one
+explicitly selected captured input. A trusted caller supplies the deployment
+incarnation, exact producer commit, `ExactCaptureRequest` with one
+materialization ID, and expected consumer invocation and operation. The reader
+reconstructs the bounded original selection from native history in the export
+transaction. The confirmation must match the indexed scope and applied input,
+the accepted consumer receipt and its retained pins, and the reconstructed
+selection digest (including policy, reader and source revision cut). A different
+cut is not interchangeable just because it contains the same input.
+
+If the producer is verified but the exact scoped input has no link in the
+snapshot, the consumption point is **Unknown**. This does not mean pending,
+unconsumed, safe to retry, or eligible. A link that contradicts its retained
+evidence fails the export, as does a positive link that does not match the
+requested operation or selection. The source revision and the export's
+observation time are not reusable native snapshot identifiers. The reader
+checks retained native acceptance; it opens neither the destination nor CAS.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation
+```
+
+The native test accepts two real captures. On a separate writer connection it
+then accepts an inbox-confirmed load after the export has read its run and
+invocation points. The open read still reports **Unknown**; a fresh export sees
+the exact receipt at the same source revision with the writers closed and
+destination and CAS removed. An equal-byte sibling has a different
+materialization ID and does not inherit confirmation.
+
 ## Public enabling boundary
 
 There is no new CLI, catalog schema, stable reader format, or public export.
@@ -61,7 +94,9 @@ and its source schema to the deployment and to a bounded native selection;
 accept empty evidence only for its exact commit, revision and window, including
 the retained schema/outcome; and join backlog and any exact scoped confirmation
 within one pinned native read (or consume an equivalent immutable trusted
-read bundle). `read_completed_empty_capture` currently returns a receipt, not
+read bundle). The internal consumption cut is not yet composed with backlog,
+completed-empty schema projection, exact checks, or static publication.
+`read_completed_empty_capture` currently returns a receipt, not
 the retained envelope for schema discovery. This fixture owns the submitted
 envelope and verifies it; a public exporter must not guess it from current
 checkpoint state or splice a detached point read into another export's cut.

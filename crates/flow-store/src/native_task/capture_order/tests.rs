@@ -5,7 +5,7 @@ use flow_core::capture_order::{
 };
 use flow_model::{
     identity::blob_digest,
-    native_consumption::{DestinationEvidence, contract_digest},
+    native_consumption::{ConsumptionConfirmation, DestinationEvidence, contract_digest},
     native_selection::CaptureSelectionRequest,
     native_task::EmptyCapture,
     protected_admission::{StableKey, WriteScope, WriteSet},

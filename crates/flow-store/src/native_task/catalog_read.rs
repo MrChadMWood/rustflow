@@ -8,6 +8,11 @@ use flow_model::{
 
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
+mod exact_consumption;
+pub use exact_consumption::{
+    CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
+    CatalogConsumptionSelection, CatalogExportConsumption,
+};
 
 pub const MAX_CATALOG_BATCHES: usize = 8;
 pub const MAX_CATALOG_INVOCATIONS: usize = 64;
@@ -407,7 +412,7 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
     ) -> Result<CatalogAcceptedRun> {
-        self.read_catalog_run_selection(run, assets, batches, &[], None)
+        self.read_catalog_run_selection(run, assets, batches, &[], |_| Ok(()))
             .map(|(read, _, _)| read)
     }
 
@@ -423,7 +428,7 @@ impl SqliteTaskStore {
         invocations: &[InvocationId],
     ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>)> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
-        self.read_catalog_run_selection(run, assets, batches, invocations, None)
+        self.read_catalog_run_selection(run, assets, batches, invocations, |_| Ok(()))
             .map(|(read, points, _)| (read, points))
     }
 
@@ -445,17 +450,23 @@ impl SqliteTaskStore {
     ) -> Result<CatalogExportExactCheck> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         check.validate()?;
-        self.read_catalog_run_selection(run, assets, batches, invocations, Some(check))
+        self.read_catalog_run_selection(run, assets, batches, invocations, |tx| {
+            self.read_catalog_version_check_at(tx, check)
+        })
     }
 
-    fn read_catalog_run_selection(
+    fn read_catalog_run_selection<T>(
         &self,
         run: &str,
         assets: &[String],
         batches: &[String],
         invocations: &[InvocationId],
-        check: Option<&CatalogExactCheckSelection>,
-    ) -> Result<CatalogExportExactCheck> {
+        read_extra: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<(
+        CatalogAcceptedRun,
+        Vec<Option<CatalogInvocationEvidence>>,
+        T,
+    )> {
         require(
             valid_key(run)
                 && assets.len() <= 4
@@ -503,12 +514,9 @@ impl SqliteTaskStore {
                 Ok(point)
             })
             .collect::<Result<Vec<_>>>()?;
-        let checked = match check {
-            Some(check) => self.read_catalog_version_check_at(&tx, check)?,
-            None => None,
-        };
+        let extra = read_extra(&tx)?;
         tx.commit()?;
-        Ok((selection, points, checked))
+        Ok((selection, points, extra))
     }
 
     pub(super) fn read_catalog_batches_at(
