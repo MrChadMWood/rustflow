@@ -492,6 +492,69 @@ cargo test --offline --locked -j1 -p flow-store \
   --features sqlite-mapped-admission-candidate --lib mapped_admission::binding::tests -- --include-ignored
 ```
 
+### Private bounded backfill selection (R32-E / R32-J)
+
+The SQLite offline fixture requests up to four **explicit daily slices** of
+one registered producer output at one authenticated workspace cut. It uses the
+existing sparse daily-to-weekly port plan to bound the candidate set and the
+existing civil `Day` predecessor preview to confirm the registered one-day-lag
+rule. It does not expand a date range into work, use the weekly consumer as the
+producer, or treat a planned task as a successful predecessor. The original
+workspace Plan identifies the observed producer unit; it does not contain
+`EXECUTE` units for the other requested days.
+
+This trial implements only missing-materialization selection and orders by
+resolved UTC day start, independent of request order. At the same cut, a
+complete bounded registry read and the exact producer/binding/partition and
+acceptance receipt distinguish:
+
+- **Already covered:** an exact historical materialization; it is not work
+  completed by the proposed campaign and it carries no check verdict.
+- **Eligible for selection:** bound scope, no materialization, and an exact
+  accepted materialization for the required preceding civil day. Neither
+  ordinary task success nor membership proves this condition. An unresolved
+  predecessor blocks selection; a boundary seed requirement is not seed
+  authority.
+- **Unknown:** no exact coverage binding. A point miss, a sparse mapping, or
+  success on another day does not prove absence. A truncated inventory or
+  ambiguous same-slice evidence refuses the bounded selection.
+
+The comparison bytes pin the workspace/cut, membership, producer binding and
+port, original workspace Plan, exact mapped port pins, predecessor rule, and
+all requested rows with their evidence. Reopen from the independently pinned
+original cut and recompute before comparing bytes. A successor membership can
+retire an original day, add another and give a different day the old index
+without rewriting the retained selection. A fresh cut, changed mapping or
+producer, substituted slice set, and fabricated coverage are not replays.
+The fixture chooses the historical sequence explicitly on a fresh read-only
+connection; there is no durable campaign/restart service or public command.
+
+**Remaining admission and cancellation seam.** Selection eligibility is not
+claim eligibility. The native consumer must bind a stable operation/request
+identity and the exact selected slice to the authenticated executable
+revision, ordinary native selected task plan, and stable output/write scope.
+Matching a task path or copying a workspace Plan ID into a native invocation
+does not do this. Native same-run task-success predecessors are not this
+cross-run materialization gate. Before effects, common native admission must
+recheck the required accepted predecessor, current permission, capacity,
+cancellation and overlapping/held/once-only scope under its transaction and
+fences. No new run, retry, restart or regroup can bypass a hold. A later
+predecessor repair needs an explicit new decision with retained evidence;
+it must not rewrite the original read.
+
+Cancellation must close future admission for the exact campaign/request
+identity and arbitrate against claim/dispatch. It cannot undo accepted
+coverage, release an uncertain in-flight write, or infer no start. Actual
+execution, materialization, and checks need separately accepted native
+receipts bound to the same slice; never advance coverage from selection,
+cancellation, or task success alone. Durable paging, progress, concurrency,
+cancellation and recovery, PostgreSQL, and installed activation remain
+unqualified by this fixture.
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_selection -- --test-threads=1
+```
+
 ### Stable partition write scope
 
 `partition::stable_write::bind_partition_write` derives a stable write scope
