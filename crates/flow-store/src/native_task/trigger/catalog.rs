@@ -10,7 +10,26 @@ use flow_core::schedule::{
     DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,
     PendingSchedulePage, ScheduleAdmission, admission_evidence, reserves_schedule_delivery,
 };
-use flow_model::{native_task::trigger_run_id, native_trigger::CatalogTaskCut};
+use flow_model::{
+    identity::blob_digest, native_task::trigger_run_id, native_trigger::CatalogTaskCut,
+};
+
+// A private fixture cut is not a scalar (or completed-empty) launch grant.
+const PRIVATE_BATCH_DEFINITION: &[u8] = b"rustflow/private-scheduled-batch-reader/v1";
+
+fn private_batch_cut(cut: &CatalogTaskCut) -> bool {
+    cut.definition == blob_digest(PRIVATE_BATCH_DEFINITION)
+}
+
+#[derive(Clone, Copy)]
+enum OccurrenceRoot<'a> {
+    Ordinary(Option<&'a TriggerRequest>),
+    #[cfg(all(test, target_os = "linux"))]
+    Batch(&'a scheduled_batch::Binding<'a>),
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod scheduled_batch;
 
 impl SqliteTaskStore {
     /// Discover pending occurrences in a bounded revision seek on this
@@ -118,7 +137,13 @@ impl SqliteTaskStore {
         request_key: &str,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission> {
-        self.admit_occurrence(schedule, evaluation_id, request_key, None, charge)
+        self.admit_occurrence(
+            schedule,
+            evaluation_id,
+            request_key,
+            OccurrenceRoot::Ordinary(None),
+            charge,
+        )
     }
 
     fn admit_occurrence(
@@ -126,7 +151,7 @@ impl SqliteTaskStore {
         schedule: &DailyCivilSchedule<'_>,
         evaluation_id: &str,
         request_key: &str,
-        expected: Option<&TriggerRequest>,
+        root: OccurrenceRoot<'_>,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission> {
         require(valid_key(evaluation_id) && valid_key(request_key))?;
@@ -146,13 +171,25 @@ impl SqliteTaskStore {
                 .iter()
                 .find(|r| r.key == request_key)
                 .ok_or(CommandError::Format)?;
-            if expected.is_some_and(|expected| expected != request) {
-                return Err(Rejection::Conflict.into());
+            let private_batch = private_batch_cut(schedule.target());
+            match root {
+                OccurrenceRoot::Ordinary(expected) => {
+                    if private_batch || expected.is_some_and(|expected| expected != request) {
+                        return Err(Rejection::Conflict.into());
+                    }
+                }
+                #[cfg(all(test, target_os = "linux"))]
+                OccurrenceRoot::Batch(_) => require(private_batch)?,
             }
             let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
             let id = trigger_run_id(&deployment.namespace, trigger, request_key)
                 .ok_or(Rejection::Invalid)?;
             let (task, placement) = catalog_root(schedule.target(), &id)?;
+            #[cfg(all(test, target_os = "linux"))]
+            let batch = match root {
+                OccurrenceRoot::Batch(binding) => Some(binding.check(deployment, &task)?),
+                OccurrenceRoot::Ordinary(_) => None,
+            };
             let last = tx.query_row("SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission
                 WHERE trigger_key = ?1 ORDER BY ordinal DESC LIMIT 1", [trigger], RetainedAdmission::from_row).optional()?;
             if last.as_ref().map(|row| &row.key) != registration.latest.as_ref() {
@@ -168,12 +205,21 @@ impl SqliteTaskStore {
                 let retained = read_admission(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
                 retained.check_replay(&deployment.namespace, &registration, &evaluation)?;
                 check_planned(tx, &task, &placement)?;
+                #[cfg(all(test, target_os = "linux"))]
+                if let Some(batch) = &batch {
+                    batch.check_retained(tx, &task)?;
+                }
                 return Ok(ScheduleAdmission::Admitted(task.id));
             }
             if !binding.pending {
                 return Err(CommandError::Format);
             }
             if let Some(retained) = &last {
+                // The private cut commits to one original run, not a reusable
+                // template for a subsequent tick.
+                if private_batch {
+                    return Err(Rejection::Conflict.into());
+                }
                 retained.check_retained(tx, &deployment.namespace, trigger, &registration)?;
                 let prior = read_binding(tx, trigger, &retained.key)?.ok_or(CommandError::Format)?;
                 let expected = trigger_run_id(&deployment.namespace, trigger, &retained.key)
@@ -188,7 +234,12 @@ impl SqliteTaskStore {
                 }
             }
             insert_run(tx, &id, trigger, request_key)?;
-            insert_task(tx, &task, &placement)?;
+            match root {
+                OccurrenceRoot::Ordinary(_) => insert_task(tx, &task, &placement)?,
+                #[cfg(all(test, target_os = "linux"))]
+                OccurrenceRoot::Batch(_) => batch.as_ref().ok_or(CommandError::Format)?
+                    .insert(tx, &task, &placement)?,
+            }
             check_planned(tx, &task, &placement)?;
             let ordinal = last.map_or(0, |row| row.ordinal).checked_add(1).ok_or(CommandError::Format)?;
             let evidence = admission_evidence(&deployment.namespace, schedule.pin(), schedule.target_digest(), ordinal, &evaluation, request_key).ok_or(CommandError::Format)?;
@@ -382,7 +433,7 @@ impl DailyWakeStore for SqliteTaskStore {
             schedule,
             &occurrence.evaluation_id,
             &occurrence.request.key,
-            Some(&occurrence.request),
+            OccurrenceRoot::Ordinary(Some(&occurrence.request)),
             charge,
         )
     }
@@ -400,6 +451,9 @@ impl DailyWakeStore for SqliteTaskStore {
         let Some(row) = read_admission(&tx, trigger, key)? else {
             return Ok(None);
         };
+        if private_batch_cut(schedule.target()) {
+            return Err(Rejection::Conflict.into());
+        }
         let evaluation =
             read_evaluation(&tx, trigger, &occurrence.evaluation_id)?.ok_or(Rejection::Stale)?;
         row.check_replay(&self.deployment.namespace, &registration, &evaluation)?;
@@ -584,7 +638,13 @@ pub(in crate::native_task) fn validate_schedule_history(
         let mut last = None;
         let mut ordinal = 0i64;
         let mut prior_settled = true;
+        let private_batch = private_batch_cut(&cut);
         while let Some(row) = rows.next()? {
+            // The stock restore path has no private checked reader/launcher
+            // authority. Do not treat this history as a scalar schedule.
+            if private_batch {
+                return Err(Rejection::Conflict.into());
+            }
             ordinal = ordinal.checked_add(1).ok_or(CommandError::Format)?;
             let retained = RetainedAdmission::from_row(row)?;
             if !prior_settled || ordinal != retained.ordinal {
