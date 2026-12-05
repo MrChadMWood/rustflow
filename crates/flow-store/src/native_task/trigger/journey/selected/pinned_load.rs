@@ -1,5 +1,5 @@
-//! Consumer-side composition only. The candidate supplies the typed recipe
-//! separately; no production loader, typed catalog resolver or writer is added.
+//! Consumer-side composition only. An external fixture issuer supplies the
+//! exact typed record and its expected pin; native trigger state retains neither.
 
 use super::*;
 use crate::native_task::trigger::catalog;
@@ -7,11 +7,19 @@ use flow_model::{
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     result_bundle::{Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence},
 };
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read},
+    num::NonZeroU64,
+    process::Stdio,
+};
 
 const SOURCE: &str = "orders";
 const LOAD_KEY: &str = "load-original";
 const BATCH_BYTES: &[u8] = b"fixture orders payload";
+const PREFLIGHT_DB: &str = "RUSTFLOW_TEST_SENSOR_LOAD_DB";
+const ISSUED_CUT: &str = "RUSTFLOW_TEST_SENSOR_LOAD_ISSUED_CUT";
+const ISSUED_RECORD: &str = "RUSTFLOW_TEST_SENSOR_LOAD_ISSUED_RECORD";
 
 fn capture(
     store: &mut SqliteTaskStore,
@@ -117,17 +125,44 @@ fn load_cut(selection: &CaptureSelection) -> CatalogTaskCut {
     }
 }
 
-/// Read-only candidate handoff: the durable intent supplies the expected cut,
-/// never the latest catalog entry or a digest asserted by the recipe supplier.
-fn recover_input(
+/// Trusted test harness provisioning for this deployment/trigger/occurrence/key,
+/// independent of the supplied record. These are not new native retained fields.
+#[derive(Clone, Copy)]
+struct IssuedPins<'a> {
+    cut: &'a str,
+    record: &'a str,
+}
+
+/// Read-only check of the retained occurrence -> request -> run -> plan chain.
+/// A reconstructed root is metadata only, not admission or delivery.
+fn load_preflight(
     store: &SqliteTaskStore,
-    intent: &DiscoveredTriggerRequest,
+    issued: IssuedPins<'_>,
     retained: Option<&str>,
-) -> Result<(CatalogTaskCut, CaptureSelection)> {
-    let pin = intent.request.catalog_cut()?.ok_or(Rejection::Invalid)?;
+) -> Result<(Invocation, ExactCaptureRequest, CaptureSelection)> {
+    let evaluation = store
+        .lookup_trigger_evaluation(RESTART_TRIGGER, RESTART_EVALUATION)?
+        .ok_or(Rejection::Stale)?;
+    let request = evaluation
+        .requests
+        .iter()
+        .find(|request| request.key == LOAD_KEY)
+        .ok_or(Rejection::Stale)?;
+    let run = store
+        .lookup_trigger_run(RESTART_TRIGGER, LOAD_KEY)?
+        .ok_or(Rejection::Stale)?;
+    let pin = request.catalog_cut()?.ok_or(Rejection::Invalid)?;
+    if run.request != *request || pin != issued.cut {
+        return Err(Rejection::Conflict.into());
+    }
     let cut = catalog::read_cut(&store.conn, pin)?.ok_or(Rejection::Stale)?;
-    let recipe = ExactCaptureRequest::parse_retained(retained.ok_or(Rejection::Stale)?)
-        .map_err(CommandError::Selection)?;
+    let raw = retained.ok_or(Rejection::Stale)?;
+    let recipe = ExactCaptureRequest::parse_retained(raw).map_err(CommandError::Selection)?;
+    // Selection identity does not cover unused reader entries or every
+    // request field. Check the byte pin separately, never supplied by `raw`.
+    if blob_digest(raw.as_bytes()) != issued.record {
+        return Err(Rejection::Conflict.into());
+    }
     if recipe.as_request().exact_inputs.map(<[_]>::len) != Some(1) {
         return Err(Rejection::Invalid.into());
     }
@@ -135,7 +170,83 @@ fn recover_input(
     if load_cut(&selection) != cut {
         return Err(Rejection::Conflict.into());
     }
-    Ok((cut, selection))
+    let root = cut.invocation(&run.id).ok_or(CommandError::Format)?;
+    Ok((root, recipe, selection))
+}
+
+#[test]
+fn subprocess_preflights_retained_sensor_load() {
+    let Some(path) = std::env::var_os(PREFLIGHT_DB) else {
+        return;
+    };
+    let store = SqliteTaskStore::open_sensor_fixture(Path::new(&path), true).unwrap();
+    assert_eq!(store.deployment().namespace, RESTART_WORKSPACE);
+    let issued_cut = std::env::var(ISSUED_CUT).unwrap();
+    let issued_record = std::env::var(ISSUED_RECORD).unwrap();
+    let issued = IssuedPins {
+        cut: &issued_cut,
+        record: &issued_record,
+    };
+    // The record transport is separate from the trusted fixture configuration.
+    // Bound the read as well as the canonical parser.
+    let mut raw = String::new();
+    io::stdin()
+        .take(ExactCaptureRequest::MAX_BYTES as u64 + 1)
+        .read_to_string(&mut raw)
+        .unwrap();
+    let report = match load_preflight(&store, issued, (!raw.is_empty()).then_some(raw.as_str())) {
+        Ok((root, recipe, selection)) => {
+            let [batch] = selection.batches() else {
+                panic!("expected one exact batch");
+            };
+            let [materialization] = batch.batch.materializations.as_slice() else {
+                panic!("expected one exact materialization");
+            };
+            assert_eq!(root.inputs, selection.digest());
+            format!(
+                "{} {} {} {} {}",
+                root.id.run,
+                root.id.revision,
+                selection.digest(),
+                blob_digest(recipe.canonical_json().as_bytes()),
+                materialization.id,
+            )
+        }
+        Err(CommandError::Rejected(Rejection::Stale)) => "missing".into(),
+        Err(CommandError::Rejected(Rejection::Conflict)) => "conflict".into(),
+        Err(CommandError::Selection(_)) => "invalid-record".into(),
+        other => panic!("unexpected preflight result: {other:?}"),
+    };
+    println!("LOAD_PREFLIGHT {report}");
+}
+
+fn check_fresh_preflight(db: &Path, issued: IssuedPins<'_>, record: Option<&Path>, expected: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let input = record.map_or_else(Stdio::null, |path| {
+        Stdio::from(fs::File::open(path).unwrap())
+    });
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::subprocess_preflights_retained_sensor_load"),
+            "--nocapture",
+        ])
+        .env(PREFLIGHT_DB, db)
+        .env(ISSUED_CUT, issued.cut)
+        .env(ISSUED_RECORD, issued.record)
+        .stdin(input)
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{child:?}");
+    let stdout = String::from_utf8(child.stdout).unwrap();
+    assert_eq!(
+        stdout
+            .lines()
+            .filter_map(|line| line.split_once("LOAD_PREFLIGHT ").map(|(_, report)| report))
+            .collect::<Vec<_>>(),
+        [expected],
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -208,15 +319,17 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     let cut = load_cut(&frozen);
     store.publish_catalog_task_cut(&cut).unwrap();
     let allowed = [TriggerRequest::for_catalog_task(LOAD_KEY, &cut).unwrap()];
-    // Stand in for custody of the typed request preimage. This file is not a
-    // production catalog/trigger feature and its contents are not trusted.
-    fs::write(
-        &recipe_path,
-        ExactCaptureRequest::from_request(&exact)
-            .unwrap()
-            .canonical_json(),
-    )
-    .unwrap();
+    // The trusted fixture publisher issues a pin for the exact canonical
+    // request under this cut. The separate scratch file is only byte custody.
+    let recipe = ExactCaptureRequest::from_request(&exact).unwrap();
+    let original_record = recipe.canonical_json();
+    let record_pin = blob_digest(original_record.as_bytes());
+    let cut_pin = cut.digest().unwrap();
+    let issued = IssuedPins {
+        cut: &cut_pin,
+        record: &record_pin,
+    };
+    fs::write(&recipe_path, original_record).unwrap();
 
     let deployment = store.deployment().clone();
     let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
@@ -313,41 +426,6 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
             completion: completion.clone()
         })
     );
-    assert!(matches!(
-        recover_input(&reader, intent, None),
-        Err(CommandError::Rejected(Rejection::Stale))
-    ));
-    let changed_reader =
-        BTreeMap::from([(original_schema.clone(), blob_digest(b"substitute reader"))]);
-    for substitute in [
-        corrected_exact,
-        CaptureSelectionRequest {
-            cut: head.revision,
-            ..exact
-        },
-        CaptureSelectionRequest {
-            readers: &changed_reader,
-            ..exact
-        },
-    ] {
-        // Each substitute can resolve valid native history; a frozen intent
-        // still cannot adopt it (even an identical artifact or same old ID).
-        assert_ne!(
-            reader.plan_capture_inputs(&substitute).unwrap().digest(),
-            frozen.digest()
-        );
-        let raw = ExactCaptureRequest::from_request(&substitute)
-            .unwrap()
-            .canonical_json();
-        assert!(matches!(
-            recover_input(&reader, intent, Some(&raw)),
-            Err(CommandError::Rejected(Rejection::Conflict))
-        ));
-    }
-    let raw = fs::read_to_string(&recipe_path).unwrap();
-    let (recovered_cut, input) = recover_input(&reader, intent, Some(&raw)).unwrap();
-    assert_eq!(input, frozen);
-    assert_eq!(recovered_cut, cut);
     assert_eq!(
         reader
             .lookup_trigger_run(&intent.trigger, &intent.request.key)
@@ -370,15 +448,97 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         .unwrap()
         .unwrap();
     assert_eq!(run.request, intent.request);
+    assert_eq!(reader.ready(None, 1).unwrap().scanned, 0);
+
+    let changed_path = scratch.path().join("changed-input.json");
+    check_fresh_preflight(&path, issued, None, "missing");
+    check_fresh_preflight(
+        &path,
+        IssuedPins {
+            cut: &alternate_cut.digest().unwrap(),
+            ..issued
+        },
+        Some(&recipe_path),
+        "conflict",
+    );
+    let changed_reader =
+        BTreeMap::from([(original_schema.clone(), blob_digest(b"substitute reader"))]);
+    for substitute in [
+        corrected_exact,
+        CaptureSelectionRequest {
+            cut: head.revision,
+            ..exact
+        },
+        CaptureSelectionRequest {
+            readers: &changed_reader,
+            ..exact
+        },
+    ] {
+        // Each substitute can resolve valid native history; a frozen intent
+        // still cannot adopt it (even an identical artifact or same old ID).
+        assert_ne!(
+            reader.plan_capture_inputs(&substitute).unwrap().digest(),
+            frozen.digest()
+        );
+        let raw = ExactCaptureRequest::from_request(&substitute)
+            .unwrap()
+            .canonical_json();
+        fs::write(&changed_path, &raw).unwrap();
+        check_fresh_preflight(&path, issued, Some(&changed_path), "conflict");
+        // Even a hypothetical issuer mistake (matching byte pin for the
+        // wrong record) cannot override the durable native selection digest.
+        check_fresh_preflight(
+            &path,
+            IssuedPins {
+                record: &blob_digest(raw.as_bytes()),
+                ..issued
+            },
+            Some(&changed_path),
+            "conflict",
+        );
+    }
+
+    // This is a valid but different typed request yielding the *same*
+    // selection. Only the separately issued exact-record pin can reject it.
+    let different_limit = CaptureSelectionRequest { limit: 1, ..exact };
     assert_eq!(
-        recover_input(
-            &reader,
-            intent,
-            Some(&fs::read_to_string(&recipe_path).unwrap())
-        )
-        .unwrap()
-        .1,
+        reader.plan_capture_inputs(&different_limit).unwrap(),
         frozen
+    );
+    let different_recipe = ExactCaptureRequest::from_request(&different_limit).unwrap();
+    assert_ne!(different_recipe, recipe);
+    fs::write(&changed_path, different_recipe.canonical_json()).unwrap();
+    check_fresh_preflight(&path, issued, Some(&changed_path), "conflict");
+    fs::write(&changed_path, "not a canonical capture request").unwrap();
+    check_fresh_preflight(&path, issued, Some(&changed_path), "invalid-record");
+
+    let root = cut.invocation(&run.id).unwrap();
+    check_fresh_preflight(
+        &path,
+        issued,
+        Some(&recipe_path),
+        &format!(
+            "{} {} {} {} {}",
+            root.id.run,
+            root.id.revision,
+            frozen.digest(),
+            issued.record,
+            materialization.id,
+        ),
+    );
+    // Refusals and successful preflight are equally read-only. In particular,
+    // nothing is ready to launch and the original input is still pending.
+    assert_eq!(reader.ready(None, 1).unwrap().scanned, 0);
+    assert_eq!(reader.pending_trigger_requests(1).unwrap(), pending);
+    assert_eq!(
+        reader.plan_pending_capture_inputs(&discovery).unwrap(),
+        backlog
+    );
+    assert_eq!(
+        reader
+            .lookup_trigger_run(&intent.trigger, &intent.request.key)
+            .unwrap(),
+        Some(run.clone())
     );
     drop(reader);
 
@@ -398,9 +558,10 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         selection.replay(&mut store, &completion, &bundle).unwrap(),
         Receipt { completion }
     );
-    let root = store.plan_catalog_trigger_task(&run).unwrap().unwrap();
-    assert_eq!(root, recovered_cut.invocation(&run.id).unwrap());
-    assert_eq!(root.inputs, input.digest());
+    assert_eq!(
+        store.plan_catalog_trigger_task(&run).unwrap().as_ref(),
+        Some(&root)
+    );
     store.acknowledge_trigger_request(&run).unwrap();
     // A root and delivery ACK are not a destination dispatch or consumption ACK.
     assert_eq!(store.plan_catalog_trigger_task(&run).unwrap(), Some(root));

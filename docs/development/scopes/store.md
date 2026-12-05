@@ -1456,32 +1456,47 @@ empty poll, it reads the native pending page at source cut 2 and freezes the
 original materialization as an `ExactCaptureRequest`. The catalog cut's
 `inputs` is the **exact** selection digest (not the pending page digest). The
 verified evaluator may return only the allowed `(key, catalog cut digest)`.
-On reopen, the consumer follows the accepted occurrence/request to that
-retained catalog cut, reconstructs the exact selection from accepted source
-history, and compares the digest before planning the root. The exact digest
-binds the source cut, consumer/target scope and generation, policy,
-materialization, artifact reference, schema and selected reader.
+After the logical-run WAL commit reply is lost, a fresh process opens the
+database read-only. It checks the retained evaluation's request against the
+original logical run and follows the request's digest to the retained catalog
+plan. With the original canonical record supplied externally, preflight parses
+one `ExactCaptureRequest`, runs the native exact planner over accepted history,
+and compares the selection digest to the plan's `inputs`. It returns the
+original typed request, one exact materialization, and the projected root
+identity without inserting a runnable root.
 
 A later correction uses the same coordinate and artifact bytes but has a
 different materialization and schema. Neither that correction, a newer cut
-with the original ID, nor a changed reader can satisfy the original request.
-Reopen recovers the original evaluator receipt after discarding its reply.
-A separate subprocess exits at the logical-run WAL commit before it can reply;
-read-only lookup finds the original run and pending intent without creating
-another. Planning and acknowledging that root leave capture and consumption
-unchanged; the acknowledgement is for **trigger delivery**, not load success.
+with the original ID, nor a changed reader can satisfy the original plan, even
+if the issuer supplies a matching byte pin for the wrong record. The native
+selection digest binds the source cut, consumer/target scope and generation,
+policy, materialization, artifact reference, schema and selected reader. It
+does **not** bind all recipe fields: a different page limit can produce the same
+selection, as can changing unused reader entries.
 
-The catalog/intent rows authenticate the selection but do not retain or locate
-its typed recipe. The fixture supplies the existing canonical
-`ExactCaptureRequest` in a separate scratch file; without it the candidate
-consumer refuses rather than inferring the ID, cut or reader from the current
-head. The missing production handoff is a retained typed recipe (or a durable,
-resolvable reference to it), reopened against the original `inputs` digest
-before load execution. The generic trigger planner does not enforce that
-handoff. This is one request, one input, one bounded page (two batches), and
-canonical recipe parsing bounded by `ExactCaptureRequest::MAX_BYTES`. There
-is no production recipe custody, reader execution, destination write, installed
-or public route, PostgreSQL, or power-loss qualification in this check.
+For exact record identity the trusted fixture publisher separately provisions
+the original cut digest and a digest of the canonical recipe bytes for this
+deployment, trigger, occurrence and request key. The record comes through a
+separate, untrusted input. The byte digest checks equality to the independently
+provisioned pin; it does not establish issuer identity or grant authority.
+Preflight refuses missing, malformed and changed records (including the
+equivalent page limit) without planning, claiming, acknowledging, or consuming
+anything. The original pending trigger intent and capture backlog are
+unchanged. The existing test then plans and acknowledges the verified root
+separately; that acknowledgement is for **trigger delivery**, not load success.
+
+The native catalog, intent and run retain the original plan reference and
+selection identity, not the typed request, a digest of its canonical bytes,
+or a locator for those bytes. A scratch file and independently provisioned
+pins demonstrate the checked handoff, not production custody. The missing
+owner is the trusted load-plan/catalog issuer with authority to durably retain
+the exact typed request (or publish a resolvable immutable reference) under the
+accepted request and original plan, and to provision its expected identity at
+restart. No current generic trigger planner enforces this preflight. The check
+covers one request, one exact materialization, one bounded capture page and
+record parsing bounded by `ExactCaptureRequest::MAX_BYTES`. It adds no
+production storage, reader execution, destination write, installed/public
+route, PostgreSQL, or power-loss qualification.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib \
