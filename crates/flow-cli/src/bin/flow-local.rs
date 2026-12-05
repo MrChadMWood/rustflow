@@ -18,6 +18,9 @@ mod runner;
 #[cfg(target_os = "linux")]
 #[path = "../schedule_operator.rs"]
 mod schedule_operator;
+#[cfg(target_os = "linux")]
+#[path = "local_preview/trigger_launch_wheel.rs"]
+mod trigger_launch_wheel;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -26,6 +29,7 @@ fn main() -> std::process::ExitCode {
     let kind = args.next();
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("__daily_schedule_operator") => schedule_operator::execute,
+        Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,
         Some("__ordered_postgres_status") => ordered_status_operator::execute,

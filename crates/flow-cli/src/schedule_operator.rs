@@ -13,7 +13,9 @@ use flow_model::{
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
     native_task::SqliteTaskStore,
-    schedule_wake::{CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake},
+    schedule_wake::{
+        CallerCommandFiles, RetainedWakeAdmission, WakeError, WakeInput, WakeProgress, prepare_wake,
+    },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
 use serde::Deserialize;
@@ -70,17 +72,34 @@ struct Wake {
 
 enum Operation<'a> {
     Wake,
-    Resolve,
+    Resolve(Option<Box<AdmissionReader<'a>>>),
     Inspect {
         evaluation_id: &'a str,
         request_key: &'a str,
     },
 }
 
+type AdmissionReader<'a> = dyn FnOnce(
+        &Path,
+        &SqliteTaskStore,
+        &DailyCivilSchedule<'_>,
+        Option<RetainedWakeAdmission>,
+    ) -> Result<Value, Error>
+    + 'a;
+
+/// Internal consumer of the same read-only, original handoff resolution.
+#[allow(dead_code, reason = "used by flow-local, not the legacy flow binary")]
+pub(crate) fn with_retained_admission(
+    path: &Path,
+    read: Box<AdmissionReader<'_>>,
+) -> Result<Value, Error> {
+    execute_operation(path, Operation::Resolve(Some(read)))
+}
+
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let (operation, path) = match args {
         [mode, path] if mode == "wake-once" => (Operation::Wake, path),
-        [mode, path] if mode == "resolve" => (Operation::Resolve, path),
+        [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
         [mode, path, evaluation_id, request_key] if mode == "inspect" => {
             let evaluation_id = evaluation_id
                 .to_str()
@@ -100,10 +119,13 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         }
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
+    execute_operation(Path::new(path), operation)
+}
+
+fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake);
     let uid = rustix::process::geteuid().as_raw();
-    let config: Config =
-        read_private_config(Path::new(path), uid, MAX_CONFIG).map_err(|_| INVALID)?;
+    let config: Config = read_private_config(path, uid, MAX_CONFIG).map_err(|_| INVALID)?;
     if config.version != 1
         || !valid_key(&config.namespace)
         || !valid_key(&config.incarnation)
@@ -210,6 +232,12 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
     if store.deployment() != &deployment {
         return Err(INVALID);
+    }
+    if let Operation::Resolve(Some(read)) = operation {
+        let admitted = files
+            .resolve_admission(&deployment, &schedule, &store, &mut meter)
+            .map_err(wake_error)?;
+        return read(&config.native_db, &store, &schedule, admitted);
     }
     let data = if !wake {
         let accepted = files

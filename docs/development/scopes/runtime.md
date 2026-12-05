@@ -469,7 +469,7 @@ unconfirmed response is not permission to retry or replace. `observe` and
 only `run` can proceed to fresh reservation and dispatch. Grouped ordered
 delivery, transfers and ordered restore remain unsupported. This integration
 does not select any public activation path.
-See the [exact-wheel operator checks](../schedule-preparation.md#exact-wheel-checks-for-the-schedule-and-ordered-inbox-operators)
+See the [exact-wheel operator checks](../schedule-preparation.md#exact-wheel-checks-for-schedule-restart-manual-wakes-and-ordered-inboxes)
 for the independent SQLite fixture and read-only resolution controls.
 
 The inbox is a narrowly scoped destination: its effect is durable delivery of
@@ -521,11 +521,8 @@ in-flight attempt is not proof of non-acceptance; this route supplies no
 hold release. CAS installation can leave an unreferenced object if native
 acceptance fails.
 
-For delivery, the deployment planner reads native accepted batches at a
-fixed cut and produces the existing exact `selection` for `submit`. The
-capture response describes source progress, not consumer progress or an
-application grant. Pending discovery is still a native planner call, not an
-installed command. The missing handoff for confirmed no-ops is a trusted
+The capture response describes source progress, not consumer progress or an
+application grant. The missing handoff for confirmed no-ops is a trusted
 merge destination with an atomic apply/deduplicate receipt for the fixed
 destination scope and exact `ProtectedConsumptionIntent` (including input
 IDs and the complete write set), plus independent lookup/verification of
@@ -533,6 +530,92 @@ that original receipt after acknowledgement loss. That adapter may confirm
 `changed_rows == 0` in `ConsumptionConfirmation`; native acceptance then
 records exact consumption without inventing a target materialization. Do
 not map generic task success or an absent receipt onto this interface.
+
+#### Private pending capture read
+
+`flow-local operator-inbox-delivery pending CONFIG` reads one page using
+`plan_pending_capture_inputs`. Use the same trusted deployment account and
+owner-only JSON file rules as `capture`. The version-1 descriptor requires the
+absolute `native_db` path, `namespace` and `incarnation`, explicit `source`
+and fixed accepted `cut`, exclusive `after` (zero to start), and `limit`
+(1–32 nonempty batches examined before filtering). Select `consumer`, `target`,
+`target_incarnation`, positive `generation`, and the `policy` digest
+independently of capture. Supply `readers` as a list of at most 256
+`{"schema":"<digest>","reader":"<digest>"}` pins. Duplicate schema keys and
+missing pins for selected schemas refuse the whole read. These are
+operator-supplied exact reader identities, not reader registration or
+execution. `exact_inputs`, destination paths, and delivery arguments are not
+accepted by this mode.
+
+`pending_page` reports `source`, `cut`, `after`, `next_after`, the scoped
+consumer `scope` digest, the native pending selection `digest`, and ordered
+`batches` with `revision`, `commit`, `schema`, `reader`, and exact
+`materializations` (IDs). Continue with `next_after` at the same source and
+cut even if a page contained only confirmed inputs and returned no batches.
+`next_after: null` ends that scan. This is a page position, not a consumer
+watermark: the fixed cut bounds accepted source history, while each page uses
+confirmations from its own read snapshot. Changing policy changes the
+selection pin, not the consumer confirmation scope.
+
+The read opens existing SQLite in read-only mode and does not open the CAS
+or destination, write native progress, register workers, submit work, or
+claim or grant dispatch. SQLite can still maintain WAL coordination
+sidecars. The response does not verify artifact availability, expiry gaps,
+destination readiness, or permission to repeat a held input. For an explicit
+delivery, the trusted planner separately builds the existing exact `selection`
+for `submit`, which checks the ordered IDs against the retained history page.
+The pending digest is not a delivery recipe. There is no public selector or
+automatic dispatch.
+
+#### Private observed-source fixture (R32-J)
+
+The [source reader fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation.rs)
+deploys disposable, content-pinned `sample-orders-v1` source snapshots. It
+reads one bounded regular file, checks its independently selected digest and
+sealed change sequence, observes its column declaration, and selects changes
+in `(after, through]`. `after` must match the native checkpoint's cursor
+(or the initial checkpoint). A source sequence is not a native revision or
+an order ID. The completed result supplies the existing capture descriptor;
+there is no second cursor store. Only a successful read of a sealed interval
+can produce `poll.kind=empty`: a missing source or valid-but-substituted
+snapshot does not produce any descriptor.
+
+The first poll captures an order; the second reads a source schema change
+but finds no new rows; the third sees a higher-sequence correction to that
+same order. A larger, genuinely read window prepared at the second poll's
+predecessor refuses at ingress after the empty poll wins. Both read refusals
+and the stale ingress attempt leave native durable bytes unchanged. After
+reopen and removal of the source snapshots, the fixture verifies the exact
+capture receipts, reads the original and corrected landing bytes by their
+retained artifact references, and checks that the installed pending pages
+at cuts 1 and 2 still contain the original while cut 3 pins both accepted
+identities and their respective schemas and readers. This fixture uses the
+one existing schema field; it is not independent source, landing and target
+schema evidence.
+
+With a private absolute Cargo target and TMPDIR, use the
+[verified wheel-installed engine](../schedule-preparation.md#exact-wheel-checks-for-schedule-restart-manual-wakes-and-ordered-inboxes)
+as `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` for the second command:
+
+```sh
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::observed_source_capture_and_backlog -- --exact
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::wheel_installed_observed_source_capture_and_backlog -- --ignored --exact
+```
+
+The ordinary worker completion path does not carry the completed capture
+window, predecessor and schema into native acceptance on its task attempt.
+An ordinary returned object or an omitted output is not permission to invoke
+the deployment-account-only `capture` operator. For automated use, a trusted
+launch/completion handoff must bind the admitted poll occurrence to the
+configured source, exact interval/query/schema policy and native predecessor,
+then bind the actual completed observation (or explicit empty) to the
+authoritative task attempt and atomic capture acceptance. Recovery needs the
+original prepared evidence and accepted receipt, not a fresh read under the
+old occurrence. Only accepted source progress supplies a `pending` cut;
+trigger progress, backlog selection and destination-confirmed progress remain
+separate. The fixture does not wire automation or grant delivery.
 
 #### Private shared ordered S3 handoff
 
@@ -613,8 +696,13 @@ and nothing new. The empty acceptance has its own receipt but no result
 bundle, no landing materialization and no need for a reader for the new
 schema. A separate native trigger evaluation for the same key `orders`
 retains its own cursor at revision 1; neither source nor consumer progress
-moves it. The fixture supplies this evaluation and performs discovery through
-the native store; the operator does not evaluate triggers or scan for work.
+moves it. The fixture supplies this evaluation and uses the private installed
+read for discovery, with native results as an oracle. It checks that a page
+still advances past a consumed-only batch and that delivery in the
+`independent` scope does not hide those inputs from `ordered`. It moves the
+CAS away from its configured path and checks unchanged native and destination
+durable bytes across read commands. Neither operator mode evaluates triggers
+or schedules work.
 
 The fixture pins the first pending materialization `M1` in
 `first-run/deliver` at the retained cut 4. After native and destination

@@ -562,13 +562,15 @@ failover, or worker authority in the timer adapter.
 
 **Execution integration seam.** The durable output of admission is the exact
 native root (`selected.invocation`) for the registered `CatalogTaskCut`, linked
-to `selected.evaluation_id` and `selected.request_key`. A future installed
+to `selected.evaluation_id` and `selected.request_key`. An installed
 launcher needs an independently provisioned binding of those cut pins to the
 ordinary task definition, retained inputs and output contract, and must claim
 that same root through the native worker path. Do not submit a replacement
 logical run or interpret `inspect`, `resolve`, or the wake reply as a grant.
-The fixture worker proves the shape of this seam; it does not supply that
-installed launch binding or the capture inbox.
+The timer restart's fixture worker proves the shape of this seam. The
+[matching-wheel daily root fixture](trigger-launch-binding.md#matching-wheel-fixture-with-one-private-timer)
+exercises it separately with the installed ordinary worker for one fixed
+synthetic task, not as a general launcher or the capture inbox.
 
 #### Exact-wheel checks for schedule restart, manual wakes, and ordered inboxes
 

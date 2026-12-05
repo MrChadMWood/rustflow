@@ -70,9 +70,8 @@ mod provider_attempt;
 mod recovery;
 #[path = "store.rs"]
 mod store;
-#[cfg(test)]
 #[path = "trigger_launch.rs"]
-mod trigger_launch;
+pub(crate) mod trigger_launch;
 #[cfg(test)]
 #[path = "typed_config.rs"]
 mod typed_config;
@@ -84,7 +83,7 @@ use store::{Backend, PreviewStore, SocketEndpoint, initialize_sqlite};
 use wire::{AttemptReply, Plan, Request, Scalar, Task, WireValue};
 
 #[derive(Debug)]
-enum Error {
+pub(crate) enum Error {
     Usage,
     #[cfg(feature = "sqlite-deferral-package-candidate")]
     DeferralPackage,

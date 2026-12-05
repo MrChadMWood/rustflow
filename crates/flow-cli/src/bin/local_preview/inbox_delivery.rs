@@ -32,6 +32,8 @@ use std::{
 
 #[path = "inbox_capture.rs"]
 mod capture;
+#[path = "inbox_pending.rs"]
+mod pending;
 
 const CONFIG_LIMIT: u64 = 96 * 1024;
 const BYTE_LIMIT: u64 = 1024 * 1024;
@@ -126,6 +128,9 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
     let uid = rustix::process::geteuid().as_raw();
     if mode == "capture" {
         return capture::accept(Path::new(&path), uid);
+    }
+    if mode == "pending" {
+        return pending::inspect(Path::new(&path), uid);
     }
     if !matches!(mode, "bind" | "submit" | "run" | "resolve" | "observe") {
         return Err(Error::Usage);

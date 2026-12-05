@@ -7,7 +7,7 @@ use flow_model::{
     Limits,
     calendar::PinnedCalendar,
     identity::blob_digest,
-    native_task::{Cancellation, Completion, OutcomeStatus, TaskCommands},
+    native_task::{Cancellation, Completion, InvocationId, OutcomeStatus, Receipt, TaskCommands},
     native_trigger::{CatalogTaskCut, TriggerCursor},
 };
 use flow_store::native_task::SqliteTaskStore;
@@ -125,6 +125,19 @@ struct Fixture {
 }
 
 fn fixture(spec: DailyCivilSpec) -> Fixture {
+    fixture_with_tzif(
+        spec,
+        utc_tzif(),
+        CatalogTaskCut {
+            task: "task".into(),
+            definition: blob_digest(b"def"),
+            inputs: blob_digest(b"in"),
+            output_contract: blob_digest(b"out"),
+        },
+    )
+}
+
+fn utc_tzif() -> Vec<u8> {
     let mut tzif = b"TZif\0".to_vec();
     tzif.extend_from_slice(&[0u8; 15]);
     for n in [0u32, 0, 0, 2, 1, 4] {
@@ -135,20 +148,11 @@ fn fixture(spec: DailyCivilSpec) -> Fixture {
     }
     tzif.extend_from_slice(&[0u8; 8]); // Two transition indices and one UTC type.
     tzif.extend_from_slice(b"UTC\0");
-    fixture_with_tzif(
-        spec,
-        tzif,
-        CatalogTaskCut {
-            task: "task".into(),
-            definition: blob_digest(b"def"),
-            inputs: blob_digest(b"in"),
-            output_contract: blob_digest(b"out"),
-        },
-    )
+    tzif
 }
 
-fn fixture_with_tzif(spec: DailyCivilSpec, tzif: Vec<u8>, cut: CatalogTaskCut) -> Fixture {
-    let scratch = (0..)
+fn scratch() -> Scratch {
+    (0..)
         .find_map(|n| {
             let p = std::env::temp_dir()
                 .join(format!("rf-schedule-operator-{}-{n}", std::process::id()));
@@ -158,9 +162,22 @@ fn fixture_with_tzif(spec: DailyCivilSpec, tzif: Vec<u8>, cut: CatalogTaskCut) -
                 Err(e) => panic!("fixture directory: {e}"),
             }
         })
-        .unwrap();
+        .unwrap()
+}
+
+fn fixture_with_tzif(spec: DailyCivilSpec, tzif: Vec<u8>, cut: CatalogTaskCut) -> Fixture {
+    initialize_fixture(scratch(), "operator-test", spec, tzif, cut)
+}
+
+fn initialize_fixture(
+    scratch: Scratch,
+    namespace: &str,
+    spec: DailyCivilSpec,
+    tzif: Vec<u8>,
+    cut: CatalogTaskCut,
+) -> Fixture {
     let db = scratch.0.join("native.sqlite");
-    let mut store = SqliteTaskStore::initialize(&db, "operator-test").unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, namespace).unwrap();
     let mut charge = |_| Ok(());
     let calendar = PinnedCalendar::from_tzif(&tzif, -DAY, 9 * DAY, LIMITS, &mut charge).unwrap();
     let schedule =
@@ -296,6 +313,247 @@ fn timer_refused(owner: &Path, cut: i64, mode: &str, error: &str) {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert_eq!(String::from_utf8(output.stderr).unwrap().trim(), error);
+}
+
+#[test]
+#[ignore = "requires the same verified wheel for RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL, plus RF_M405_TIMER_PYTHON"]
+fn wheel_installed_timer_launches_original_daily_root_once() {
+    const FIXTURE: &str = "__daily_root_wheel_fixture";
+    const KEY: &str = "schedule-tick-v1:86400";
+    let binary = installed_binary();
+    let flow = installed_flow();
+    let scratch = scratch();
+    let marker = scratch.0.join("scheduled-root.entered");
+    let retained = scratch.0.join("retained.json");
+    let wrong_inputs = scratch.0.join("wrong-inputs.json");
+    write_private(&retained, br#"{"prior":-47}"#);
+    write_private(&wrong_inputs, br#"{"prior":47}"#);
+    let cut = run(&binary, FIXTURE, "cut", &retained, &[], true);
+    assert_eq!(cut["task"], "work");
+    assert_ne!(
+        run(&binary, FIXTURE, "cut", &wrong_inputs, &[], true)["inputs"],
+        cut["inputs"]
+    );
+    assert!(!marker.exists());
+    let text = |key: &str| cut[key].as_str().unwrap().to_owned();
+    let fixture = initialize_fixture(
+        scratch,
+        "workspace:r128:921aff948744423cb1710b8034272dee",
+        DailyCivilSpec {
+            last_day: 1,
+            ..SPEC
+        },
+        utc_tzif(),
+        CatalogTaskCut {
+            task: text("task"),
+            definition: text("definition"),
+            inputs: text("inputs"),
+            output_contract: text("output_contract"),
+        },
+    );
+    let mut charge = |_| Ok(());
+    let schedule = DailyCivilSchedule::new(
+        "daily",
+        fixture.spec,
+        &fixture.calendar,
+        &fixture.cut,
+        LIMITS,
+        &mut charge,
+    )
+    .unwrap();
+    let ScheduleWake::Prepared(page) = schedule
+        .prepare(&TriggerCursor::default(), DAY, 1, &mut charge)
+        .unwrap()
+    else {
+        panic!("expected the one original occurrence");
+    };
+    let deployment = fixture.store.deployment().clone();
+    let wake =
+        json!({"page_days":1,"after_revision":0,"evaluation_limit":2,"expected_cursor_revision":0});
+    let (owner, handoff) = designate_timer(&fixture, &flow, "winner", DAY, wake.clone());
+    let (stale_owner, stale_handoff) = designate_timer(&fixture, &flow, "stale", DAY, wake.clone());
+    let profile = owner.join("wake.json");
+    let provision = |name: &str, schedule_profile: &Path, inputs: &Path, evaluation_id: &str| {
+        let path = fixture.scratch.0.join(name);
+        write_private(
+            &path,
+            &serde_json::to_vec(&json!({
+                "version":1,"schedule_profile":schedule_profile,"retained_inputs":inputs,
+                "evaluation_id":evaluation_id,"request_key":KEY,
+            }))
+            .unwrap(),
+        );
+        path
+    };
+    let early_profile = fixture.scratch.0.join("early-profile.json");
+    write_private(
+        &early_profile,
+        &serde_json::to_vec(&fixture.profile(&handoff, Value::Null)).unwrap(),
+    );
+    let early = provision("early.json", &early_profile, &retained, &page.evaluation.id);
+    assert_eq!(
+        run(&binary, FIXTURE, "launch", &early, &[], false),
+        "flow-local: DAILY_ROOT_FIXTURE_NO_ADMISSION"
+    );
+    assert!(fixture.store.ready(None, 8).unwrap().ready.is_empty());
+    let binding = provision("bound.json", &profile, &retained, &page.evaluation.id);
+    let wrong_input = provision(
+        "wrong-input.json",
+        &profile,
+        &wrong_inputs,
+        &page.evaluation.id,
+    );
+    let wrong_eval = provision("wrong-eval.json", &profile, &retained, "other-evaluation");
+    let mut stale_profile = fixture.profile(&handoff, Value::Null);
+    stale_profile["incarnation"] = json!("previous-incarnation");
+    let stale_profile_path = fixture.scratch.0.join("stale-profile.json");
+    write_private(
+        &stale_profile_path,
+        &serde_json::to_vec(&stale_profile).unwrap(),
+    );
+    let wrong_incarnation = provision(
+        "stale.json",
+        &stale_profile_path,
+        &retained,
+        &page.evaluation.id,
+    );
+    let mut wrong_output = fixture.profile(&handoff, Value::Null);
+    wrong_output["output_contract"] = json!(blob_digest(b"unrelated output"));
+    let wrong_output_path = fixture.scratch.0.join("wrong-output-profile.json");
+    write_private(
+        &wrong_output_path,
+        &serde_json::to_vec(&wrong_output).unwrap(),
+    );
+    let wrong_output = provision(
+        "wrong-output.json",
+        &wrong_output_path,
+        &retained,
+        &page.evaluation.id,
+    );
+
+    let Fixture {
+        db, store, scratch, ..
+    } = fixture;
+    drop(store);
+    // Discard the timer's reply. The owner process exits and subsequent
+    // processes use the original private command files, not its JSON output.
+    assert!(notify_timer(&owner, DAY, "wake").status.success());
+    let selection = run(&flow, "schedule", "resolve", &profile, &[], true);
+    assert_eq!(selection["acceptance"]["result"]["id"], page.evaluation.id);
+    assert_eq!(
+        selection["admission"]["result"]["evaluation_id"],
+        page.evaluation.id
+    );
+    assert_eq!(selection["admission"]["result"]["request_key"], KEY);
+    let id: InvocationId =
+        serde_json::from_value(selection["admission"]["result"]["invocation"].clone()).unwrap();
+    let before = SqliteTaskStore::open_read_only(&db).unwrap();
+    let original_run = before.lookup_trigger_run("daily", KEY).unwrap().unwrap();
+    assert_eq!(original_run.id, id.run);
+    assert_eq!(before.ready(None, 8).unwrap().ready, [id.clone()]);
+    assert_eq!(before.trigger_cursor("daily").unwrap().revision, 1);
+    drop(before);
+
+    let db_files = || {
+        [
+            "native.sqlite",
+            "native.sqlite-wal",
+            "native.sqlite-journal",
+        ]
+        .map(|name| match fs::read(scratch.0.join(name)) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{e}"),
+        })
+    };
+    let unchanged = db_files();
+    for (path, error) in [
+        (&wrong_input, "DAILY_ROOT_FIXTURE_BINDING_MISMATCH"),
+        (&wrong_eval, "DAILY_ROOT_FIXTURE_BINDING_MISMATCH"),
+        (&wrong_incarnation, "INVALID_DAILY_OPERATOR_CONFIG"),
+        (&wrong_output, "DAILY_WAKE_BINDING_MISMATCH"),
+    ] {
+        assert_eq!(
+            run(&binary, FIXTURE, "launch", path, &[], false),
+            format!("flow-local: {error}")
+        );
+    }
+    assert!(
+        !Command::new(&flow)
+            .args([FIXTURE, "launch"])
+            .arg(&binding)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        run(&binary, FIXTURE, "resolve", &binding, &[], true),
+        json!({"status":"inconclusive","invocation":id})
+    );
+    assert_eq!(db_files(), unchanged);
+    assert!(!marker.exists());
+
+    // Lose the launch reply at the caller boundary after it commits.
+    let launch = Command::new(&binary)
+        .args([FIXTURE, "launch"])
+        .arg(&binding)
+        .env_clear()
+        .stdout(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(launch.status.success(), "{launch:?}");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "-47");
+    let resolved = run(&binary, FIXTURE, "resolve", &binding, &[], true);
+    assert_eq!(resolved["status"], "accepted");
+    assert_eq!(resolved["returned"], false);
+    let receipt: Receipt = serde_json::from_value(resolved["receipt"].clone()).unwrap();
+    let fence = &receipt.completion.fence;
+    assert_eq!(fence.deployment, deployment);
+    assert_eq!(fence.invocation, id);
+    assert_eq!(fence.epoch, 1);
+    assert_eq!(receipt.completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(
+        receipt.completion.commit,
+        format!("local:{}", fence.attempt)
+    );
+    assert_eq!(
+        run(&binary, FIXTURE, "launch", &binding, &[], false),
+        "flow-local: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE"
+    );
+    timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
+    timer_refused(
+        &stale_owner,
+        DAY,
+        "wake",
+        "flow-local: DAILY_OPERATOR_STALE_CURSOR",
+    );
+    assert!(!stale_handoff.join("occurrence.command").exists());
+    assert_eq!(
+        run(&flow, "schedule", "resolve", &profile, &[], true),
+        selection
+    );
+    assert_eq!(
+        run(&binary, FIXTURE, "resolve", &binding, &[], true),
+        resolved
+    );
+    assert_eq!(fs::read_to_string(marker).unwrap(), "-47");
+
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(
+        read.lookup_trigger_run("daily", KEY).unwrap().unwrap(),
+        original_run
+    );
+    let accepted = read.read_accepted_catalog_run(&id.run, &[]).unwrap();
+    assert_eq!(accepted.tasks.len(), 1);
+    assert_eq!(accepted.tasks[0].receipt, receipt);
+    assert_eq!(accepted.tasks[0].attempts.len(), 1);
+    assert_eq!(
+        read.pending_outcomes(8).unwrap(),
+        [receipt.completion.commit]
+    );
+    assert_eq!(read.trigger_cursor("daily").unwrap().revision, 1);
+    assert!(read.ready(None, 8).unwrap().ready.is_empty());
 }
 
 #[test]

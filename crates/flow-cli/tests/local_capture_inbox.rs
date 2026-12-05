@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "local_capture_inbox/poll_observation.rs"]
+mod poll_observation;
+
 use flow_model::{
     identity::blob_digest,
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
@@ -174,7 +177,7 @@ fn inbox_journey(engine: &Path) {
     let cut = store.checkpoint("orders").unwrap().revision;
     assert_eq!(cut, 4);
     let policy = blob_digest(b"policy");
-    let readers = [
+    let readers: std::collections::BTreeMap<_, _> = [
         (schema.clone(), blob_digest(b"reader")),
         (second_schema.clone(), blob_digest(b"second reader")),
     ]
@@ -201,7 +204,18 @@ fn inbox_journey(engine: &Path) {
             })
             .unwrap()
     };
+    let pending_config = |cut, after, limit, consumer| {
+        json!({
+            "version":1, "native_db":db, "namespace":NAMESPACE, "incarnation":deployment.incarnation,
+            "source":"orders", "cut":cut, "after":after, "limit":limit,
+            "consumer":consumer, "target":"warehouse", "target_incarnation":"warehouse-v1",
+            "generation":1, "policy":policy,
+            "readers":readers.iter().map(|(schema, reader)| json!({"schema":schema,"reader":reader})).collect::<Vec<_>>(),
+        })
+    };
+    let fixed_config = pending_config(cut, 0, 4, "ordered");
     let pending_before = pending_at(&store, cut, 0, "ordered");
+    let installed_before = call(&fixed_config, "pending", 0);
     let empty_schema = blob_digest(b"new schema observed only during empty capture");
     let (empty_descriptor, _) = poll(cut, false, &empty_schema);
     let mut invalid = empty_descriptor.clone();
@@ -255,6 +269,61 @@ fn inbox_journey(engine: &Path) {
             .batches()
             .is_empty()
     );
+    let native_bytes = durable_database_bytes(&db);
+    // No CAS at its configured location and no destination or delivery
+    // invocation has been provisioned. The exact read is metadata only.
+    let parked_cas = root.0.join("parked-cas");
+    fs::rename(&cas_path, &parked_cas).unwrap();
+    let fixed_page = call(&fixed_config, "pending", 0);
+    assert_eq!(fixed_page, installed_before);
+    assert_eq!(fixed_page["status"], "pending_page");
+    assert_eq!(fixed_page["source"], "orders");
+    assert_eq!(fixed_page["cut"], cut);
+    assert_eq!(fixed_page["digest"], retained_pending.digest());
+    assert_eq!(fixed_page["scope"], retained_pending.scope().digest());
+    assert_eq!(fixed_page["next_after"], serde_json::Value::Null);
+    let current_page = call(
+        &pending_config(head.revision, 0, 4, "ordered"),
+        "pending",
+        0,
+    );
+    assert_eq!(current_page["batches"], fixed_page["batches"]);
+    assert_eq!(current_page["digest"], current_pending.digest());
+    assert_ne!(current_page["digest"], fixed_page["digest"]);
+    let empty_tail = call(
+        &pending_config(head.revision, cut, 4, "ordered"),
+        "pending",
+        0,
+    );
+    assert_eq!(empty_tail["batches"], json!([]));
+    assert_eq!(empty_tail["next_after"], serde_json::Value::Null);
+    let mut invalid = fixed_config.clone();
+    invalid["readers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin["schema"] == schema);
+    call(&invalid, "pending", 2); // missing reader, no partial response for batch 1
+    let mut invalid = fixed_config.clone();
+    let duplicate = invalid["readers"][0].clone();
+    invalid["readers"].as_array_mut().unwrap().push(duplicate);
+    call(&invalid, "pending", 2); // ambiguous pin must not collapse to a map entry
+    let mut invalid = fixed_config.clone();
+    invalid["source"] = json!("another-source");
+    call(&invalid, "pending", 2); // the positive cut belongs to orders
+    let mut invalid = fixed_config.clone();
+    invalid["cut"] = json!(head.revision + 1);
+    call(&invalid, "pending", 2);
+    invalid["cut"] = serde_json::Value::Null;
+    call(&invalid, "pending", 2); // no fallback to live head
+    let mut invalid = fixed_config.clone();
+    invalid["incarnation"] = json!("wrong");
+    call(&invalid, "pending", 2);
+    let mut invalid = fixed_config.clone();
+    invalid["limit"] = json!(flow_model::native_task::MAX_CAPTURE_BATCH_PAGE + 1);
+    call(&invalid, "pending", 2);
+    assert_eq!(durable_database_bytes(&db), native_bytes);
+    fs::rename(&parked_cas, &cas_path).unwrap();
+
     let batches = store.capture_batches("orders", cut, 0, 3).unwrap().batches;
     assert_eq!(batches[0].commit, first_commit);
     assert_eq!(batches[1].commit, producer_commit);
@@ -268,8 +337,22 @@ fn inbox_journey(engine: &Path) {
     assert_eq!(pending_first.reader, readers[&schema]);
     assert_eq!(pending_next.reader, readers[&second_schema]);
     assert_eq!(pending_last.reader, readers[&second_schema]);
-    // Derive the exact input to submit from the pending scan, not from the head.
-    let first = [pending_first.batch.materializations[0].id.clone()];
+    assert_eq!(
+        fixed_page["batches"],
+        json!(retained_pending.batches().iter().map(|selected| json!({
+            "revision": selected.batch.capture.revision().unwrap(),
+            "commit": selected.batch.commit,
+            "schema": selected.batch.capture.schema,
+            "reader": selected.reader,
+            "materializations":selected.batch.materializations.iter().map(|m| &m.id).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>())
+    );
+    // Explicitly pin delivery to the installed read's first input, not the
+    // live head or a pending digest mistaken for an exact delivery recipe.
+    let first = [fixed_page["batches"][0]["materializations"][0]
+        .as_str()
+        .unwrap()
+        .to_owned()];
     let later = [batches[1].materializations[0].id.clone()];
     let last = [batches[2].materializations[0].id.clone()];
     assert_eq!(
@@ -336,6 +419,22 @@ fn inbox_journey(engine: &Path) {
         1,
         &later,
     );
+    let native_bytes = durable_database_bytes(&db);
+    let mut not_a_discovery_request = fixed_config.clone();
+    not_a_discovery_request["exact_inputs"] = json!(later);
+    call(&not_a_discovery_request, "pending", 2);
+    // M3 is real and inside the cut, but outside this exact delivery page.
+    let wrong_input = descriptor(
+        "independent",
+        "independent",
+        &other_path,
+        "wrong-input",
+        0,
+        &later,
+    );
+    call(&wrong_input, "submit", 2);
+    assert_eq!(durable_database_bytes(&db), native_bytes);
+    assert_eq!(other_inbox.effect_count().unwrap(), 0);
     let mut alleged_noop = origin.clone();
     alleged_noop["changed_rows"] = json!(0);
     call(&alleged_noop, "submit", 2); // caller-supplied success/no-op is not evidence
@@ -373,6 +472,40 @@ fn inbox_journey(engine: &Path) {
     call(&other, "submit", 0);
     assert_eq!(call(&other, "run", 0)["status"], "accepted");
     assert_eq!(other_inbox.effect_count().unwrap(), 1);
+    let native_bytes = durable_database_bytes(&db);
+    let other_bytes = durable_database_bytes(&other_path);
+    let ordered_bytes = durable_database_bytes(&ordered_path);
+    assert_eq!(call(&fixed_config, "pending", 0), fixed_page);
+    let independent = pending_config(cut, 0, 4, "independent");
+    let independent_page = call(&independent, "pending", 0);
+    assert_ne!(independent_page["scope"], fixed_page["scope"]);
+    let tail = &fixed_page["batches"].as_array().unwrap()[1..];
+    assert_eq!(independent_page["batches"], json!(tail));
+    // A fully consumed scanned page is not end of backlog.
+    let first_page = call(&pending_config(cut, 0, 1, "independent"), "pending", 0);
+    assert_eq!(first_page["batches"], json!([]));
+    assert_eq!(first_page["next_after"], 1);
+    assert_eq!(
+        call(&pending_config(cut, 1, 4, "independent"), "pending", 0)["batches"],
+        json!(tail)
+    );
+    let mut different_target = independent.clone();
+    different_target["target_incarnation"] = json!("warehouse-v2");
+    let different_target_page = call(&different_target, "pending", 0);
+    assert_ne!(different_target_page["scope"], independent_page["scope"]);
+    assert_eq!(different_target_page["batches"], fixed_page["batches"]);
+    let mut different_policy = independent;
+    different_policy["policy"] = json!(blob_digest(b"different policy"));
+    let different_policy_page = call(&different_policy, "pending", 0);
+    assert_eq!(different_policy_page["scope"], independent_page["scope"]);
+    assert_ne!(different_policy_page["digest"], independent_page["digest"]);
+    assert_eq!(
+        different_policy_page["batches"],
+        independent_page["batches"]
+    );
+    assert_eq!(durable_database_bytes(&db), native_bytes);
+    assert_eq!(durable_database_bytes(&other_path), other_bytes);
+    assert_eq!(durable_database_bytes(&ordered_path), ordered_bytes);
     assert_eq!(
         pending_at(&store, cut, 0, "independent").batches(),
         &retained_pending.batches()[1..]
@@ -539,6 +672,11 @@ fn inbox_journey(engine: &Path) {
     let original_hold = store.inspect_hold(&id).unwrap().unwrap();
     let native_bytes = durable_database_bytes(&db);
     let ordered_bytes = durable_database_bytes(&ordered_path);
+    // A held input is still unconfirmed; seeing it here cannot lift the hold.
+    assert_eq!(
+        call(&fixed_config, "pending", 0)["batches"],
+        json!(&fixed_page["batches"].as_array().unwrap()[2..])
+    );
     assert_eq!(call(&lost, "resolve", 1)["status"], "unconfirmed");
     assert_eq!(
         call(&lost, "observe", 1)["status"],
