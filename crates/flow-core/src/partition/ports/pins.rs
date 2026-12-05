@@ -19,9 +19,16 @@ const NEW_SUBMISSION_FORMAT: &str = "rustflow/new-submission-port-pins/v1";
 /// Read-only access to mapped inputs after exact replay. The caller supplies
 /// the expected cut and port configuration independently of the retained bytes.
 /// The plan must come from trusted registry and acceptance reads at that cut.
-#[derive(Debug)]
 pub struct RetainedMappedInputs<'a> {
     plan: &'a PortPlan<'a>,
+    pins: SubmissionPins<'a>,
+}
+
+impl std::fmt::Debug for RetainedMappedInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RetainedMappedInputs")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> RetainedMappedInputs<'a> {
@@ -34,8 +41,16 @@ impl<'a> RetainedMappedInputs<'a> {
         if plan.basis() != PortPlanBasis::AtCut(expected_cut) {
             return Err(Error("MAPPED_INPUT_REPLAY_CUT_MISMATCH"));
         }
-        SubmissionPins::prepare(plan, limits)?.verify_retained(retained)?;
-        Ok(Self { plan })
+        let pins = SubmissionPins::prepare(plan, limits)?;
+        pins.verify_retained(retained)?;
+        Ok(Self { plan, pins })
+    }
+
+    /// The exact canonical pins already compared at the expected cut. This
+    /// transports the verified identity to the next handoff without encoding
+    /// the plan again; it grants no admission or dispatch authority.
+    pub fn submission_pins(&self) -> &SubmissionPins<'a> {
+        &self.pins
     }
 
     /// Select only the configured invocation and mapped input. The existing

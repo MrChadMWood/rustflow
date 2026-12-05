@@ -1,8 +1,6 @@
 //! Private mapped preparation and consumer readback. No launcher or writer accepts this.
 use super::*;
-use flow_core::partition::ports::{
-    Evidence, PortPlan, PortPlanBasis, Requirements, Selection, pins::SubmissionPins,
-};
+use flow_core::partition::ports::{Evidence, PortPlan, Requirements, pins::SubmissionPins};
 use flow_model::{
     environment,
     protected_admission::{StableKey, WriteScope, WriteSet},
@@ -17,6 +15,15 @@ struct Request<'a> {
     input: &'a TaskPort,
     slice: &'a AssetSlice,
     target: &'a PartitionSelection,
+}
+
+/// Independent controller policy, not a decode of retained pins or a
+/// projection of the plan under verification.
+#[derive(Clone, Copy)]
+struct ReplayConfig<'a> {
+    cut: PortCut<'a>,
+    invocation: &'a InvocationId,
+    ports: [MappedPortInput<'a>; 2],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,7 +59,7 @@ struct ExactMappedExecution<'a> {
     executable: ReviewedExecutable,
     workspace_plan: &'a str,
     workspace_invocation: &'a InvocationId,
-    pins: SubmissionPins<'a>,
+    replay: RetainedMappedInputs<'a>,
     cut: PortCut<'a>,
     bindings: Vec<PortBinding<'a>>,
     selected: (&'a TaskPort, &'a AssetSlice),
@@ -70,16 +77,14 @@ fn prepare<'a>(
     initial: &'a WorkflowInitialView,
     plan: &'a PortPlan<'a>,
     request: Request<'_>,
+    configured: ReplayConfig<'a>,
     interpreter: &environment::Selection<'_>,
     destination: &StableKey,
 ) -> Result<ExactMappedExecution<'a>, Error> {
     let p = store.profile;
     let c = &store.connection;
-    let PortPlanBasis::AtCut(cut) = plan.basis() else {
-        return Err(Error("MAPPED_EXECUTION_PLAN_MISMATCH"));
-    };
-    let pins = SubmissionPins::prepare(plan, p.limits)?;
-    pins.verify_retained(request.retained_pins)?;
+    let cut = configured.cut;
+    let replay = RetainedMappedInputs::verify(plan, cut, request.retained_pins, p.limits)?;
     let [node] = plan.batch() else {
         return Err(Error("MAPPED_EXECUTION_PLAN_MISMATCH"));
     };
@@ -102,6 +107,7 @@ fn prepare<'a>(
     if workflow["workspace"] != cut.namespace
         || initial["records"]["run"]["record_id"] != node.invocation.run
         || prior["definition"]["record_id"] != node.owner.definition_id()
+        || node.invocation != configured.invocation
         || node.invocation.revision != node.owner.definition_id()
         || node.invocation.task != node.owner.task_path()
         || !node.outputs.is_empty()
@@ -192,29 +198,28 @@ fn prepare<'a>(
             outputs: task["outputs"].clone(),
         };
         let declared = task["bindings"].as_object().ok_or(Error("CORRUPT_STORE"))?;
-        if declared.len() != inputs.len() {
+        if declared.len() != inputs.len() || inputs.len() != configured.ports.len() {
             return Err(Error("MAPPED_EXECUTION_PORT_MISMATCH"));
         }
         let mut bindings = Vec::new();
         let mut selected = None;
-        for input in inputs {
-            let binding = input.binding;
-            let Selection::Mapped(mapped) = binding.selection else {
-                return Err(Error("MAPPED_EXECUTION_PORT_MISMATCH"));
-            };
-            let map = mapped.binding();
+        for binding in configured.ports {
+            let requirements = replay.input(configured.invocation, binding)?;
             if binding.input.owner() != node.owner
                 || binding.upstream.owner().definition_id() != node.owner.definition_id()
+                || bindings
+                    .iter()
+                    .any(|previous: &PortBinding<'_>| previous.input == binding.input)
                 || declared.get(binding.input.name())
                     != Some(&object!({
                         "kind":"output","task_path":binding.upstream.owner().task_path(),
-                        "output_name":binding.upstream.name(),"mapping_relation_id":map.relation_revision
+                        "output_name":binding.upstream.name(),"mapping_relation_id":binding.relation_revision
                     }))
             {
                 return Err(Error("MAPPED_EXECUTION_PORT_MISMATCH"));
             }
             let mut accepted = Vec::new();
-            if let Requirements::Required(slices) = &input.requirements {
+            if let Requirements::Required(slices) = requirements {
                 for (slice, evidence) in slices {
                     let Evidence::Accepted(evidence) = evidence else {
                         return Err(Error("MAPPED_EXECUTION_EVIDENCE_UNAVAILABLE"));
@@ -222,7 +227,7 @@ fn prepare<'a>(
                     if binding.input == request.input && *slice == request.slice {
                         // Inverse-many anchors do not prove this candidate
                         // belongs to the exact requested downstream target.
-                        if map.anchors != std::slice::from_ref(&target) {
+                        if binding.anchors != std::slice::from_ref(&target) {
                             return Err(Error("MAPPED_EXECUTION_TARGET_MISMATCH"));
                         }
                         selected = Some((binding.input, *slice));
@@ -233,8 +238,8 @@ fn prepare<'a>(
             bindings.push(PortBinding {
                 input: binding.input,
                 upstream: binding.upstream,
-                relation: map.relation_revision,
-                anchors: map.anchors,
+                relation: binding.relation_revision,
+                anchors: binding.anchors,
                 selected: accepted,
             });
         }
@@ -243,7 +248,7 @@ fn prepare<'a>(
             executable,
             workspace_plan: string(&workspace_plan["record_id"])?,
             workspace_invocation: node.invocation,
-            pins,
+            replay,
             cut,
             bindings,
             selected,
@@ -290,18 +295,19 @@ fn require_confirmed_scope(
 pub(super) fn check(
     sparse: &Sparse,
     store: &mut Store<'_>,
-    [before, accepted]: [&Snapshot<'_>; 2],
+    path: &std::path::Path,
+    before: Snapshot<'_>,
+    original: Snapshot<'_>,
     workflow: &str,
-    binding: &str,
-    materialization: &str,
-    native: Option<(&std::path::Path, &Value)>,
+    (binding, materialization): (&str, &str),
+    native: Option<&Value>,
 ) {
     let p = store.profile;
     let interpreter_identity = identity::content_id(
         "fingerprint",
         &native.map_or_else(
             || object!({"fixture":"native interpreter observation"}),
-            |(_, observation)| observation.clone(),
+            Value::clone,
         ),
         p.limits,
     )
@@ -309,17 +315,15 @@ pub(super) fn check(
     let interpreter_digest = identity::blob_digest(b"native fixture interpreter");
     let interpreter = environment::Selection {
         interpreter_identity: &interpreter_identity,
-        interpreter_digest: native.map_or(interpreter_digest.as_str(), |(_, observed)| {
+        interpreter_digest: native.map_or(interpreter_digest.as_str(), |observed| {
             observed["image"].as_str().unwrap()
         }),
-        abi: native.map_or("fixture-abi", |(_, observed)| {
-            observed["abi"].as_str().unwrap()
-        }),
+        abi: native.map_or("fixture-abi", |observed| observed["abi"].as_str().unwrap()),
         profile_id: &p.profile_id,
     };
     // Test controller declaration; never take this from the candidate request.
     let destination = StableKey::new("fixture-business-sink").unwrap();
-    let retain = |reader| {
+    let retain = |reader: &Snapshot<'_>| {
         sparse
             .with_plan(reader, workflow, binding, materialization, |plan, _, _| {
                 Ok(SubmissionPins::prepare(plan, p.limits)?
@@ -328,61 +332,171 @@ pub(super) fn check(
             })
             .unwrap()
     };
-    let missing_pins = retain(before);
-    let retained = retain(accepted);
+    let operation = original.read_operation().unwrap();
+    let metadata = original.summary_fields().unwrap();
+    let expected_cut = PortCut {
+        namespace: string(&metadata["workspace_id"]).unwrap(),
+        sequence: number(&metadata["last_sequence"])
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    };
+    let (initial, definition) = read_workflow(&original, &store.stamp(), workflow).unwrap();
+    let definition_id = string(&definition["record_id"]).unwrap();
+    let invocation = InvocationId {
+        run: string(&initial["records"]["run"]["record_id"])
+            .unwrap()
+            .into(),
+        revision: definition_id.into(),
+        task: "down".into(),
+    };
+    let assigned = &initial["command"]["arguments"]["task_partitions"];
+    let target = PartitionSelection::parse(&assigned["down"], p.limits).unwrap();
+    let up = TaskOwner::new(definition_id, "up", p.limits).unwrap();
+    let down = TaskOwner::new(definition_id, "down", p.limits).unwrap();
+    let upstream = TaskPort::asset_output(&up, "other", p.limits).unwrap();
+    let x_input = TaskPort::input(&down, "x", p.limits).unwrap();
+    let y_input = TaskPort::input(&down, "y", p.limits).unwrap();
+    let x = MappedPortInput {
+        input: &x_input,
+        upstream: &upstream,
+        relation_revision: &sparse.mapping,
+        anchors: std::slice::from_ref(&target),
+    };
+    // This second port has an explicit fixture policy. The workflow's task
+    // assignment does not authenticate arbitrary per-port anchor lists.
+    let north = PartitionSelection::parse(&selection(&sparse.days, &sparse.days_time, 1), p.limits)
+        .unwrap();
+    let y = MappedPortInput {
+        input: &y_input,
+        anchors: std::slice::from_ref(&north),
+        ..x
+    };
+    let config = ReplayConfig {
+        cut: expected_cut,
+        invocation: &invocation,
+        ports: [x, y],
+    };
+    let asset_key = read_asset_key(&original, binding, &upstream).unwrap();
+    let slice = AssetSlice::new(
+        &asset_key,
+        Some(PartitionSelection::parse(&assigned["up"], p.limits).unwrap()),
+    )
+    .unwrap();
+    operation.finish(&original.connection, Ok(())).unwrap();
+    let missing_pins = retain(&before);
+    let retained = retain(&original);
+    let request = Request {
+        retained_pins: &retained,
+        input: &x_input,
+        slice: &slice,
+        target: &target,
+    };
     let mut substituted = json::parse(&retained, p.limits).unwrap();
     substituted["invocations"][0]["asset_inputs"][0]["selection"]["slices"][0]["evidence"]["pin"]
         ["materialization_id"] =
         format!("materialization:{}", identity::blob_digest(b"unrelated")).into();
     let substituted = identity::canonical(&substituted, p.limits).unwrap();
-    let changes = store.connection.total_changes();
-    let request_parts = |plan: &PortPlan<'_>| {
-        let x = &plan.inputs()[0][0];
-        let Requirements::Required(rows) = &x.requirements else {
-            panic!("missing x requirement")
-        };
-        (x.binding.input.clone(), rows[0].0.clone())
+    let before_cut = PortCut {
+        sequence: before.cut.try_into().unwrap(),
+        ..expected_cut
     };
-    let target = PartitionSelection::parse(&sparse.assignments()["down"], p.limits).unwrap();
     sparse
         .with_plan(
-            before,
+            &before,
             workflow,
             binding,
             materialization,
             |plan, initial, _| {
-                let (input, slice) = request_parts(plan);
                 let request = Request {
                     retained_pins: &missing_pins,
-                    input: &input,
-                    slice: &slice,
-                    target: &target,
+                    ..request
                 };
                 assert_eq!(
-                    prepare(store, initial, plan, request, &interpreter, &destination).err(),
+                    prepare(
+                        store,
+                        initial,
+                        plan,
+                        request,
+                        ReplayConfig {
+                            cut: before_cut,
+                            ..config
+                        },
+                        &interpreter,
+                        &destination
+                    )
+                    .err(),
                     Some(Error("MAPPED_EXECUTION_EVIDENCE_UNAVAILABLE"))
                 );
                 Ok(())
             },
         )
         .unwrap();
+    drop(original);
+    let replacement = if native.is_none() {
+        let (_, space, time) = sparse.discover_north(store);
+        let fresh = Snapshot::open(path, p).unwrap();
+        assert_eq!(
+            day_window(&fresh, &time, 259200).unwrap()["subset"]["member_indices"],
+            object!([0, 1, 2, 3])
+        );
+        sparse
+            .with_plan(
+                &fresh,
+                workflow,
+                binding,
+                materialization,
+                |plan, initial, _| {
+                    assert_eq!(
+                        prepare(
+                            store,
+                            initial,
+                            plan,
+                            request,
+                            config,
+                            &interpreter,
+                            &destination
+                        )
+                        .err(),
+                        Some(Error("MAPPED_INPUT_REPLAY_CUT_MISMATCH"))
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        Some((space, time))
+    } else {
+        // The independent CLI fixture opens the current cut. Do not advance
+        // that export workspace; historical selection below is test-local.
+        None
+    };
+    let mut accepted = Snapshot::open(path, p).unwrap();
+    if replacement.is_some() {
+        accepted.cut = expected_cut.sequence.try_into().unwrap();
+    }
+    let replacement_slice = replacement.map(|(space, time)| {
+        assert_eq!(
+            accepted.asset_record(&space),
+            Err(Error("CONTEXT_NOT_AT_CUT"))
+        );
+        AssetSlice::new(
+            &asset_key,
+            Some(PartitionSelection::parse(&selection(&space, &time, 0), p.limits).unwrap()),
+        )
+        .unwrap()
+    });
+    let changes = store.connection.total_changes();
     let executable = sparse
         .with_plan(
-            accepted,
+            &accepted,
             workflow,
             binding,
             materialization,
             |plan, initial, cut| {
-                let (input, slice) = request_parts(plan);
-                let request = Request {
-                    retained_pins: &retained,
-                    input: &input,
-                    slice: &slice,
-                    target: &target,
-                };
-                let prepared = prepare(store, initial, plan, request, &interpreter, &destination)?;
-                assert_eq!(prepared.cut, cut);
-                assert_eq!(prepared.pins.canonical_bytes(), retained);
+                let prepared = prepare(store, initial, plan, request, config, &interpreter, &destination)?;
+                assert_eq!(prepared.cut, expected_cut);
+                assert_eq!(cut, expected_cut);
+                assert_eq!(prepared.replay.submission_pins().canonical_bytes(), retained);
                 assert_eq!(
                     prepared.workspace_plan,
                     initial["records"]["plan"]["record_id"]
@@ -417,7 +531,7 @@ pub(super) fn check(
                     object!({"module":"rustflow_captured","qualname":"down.__wrapped__"})
                 );
                 assert_eq!(prepared.target, target);
-                assert_eq!(prepared.selected, (&input, &slice));
+                assert_eq!(prepared.selected, (&x_input, &slice));
                 let [x, y] = prepared.bindings.as_slice() else {
                     panic!("wrong port count")
                 };
@@ -499,8 +613,30 @@ pub(super) fn check(
                     ),
                 ] {
                     assert_eq!(
-                        prepare(store, initial, plan, request, &interpreter, &destination).err(),
+                        prepare(store, initial, plan, request, config, &interpreter, &destination).err(),
                         Some(Error(error))
+                    );
+                }
+                let [configured_x, configured_y] = config.ports;
+                for ports in [
+                    [MappedPortInput { relation_revision: &sparse.excluded, ..configured_x }, configured_y],
+                    [configured_x, MappedPortInput { anchors: std::slice::from_ref(&target), ..configured_y }],
+                    [configured_x, configured_x],
+                ] {
+                    let expected = if ports[0].input == ports[1].input {
+                        "MAPPED_EXECUTION_PORT_MISMATCH"
+                    } else {
+                        "MAPPED_INPUT_REPLAY_BINDING_MISMATCH"
+                    };
+                    assert_eq!(
+                        prepare(store, initial, plan, request, ReplayConfig { ports, ..config }, &interpreter, &destination).err(),
+                        Some(Error(expected)),
+                    );
+                }
+                if let Some(replacement) = &replacement_slice {
+                    assert_eq!(
+                        prepare(store, initial, plan, Request { slice: replacement, ..request }, config, &interpreter, &destination).err(),
+                        Some(Error("MAPPED_EXECUTION_PORT_MISMATCH")),
                     );
                 }
                 let wrong_interpreter = environment::Selection {
@@ -513,13 +649,14 @@ pub(super) fn check(
                         initial,
                         plan,
                         request,
+                        config,
                         &wrong_interpreter,
                         &destination
                     )
                     .err(),
                     Some(Error("ENVIRONMENT_MISMATCH"))
                 );
-                if let Some((path, observation)) = native {
+                if let Some(observation) = native {
                     let pin = x.selected[0].evidence;
                     let receipt = accepted.task_completion(pin.commit())?.unwrap();
                     let result = &receipt["outputs"][x.upstream.name()]["result"];
@@ -546,7 +683,7 @@ pub(super) fn check(
                         "workspace_plan":prepared.workspace_plan,
                         "workspace_invocation":prepared.workspace_invocation,
                         "target":prepared.target,
-                        "pins":std::str::from_utf8(prepared.pins.canonical_bytes()).unwrap(),
+                        "pins":std::str::from_utf8(prepared.replay.submission_pins().canonical_bytes()).unwrap(),
                         "writes":{"namespace":prepared.declared_writes.namespace().as_str(),
                                   "resource":destination.as_str()},
                         "input":{
@@ -581,27 +718,31 @@ pub(super) fn check(
     assert!(store.stamp().generation > old_generation);
     // Original pinned history still reads exactly; it no longer supplies a
     // current construction under this producer's bounded same-owner policy.
-    assert_eq!(retain(accepted), retained);
+    let mut accepted = Snapshot::open(path, p).unwrap();
+    accepted.cut = expected_cut.sequence.try_into().unwrap();
+    assert_eq!(retain(&accepted), retained);
     sparse
         .with_plan(
-            accepted,
+            &accepted,
             workflow,
             binding,
             materialization,
             |plan, initial, _| {
-                let (input, slice) = request_parts(plan);
                 assert_eq!(
                     initial["construction"]["definition"]["record_id"],
                     executable.owner.definition_id()
                 );
-                let request = Request {
-                    retained_pins: &retained,
-                    input: &input,
-                    slice: &slice,
-                    target: &target,
-                };
                 assert_eq!(
-                    prepare(store, initial, plan, request, &interpreter, &destination).err(),
+                    prepare(
+                        store,
+                        initial,
+                        plan,
+                        request,
+                        config,
+                        &interpreter,
+                        &destination
+                    )
+                    .err(),
                     Some(Error("MAPPED_EXECUTION_STALE_CONSTRUCTION"))
                 );
                 Ok(())
