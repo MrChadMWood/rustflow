@@ -403,6 +403,58 @@ does not enable public nonempty capture, deployed timer service, general
 schedule launches, PostgreSQL, restore, consumer progress or destination
 effects.
 
+#### Typed queued root after process loss
+
+The installed fault fixture stops the unmodified provisioner at native
+worker-registration entry and kills it before it can register or reserve.
+The typed admission has already committed. Reopen the disposable store with
+the independently designated profile, deployment, evaluation and request,
+both original command files, and the same typed operands. The native typed
+resolver joins these pins to the original declaration and root. Before
+admission the exact request is pending and there is no invocation; after the
+kill the request is admitted to the same root, which is ready under `Hold`
+policy with no reservation. Neither case has a receipt or source advance.
+The private command's `inconclusive` response alone does not distinguish
+these cases. Wrong UID, crossed evaluation/profile/member, a second `accept`
+and the stock timer/operator cannot adopt the admitted root.
+
+A separate fresh control kills the provisioner after native claim/reservation
+but at entry to completion. The active reservation is not a queued root or
+yet a recovery hold. After the real lease expires, the fixture records the
+normal native `Held` disposition and reopens the same epoch-one scoped hold;
+accept and resolve do not change it. No claim is attempted on a held root.
+The successful installed control above separately joins the exact accepted
+receipt and still refuses a second `accept`.
+
+**Why there is no resume.** The build UID gate and owner-directory lock
+authenticate the current caller to this private executable and serialize
+its use of that handoff; neither ties a later caller to the durable issuer
+of the typed declaration. The native admission binds deployment, evaluation,
+occurrence, cut and typed operands, but does not record an authenticated
+launcher/owner association. Regular native claim checks a registered worker
+incarnation and task eligibility, not whether that worker is entitled by the
+original typed admission. A worker name, ready listing, matching command files
+or absence of a receipt is not that authority. A positive recovery needs a
+durable, independently issued association of the authenticated launcher/owner
+to this exact deployment incarnation and admitted root (including the
+evaluation/request and typed cut/operands). The native reserve transaction
+must validate that association and its current authority together with a
+still-never-claimed epoch-zero root, no attempt or reservation, and the relevant
+source/predecessor pins. A separate preflight is not enough. Do not bootstrap
+that association from an already queued row or use it to take over a prior
+attempt. No recovery action, dispatch route or stock option is added here.
+
+Use the exact installed paths above and a symbol-bearing debug build of the
+private provisioner (`cargo build` as above, no `strip`). In the same offline
+single-job lane, with Linux GDB (including inferior tracing) and `timeout`:
+
+```sh
+RF_M405_PRIVATE_BATCH_PROVISIONER="$SCRATCH/flow-scheduled-batch-provisioner" \
+  cargo test --locked --offline -j1 -p flow-cli --features operator-scheduled-batch \
+    --test schedule_operator installed_batch_handoff::recovery:: \
+    -- --ignored --test-threads=1 --nocapture
+```
+
 ### Read-only handoff to exact sensor selection
 
 The Linux installed composition can read the original format-70 capture into

@@ -16,6 +16,10 @@ use scheduled_capture::sample_orders::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "operator-scheduled-batch")]
+#[path = "installed_batch_recovery.rs"]
+mod recovery;
+
 const NAMESPACE: &str = "workspace:r128:921aff948744423cb1710b8034272dee";
 const KEY: &str = "schedule-tick-v1:86400";
 const TASK: &str = "poll-orders";
@@ -101,7 +105,7 @@ fn reserved_cut(
 #[test]
 #[ignore = "requires a matching stock wheel, separately installed typed provisioner, and Linux user namespaces"]
 fn wheel_timer_and_private_provisioner_accept_original_batch_once() {
-    exercise_installed_batch(None);
+    exercise_installed_batch(Followup::Accept);
 }
 
 #[test]
@@ -112,10 +116,17 @@ fn wheel_timer_original_batch_reaches_read_only_sensor_selection() {
             .expect("flow-store unit test executable required"),
     );
     assert!(probe.is_absolute() && probe.is_file());
-    exercise_installed_batch(Some(&probe));
+    exercise_installed_batch(Followup::Sensor(&probe));
 }
 
-fn exercise_installed_batch(sensor_probe: Option<&Path>) {
+enum Followup<'a> {
+    Accept,
+    Sensor(&'a Path),
+    #[cfg(feature = "operator-scheduled-batch")]
+    Interrupt(recovery::Boundary),
+}
+
+fn exercise_installed_batch(followup: Followup<'_>) {
     const PREFIX: &str = "flow-scheduled-batch-provisioner: ";
     let flow = installed_flow();
     let stock = installed_binary();
@@ -230,17 +241,17 @@ fn exercise_installed_batch(sensor_probe: Option<&Path>) {
         decode(run_private("resolve")),
         json!({"status":"inconclusive","receipt":null})
     );
-    assert_refused(
+    let wrong_owner = |action: &str| {
         Command::new("unshare")
             .args(["--user", "--map-root-user", "--"])
             .arg(&provisioner)
-            .arg("accept")
+            .arg(action)
             .arg(&binding_path)
             .env("RUSTFLOW_SCHEDULED_BATCH_OWNER_UID", "0")
             .output()
-            .unwrap(),
-        "SCHEDULED_BATCH_WRONG_OWNER",
-    );
+            .unwrap()
+    };
+    assert_refused(wrong_owner("accept"), "SCHEDULED_BATCH_WRONG_OWNER");
     fs::set_permissions(&binding_path, fs::Permissions::from_mode(0o644)).unwrap();
     assert_refused(run_private("accept"), "INVALID_SCHEDULED_BATCH_CONFIG");
     fs::set_permissions(&binding_path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -251,15 +262,15 @@ fn exercise_installed_batch(sensor_probe: Option<&Path>) {
     ));
     write_binding(&crossed);
     assert_refused(run_private("accept"), "SCHEDULED_BATCH_HANDOFF_REFUSED");
-    let mut rebound = binding.clone();
-    rebound["member_digest"] = json!(blob_digest(b"other output bytes"));
-    write_binding(&rebound);
+    let mut crossed_member = binding.clone();
+    crossed_member["member_digest"] = json!(blob_digest(b"other output bytes"));
+    write_binding(&crossed_member);
     assert_refused(run_private("accept"), "SCHEDULED_BATCH_BINDING_MISMATCH");
     let stale_profile = fixture.scratch.0.join("stale-profile.json");
     let mut stale: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
     stale["incarnation"] = json!("old-incarnation");
     write_private(&stale_profile, &serde_json::to_vec(&stale).unwrap());
-    rebound = binding.clone();
+    let mut rebound = binding.clone();
     rebound["schedule_profile"] = json!(stale_profile);
     write_binding(&rebound);
     assert_refused(run_private("accept"), "SCHEDULED_BATCH_BINDING_MISMATCH");
@@ -298,6 +309,82 @@ fn exercise_installed_batch(sensor_probe: Option<&Path>) {
         ROWS
     );
     drop(artifacts);
+
+    #[cfg(feature = "operator-scheduled-batch")]
+    if let Followup::Interrupt(boundary) = followup {
+        let pins = recovery::Pins {
+            db: &fixture.db,
+            handoff: &handoff,
+            schedule: &schedule,
+            evaluation: &evaluation,
+            expected: &expected,
+            deployment: &deployment,
+            operands: flow_store::schedule_wake::BatchOperands {
+                predecessor: &head,
+                capture: &capture,
+                outputs: &outputs,
+                bundle: &bundle,
+            },
+        };
+        pins.check(recovery::State::Unadmitted);
+        let profile_bytes = fs::read(&profile).unwrap();
+        recovery::kill_at(boundary, &provisioner, &binding_path);
+        let state = match boundary {
+            recovery::Boundary::BeforeReserve => recovery::State::Queued,
+            recovery::Boundary::AfterReserve => recovery::State::Claimed,
+        };
+        let check_refusals = |state| {
+            let prior = durable();
+            pins.check(state);
+            assert_refused(wrong_owner("accept"), "SCHEDULED_BATCH_WRONG_OWNER");
+            assert_refused(wrong_owner("resolve"), "SCHEDULED_BATCH_WRONG_OWNER");
+            assert_refused(run_private("accept"), "SCHEDULED_BATCH_RESOLVE_ONLY");
+            // The current private wire does NOT equate a missing receipt
+            // with no admission. The exact native point above distinguishes
+            // the states; this command continues to refuse any retry.
+            assert_eq!(
+                decode(run_private("resolve")),
+                json!({"status":"inconclusive","receipt":null})
+            );
+            for (changed, error) in [
+                (&crossed, "SCHEDULED_BATCH_HANDOFF_REFUSED"),
+                (&rebound, "SCHEDULED_BATCH_BINDING_MISMATCH"),
+                (&crossed_member, "SCHEDULED_BATCH_BINDING_MISMATCH"),
+            ] {
+                write_binding(changed);
+                assert_refused(run_private("resolve"), error);
+                assert_refused(run_private("accept"), error);
+            }
+            write_binding(&binding);
+            assert_eq!(
+                stock_resolve(false),
+                "flow-local: DAILY_OPERATOR_RESOLUTION_FAILED"
+            );
+            timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
+            pins.check(state);
+            assert_eq!(commands(), retained_commands);
+            assert_eq!(fs::read(&profile).unwrap(), profile_bytes);
+            assert_eq!(durable(), prior);
+        };
+        check_refusals(state);
+        fs::remove_file(&source).unwrap();
+        fs::remove_dir_all(&cas).unwrap();
+        check_refusals(state);
+        println!(
+            "ORIGINAL_TYPED_BATCH {state:?} evaluation={} request={KEY} root={} receipt=NONE retry=REFUSED",
+            evaluation.id, expected.id.run
+        );
+        if state == recovery::State::Claimed {
+            pins.settle_expiry_as_hold();
+            check_refusals(recovery::State::Held);
+            println!(
+                "ORIGINAL_TYPED_BATCH Held evaluation={} request={KEY} root={} receipt=NONE retry=REFUSED",
+                evaluation.id, expected.id.run
+            );
+        }
+        return;
+    }
+
     let launched = decode(run_private("accept"));
     assert_eq!(launched["status"], "retained");
     // Drop the first caller's reply as an authority input and independently
@@ -390,7 +477,7 @@ fn exercise_installed_batch(sensor_probe: Option<&Path>) {
     assert_eq!(task.receipt, receipt);
     assert_eq!(task.attempts.len(), 1);
     assert!(reader.ready(None, 2).unwrap().ready.is_empty());
-    if let Some(probe) = sensor_probe {
+    if let Followup::Sensor(probe) = followup {
         check_sensor_selection(probe, &fixture.db, &reader, &evaluation_id, &receipt, batch);
     }
     assert_eq!(commands(), retained_commands);
