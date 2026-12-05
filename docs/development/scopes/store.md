@@ -1805,6 +1805,53 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   -- --exact --test-threads=1
 ```
 
+##### Split-role entry diagnostic on the held sensor root
+
+The opt-in probe invokes the unchanged `orders_merge_operator run` and
+`reconcile` subprocesses on the original held format-77 DB using owner-only
+configs with the original invocation, gated recipe or hold generation, and
+exact intent and `Resource(warehouse)` declaration. Both commands refuse
+with `MERGE_BINDING_REFUSED`. Linux inotify verifies that each subprocess
+actually reads the DB, ruling out a config or UID parsing refusal. The
+process error is intentionally generic: the stock opener independently
+returns `Format` on the same file, whereas the format-checked unit-test opener
+recovers the original root, exact recipe and hold. Through that latter opener
+the probe also compares the retained
+catalog Definition against the v2 operator binding digest for the actual
+config operands; they differ. The sidecar does not reach its separate
+Definition check on this file. The `SENSOR_SPLIT_ROLE_ENTRY` line records
+the exact cut recipe digest, identities, destination scope and hold operands.
+After both refusals there is still only one root and attempt, with the same
+hold, no reconciliation or accepted consumption, and no new reservation.
+
+The fixture confirms a boundary, not a peer association: it starts no
+receipt server, provisions no destination, and does not simulate revocation.
+The private format variant and checked opener exist only in Linux unit
+tests of `flow-store`, not even in the library linked by the sidecar. A
+consumer needs a reviewed format-77 entry in trusted code and a separate,
+deployment-owner-issued association of the original catalog Definition,
+invocation and exact gated recipe/intent/writes with the approved adapter,
+operator role and receipt peer/address. That association must be checked
+against current authority before peer I/O, including for the original held
+lookup; a matching digest or a native gate grant cannot authenticate a peer.
+Preserve the Definition and let the existing native held/lookup path read
+the original attempt. A revoked association must refuse new peer access;
+it does not prove that prior dispatch never started or permit releasing the
+hold. Neither changing the store format nor using the stock Definition
+comparison as the new association establishes that custody.
+
+Use a non-root UID, an absolute private Cargo target, and a short absolute
+private `TMPDIR` on a supported local CAS filesystem (the socket address
+must fit Linux `sockaddr_un`). Build the exact example in that same lane:
+
+```sh
+cargo build --offline --locked -j1 -p flow-runtime --example orders_merge_operator
+RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE="$CARGO_TARGET_DIR/debug/examples/orders_merge_operator" \
+  cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_refuses_split_role_stock_entry \
+  -- --ignored --exact --test-threads=1 --nocapture
+```
+
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.

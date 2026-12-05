@@ -326,22 +326,31 @@ fn retain_recipe(cas: &LocalArtifacts, raw: &str) -> ArtifactRef {
 
 #[test]
 fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
-    exercise_sensor_load(Exercise::Ordinary);
+    exercise_sensor_load(Exercise::Ordinary, None);
 }
 
 #[test]
 fn sensor_pinned_load_checks_typed_same_root_protected_admission_prerequisite() {
-    exercise_sensor_load(Exercise::Lookalike);
+    exercise_sensor_load(Exercise::Lookalike, None);
 }
 
 #[test]
 fn sensor_pinned_load_atomically_admits_original_gated_root() {
-    exercise_sensor_load(Exercise::AtomicGated);
+    exercise_sensor_load(Exercise::AtomicGated, None);
 }
 
 #[test]
 fn sensor_pinned_load_authorizes_only_original_gated_attempt() {
-    exercise_sensor_load(Exercise::GatedWorker);
+    exercise_sensor_load(Exercise::GatedWorker, None);
+}
+
+#[test]
+#[ignore = "requires an exact-built orders_merge_operator and a private TMPDIR under a non-root UID"]
+fn sensor_pinned_load_refuses_split_role_stock_entry() {
+    let binary = std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap();
+    let binary = Path::new(&binary);
+    assert!(binary.is_absolute() && binary.is_file());
+    exercise_sensor_load(Exercise::GatedWorker, Some(binary));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -352,7 +361,7 @@ enum Exercise {
     GatedWorker,
 }
 
-fn exercise_sensor_load(exercise: Exercise) {
+fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let protected = exercise != Exercise::Ordinary;
     let atomic = matches!(exercise, Exercise::AtomicGated | Exercise::GatedWorker);
     // Unlike the older format-specific cases, a skipped run must not be
@@ -607,6 +616,7 @@ fn exercise_sensor_load(exercise: Exercise) {
             destination: destination.as_ref().unwrap(),
             correction: &corrected_exact,
             worker_cas: (exercise == Exercise::GatedWorker).then_some(&cas),
+            merge_sidecar,
         });
         return;
     }
