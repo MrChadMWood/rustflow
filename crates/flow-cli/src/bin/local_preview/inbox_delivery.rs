@@ -30,6 +30,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "inbox_capture.rs"]
+mod capture;
+
 const CONFIG_LIMIT: u64 = 96 * 1024;
 const BYTE_LIMIT: u64 = 1024 * 1024;
 const LOCAL_INBOX_RUN: &str = "local-preview-inbox-v1";
@@ -120,10 +123,13 @@ pub(super) fn execute(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Usage);
     }
     let mode = mode.to_str().ok_or(Error::Usage)?;
+    let uid = rustix::process::geteuid().as_raw();
+    if mode == "capture" {
+        return capture::accept(Path::new(&path), uid);
+    }
     if !matches!(mode, "bind" | "submit" | "run" | "resolve" | "observe") {
         return Err(Error::Usage);
     }
-    let uid = rustix::process::geteuid().as_raw();
     let config = read_config(Path::new(&path), uid)?;
     let deployment = Deployment {
         namespace: config.namespace,
@@ -296,6 +302,10 @@ fn validate_file(path: &Path, uid: u32) -> Result<()> {
 }
 
 fn read_config(path: &Path, uid: u32) -> Result<Config> {
+    read_private_json(path, uid)
+}
+
+fn read_private_json<T: serde::de::DeserializeOwned>(path: &Path, uid: u32) -> Result<T> {
     validate_file(path, uid)?;
     let mut file = OpenOptions::new()
         .read(true)
