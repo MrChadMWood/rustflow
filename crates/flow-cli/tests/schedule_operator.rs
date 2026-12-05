@@ -14,7 +14,9 @@ use flow_model::{
     Limits,
     calendar::PinnedCalendar,
     identity::blob_digest,
-    native_task::{Cancellation, Completion, InvocationId, OutcomeStatus, Receipt, TaskCommands},
+    native_task::{
+        Cancellation, Completion, Deployment, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+    },
     native_trigger::{CatalogTaskCut, TriggerCursor},
 };
 use flow_store::native_task::SqliteTaskStore;
@@ -183,8 +185,19 @@ fn initialize_fixture(
     tzif: Vec<u8>,
     cut: CatalogTaskCut,
 ) -> Fixture {
+    initialize_fixture_with_cut(scratch, namespace, spec, tzif, |_| cut)
+}
+
+fn initialize_fixture_with_cut(
+    scratch: Scratch,
+    namespace: &str,
+    spec: DailyCivilSpec,
+    tzif: Vec<u8>,
+    cut: impl FnOnce(&Deployment) -> CatalogTaskCut,
+) -> Fixture {
     let db = scratch.0.join("native.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, namespace).unwrap();
+    let cut = cut(store.deployment());
     let mut charge = |_| Ok(());
     let calendar = PinnedCalendar::from_tzif(&tzif, -DAY, 9 * DAY, LIMITS, &mut charge).unwrap();
     let schedule =

@@ -24,24 +24,19 @@ const SNAPSHOT: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":1,
 "changes":[{"seq":1,"order":"A-17","quantity":2}]}"#;
 const ROWS: &[u8] = br#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 
-#[test]
-#[ignore = "requires matching RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL with RF_M405_TIMER_PYTHON"]
-fn wheel_scheduled_batch_requires_native_admission_binding() {
-    let flow = installed_flow();
-    let binary = installed_binary();
-    assert_eq!(flow.ancestors().nth(2), binary.ancestors().nth(6));
-
-    // Trusted pre-admission fixture operands. Pin the existing source head,
-    // source bytes, intended batch metadata and exact local output. A catalog
-    // digest can retain equality to this intent, but cannot authorize it.
-    let head = Checkpoint::default();
-    let snapshot_pin = blob_digest(SNAPSHOT);
-    let run_id = trigger_run_id(NAMESPACE, "daily", KEY).unwrap();
+fn batch_operands(
+    snapshot_pin: &str,
+) -> (
+    EmptyCapture,
+    MaterializedOutputContract,
+    ResultBundle,
+    ArtifactRef,
+) {
     let capture = EmptyCapture {
         source: STREAM.into(),
-        expected_revision: head.revision,
+        expected_revision: 0,
         next_cursor: cursor(1),
-        window: window(0, 1, &snapshot_pin),
+        window: window(0, 1, snapshot_pin),
         schema: schema(&V1),
     };
     let slot = EmptyOutputSlot {
@@ -68,6 +63,223 @@ fn wheel_scheduled_batch_requires_native_admission_binding() {
     )
     .unwrap();
     assert!(outputs.matches(&bundle));
+    (capture, outputs, bundle, reference)
+}
+
+// Mirror the test-only native pin format without importing or exposing its
+// admission capability. This produces a cut, not an admission credential.
+fn reserved_cut(
+    deployment: &Deployment,
+    run: &str,
+    head: &Checkpoint,
+    capture: &EmptyCapture,
+    outputs: &MaterializedOutputContract,
+    bundle: &ResultBundle,
+) -> CatalogTaskCut {
+    CatalogTaskCut {
+        task: TASK.into(),
+        definition: blob_digest(b"rustflow/private-scheduled-batch-reader/v1"),
+        inputs: blob_digest(
+            &serde_json::to_vec(&(
+                "rustflow/private-scheduled-batch-inputs/v1",
+                &deployment.namespace,
+                &deployment.incarnation,
+                run,
+                TASK,
+                head.revision,
+                &head.cursor,
+                capture
+                    .batch_outcome_digest(&bundle.outcome_digest())
+                    .unwrap(),
+            ))
+            .unwrap(),
+        ),
+        output_contract: outputs.digest(),
+    }
+}
+
+#[test]
+#[ignore = "requires matching RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL with RF_M405_TIMER_PYTHON"]
+fn wheel_retains_exact_reserved_batch_occurrence_without_admitting_it() {
+    let flow = installed_flow();
+    let binary = installed_binary();
+    assert_eq!(flow.ancestors().nth(2), binary.ancestors().nth(6));
+    let scratch = scratch();
+    let source = scratch.0.join("sample-orders.json");
+    write_private(&source, SNAPSHOT);
+    let cas = scratch.0.join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&cas).unwrap();
+    let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
+    let head = Checkpoint::default();
+    let snapshot_pin = blob_digest(SNAPSHOT);
+    let (capture, outputs, bundle, reference) = batch_operands(&snapshot_pin);
+    let observed = observe(&source, &snapshot_pin, &head, 0, 1).unwrap();
+    assert_eq!(observed.capture, capture);
+    let rows = observed.rows.as_deref().unwrap().as_bytes();
+    assert_eq!(rows, ROWS);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        artifacts.install(rows, LIMIT, deadline()).unwrap(),
+        reference
+    );
+    assert_eq!(
+        artifacts
+            .read_verified(&reference, LIMIT, deadline())
+            .unwrap(),
+        ROWS
+    );
+
+    let run_id = trigger_run_id(NAMESPACE, "daily", KEY).unwrap();
+    let spec = DailyCivilSpec {
+        last_day: 1,
+        ..SPEC
+    };
+    let fixture = initialize_fixture_with_cut(scratch, NAMESPACE, spec, utc_tzif(), |deployment| {
+        reserved_cut(deployment, &run_id, &head, &capture, &outputs, &bundle)
+    });
+    let (owner, handoff) = designate_timer(
+        &fixture,
+        &flow,
+        "reserved-batch",
+        DAY,
+        json!({"page_days":1,"after_revision":0,"evaluation_limit":2,"expected_cursor_revision":0}),
+    );
+    let profile = owner.join("wake.json");
+    let Fixture {
+        db,
+        mut store,
+        calendar,
+        cut,
+        scratch,
+        ..
+    } = fixture;
+    let schedule =
+        DailyCivilSchedule::new("daily", spec, &calendar, &cut, LIMITS, &mut |_| Ok(())).unwrap();
+    let ScheduleWake::Prepared(page) = schedule
+        .prepare(&TriggerCursor::default(), DAY, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected the one reserved occurrence");
+    };
+    let evaluation = page.evaluation;
+    let expected = cut.invocation(&run_id).unwrap();
+    // Even a provisioner with exact capture and CAS evidence cannot attach
+    // the declaration through the standalone batch route.
+    assert!(matches!(
+        store.submit_capture_batch(&expected, &outputs, STREAM, head.revision),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
+    assert!(store.ready(None, 2).unwrap().ready.is_empty());
+    drop(store);
+    timer_refused(
+        &owner,
+        DAY,
+        "wake",
+        "flow-local: DAILY_OPERATOR_ADMISSION_UNCONFIRMED",
+    );
+
+    let commands =
+        || ["wake.command", "occurrence.command"].map(|n| fs::read(handoff.join(n)).unwrap());
+    let retained_commands = commands();
+    let durable_digests = || {
+        // A read-only SQLite reopen can create an empty WAL for coordination.
+        // Ignore that distinction, but pin every nonempty sidecar and the DB.
+        scheduled_capture::durable_bytes(&scratch.0).map(|file| {
+            file.filter(|bytes| !bytes.is_empty())
+                .map(|bytes| blob_digest(&bytes))
+        })
+    };
+    let prior = durable_digests();
+    let assert_pending = || {
+        let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+        assert_eq!(
+            reader
+                .lookup_trigger_evaluation("daily", &evaluation.id)
+                .unwrap(),
+            Some(evaluation.clone())
+        );
+        assert_eq!(reader.trigger_cursor("daily").unwrap().revision, 1);
+        let pending = reader
+            .pending_daily_schedule_occurrences(&schedule, 0, 2, &mut |_| Ok(()))
+            .unwrap();
+        let [occurrence] = pending.occurrences.as_slice() else {
+            panic!("expected the one still pending occurrence");
+        };
+        assert_eq!(occurrence.evaluation_id, evaluation.id);
+        assert_eq!(occurrence.request, evaluation.requests[0]);
+        assert_eq!(occurrence.request.key, KEY);
+        assert!(reader.lookup_trigger_run("daily", KEY).unwrap().is_none());
+        assert!(
+            reader
+                .read_catalog_invocation(&expected.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(reader.ready(None, 2).unwrap().ready.is_empty());
+        assert!(reader.pending_outcomes(2).unwrap().is_empty());
+        assert_eq!(reader.checkpoint(STREAM).unwrap(), head);
+        assert!(
+            reader
+                .capture_batches(STREAM, 0, 0, 2)
+                .unwrap()
+                .batches
+                .is_empty()
+        );
+    };
+    let resolve = || run(&flow, "schedule", "resolve", &profile, &[], true);
+    let selection = json!({
+        "acceptance":{"status":"retained","result":{"id":evaluation.id,"observed_utc":DAY}},
+        "admission":{"status":"inconclusive","result":null},
+    });
+    assert_pending();
+    assert_eq!(resolve(), selection);
+    assert_eq!(
+        run(
+            &flow,
+            "schedule",
+            "inspect",
+            &profile,
+            &[&evaluation.id, KEY],
+            true
+        ),
+        json!({
+            "evaluation_id": evaluation.id, "request_key": KEY, "observed_utc": DAY,
+            "catalog_cut_digest": cut.digest().unwrap(),
+            "target": {
+                "task": cut.task, "definition": cut.definition, "inputs": cut.inputs,
+                "output_contract": cut.output_contract,
+            },
+        })
+    );
+    // The public library equivalent refuses the very same occurrence; it
+    // cannot reinterpret its pending command as a raw catalog root.
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
+    assert!(matches!(
+        writer.admit_daily_schedule_occurrence(&schedule, &evaluation.id, KEY, &mut |_| Ok(())),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    drop(writer);
+    fs::remove_file(&source).unwrap();
+    fs::remove_dir_all(&cas).unwrap();
+    assert_eq!(resolve(), selection);
+    assert_pending();
+    assert_eq!(commands(), retained_commands);
+    assert_eq!(durable_digests(), prior);
+    timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
+}
+
+#[test]
+#[ignore = "requires matching RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL with RF_M405_TIMER_PYTHON"]
+fn wheel_scheduled_batch_requires_native_admission_binding() {
+    let flow = installed_flow();
+    let binary = installed_binary();
+    assert_eq!(flow.ancestors().nth(2), binary.ancestors().nth(6));
+
+    // This older raw-root cut is not the newly reserved private definition.
+    let head = Checkpoint::default();
+    let snapshot_pin = blob_digest(SNAPSHOT);
+    let run_id = trigger_run_id(NAMESPACE, "daily", KEY).unwrap();
+    let (capture, outputs, bundle, reference) = batch_operands(&snapshot_pin);
     let batch_outcome = capture
         .batch_outcome_digest(&bundle.outcome_digest())
         .unwrap();
