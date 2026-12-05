@@ -124,10 +124,52 @@ different identities; neither is a global as-of query. Review the exported
 metadata before sharing a snapshot; static hosting supplies no access control.
 If separating export and hosting, copy the matching `index.html`,
 `catalog.js`, `source.js`, and `catalog.css`, the published `catalog-v1.json`,
-and the complete selected generation under `generations/`. Preserve all
+and the complete selected generation under `generations/`. Use the
+[checked frontend install](#install-the-matching-frontend-outside-source)
+to stage the four reader files. Preserve all
 referenced relative paths and bytes. Do not serve the exporter, SQLite files,
 pin file, publisher lock, or any other operator inputs. No RustFlow process
 or wheel is needed on the static host.
+
+#### Install the matching frontend outside source
+
+Use the ordinary preview wheel and its companion exact Git source archive
+from the [local preview builder](../../docs/development/local-preview-package.md).
+Get the full source commit and the **expected wheel SHA-256** from your
+trusted build record (or a locally controlled build at the time you produce
+it). A digest supplied alongside an otherwise untrusted pair is not a trust
+anchor. Complete the separate native export first; do not run the publisher
+concurrently with staging. With immutable local artifacts, a trusted export
+tree and a fresh staging path under an existing private parent:
+
+```sh
+python3 -I "$INSTALLER" --commit "$SOURCE_COMMIT" \
+  --wheel "$WHEEL" --wheel-sha256 "$TRUSTED_WHEEL_SHA256" \
+  --source-archive "$SOURCE_ARCHIVE" --export-dir "$SNAPSHOT" --out "$DETACHED"
+```
+
+`INSTALLER` is the absolute path to this directory's `install_frontend.py`
+from trusted tooling. It runs from an unrelated working directory with
+Python 3.11+ and its standard library; it does not install or run the wheel.
+It verifies the wheel digest, checks the stock CPython 3.13/3.14 preview
+provenance and exact source archive identity, then reads only the four
+allowlisted frontend files without extracting the source tree. It checks their
+bytes against the regular files in the native export. A mismatch refuses
+before creating output; an existing destination is never reused or replaced.
+Keep staging offline until it is complete; discard an incomplete fresh
+directory after a local interruption.
+
+This installs **only** the four static reader files, not the native exporter,
+credentials, data, or any server. Copy the sealed generation and published
+root as described above, preserving relative paths, before exposing the
+detached tree on an ordinary read-only static host. The installer deliberately
+does not select, validate, or switch a catalog generation. It proves
+frontend-byte agreement, not the provenance of a native binary, the correctness
+of snapshot metadata, or destination finality. The
+[installed smoke](installed-consumption-fixture.md) covers the bounded
+SQLite consumption view. This is not a redistributable native/operator
+package, an ABI or platform matrix, a stock-wheel catalog command, approval to
+publish, or support for live or mutating endpoints.
 
 ### Read checks for one exact native version
 
