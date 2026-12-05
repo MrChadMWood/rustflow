@@ -83,6 +83,55 @@ that confirmation. The current `SqlEpochAdmission` reuses one template across
 epochs; the projected heterogeneous stage plans are **not** templates to
 install in that root, nor permission to create ungated local grants.
 
+### Provider and maintenance custody intake
+
+`tools.cross_host_custody.preflight` is an in-process, offline check, not an
+operator command or runtime gate. It joins the restart inputs to a nonsecret
+custody record (bounded JSON bytes, exact fields, no duplicate keys). The
+trusted operator must pin the record's SHA-256 **after** authenticating and
+reviewing its underlying evidence. The checker does not authenticate the
+signer, resolve evidence references or infer current state from a digest.
+Never hash submitted bytes at intake to obtain their expected pin.
+
+The record and separate inputs for this bounded profile are:
+
+| Input | What to supply and verify independently |
+| --- | --- |
+| `fixture_inputs_sha256`, `binding`, `service` | Use `fixture_inputs_digest` over the exact reviewed base metadata and restart inputs. Supply the independently expected source, raw plan bytes and both plan identities; obtain `binding` from the original assignment's durable `read_binding`. `service` joins the DB host, supervised control boundary, old and fresh generations and the existing capability, observer and disposition reviews. Those reviews must bind the closed A assignment/owner inventory and original publisher binding to the approved successor. The observer must attribute complete stop and isolated restart to the exact process boundary and persistent database/native identity. |
+| `owners` | Inventory A's launcher (including worker and task), provider, publication client, accepted forced-command owner on the DB host (including its issuer, publisher and retirement children), and DB-host importer. For each supply the supervised boundary ID, host, disposition and review digest. `reaped-and-accounted` requires owner/children exit and all sessions, queued or delivered rights, aliases and private staging accounted for. `isolated-charges-held` requires enforced isolation of the whole old authority while retaining unresolved resource charges. Closing a local socket/path or removing a key is not that observation. |
+| `old_sql` | For each of A's three TLS worker lanes and four DB-host peer lanes (registration, issuer, publisher, retirement), supply route ID, transport, role name/OID, route review and attributable denial review. These are seven targeted fresh-epoch denial probes in this profile, not the restart example's illustrative five. Allocate each start, including failed starts. Check pre-authentication fencing before stop and old-specific rejection on the fresh service; a dead listener is inconclusive. The old publisher name/OID and durable binding are the exact retirement operand, not authority to scan roles. If there are other old routes or credentials, this fixed inventory does not cover that deployment. |
+| `channels.https` and `channels.publication` | For both A and B, supply the existing binding/route review and a nonsecret provider principal or forced SSH principal ID. The HTTPS owner must account for old credentials, admitted sessions and staged files, deny A on the **same** versioned allocation, and check B's separately scoped HTTPS access. The publication owner must prove A-specific refusal on the forced route and account for the already accepted server-side owner, not just the client/key. B's reviewed probe must use its own forced scope without publishing a result or spending its one-use assignment. Provider/SSH reviews must distinguish explicit old denial from service outage and prove no alternate access. The HTTPS probe does not replace the later original-version GET against the newer decoy. |
+| `b_sql`, `ConfiguredBRoutes`, `ConfiguredRecovery` | Separately provision B's TLS serving logins (`claim`, `renewal`, `acceptance`, `input-discovery`, `input-replay`) and B's independent metadata logins (`discovery`, `replay`), with matching route IDs, scoped binding, name and OID. Compare the record against B-local configured SQL identities and B-local HTTPS/publication principals, not values resolved from a request. Verify actual credential isolation and no role assumption paths. The existing B-local `ConfiguredRecovery` supplies the fixed two-start adapter and its reviewed identity; it is not loaded by a route label. The maintenance probe uses B's discovery role; replay uses its own separately reserved starts. |
+
+The checked record only supplies a typed `PostgresFenceScope`, an **expected**
+fresh `ServiceRun`, and the matched `ConfiguredRecovery`. It does not produce
+`PostgresObservations`, credentials, a caller debit, or a grant. A real
+operator would use the separately authenticated observer with
+`PostgresMaintenanceControl` under the existing barrier, and pass the
+**actually confirmed** fresh run and separately gated B-local debit to
+replacement selection. Review of the HTTPS/SSH record is not a substitute
+for live attribution, and SQL readiness alone does not enable those routes.
+
+```sh
+python3 -B -m unittest -v tools.tests.test_cross_host_custody
+```
+
+The synthetic producer in that module is a complete example of the record
+shape. The positive consumes it through `PostgresMaintenanceControl`,
+`SqlEpochAdmission` and the existing replacement selection, with actual local
+assignment records but scripted stop/fencing/replay. Missing evidence, changed
+bytes, an underbudgeted denial, substituted roles/routes or a missing accepted
+SSH owner observation refuse before recovery; the last case leaves the epoch
+closed. No processes or network services are started. This is not evidence of
+actual revocation or an independent-host installation.
+
+No approved A/B allocations or installation/isolation evidence, separate
+service allocation, authenticated operator disposition, provisioned B routes
+or bounded B recovery/registration adapters have been supplied for this
+check. The operator needs to supply those inputs and exact budgets before
+enabling any live check; transmit only the reviewed nonsecret references here,
+not DSNs, secret keys, actual credentials or executable commands.
+
 ### Checked replacement selection (no launch)
 
 `tools.cross_host_restart.select_replacement` is an in-process fixture check,
