@@ -299,17 +299,71 @@ lookups for `x` and none for `y`, then consumes the accepted pin and two
 missing states for `x`, and the empty requirement for `y`. A fresh cut,
 retained bytes from another cut, substitution of the invocation, port,
 relation or anchor order, and an insufficient encoding budget all refuse.
-Historical sequence selection on the reopened workspace reader is
-fixture-only; normal workspace open selects the current cut.
+Historical selection of this **full sparse fixture plan** is fixture-only;
+normal workspace open selects the current cut. For a narrower historical
+read without fixture reconstruction, see below.
 
 Run `cargo test --offline --locked -j1 -p flow-store --lib planner_` for this
 example and the weekly precedent. This is read-only planner evidence with
 controller-synthetic worker observations, not installed dispatch or persisted
 plan evidence. The fixture supplies the extra anchors and derivation rule;
-native use still needs authoritative retained rule and per-port anchors, and
-an exact historical reader for the original registry and acceptance cut.
+native use still needs the retained selection authority described below.
 This read-only check neither loads payloads nor grants dispatch. No dense
 coverage is inferred.
+
+#### Existing-source historical read: one workspace-assigned pair
+
+On the Linux local SQLite workspace path, `Snapshot::read_workflow_mapped_pair`
+reads one **explicitly assigned** named DATA pair, not the full sparse plan.
+Supply the original workspace namespace, incarnation and materialization
+registration sequence, the workflow command, exact input port, expected
+finite relation revision and single target assignment, and the materialization
+ID. The sequence must be no later than the snapshot's opening cut and equal
+the selected record's registration sequence. The read runs in one bounded
+read-only transaction and leaves the snapshot's opening cut unchanged.
+
+The authenticated `WORKFLOW_INTENDED` receipt, Plan and Definition own the
+port, the named relation and the producer and consumer task assignments.
+Existing workflow validation reopens membership, TIME identities and the
+finite relation at the workflow's original partition cut. The reader checks
+the materialization's registered closure at the requested evidence cut,
+rederives the producer provenance from native admission and completion, and
+checks the exact same-workflow producer child, output slot and TIME-aware
+source selection. It returns the historical workspace/sequence, workflow,
+Plan and consumer command IDs, input/upstream ports, relation ID, assigned
+anchor, exact `AssetSlice`, and the accepted workspace command/materialization
+pin, asset binding, producer attempt and Result ID. The Result ID is evidence
+for that named output, not a reverse lookup. This does not load the value for
+a worker or yield `SubmissionPins` or a format-73 admission input.
+
+The sparse fixture reopens a newer read-only connection after committing a
+membership expansion, without changing its cut. It reproduces `down.x` /
+`up.other` for the assigned first-day east anchor and the accepted
+`(259200, a-east)` slice. The other same-domain relation and an existing but
+unassigned west anchor refuse. So do the pre-materialization cut, a later cut
+where the record is still visible, a future cut and another incarnation.
+There is no fallback or read-side write. The producer observation is synthetic;
+workflow, registration, completion and materialization are actual workspace
+commits. This is not a stopped-service install or a PostgreSQL/restore/archive
+check. The reader does not handle unassigned anchors, window groups, expansion
+definitions, cross-workflow producer selection, or arbitrary evidence cuts.
+
+**Persistence gap for mapped admission:** the workspace records authenticate a
+finite pair and named task assignments, not the fixture's civil-window and
+static-rename derivation or ordered independent port anchors. For example,
+they do not authorize the fixture's additional west anchor for `x` or north
+anchor for `y`; they cannot certify the full sparse candidate order, which
+required slices were missing, or that `y` had no dependencies. A trusted
+selection owner must commit or reference, with the original workflow/selection
+identity and deployment, an immutable cut that reopens (1) each exact input and
+upstream port, source/target membership and calendar revisions, rule identity
+and rule operands, and **ordered** per-port anchors, and (2) the exact
+acceptance selection at that cut, including materialization/commit identity
+per accepted slice and authoritative missing vs empty coverage. The reader
+must resolve those facts together, not infer them from current membership,
+caller arrays, or stored output bytes. Format 73 retains checked bytes only
+after that trust boundary; it cannot be its own source of authentication.
+No persistence surface or registry is added here.
 
 ### Read-only condition on mapped prerequisites (bounded R32-S15)
 
