@@ -131,6 +131,11 @@ not prove the absence of external effects. A result accepted before the cutoff
 remains accepted. The Linux worker exchange may stop earlier to leave time
 for acceptance, and its existing process-group limits still apply.
 
+An exact resume of a deadline-bearing plan with no ready tasks and no
+dispatches to finish or recover reports from SQLite without registering workers,
+even if multiple workers were requested. Ready work and outstanding dispatches
+still use normal coordination and recovery; a native error remains exit 2.
+
 Deadline-bearing plans cannot use PostgreSQL, configured placement, artifact
 mode, declared assets, `all_done`, materialization, linked rerun or linked
 resume. This does not add a run-wide deadline, remote cancellation, or a

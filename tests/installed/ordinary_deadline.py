@@ -398,6 +398,19 @@ def check_live(journey, *, yaml=False):
         run.invoke("resume", "--workers", "2", code=1), expected, timed=timed
     )
     require(resumed == after and now_ms() < later, "resume changed post-cutoff status")
+    require(run.snapshot() == before, "post-cutoff resume wrote to SQLite")
+    # A WAL writer reservation permits readers but rules out worker
+    # registration. Exact idle resume must not need a writer even with two
+    # requested workers. Retain the unlocked check above to detect writes.
+    with closing(sqlite3.connect(run.db)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        locked = run.snapshot()
+        require(
+            report(run.invoke("resume", "--workers", "2", code=1), expected, timed=timed)
+            == after,
+            "reserved writer changed post-cutoff resume status",
+        )
+        require(run.snapshot() == locked, "reserved-writer resume changed SQLite state")
     require(
         report(run.inspect(), expected, timed=timed) == after,
         "source-free inspect did not preserve the exact cutoff",

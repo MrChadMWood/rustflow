@@ -1730,6 +1730,13 @@ where
                     } else if cas.is_some() && graph.objects.is_none() {
                         preflight_artifacts(&store.snapshot()?, graph, cas)?;
                     }
+                    // Deadline plans are unconfigured scalar SQLite. If the
+                    // verified plan has neither ready work nor a dispatch to
+                    // supervise or recover, do not open writable connections
+                    // or register workers just to report from the reader.
+                    if !deadlines.is_empty() && !store.has_work()? {
+                        return Ok(u8::from(!report_run(&store, None)?));
+                    }
                 }
                 Mode::LinkedResume => return Err(Error::Usage),
             }
@@ -1865,15 +1872,19 @@ where
             None,
         )?));
     }
-    let all_succeeded = report(
-        store.snapshot()?,
-        link,
-        store.local_preview_placement_revision()?,
-    )?;
+    let all_succeeded = report_run(store, link)?;
     if let Some(cause) = worker_error {
         return Err(cause);
     }
     Ok(u8::from(!all_succeeded))
+}
+
+fn report_run(store: &impl PreviewStore, link: Option<&PreviewRerun>) -> Result<bool> {
+    report(
+        store.snapshot()?,
+        link,
+        store.local_preview_placement_revision()?,
+    )
 }
 
 struct Entry<'a> {
