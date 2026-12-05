@@ -297,3 +297,26 @@ fn evaluation_digest(evaluation: &TriggerEvaluation) -> Result<String> {
     }
     Ok(blob_digest(&bytes))
 }
+
+/// Distinguish a fenced evaluator acceptance from a detached evaluation
+/// that links the same deduplicated request. Use the caller's read snapshot.
+pub(super) fn require_sensor_acceptance(
+    conn: &Connection,
+    trigger: &str,
+    occurrence: &str,
+) -> Result<()> {
+    let digest: String = conn
+        .query_row(
+            "SELECT evaluation_digest FROM sensor_acceptance
+             WHERE (trigger_key, evaluation_id) = (?1, ?2)",
+            params![trigger, occurrence],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Rejection::Stale)?;
+    let evaluation = read_evaluation(conn, trigger, occurrence)?.ok_or(CommandError::Format)?;
+    if evaluation_digest(&evaluation)? != digest {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}

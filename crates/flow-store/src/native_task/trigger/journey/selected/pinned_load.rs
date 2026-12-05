@@ -140,7 +140,7 @@ const LOAD: LoadIntent<'static> = LoadIntent {
     key: LOAD_KEY,
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LoadBinding {
     deployment: Deployment,
     trigger: String,
@@ -323,7 +323,7 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
 }
 
 #[test]
-fn sensor_pinned_load_joins_original_protected_destination_preflight() {
+fn sensor_pinned_load_checks_typed_same_root_protected_admission_prerequisite() {
     exercise_sensor_load(true);
 }
 
@@ -424,11 +424,9 @@ fn exercise_sensor_load(protected: bool) {
         },
         recipe: retain_recipe(&owner_cas, &original_record),
     };
-    if let Some(destination) = &destination {
-        // Independent private fixture provisioning, before the evaluator has
-        // produced any intent. The handoff may only read this existing plan.
-        destination.stage(&mut store, &recipe);
-    }
+    // Trusted fixture provisioning happens before the evaluator offers any
+    // intent. It does not submit a destination task or create another run.
+    let declaration = destination.map(|destination| destination.bind(&retained));
     drop(owner_cas);
 
     let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
@@ -690,7 +688,7 @@ fn exercise_sensor_load(protected: bool) {
     );
     drop(reader);
 
-    if let Some(destination) = destination {
+    if let Some(declaration) = declaration {
         protected_handoff::check(
             &path,
             OwnerCustody {
@@ -699,7 +697,7 @@ fn exercise_sensor_load(protected: bool) {
             },
             &retained,
             &root,
-            &destination,
+            &declaration,
             &corrected_exact,
             alternate,
         );
