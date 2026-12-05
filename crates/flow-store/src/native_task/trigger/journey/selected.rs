@@ -6,6 +6,8 @@ use crate::native_task::{
     },
 };
 
+mod pinned_load;
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
