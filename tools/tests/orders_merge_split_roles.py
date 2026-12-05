@@ -48,8 +48,11 @@ def stage(root, source, name):
 
 def main():
     check(
-        len(sys.argv) == 3 or (len(sys.argv) == 4 and sys.argv[3] == "--sparse"),
-        "supply the built local_merge_binding test and installed sidecar [--sparse], "
+        len(sys.argv) == 3 or (
+            len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
+        ),
+        "supply the built local_merge_binding test and installed sidecar "
+        "[--sparse | --sparse-associated], "
         "or the built flow_store unit test and --sensor-association",
     )
     association = sys.argv[2] == "--sensor-association"
@@ -98,6 +101,8 @@ def main():
                 "native_task::trigger::journey::selected::pinned_load::"
                 "sensor_pinned_load_checks_owner_role_association"
             )
+        elif sparse and sys.argv[3] == "--sparse-associated":
+            test = "sparse_same_target_exact_owner_association"
         elif sparse:
             test = "sparse_same_target_successor_requires_destination_authority"
         else:

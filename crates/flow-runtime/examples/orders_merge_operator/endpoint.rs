@@ -250,8 +250,8 @@ mod tests {
             [&binding.identity],
         )
         .unwrap();
-        let mut writer = destination::Writer::open(&db, &binding).unwrap();
-        let reader = destination::OriginalReader::open(&db, &binding).unwrap();
+        let mut writer = destination::Writer::open(&db, &binding, None, None).unwrap();
+        let reader = destination::OriginalReader::open(&db, &binding, None).unwrap();
         assert!(reader.read(&binding).is_err());
         writer.apply(&binding, b"order").unwrap();
         drop(writer);

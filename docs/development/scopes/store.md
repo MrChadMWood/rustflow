@@ -1353,12 +1353,57 @@ Reopen shows P3 still pending with its original pins, P1's original
 reconciliation unchanged, and exactly one destination apply and receipt.
 There is no empty input or second application.
 
-This isolates a private installed authority gap, not a completed W05
-load sequence. A follow-up needs a reviewed way to authorize successive
-exact operations for one unchanged destination, including receipt access
-for older held operations, and to bind the native ordered predecessor gate
-at installed admission. Neither a successful empty poll nor a satisfied
-passive order read can substitute for either prerequisite.
+This is the unchanged singleton control. A successful empty poll or a
+satisfied passive order read does not grant destination authority.
+
+##### Detached owner pair (private sparse successor)
+
+The separate `--sparse-associated` launcher case uses fresh disposable
+state and an explicit `target_manifest` path in the private `submit`/`run`
+and `serve-receipt` configs. Without it the singleton contract above is
+unchanged; `reconcile` still takes only its original native and endpoint
+pins. There is no stock command, stock wheel, schema change, association
+creation command or implicit discovery. This is not a way to change a
+previously unresolved deployment.
+
+The deployment owner (UID 0 in the disposable role namespace), not either
+service account, provisions the regular `0440` association file under
+trusted root-owned parents, in the destination DB group. Its bounded
+JSON record contains `format: "rustflow/private-orders-merge-pair/v1"`,
+the absolute `merge_db` pathname and exact `device`/`inode` of that file,
+and `bindings: [original, successor]`. The two full version-2 bindings
+must independently validate and have distinct invocation, operation and
+input identities, with the same deployment, consumer/target scope (including
+incarnation and generation), resource, and both endpoint roles. Each
+command matches one exact binding; nothing sends both operations over
+the receipt socket. SQLite must still expose the *original* singleton
+identity. Do not modify the owner manifest, move/replace the target or
+reuse its incarnation for a different authority. The two service configs
+and the synchronous writer keep the existing private deployment trust
+requirements; this does not protect a SQLite file against its own owner.
+
+The second binding may get a native invocation only after the declared
+original has exact immutable audited reconciliation in the active native
+deployment. A destination receipt, unresolved hold, or passive predecessor
+plan alone does not meet that condition. The writer also compares the
+original receipt bytes to that audit before submission and again in its
+destination write transaction, and leaves the original receipt untouched.
+The ordinary native exact gated reservation and one-shot grant still apply.
+This is a fixed, owner-pinned **reconciled predecessor** contract, not a
+general installed ordered planner or a route for normally completed
+predecessors, groups, or alternate targets.
+
+The case keeps P3 pending through an empty poll and P1's committed but
+unconfirmed zero-row application. A genuine reader configured for P3
+cannot settle P1; the correctly bound independent read-only UID reconciles
+the original attempt. It rejects substituted manifests, binding/role
+pins and database copies before P3 submission, then confirms the exact
+one-row P3 operation with a new one-shot receipt service on the same
+target. Reopen checks both consumed input identities and native receipts,
+the unchanged original reconciliation and singleton anchor, two physical
+applies, two destination receipts and no repeat of either operation.
+This qualifies only the disposable local split-role pair, not the full
+W05 or R32-J installed lifecycle.
 
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
