@@ -17,10 +17,11 @@ use std::{
     net::Shutdown,
     os::unix::{
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
+        net::{SocketAddr, UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -30,20 +31,39 @@ const LEASE_MS: u32 = 60_000;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const SERVICE: &str = "serve-once-recovery-once";
 const RECORD: &str = "record-once-recovery";
+const SERVICE_SOCKET: &str = "once.sock";
+const PROXY_SOCKET: &str = "proxy.sock";
 
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(case: &str) -> Self {
-        let preferred = PathBuf::from("/tmp/opencode");
-        let parent = if preferred.is_dir() {
-            preferred
-        } else {
-            std::env::temp_dir()
-        };
-        let dir = parent.join(format!("rustflow-cli-once-{}-{case}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = std::env::temp_dir()
+            .canonicalize()
+            .expect("resolve fixture temp directory (TMPDIR on Linux)");
+        loop {
+            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = parent.join(format!("rf-once-{:x}-{nonce:x}", std::process::id()));
+            // Bound the actual absolute paths before creating any fixture
+            // state. Do not silently switch to another temp root if too long.
+            for name in [SERVICE_SOCKET, PROXY_SOCKET] {
+                SocketAddr::from_pathname(dir.join(name))
+                    .expect("once-recovery socket path does not fit; set a shorter TMPDIR");
+            }
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    let scratch = Self(dir);
+                    assert_eq!(
+                        scratch.0.metadata().unwrap().permissions().mode() & 0o7777,
+                        0o700
+                    );
+                    return scratch;
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create once-recovery fixture directory: {error}"),
+            }
+        }
     }
 }
 
@@ -51,6 +71,24 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn scratch_is_private_isolated_and_scoped_to_platform_temp() {
+    let expected = std::env::temp_dir().canonicalize().unwrap();
+    let first = Scratch::new();
+    let second = Scratch::new();
+    assert_ne!(first.0, second.0);
+    for scratch in [&first, &second] {
+        assert_eq!(scratch.0.parent(), Some(expected.as_path()));
+    }
+    let first_path = first.0.clone();
+    let second_path = second.0.clone();
+    drop(first);
+    assert!(!first_path.exists());
+    assert!(second_path.is_dir());
+    drop(second);
+    assert!(!second_path.exists());
 }
 
 fn key(s: &str) -> StableKey {
@@ -260,15 +298,7 @@ enum Reply {
 }
 
 fn recovery_journey(action_label: &str, non_start: bool, journey: Journey<'_>) {
-    let mode = match journey {
-        Journey::Store => "store",
-        Journey::SdkHistory(_) => "sdk",
-        Journey::Socket(RecordClient::Cli, Reply::Deliver) => "cli",
-        Journey::Socket(RecordClient::Cli, Reply::Drop) => "lost",
-        Journey::Socket(RecordClient::Sdk(_), Reply::Deliver) => "sdk-record",
-        Journey::Socket(RecordClient::Sdk(_), Reply::Drop) => "sdk-lost",
-    };
-    let scratch = Scratch::new(&format!("{mode}-{action_label}"));
+    let scratch = Scratch::new();
     let db = scratch.0.join("native store.sqlite");
     let mut store = SqliteTaskStore::initialize(&db, SPACE).unwrap();
     let authority = store.deployment().clone();
@@ -548,7 +578,7 @@ fn record_through_socket(
     client: RecordClient<'_>,
     reply: Reply,
 ) {
-    let socket = db.with_file_name("once.sock");
+    let socket = db.with_file_name(SERVICE_SOCKET);
     let config = db.with_file_name("operator.json");
     let authority = &decision.authority;
     let hold = &decision.original.summary;
@@ -680,7 +710,7 @@ fn record_through_socket(
 }
 
 fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value, record: RecordClient<'_>) {
-    let proxy = socket.with_file_name("proxy.sock");
+    let proxy = socket.with_file_name(PROXY_SOCKET);
     let listener = UnixListener::bind(&proxy).unwrap();
     fs::set_permissions(&proxy, fs::Permissions::from_mode(0o600)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -727,7 +757,7 @@ fn drop_committed_reply(socket: &Path, exact: &[&str], selector: Value, record: 
 
 #[test]
 fn sqlite_once_recovery_reports_read_failure_without_creating_database() {
-    let scratch = Scratch::new("read-failure");
+    let scratch = Scratch::new();
     let db = scratch.0.join("absent.sqlite");
     let result = read(&db, &invocation_id("run", "rev", "task"), false);
     assert_eq!(result["error"]["code"], "READ_FAILED");

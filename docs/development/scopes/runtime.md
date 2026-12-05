@@ -399,6 +399,15 @@ invocation and compare the retained decision. An unconfirmed reply does not
 establish non-commit; do not retry automatically. After the hold changes or
 resolves, use passive history rather than this recording endpoint.
 
+The Linux source fixture (`cargo test --offline --locked -p flow-cli --test
+once_recovery`) allocates and removes a separate mode-0700 directory per
+journey under the platform temp directory. To relocate it, set `TMPDIR` to
+an existing trusted, writable directory with a short absolute path. The
+canonical paths for both the service and lost-reply proxy sockets must fit
+Linux's Unix socket address; a path that is too long fails before creating
+fixture state, without falling back to another location. The optional
+ignored SDK cases also require `RUSTFLOW_TEST_PYTHON` to point to CPython 3.13.
+
 ### Operator service boundary
 
 `operator_recovery::reconcile_selected` is the transport-facing orchestration
