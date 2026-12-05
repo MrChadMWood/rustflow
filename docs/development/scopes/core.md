@@ -440,25 +440,34 @@ workflow intention.
   operation in its existing transaction; that is not a cross-database atomic
   write and must not promote an unverified or legacy row to the new route.
 
-`sparse_port_planner_reopens_exact_mapped_record_draft` tests this handoff
-without a persistent-format change. A test-only producer reads the existing
-authenticated workflow and accepted materialization receipts in one SQLite
-snapshot. A fresh read-only connection after discovery resolves an in-memory
-draft through the same existing record types at the original cut, then uses
-the existing `RetainedMappedInputs` interface. `x` yields the exact accepted
-command/materialization and two required misses **relative to the one
-selected upstream child and its fixed assignment**; neither miss certifies
-asset-wide absence. `y` yields `NoDependencies`. Substituting the registered
-rename with equal pins, reversing one port's anchors, advancing the original
-cut, using another incarnation or requesting the materialization before
-registration all refuse.
-The draft is under fixture-controller custody only. There is no persisted
-attachment, production issuer authentication, general coverage authority,
-restore/archive or PostgreSQL check, stock admission change, or dispatch.
+The private fixture preparation now derives the selection on the **writer's
+own fenced `IMMEDIATE` transaction** and compares it with an independent
+read at the same predecessor. The workflow supplies the exact downstream
+command, Definition, Run/Plan, assignments and named relation; the fixture
+controller supplies the rule operands and ordered anchors. `x` yields the
+exact accepted command/materialization and two required misses **relative to
+the one selected upstream child and its fixed assignment**; neither miss
+certifies asset-wide absence. `y` yields `NoDependencies`. A competing
+registered rename produces equal pins but different rule bytes. Reversing an
+anchor list changes the pins, and reading before materialization registration
+does not issue evidence. The stock writer refuses the attachment before any
+metadata changes.
+
+The prepared private persistence code uses the downstream child as the fact
+entity and a separate deterministic issuance intent. It commits the fact,
+identical receipt and workspace head together, and reopens by the
+workflow/child/attachment identities without taking a rule or cut from the
+reader. The durable fixture is not enabled: the existing manifest validator
+refuses the new required test-only capability, and the closed receipt decoder
+has no entry for the new operation. Those two shared admission/decoding
+changes need coordination before the durable, rollback and byte-preserving
+conflict assertions can run. Nothing is backfilled or emitted into a stock
+workspace. The fixture is not an archive, a general coverage authority, or a
+source of dispatch permission.
 
 ```sh
 cargo test --locked --offline -j1 -p flow-store --lib \
-  sparse_port_planner_reopens_exact_mapped_record_draft -- --test-threads=1
+  sparse_port_planner_ -- --test-threads=1
 ```
 
 ### Read-only condition on mapped prerequisites (bounded R32-S15)

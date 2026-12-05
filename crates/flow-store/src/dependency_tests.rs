@@ -1269,7 +1269,9 @@ enum PartitionPlannerFixture {
     SparseRegions {
         executable: bool,
     },
-    SparseRecordAuthority,
+    SparseRecordAuthority {
+        durable: bool,
+    },
     MappedNativeOrigin,
 }
 
@@ -1728,7 +1730,14 @@ fn genuine_fixture_with_lineage(
     let mut proposal_exact_response = flow_model::profile::parse(profile_bytes, true).unwrap();
     let scratch = Scratch::new("dependency-budget");
     let path = scratch.path().join("workspace");
-    initialize(&path, &event("command", 1), &p).unwrap();
+    if matches!(
+        partition_planner,
+        Some(PartitionPlannerFixture::SparseRecordAuthority { durable: true })
+    ) {
+        sparse_port_planner_tests::mapped_plan_record::initialize_fixture(&path, &p).unwrap();
+    } else {
+        initialize(&path, &event("command", 1), &p).unwrap();
+    }
     'native_fixture: {
         let mut store = Store::open(&path, &p).unwrap();
         let owner = store.stamp();
@@ -1782,7 +1791,7 @@ fn genuine_fixture_with_lineage(
             Some(PartitionPlannerFixture::SparseRegions { executable }) => Some(
                 sparse_port_planner_tests::register(&mut store, &owner, executable),
             ),
-            Some(PartitionPlannerFixture::SparseRecordAuthority) => Some(
+            Some(PartitionPlannerFixture::SparseRecordAuthority { .. }) => Some(
                 sparse_port_planner_tests::register(&mut store, &owner, false),
             ),
             Some(PartitionPlannerFixture::MappedNativeOrigin) => Some(
@@ -3252,27 +3261,28 @@ def down(payload): return payload + 22
             if let Some(sparse) = &sparse {
                 assert_eq!(name, "up");
                 let (binding, active_cut) = sparse_active.unwrap();
-                if matches!(
-                    partition_planner,
-                    Some(PartitionPlannerFixture::SparseRecordAuthority)
-                ) {
+                if let Some(PartitionPlannerFixture::SparseRecordAuthority { durable }) =
+                    partition_planner
+                {
+                    drop(prior_completion);
                     sparse.check_record_authority(
-                        &mut store,
+                        store,
                         &path,
                         &workflow_id,
                         &completed,
                         &binding,
+                        durable,
                     );
-                } else {
-                    sparse.check(
-                        &mut store,
-                        &path,
-                        &workflow_id,
-                        &completed,
-                        (&binding, active_cut),
-                        native_environment.as_ref(),
-                    );
+                    return;
                 }
+                sparse.check(
+                    &mut store,
+                    &path,
+                    &workflow_id,
+                    &completed,
+                    (&binding, active_cut),
+                    native_environment.as_ref(),
+                );
                 if native_mapped {
                     drop(prior_completion);
                     drop(store);
