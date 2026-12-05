@@ -294,7 +294,10 @@ def work(value):
         .unwrap();
     let other_worker = other.register_worker("fixture-worker").unwrap();
     assert!(bound.prepare_attempt(&mut other, &other_worker).is_err());
-    assert_eq!(other.ready(None, 8).unwrap().ready, [expected.id.clone()]);
+    assert_eq!(
+        other.ready(None, 8).unwrap().ready.as_slice(),
+        std::slice::from_ref(&expected.id)
+    );
     assert_eq!(
         store.ready(None, 8).unwrap().ready,
         [unrelated.id.clone(), expected.id.clone()]
