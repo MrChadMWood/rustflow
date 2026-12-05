@@ -4,8 +4,8 @@ use flow_model::{
     Error,
     identity::blob_digest,
     native_consumption::{
-        ConsumptionConfirmation, ProtectedConsumptionHistory, ProtectedConsumptionIntent,
-        ProtectedConsumptionReconciliation, ReconcileConsumption,
+        ConsumptionConfirmation, ConsumptionReconciliationHistory, ProtectedConsumptionHistory,
+        ProtectedConsumptionIntent, ProtectedConsumptionReconciliation, ReconcileConsumption,
     },
     native_selection::{CaptureSelection, ExactCaptureRequest},
     native_task::{Deployment, InvocationId, Receipt, TaskCommands},
@@ -35,6 +35,8 @@ use std::{
 mod destination;
 #[path = "endpoint.rs"]
 mod endpoint;
+#[path = "target_manifest.rs"]
+mod target_manifest;
 
 const CONFIG: Error = Error("MERGE_BINDING_REFUSED");
 const UNCONFIRMED: Error = Error("MERGE_UNCONFIRMED_CHECK_HISTORY");
@@ -56,7 +58,7 @@ struct BindingConfig {
     roles: Roles,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Roles {
     operator_uid: u32,
@@ -167,6 +169,7 @@ struct DispatchConfig {
     binding: BindingConfig,
     native_db: PathBuf,
     merge_db: PathBuf,
+    target_manifest: Option<PathBuf>,
     artifact_root: PathBuf,
     exact_selection: String,
 }
@@ -176,6 +179,7 @@ struct DispatchConfig {
 struct ReceiptConfig {
     binding: BindingConfig,
     merge_db: PathBuf,
+    target_manifest: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -203,7 +207,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             if uid != binding.roles.receipt_uid {
                 return Err(CONFIG);
             }
-            let receipt = destination::OriginalReader::open(&cfg.merge_db, &binding)?;
+            let association = association(cfg.target_manifest.as_deref(), &binding)?;
+            let receipt =
+                destination::OriginalReader::open(&cfg.merge_db, &binding, association.as_ref())?;
             endpoint::serve(&binding, &receipt)?;
             Ok(json!({"version":1,"status":"served"}))
         }
@@ -242,7 +248,17 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
     }
     let selected = store.plan_capture_inputs(&request).map_err(|_| CONFIG)?;
     let input = binding.selected_input(&selected).ok_or(CONFIG)?;
-    let writer = destination::Writer::open(&cfg.merge_db, &binding)?;
+    let association = association(cfg.target_manifest.as_deref(), &binding)?;
+    let prior = match association.as_ref().and_then(|a| a.predecessor(&binding)) {
+        Some(original) => {
+            let Some(prior) = confirmed_predecessor(&store, &cfg.native_db, original)? else {
+                return Ok(json!({"version":1,"status":"not_admitted"}));
+            };
+            Some(prior)
+        }
+        None => None,
+    };
+    let writer = destination::Writer::open(&cfg.merge_db, &binding, association.as_ref(), prior)?;
     if submit {
         store
             .submit_planned_gated_consumption(
@@ -291,6 +307,48 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
         Ok(DispatchResult::NotAdmitted) => Ok(json!({"version":1,"status":"not_admitted"})),
         Ok(DispatchResult::Uncertain) | Err(_) => Err(UNCONFIRMED),
     }
+}
+
+fn association(
+    path: Option<&Path>,
+    binding: &Binding,
+) -> Result<Option<target_manifest::Association>, Error> {
+    path.map(|path| target_manifest::Association::load(path, binding))
+        .transpose()
+}
+
+// This finite manifest supports one successor of an *exact reconciled*
+// original. Reconciliation commits an immutable accepted outcome; neither a
+// target receipt alone nor a planning/readiness snapshot unlocks this route.
+// The normal native reservation still checks active deployment, exact
+// application and write exclusion; the destination transaction compares the
+// predecessor receipt bytes against the same immutable audit.
+fn confirmed_predecessor(
+    store: &SqliteTaskStore,
+    native_db: &Path,
+    original: &Binding,
+) -> Result<Option<destination::PriorReceipt>, Error> {
+    let Some(record) = store
+        .lookup_consumption_reconciliation(&original.id)
+        .map_err(|_| CONFIG)?
+    else {
+        return Ok(None);
+    };
+    check_native_binding(native_db, original)?;
+    if record.authority != original.deployment
+        || record.original.intent != original.intent
+        || record.original.hold.writes != original.writes
+        || record.original.hold.summary.invocation != original.id
+        || !original.intent.matches_confirmation(&record.confirmation)
+    {
+        return Err(CONFIG);
+    }
+    let confirmation = record.confirmation.canonical_json();
+    destination::parse_confirmation(original, &confirmation).map_err(|_| CONFIG)?;
+    Ok(Some(destination::PriorReceipt {
+        operation: original.intent.operation().into(),
+        confirmation,
+    }))
 }
 
 fn recover(cfg: RecoveryConfig, uid: u32) -> Result<Value, Error> {

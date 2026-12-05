@@ -1,6 +1,6 @@
 //! The bounded merge and original-receipt endpoint share a SQLite commit,
 //! not a connection or an API. Neither side provisions a database.
-use super::{Binding, CONFIG, UNCONFIRMED};
+use super::{Binding, CONFIG, UNCONFIRMED, target_manifest::Association};
 use flow_model::{Error, identity::blob_digest, native_consumption::ConsumptionConfirmation};
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -10,10 +10,26 @@ pub(super) const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const READ_RECEIPT: &str = "SELECT confirmation FROM receipts WHERE operation = ?1";
 const READ_IDENTITY: &str = "SELECT identity FROM merge_binding WHERE singleton = 1";
 
-pub(super) struct Writer(Connection);
-pub(super) struct OriginalReader(Connection);
+struct Authorized {
+    conn: Connection,
+    anchor: String,
+    exact: String,
+}
 
-fn open(path: &Path, binding: &Binding, flags: OpenFlags) -> Result<Connection, Error> {
+pub(super) struct PriorReceipt {
+    pub(super) operation: String,
+    pub(super) confirmation: String,
+}
+
+pub(super) struct Writer(Authorized, Option<PriorReceipt>);
+pub(super) struct OriginalReader(Authorized);
+
+fn open(
+    path: &Path,
+    binding: &Binding,
+    association: Option<&Association>,
+    flags: OpenFlags,
+) -> Result<Authorized, Error> {
     // The receipt account may traverse and read through a provisioned group,
     // but cannot replace the DB or write the DB or rollback journal.
     let owner = binding.roles.operator_uid;
@@ -29,8 +45,17 @@ fn open(path: &Path, binding: &Binding, flags: OpenFlags) -> Result<Connection, 
     {
         return Err(CONFIG);
     }
+    let anchor = if let Some(association) = association {
+        association.check_target(path, &db)?;
+        association.anchor(binding)?
+    } else {
+        &binding.identity
+    };
     let conn = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(|_| CONFIG)?;
+    if let Some(association) = association {
+        association.check_target(path, &fs::symlink_metadata(path).map_err(|_| CONFIG)?)?;
+    }
     conn.busy_timeout(Duration::from_secs(1))
         .map_err(|_| CONFIG)?;
     // Merely having a `receipts` table is not a destination identity. In
@@ -41,19 +66,54 @@ fn open(path: &Path, binding: &Binding, flags: OpenFlags) -> Result<Connection, 
     let identity: String = conn
         .query_row(READ_IDENTITY, [], |row| row.get(0))
         .map_err(|_| CONFIG)?;
-    if mode != "delete" || identity != binding.identity {
+    if mode != "delete" || identity != anchor {
         return Err(CONFIG);
     }
     conn.prepare(READ_RECEIPT).map_err(|_| CONFIG)?;
-    Ok(conn)
+    Ok(Authorized {
+        conn,
+        anchor: anchor.into(),
+        exact: binding.identity.clone(),
+    })
+}
+
+fn check_prior(conn: &Connection, prior: Option<&PriorReceipt>) -> rusqlite::Result<()> {
+    if let Some(prior) = prior {
+        let exact: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM receipts
+                           WHERE operation = ?1 COLLATE BINARY AND confirmation = ?2 COLLATE BINARY)",
+            params![prior.operation, prior.confirmation],
+            |r| r.get(0),
+        )?;
+        if !exact {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+    }
+    Ok(())
 }
 
 impl Writer {
-    pub(super) fn open(path: &Path, binding: &Binding) -> Result<Self, Error> {
-        let conn = open(path, binding, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        conn.pragma_update(None, "synchronous", "FULL")
+    pub(super) fn open(
+        path: &Path,
+        binding: &Binding,
+        association: Option<&Association>,
+        prior: Option<PriorReceipt>,
+    ) -> Result<Self, Error> {
+        if association.and_then(|a| a.predecessor(binding)).is_some() != prior.is_some() {
+            return Err(CONFIG);
+        }
+        let target = open(
+            path,
+            binding,
+            association,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        check_prior(&target.conn, prior.as_ref()).map_err(|_| CONFIG)?;
+        target
+            .conn
+            .pragma_update(None, "synchronous", "FULL")
             .map_err(|_| CONFIG)?;
-        Ok(Self(conn))
+        Ok(Self(target, prior))
     }
 
     pub(super) fn apply(&mut self, binding: &Binding, payload: &[u8]) -> Result<(), Error> {
@@ -63,11 +123,13 @@ impl Writer {
     fn commit(&mut self, binding: &Binding, payload: &[u8]) -> rusqlite::Result<()> {
         let tx = self
             .0
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let identity: String = tx.query_row(READ_IDENTITY, [], |r| r.get(0))?;
-        if identity != binding.identity {
+        if identity != self.0.anchor || binding.identity != self.0.exact {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        check_prior(&tx, self.1.as_ref())?;
         let operation = binding.intent.operation();
         // A retained operation is never re-evaluated against current target
         // rows, including when the previous apply changed zero rows.
@@ -95,15 +157,22 @@ impl Writer {
 }
 
 impl OriginalReader {
-    pub(super) fn open(path: &Path, binding: &Binding) -> Result<Self, Error> {
-        let conn = open(path, binding, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(Self(conn))
+    pub(super) fn open(
+        path: &Path,
+        binding: &Binding,
+        association: Option<&Association>,
+    ) -> Result<Self, Error> {
+        open(path, binding, association, OpenFlags::SQLITE_OPEN_READ_ONLY).map(Self)
     }
 
     pub(super) fn read(&self, binding: &Binding) -> Result<ConsumptionConfirmation, Error> {
+        if binding.identity != self.0.exact {
+            return Err(UNCONFIRMED);
+        }
         // Bound the read even if a provisioned DB has a bad receipt.
         let raw: String = self
             .0
+            .conn
             .query_row(
                 "SELECT confirmation FROM receipts WHERE operation = ?1
                  AND length(CAST(confirmation AS BLOB)) <= ?2
@@ -111,7 +180,7 @@ impl OriginalReader {
                 params![
                     binding.intent.operation(),
                     super::endpoint::MAX_RECEIPT as i64,
-                    binding.identity
+                    self.0.anchor
                 ],
                 |row| row.get(0),
             )
