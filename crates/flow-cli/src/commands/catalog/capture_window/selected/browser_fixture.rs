@@ -368,6 +368,10 @@ fn capture_window_static_browser_fixture() {
     refuse(command(&selected, &source.join("missing.json")), INVALID);
     refuse(invoke(&selected, &[Path::new(FLAG)]), "INVALID_ARGUMENTS");
     refuse(
+        invoke(&selected, &[Path::new("orders"), Path::new(FLAG), &config]),
+        "INVALID_ARGUMENTS",
+    );
+    refuse(
         invoke(
             &selected,
             &[Path::new(FLAG), &config, Path::new("--exact-check")],

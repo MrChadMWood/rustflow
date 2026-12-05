@@ -811,8 +811,9 @@ M5 task.
 - [Stopped-service capture point](capture-point-fixture.md) checks a typed
   original batch, a later completed-empty poll without a landing, and a
   separately scoped bounded pending page in the normal GET-only frontend.
-  The source-built opt-in uses the coherent publisher and adds no
-  `catalog export-sqlite` option. The destination-confirmation fixture is separate.
+  The separately installed Linux native exporter accepts an owner-provisioned
+  file with `catalog export-sqlite … --exact-capture-window FILE`. The stock wheel
+  has no catalog command. The destination-confirmation fixture is separate.
 - For the exact native consumption selector, build the CLI and Linux fixture
   helper in a private target with `cargo build --offline --locked -j1 -p flow-cli
   --bin flow` and `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run`.

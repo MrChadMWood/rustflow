@@ -1,5 +1,5 @@
-//! Optional passive run-detail projection. Private source-built opt-in only;
-//! never deserialize a publication candidate or call the native writer.
+//! Optional passive run-detail projection for the separate native operator.
+//! Never deserialize a publication candidate or call the native writer.
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -69,7 +69,5 @@ struct Gap {
     recorded_ms: String,
 }
 
-// The internal opt-in is exercised by the source-built harness. Do not add a
-// stock CLI flag or accept a serialized page as an input to this adapter.
-#[cfg(test)]
 mod selected;
+pub(super) use selected::execute;

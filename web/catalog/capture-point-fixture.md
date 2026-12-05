@@ -2,7 +2,7 @@
 
 ## Detached normal catalog
 
-The private source-built opt-in projects one verified native SQLite read into
+The separate Linux native operator projects one verified native SQLite read into
 the normal coherent publisher. On the run detail, **Exact source capture
 window** shows the original revision, commit, window, materialization, original
 observed source schema and reader. A separate **Completed-empty poll** shows
@@ -14,7 +14,7 @@ entries with their readers and schemas, and recorded retention gaps.
 
 The optional `capture_window` member is tagged
 `rustflow.catalog-capture-window/1` and valid only on a run detail from a
-selected-native export. It adds no root/index format or public CLI selector.
+selected-native export. It adds no root/index format or stock-wheel CLI route.
 The adapter accepts native selectors, not an exchangeable page or receipt.
 It obtains all evidence in one read-only transaction, closes the DB, and
 stages the existing publisher only after the selection is verified. A source
@@ -36,7 +36,23 @@ A verified scan with no entries is distinct from Unknown; neither grants retry p
 proves consumption. An explicitly selected wrong, mixed or unavailable cut
 fails closed, without republishing an Unknown or borrowed point.
 
-### Owner-provisioned selector prerequisite
+### Export using the separate native operator
+
+Install native `flow` in a separate operator prefix as described in
+[native installation](README.md#export-one-exact-native-consumption-point).
+Use a trusted SQLite database, an existing snapshot directory, and a file from
+the trusted owner of the exact selectors:
+
+```sh
+"$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot PRODUCER_RUN \
+  --exact-capture-window /absolute/private/selection.json --json
+```
+
+This mode replaces, rather than combines with, asset, invocation, check,
+consumption, archive or observation selections. The ordinary wheel console
+does not implement this command. Serve the snapshot as before with ordinary
+static HTTP; neither the source database nor the selector belongs under that
+HTTP root.
 
 The selector adapter reuses the existing native private operator file reader
 and exact-selection handoff. It accepts one UTF-8 JSON object at an absolute
@@ -73,27 +89,34 @@ envelope in its one existing read transaction. An independently valid pending
 scope with the same input IDs still cannot satisfy another scope's digest.
 Movement of pending entries may also make a previously issued selector
 unavailable. Gap annotations are obtained from that read, not from the input
-file or the pending digest. Malformed or non-private inputs, deployment
-mismatches and unavailable commitments fail before publication staging. If
+file or the pending digest. Malformed or non-private inputs
+(`INVALID_CATALOG_CAPTURE_WINDOW_PINS`), deployment mismatches and unavailable
+commitments (`CATALOG_CAPTURE_WINDOW_UNAVAILABLE`) fail before publication staging. If
 exact pins are unavailable, no adapter guesses a replacement; ordinary export
 without the point still displays **Unknown**.
 
 ### Verify with stopped sources
 
-Install the independently verified Linux CPython 3.14 producer wheel from
-`3e0dc73c1f63f10e68b5a78a71c14cb8b0556e27` into a fresh offline environment
-outside the checkout. This is a split-source check: the installed private-
-operator producer writes the disposable capture fixture; the publisher and
-frontend are from the checkout containing this test. Use prepared Playwright
-and Chromium and cached Cargo inputs. Build the private test harness:
+Use the exact-cut build and separate Cargo install procedure in
+[installed exact-consumption inspection](installed-consumption-fixture.md#reproduce-offline),
+through creation of the installed `flow` and `seed-test` helper. Install the
+matching stock wheel offline in a fresh prefix outside the source tree, verify
+its installed `flow-local` against the wheel provenance, and confirm the stock
+console refuses `catalog export-sqlite … --exact-capture-window …` with no
+database or publication effects. Use prepared Playwright and Chromium. Run
+the browser fixture from an unrelated working directory with the source
+archive's script, the installed producer and the separately installed exporter:
 
 ```sh
 export CATALOG_TEST_CAPTURE_WINDOW_ENGINE=/absolute/venv/lib/python3.14/site-packages/flow_sdk/_bin/flow-local
-export CARGO_TARGET_DIR=/absolute/private/cargo-target
-cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run
-# Use the absolute flow unit-test executable printed by Cargo.
-python3 -B web/catalog/capture_window_browser_test.py /absolute/path/to/flow-test-harness
+python3 -B /absolute/build-source/web/catalog/capture_window_browser_test.py \
+  "$OPERATOR_INSTALL/seed-test" --operator-flow "$OPERATOR_INSTALL/bin/flow"
 ```
+
+Check the source, wheel, installed command and helper hashes before and after.
+The script checks the exported frontend against the exact source frontend.
+Omitting `--operator-flow` tests the owner selector in the harness only and is
+not evidence of an installed command.
 
 The fixture accepts a nonempty batch, a distinct-schema completed-empty poll,
 and a later correction whose schema matches the empty observation. It removes
