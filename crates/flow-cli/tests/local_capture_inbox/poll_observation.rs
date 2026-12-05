@@ -1,4 +1,7 @@
-//! A fixture-local source reader, not an ordinary completion attachment.
+//! A fixture-local source reader, not a stock worker completion attachment.
+#[path = "poll_observation/ordinary_binding.rs"]
+mod ordinary_binding;
+
 use super::{Scratch, durable_database_bytes};
 use flow_model::{
     identity::blob_digest,

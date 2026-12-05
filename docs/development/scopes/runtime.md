@@ -604,18 +604,49 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   poll_observation::wheel_installed_observed_source_capture_and_backlog -- --ignored --exact
 ```
 
-The ordinary worker completion path does not carry the completed capture
-window, predecessor and schema into native acceptance on its task attempt.
-An ordinary returned object or an omitted output is not permission to invoke
-the deployment-account-only `capture` operator. For automated use, a trusted
-launch/completion handoff must bind the admitted poll occurrence to the
-configured source, exact interval/query/schema policy and native predecessor,
-then bind the actual completed observation (or explicit empty) to the
-authoritative task attempt and atomic capture acceptance. Recovery needs the
-original prepared evidence and accepted receipt, not a fresh read under the
-old occurrence. Only accepted source progress supplies a `pending` cut;
-trigger progress, backlog selection and destination-confirmed progress remain
-separate. The fixture does not wire automation or grant delivery.
+#### Private ordinary-attempt capture fixture (R32-J)
+
+The [ordinary-attempt fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/ordinary_binding.rs)
+uses the same checked `sample-orders-v1` reader with a regular SQLite
+`ready`/`claim` admission, not the inbox's `capture` operator. The trusted
+fixture pins the task identity, source, native predecessor revision and cursor,
+sealed interval, and independently selected snapshot digest in the invocation's
+inputs, alongside the reader definition and the required landing output
+contract. After claim, it checks that admission before reading. It binds the
+completed observation to the returned attempt fence; `complete_local_capture_batch`
+then accepts the exact output bundle, window, schema, next cursor and receipt in
+the existing native transaction. The source read is outside that transaction.
+The case accepts one nonempty batch for `(0, 1]` on a disposable Linux SQLite
+store and local CAS; the source read and artifact verification are each bounded
+to 4 KiB. This is not a hard I/O deadline on general filesystems.
+
+Changed bytes at the same interval, an attempt to re-pin those bytes, and a
+missing source do not produce a completion. A second ordinary attempt on a
+separate landing scope is cancelled through the native hold path; its stale
+fence cannot publish even when it returns the exact source observation.
+A different active attempt with the already-advanced source predecessor also refuses.
+The refusals leave the native database and WAL durable bytes unchanged.
+After the source is removed and SQLite is reopened, exact replay returns the
+original receipt; swapping the fence or window does not. Read-only lookup
+joins that receipt and bundle with the exact batch at its original cut, and
+the retained artifact verifies against the landed bytes. Neither replay nor
+lookup re-reads the source or advances progress.
+
+```sh
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::ordinary_binding::admitted_ordinary_attempt_accepts_exact_observation -- --exact
+```
+
+The input pin is interpreted by this trusted fixture, not authenticated as a
+source plan by stock workers or enforced against arbitrary native writers.
+The installed Python/DAG worker still has no trusted issuance and completion
+handoff for the configured source, exact interval/query/schema policy,
+predecessor, and original admitted attempt. An ordinary object return or an
+omitted output is not capture authority. Production recovery would need
+authoritative custody of original prepared evidence or the accepted receipt,
+not a fresh read under the old occurrence. This does not enable an installed
+route, schedule or sensor dispatch, backlog selection, destination effects,
+or independent source/landing/target schema evidence.
 
 #### Private shared ordered S3 handoff
 
