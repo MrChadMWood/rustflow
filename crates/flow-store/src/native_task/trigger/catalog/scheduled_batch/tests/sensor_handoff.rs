@@ -937,22 +937,83 @@ fn exercise(reconcile: bool) {
         assert!(read(&pins).is_err());
         fs::set_permissions(file, fs::Permissions::from_mode(private)).unwrap();
     }
+    let invalid_input = |result| {
+        assert!(matches!(
+            result,
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+    };
+    // Mode bits are not identity. Change only the inode owner to another
+    // mapped UID, without altering the genuine DB or any evidence.
+    rustix::fs::chown(&path, Some(rustix::process::Uid::from_raw(1)), None).unwrap();
+    let foreign_owner = read(&pins);
+    rustix::fs::chown(&path, Some(rustix::process::geteuid()), None).unwrap();
+    invalid_input(foreign_owner);
+
+    // The stopped-reader gate must reject an unsafe sidecar before SQLite
+    // can interpret it, even with the genuine owner-only DB still present.
+    let journal = path.with_extension("sqlite-journal");
+    std::os::unix::fs::symlink(&stock, &journal).unwrap();
+    let linked_sidecar = read(&pins);
+    fs::remove_file(&journal).unwrap();
+    invalid_input(linked_sidecar);
+    let mut dirty = fs::File::create_new(&journal).unwrap();
+    std::io::Write::write_all(&mut dirty, b"not-stopped").unwrap();
+    drop(dirty);
+    let dirty_sidecar = read(&pins);
+    fs::remove_file(&journal).unwrap();
+    invalid_input(dirty_sidecar);
+    let reread = read(&pins).unwrap();
+
     // Positive allowlist: serialized operand names are exact and have no
     // worker credentials, actor, destination locator/target or raw receipts.
     let encoded = serde_json::to_value(&checked).unwrap();
+    let mut reread = serde_json::to_value(&reread).unwrap();
+    reread["captured_ms"] = encoded["captured_ms"].clone();
+    assert_eq!(reread, encoded);
     assert_eq!(encoded["completed_empty"], "not_selected");
     assert_eq!(encoded["correction"]["check"], "unknown");
     assert_eq!(encoded["correction"]["consumption"], "unknown");
     assert!(encoded["reconciliation"]["target_materialization"].is_null());
-    let expected_fields = "changed_rows,commit,consumer,hold_generation,invocation,original_attempt,outcome_digest,receipt_digest,resolution_generation,scope_digest,target_materialization";
-    let fields = encoded["reconciliation"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(",");
-    assert_eq!(fields, expected_fields);
+    let exact_keys = |value: &serde_json::Value, names: &str| {
+        let actual: std::collections::BTreeSet<_> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(actual, names.split_ascii_whitespace().collect());
+    };
+    exact_keys(
+        &encoded,
+        "attached_pass captured_ms completed_empty correction deployment independent_pending original reconciliation",
+    );
+    exact_keys(&encoded["deployment"], "incarnation namespace");
+    exact_keys(&encoded["correction"], "capture check consumption");
+    for capture in [&encoded["original"], &encoded["correction"]["capture"]] {
+        exact_keys(
+            capture,
+            "commit cut materialization outcome_digest producer reader result revision selection_digest source source_schema window",
+        );
+        exact_keys(&capture["producer"], "revision run task");
+    }
+    exact_keys(
+        &encoded["attached_pass"],
+        "contract evaluation_commit evaluator",
+    );
+    exact_keys(&encoded["attached_pass"]["evaluator"], "revision run task");
+    exact_keys(
+        &encoded["independent_pending"],
+        "after consumer limit materialization next_after policy_digest scope_digest selection_digest",
+    );
+    exact_keys(
+        &encoded["reconciliation"],
+        "changed_rows commit consumer hold_generation invocation original_attempt outcome_digest receipt_digest resolution_generation scope_digest target_materialization",
+    );
+    exact_keys(
+        &encoded["reconciliation"]["invocation"],
+        "revision run task",
+    );
     assert_eq!(database_digest(), before);
     println!(
         "FRESH_FORMAT77_TIMER_SENSOR_RECONCILED producer={} input={} result={} check={} sensor={} selection={} load={} receipt={} passive_exact=true single_snapshot=true correction=unknown independent_consumer=pending capture_window=refused",
@@ -966,6 +1027,6 @@ fn exercise(reconcile: bool) {
         record.confirmation.receipt_digest(),
     );
     println!(
-        "FRESH_FORMAT77_SETTLED_DISPLAY owner_only=true source_removed=true typed_only=true completed_empty=not_selected reconciled_noop=true"
+        "FRESH_FORMAT77_SETTLED_DISPLAY owner_only=true foreign_owner_refused=true unsafe_sidecars_refused=true source_removed=true typed_only=true completed_empty=not_selected reconciled_noop=true"
     );
 }

@@ -643,6 +643,9 @@ that no empty polls exist. The new `FRESH_FORMAT77_SETTLED_DISPLAY` marker
 comes after the writer, receipt and operator fixture processes stop and
 the sample source and CAS are removed, and only after the positive and
 refusal checks, unchanged database bytes and absence of WAL frames.
+The fixture verifies refusal for a different mapped inode owner and for a
+linked or nonempty journal sidecar. Restoring the authorized input reproduces
+the same allowlisted evidence apart from the observation timestamp.
 
 #### Remaining static projection
 
