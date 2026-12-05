@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 
 from local_preview import FIXTURES, command, db_snapshot, require
-from ordinary_materialization import check_postgres_restart, receipts
+from ordinary_materialization import check_postgres_restart, postgres_expected_failure, receipts
 from ordinary_materialization_dag import check_producer, check_receipts
 from ordinary_multi_materialization import content_id, slots
 from ordinary_rerun import check_effects
@@ -168,6 +168,8 @@ def journey(root, flow, python, env, pg=None):
 
     def invoke(label, argv, db, cwd, *, code=0):
         if pg:
+            if label == "cli-bytes-root" and code == 1:
+                return postgres_expected_failure(pg, label, argv, cwd, db)
             return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
         return command(label, argv, cwd, env, code=code)
 

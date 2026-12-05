@@ -670,7 +670,17 @@ python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/pa
 python3 -B tests/installed/ordinary_scalar_batch_materialization.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_artifact_input_materialization.py /absolute/path/to/preview.whl --faults --postgres
 python3 -B tests/installed/ordinary_two_scalar_materialization.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_two_scalar_materialization.py /absolute/path/to/preview.whl --postgres
 ```
+
+For the PostgreSQL `cli-bytes-root` and `cli-mapping` cases, an unexpected
+unknown-outcome exit instead of the expected failure report captures the elapsed
+CLI time, fixture marker presence, and a read-only snapshot of the original
+database's task epochs, attempt states, and receipt/outbox/reservation flags
+before disposable teardown. It logs no credentials, task data, or raw database
+errors. The original assertion still fails. A missing receipt or unavailable
+snapshot does not establish rollback, and even a present receipt does not make
+the missing execution report a pass.
 
 The runner creates its own fresh venv and temporary run directories outside the
 checkout. It uses `pip` and the installed CLI and SDK with no source imports or

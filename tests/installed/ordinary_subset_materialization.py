@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 
 from local_preview import FIXTURES, ROOT, SENTINELS, command, db_snapshot, require
-from ordinary_materialization import check_postgres_restart, receipts
+from ordinary_materialization import check_postgres_restart, postgres_expected_failure, receipts
 from ordinary_multi_materialization import (
     FIRST,
     check_artifacts,
@@ -305,6 +305,8 @@ def journey(root, flow, python, env, pg=None):
 
     def invoke(label, argv, cwd, db, *, code=0):
         if pg:
+            if label == "cli-mapping" and code == 1:
+                return postgres_expected_failure(pg, label, argv, cwd, db)
             return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
         return command(label, argv, cwd, env, code=code)
 
