@@ -17,6 +17,14 @@ const decimal = s => typeof s === "string" && s.length > 0 && s.length <= 20
 const nativeKey = s => typeof s === "string" && s.length > 0 && s.length <= 128 && !/[^a-zA-Z0-9_.:-]/.test(s);
 const positiveI64 = s => decimal(s) && s !== "0" && s.length <= 19
     && (s.length < 19 || s <= "9223372036854775807");
+const nonnegativeI64 = s => s === "0" || positiveI64(s);
+const cmpDecimal = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+const contentRef = (s, domain) => typeof s === "string" && s.startsWith(`${domain}:`)
+    && digest(s.slice(domain.length + 1));
+async function sha256(bytes) {
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
+}
 const receipt = v => shape(v, "intent_id", "record_id", "committed_sequence")
     && entityId(v.intent_id) && entityId(v.record_id) && decimal(v.committed_sequence);
 const check = (ok, message = "Invalid catalog data") => { if (!ok) throw new Error(message); };
@@ -55,9 +63,7 @@ async function readJson(url, ref = null) {
     const bytes = buffer.subarray(0, used);
     if (ref) {
         check(used === ref.size, "Catalog file size mismatch");
-        const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-        check(Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") === ref.sha256,
-            "Catalog file digest mismatch");
+        check(await sha256(bytes) === ref.sha256, "Catalog file digest mismatch");
     }
     return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
 }
@@ -145,8 +151,6 @@ function invocationEvidence(v, run, root) {
 // Selected singleton from the native read, never inferred from task
 // success, a missing row, or data read independently from another cut.
 function consumptionEvidence(v, root) {
-    const ref = (s, domain) => typeof s === "string" && s.startsWith(`${domain}:`)
-        && digest(s.slice(domain.length + 1));
     return root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
         && shape(v, "format", "source", "source_revision_cut", "scope_digest", "input_selection_digest",
             "producer_commit", "materialization", "binding", "coordinate", "consumer_invocation",
@@ -154,12 +158,72 @@ function consumptionEvidence(v, root) {
         && v.format === "rustflow.catalog-consumption-evidence/1"
         && nativeKey(v.source) && positiveI64(v.source_revision_cut)
         && digest(v.scope_digest) && digest(v.input_selection_digest)
-        && nativeKey(v.producer_commit) && ref(v.materialization, "materialization")
-        && ref(v.binding, "asset_binding") && ref(v.coordinate, "asset_coordinate")
+        && nativeKey(v.producer_commit) && contentRef(v.materialization, "materialization")
+        && contentRef(v.binding, "asset_binding") && contentRef(v.coordinate, "asset_coordinate")
         && shape(v.consumer_invocation, "run", "revision", "task") && Object.values(v.consumer_invocation).every(nativeKey)
         && nativeKey(v.operation)
         && nullable(c => shape(c, "commit", "outcome_digest") && nativeKey(c.commit) && digest(c.outcome_digest),
             v.retained_confirmation);
+}
+
+// One source cut with two separate native selectors. No inference from run
+// status, asset partitions, pending absence, or a newer/older generation.
+async function captureWindow(v, root) {
+    const materialization = id => contentRef(id, "materialization");
+    const batch = b => shape(b, "revision", "commit", "window", "source_schema", "reader", "materializations")
+        && positiveI64(b.revision) && nativeKey(b.commit) && [b.window, b.source_schema, b.reader].every(digest)
+        && list(b.materializations, 64, materialization) && b.materializations.length > 0;
+    if (!(root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
+        && nativeKey(root.native.workspace) && nativeKey(root.native.incarnation)
+        && shape(v, "format", "source", "source_revision_cut", "original", "completed_empty", "pending")
+        && v.format === "rustflow.catalog-capture-window/1"
+        && nativeKey(v.source) && positiveI64(v.source_revision_cut))) return false;
+    const {source_revision_cut: cut, original, completed_empty: empty, pending: p} = v;
+    if (!(shape(original, "batch", "outcome_digest", "selection_digest") && batch(original.batch)
+        && original.batch.materializations.length === 1 && digest(original.outcome_digest)
+        && digest(original.selection_digest) && cmpDecimal(original.batch.revision, cut) < 0
+        && shape(empty, "status", "commit", "window", "source_schema", "outcome_digest", "landing_materialization")
+        && empty.status === "completed_empty" && empty.landing_materialization === null
+        && nativeKey(empty.commit) && empty.commit !== original.batch.commit
+        && [empty.window, empty.source_schema, empty.outcome_digest].every(digest)
+        && shape(p, "scope", "policy_digest", "selection_digest", "after", "limit", "next_after", "batches", "gaps")
+        && digest(p.policy_digest) && digest(p.selection_digest)
+        && nonnegativeI64(p.after) && cmpDecimal(p.after, cut) <= 0 && uint(p.limit) && p.limit >= 1 && p.limit <= 32
+        && nullable(n => positiveI64(n) && cmpDecimal(p.after, n) < 0 && cmpDecimal(n, cut) < 0, p.next_after)
+        && list(p.batches, p.limit, batch))) return false;
+    const scope = p.scope;
+    if (!(shape(scope, "consumer", "target", "target_incarnation", "generation", "digest")
+        && [scope.consumer, scope.target, scope.target_incarnation].every(nativeKey)
+        && decimal(scope.generation) && scope.generation !== "0" && digest(scope.digest))) return false;
+    const {batch: older} = original;
+    const inputs = new Map();
+    const commits = new Set([empty.commit]);
+    let previous = p.after;
+    for (const b of p.batches) {
+        if (cmpDecimal(previous, b.revision) >= 0 || cmpDecimal(b.revision, cut) >= 0
+            || (p.next_after !== null && cmpDecimal(b.revision, p.next_after) > 0) || commits.has(b.commit)) return false;
+        if (b.revision === older.revision
+            ? ["commit", "window", "source_schema"].some(k => older[k] !== b[k])
+            : b.commit === older.commit || b.materializations.includes(older.materializations[0])) return false;
+        commits.add(b.commit);
+        previous = b.revision;
+        for (const id of b.materializations) {
+            if (inputs.has(id) || inputs.size === 64) return false;
+            inputs.set(id, {commit: b.commit, index: inputs.size});
+        }
+    }
+    let gapIndex = -1;
+    if (!list(p.gaps, inputs.size, g => {
+        if (!(shape(g, "materialization", "capture_commit", "actor", "decision_digest", "recorded_ms")
+            && nativeKey(g.actor) && digest(g.decision_digest) && nonnegativeI64(g.recorded_ms))) return false;
+        const input = inputs.get(g.materialization);
+        if (!input || input.commit !== g.capture_commit || input.index <= gapIndex) return false;
+        gapIndex = input.index;
+        return true;
+    })) return false;
+    const bytes = new TextEncoder().encode(["rustflow/consumption-scope/v1", root.native.workspace,
+        scope.consumer, scope.target, scope.target_incarnation, scope.generation].join("\0"));
+    return scope.digest === `sha256:${await sha256(bytes)}`;
 }
 
 export async function openCatalog() {
@@ -199,9 +263,11 @@ export async function openCatalog() {
             const runField = key => kind === "run" && v !== null && typeof v === "object" && Object.hasOwn(v, key);
             const hasInvocationEvidence = runField("invocation_evidence");
             const hasConsumptionEvidence = runField("consumption_evidence");
+            const hasCaptureWindow = runField("capture_window");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
+            if (hasCaptureWindow) fields.push("capture_window");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
@@ -210,6 +276,7 @@ export async function openCatalog() {
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));
+            if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
             return v;
         },
     });

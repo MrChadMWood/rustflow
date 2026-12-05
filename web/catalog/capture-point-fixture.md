@@ -1,6 +1,79 @@
-# Private stopped-service capture point (R32-J)
+# Stopped-service capture point (R32-J / R32-H)
 
-This fixture pairs one original accepted batch with a later completed-empty
+## Detached normal catalog
+
+The private source-built opt-in projects one verified native SQLite read into
+the normal coherent publisher. On the run detail, **Exact source capture
+window** shows the original revision, commit, window, materialization, original
+observed source schema and reader. A separate **Completed-empty poll** shows
+the exact retained empty receipt and its observed schema, explicitly with no
+landing materialization. **Scoped pending backlog** shows one independently
+selected page: consumer, target incarnation, processing generation, scope and
+policy digests, selection digest, scan bounds and continuation, ordered
+entries with their readers and schemas, and recorded retention gaps.
+
+The optional `capture_window` member is tagged
+`rustflow.catalog-capture-window/1` and valid only on a run detail from a
+selected-native export. It adds no root/index format or public CLI selector.
+The adapter accepts native selectors, not an exchangeable page or receipt.
+It obtains all evidence in one read-only transaction, closes the DB, and
+stages the existing publisher only after the selection is verified. A source
+revision cut is neither the native snapshot identifier nor a consumer
+watermark. It scopes this point and pending scan, not every receipt in the
+run detail. Native keys and digests are allowlisted; no cursor bytes, database
+paths, artifact locators, source rows or destination configuration are
+exported. The wire allows one exact original input, at most 32 pending
+batches and 64 pending materialization IDs total, and at most one gap per
+pending input. The existing 64 KiB detail-page bound also applies.
+
+The normal browser verifies member sizes, digests, generation, field shapes,
+scope identity, ordered revision bounds, and exact gap-to-entry links before
+rendering. Gap annotations are bound by the native detail/publication digest;
+the pending selection digest alone does not bind them. The root is the
+publisher's trusted pointer, not a signature or reusable history token.
+If the member is omitted, the view says **Unknown**, not “completed-empty.”
+A verified scan with no entries is distinct from Unknown; neither grants retry permission or
+proves consumption. An explicitly selected wrong, mixed or unavailable cut
+fails closed, without republishing an Unknown or borrowed point.
+
+### Verify with stopped sources
+
+Install the independently verified Linux CPython 3.14 producer wheel from
+`3e0dc73c1f63f10e68b5a78a71c14cb8b0556e27` into a fresh offline environment
+outside the checkout. This is a split-source check: the installed private-
+operator producer writes the disposable capture fixture; the publisher and
+frontend are from the checkout containing this test. Use prepared Playwright
+and Chromium and cached Cargo inputs. Build the private test harness:
+
+```sh
+export CATALOG_TEST_CAPTURE_WINDOW_ENGINE=/absolute/venv/lib/python3.14/site-packages/flow_sdk/_bin/flow-local
+export CARGO_TARGET_DIR=/absolute/private/cargo-target
+cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run
+# Use the absolute flow unit-test executable printed by Cargo.
+python3 -B web/catalog/capture_window_browser_test.py /absolute/path/to/flow-test-harness
+```
+
+The fixture accepts a nonempty batch, a distinct-schema completed-empty poll,
+and a later correction whose schema matches the empty observation. It removes
+CAS and closes writers before export at source cut 2. At this cut both
+loaders retain the original backlog; only one scope has the recorded gap.
+A separate bounded scan after revision 1 has no entries. Genuine cut-1
+original and cut-3 pending selectors, a wrong empty window, wrong producer,
+and wrong incarnation refuse with the entire prior published tree intact.
+The test recomputes the exported native cut digests and checks them and the
+exact values displayed by detached Chromium. The helper exits and removes
+all native sources before the static server starts. Chromium uses only the
+frontend, the root, one run index and one run detail over GET; no fallback or
+credentials are used. Substituted genuine bytes from another generation at
+the same source cut and individually re-sealed invalid details both refuse.
+
+No packaging changes, destination finality, schema descriptions, transform
+lineage, archive joins, packed serving, or general R32-J qualification are
+claimed for this narrow opt-in.
+
+## Separate private destination-confirmation fixture
+
+This older fixture pairs one original accepted batch with a later completed-empty
 poll and a scoped backlog read. It holds the source revision fixed across two
 stopped read phases: the original is present in the backlog before delivery;
 after delivery the original has its own destination-confirmed receipt and the
@@ -111,46 +184,11 @@ but a distinct scope and selection digest.
 The accepted run still covers its existing bounded native snapshot; source
 cut 2 scopes the point and its pending scan, not all receipts for the run.
 
-## Public enabling boundary
-
-There is no new CLI or static wire format. The private point page above is not
-the normal catalog publisher or browser. The normal asset partition shape
-(`key`, `version`, `schema`, `checks`) has no typed source-window outcome,
-and its `null` version renders as **Unknown**, not “completed-empty.”
-The normal run detail has typed invocation and singleton consumption
-evidence but no capture-window or scoped pending-page field; its reader rejects
-extra fields even in correctly sealed pages. Neither the run receipt nor
-one **Unknown** confirmation can stand in for a pending page. Encoding these
-facts as status text, a synthetic landing partition, or consumption evidence
-would lose their meanings.
-
-The narrow missing contract is a bounded typed point in the normal catalog
-generation that binds, under one native cut:
-
-- The source and source revision, original commit/window and materialization
-  identity, and that input's own observed source schema and reader.
-- The exact completed-empty commit/window/outcome and observed source schema,
-  explicitly without a landing materialization. Preserve Unknown as distinct
-  from a verified empty result. The native window is an opaque source
-  identity; do not invent source snapshot bytes or schema descriptions from it.
-- The separate pending scope, policy, selection digest, scan bounds and
-  continuation, ordered exact entries with each schema and reader, and any
-  recorded gaps. The selection digest alone does not bind those gap annotations.
-  A bounded page is not a global negative claim or a destination receipt.
-
-The adapter must validate the requested pins and coherent selected projection
-before staging a generation and keep the published root and files unchanged
-on wrong/mixed evidence. The normal browser must verify and render the typed
-point using GETs with RustFlow stopped. Neither publication refusal nor that
-browser path is covered by this native prerequisite. The
+The native prerequisite does not project a destination receipt. The separate
 [private consumption-only fixture](README.md#private-stopped-service-consumption-point)
-uses the normal publisher and browser only for the independent native
-consumption cut. Destination finality and changed rows require independently
-retained destination evidence. Do not turn absence, TTL or partial history
-into a negative result or retry decision.
-
-This covers one SQLite original batch and ordinary inserted-row confirmation
-through the private inbox. It does not cover no-op or lost-reply composition,
-archive/restore retention, PostgreSQL, full schema/transform lineage or general
-R32-J qualification. No displayed record is invocation, write, dispatch,
-recovery, or retention authority.
+uses the normal publisher and browser for the independent native consumption
+cut. Neither a run receipt nor **Unknown** confirmation can stand in for a
+pending page. Destination finality and changed rows require independently
+retained destination evidence. Do not turn absence, TTL or partial history into
+a negative result or retry decision. No displayed record is invocation, write,
+dispatch, recovery, or retention authority.

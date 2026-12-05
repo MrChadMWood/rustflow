@@ -111,6 +111,67 @@ function showConsumption(parent, point) {
     add(section, "p", "Retained native evidence only; independent destination finality was not checked.");
 }
 
+function showCaptureWindow(parent, point) {
+    const title = "Exact source capture window";
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    if (!point) {
+        add(section, "p", "Unknown — no capture window or scoped pending page was exported for this run.");
+        return;
+    }
+    const keys = add(section, "dl", "");
+    field(keys, "Capture source", point.source);
+    field(keys, "Source revision cut", point.source_revision_cut);
+    const batch = (dl, b) => {
+        field(dl, "Batch revision", b.revision);
+        field(dl, "Batch commit", b.commit);
+        field(dl, "Batch window", b.window);
+        field(dl, "Batch source schema", b.source_schema);
+        field(dl, "Reader contract", b.reader);
+        field(dl, "Materializations", b.materializations.join("; "));
+    };
+    add(section, "h4", "Original accepted batch");
+    const original = add(section, "dl", "");
+    batch(original, point.original.batch);
+    field(original, "Original outcome digest", point.original.outcome_digest);
+    field(original, "Exact input selection digest", point.original.selection_digest);
+    add(section, "p", "Only the exact selected input from this original batch is shown.");
+
+    add(section, "h4", "Completed-empty poll");
+    const empty = add(section, "dl", "");
+    field(empty, "Poll result", "Completed-empty");
+    field(empty, "Empty commit", point.completed_empty.commit);
+    field(empty, "Empty window", point.completed_empty.window);
+    field(empty, "Empty source schema", point.completed_empty.source_schema);
+    field(empty, "Empty outcome digest", point.completed_empty.outcome_digest);
+    field(empty, "Landing materialization", "None — completed-empty");
+
+    const {pending: p} = point;
+    add(section, "h4", "Scoped pending backlog");
+    const pending = add(section, "dl", "");
+    field(pending, "Consumer", p.scope.consumer);
+    field(pending, "Target", p.scope.target);
+    field(pending, "Target incarnation", p.scope.target_incarnation);
+    field(pending, "Processing generation", p.scope.generation);
+    field(pending, "Pending scope digest", p.scope.digest);
+    field(pending, "Pending selection digest", p.selection_digest);
+    field(pending, "Processing policy digest", p.policy_digest);
+    field(pending, "Scanned after revision", p.after);
+    field(pending, "Scan page limit", p.limit);
+    field(pending, "Next after revision", p.next_after ?? "No continuation for this scan");
+    list(section, "Pending batches in application order", p.batches, (li, b) => batch(add(li, "dl", ""), b));
+    list(section, "Recorded retention gaps on this page", p.gaps, (li, g) => {
+        const gap = add(li, "dl", "");
+        field(gap, "Gap materialization", g.materialization);
+        field(gap, "Gap capture commit", g.capture_commit);
+        field(gap, "Gap recorded by", g.actor);
+        field(gap, "Retention decision digest", g.decision_digest);
+        field(gap, "Gap recorded at (ms)", g.recorded_ms);
+    });
+    add(section, "p", "This bounded native page does not establish destination finality, whether other inputs have been consumed, or permission to retry.");
+}
+
 let busy = false;
 async function action(fn) {
     if (busy) return;
@@ -199,6 +260,7 @@ async function start() {
             list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
             showInvocations(detail, v.invocation_evidence);
             if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
+            showCaptureWindow(detail, v.capture_window);
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
