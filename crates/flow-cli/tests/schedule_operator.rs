@@ -77,13 +77,17 @@ fn wheel_installed_operator_wake_and_read_only_resolution() {
 #[test]
 #[ignore = "requires the wheel-installed public flow console script"]
 fn wheel_installed_public_manual_schedule_handoff() {
+    operator_journey(&installed_flow(), "schedule");
+}
+
+fn installed_flow() -> PathBuf {
     let script = PathBuf::from(
         std::env::var_os("RF_M405_INSTALLED_FLOW")
             .expect("wheel-installed console script required"),
     );
     assert!(script.is_absolute() && script.ends_with("bin/flow"));
     assert!(fs::symlink_metadata(&script).unwrap().is_file());
-    operator_journey(&script, "schedule");
+    script
 }
 
 fn installed_binary() -> PathBuf {
@@ -257,6 +261,8 @@ except Refused as exc:
         .arg(owner)
         .arg(cut.to_string())
         .arg(mode)
+        .current_dir(owner)
+        .env_remove("PYTHONPATH")
         .env("TIMER_TEST_NATIVE", env!("CARGO_BIN_EXE_flow-local"))
         .output()
         .unwrap()
@@ -388,6 +394,16 @@ fn private_timer_wakes_sqlite_once_and_refuses_stale_designations() {
 #[test]
 #[ignore = "requires RF_M405_TIMER_PYTHON (absolute CPython 3.13+ with Linux timerfd)"]
 fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
+    timer_restart_journey(None);
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW and RF_M405_TIMER_PYTHON (Linux timerfd)"]
+fn wheel_installed_schedule_timer_restart() {
+    timer_restart_journey(Some(&installed_flow()));
+}
+
+fn timer_restart_journey(installed: Option<&Path>) {
     const LABEL: i64 = 9_000; // 02:30 local
     const FOLD_LABEL: i64 = 4 * DAY + LABEL;
     const FOLD_DUE: i64 = FOLD_LABEL - 3_600;
@@ -432,11 +448,20 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
             output_contract: blob_digest(EXPECTED_OUTPUT),
         },
     );
-    let flow = timer_shim(&fixture);
-    let binary = Path::new(env!("CARGO_BIN_EXE_flow-local"));
-    let operator = |mode, profile: &Path, keys: &[&str], ok| {
-        run(binary, "__daily_schedule_operator", mode, profile, keys, ok)
+    let source_shim;
+    let (flow, binary, group) = match installed {
+        Some(flow) => (flow, flow, "schedule"),
+        None => {
+            source_shim = timer_shim(&fixture);
+            (
+                source_shim.as_path(),
+                Path::new(env!("CARGO_BIN_EXE_flow-local")),
+                "__daily_schedule_operator",
+            )
+        }
     };
+    let operator =
+        |mode, profile: &Path, keys: &[&str], ok| run(binary, group, mode, profile, keys, ok);
     let (first_profile, _) = fixture.write_profile("first.json", "first-handoff", DAY + LABEL);
     let (resumed_profile, _) =
         fixture.write_profile("resumed.json", "resumed-handoff", 5 * DAY + LABEL);
@@ -444,12 +469,14 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
         "page_days":3,"after_revision":0,"evaluation_limit":3,"expected_cursor_revision":1,
     });
     let (owner, handoff) =
-        designate_timer(&fixture, &flow, "catch-up", FOLD_LABEL, timer_wake.clone());
+        designate_timer(&fixture, flow, "catch-up", FOLD_LABEL, timer_wake.clone());
     let (stale, stale_handoff) =
-        designate_timer(&fixture, &flow, "stale", FOLD_LABEL, timer_wake.clone());
+        designate_timer(&fixture, flow, "stale", FOLD_LABEL, timer_wake.clone());
     timer_wake["expected_cursor_revision"] = json!(2);
     let (pinned, pinned_handoff) =
-        designate_timer(&fixture, &flow, "pinned", FOLD_LABEL, timer_wake);
+        designate_timer(&fixture, flow, "pinned", FOLD_LABEL, timer_wake.clone());
+    let (revoked, revoked_handoff) =
+        designate_timer(&fixture, flow, "revoked", 5 * DAY + LABEL, timer_wake);
     let Fixture {
         db,
         store,
@@ -592,7 +619,12 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
         serde_json::from_slice::<Value>(&no_page.stdout).unwrap(),
         json!({"status":"no_candidate","evaluation":null,"selected":null,"next":null})
     );
-    for dir in [&stale_handoff, &pinned_handoff] {
+    // Revocation wins before an otherwise due notification and persists
+    // across a second process. It may not consume day five's due occurrence.
+    timer_refused(&revoked, 5 * DAY + LABEL, "revoke", "designation revoked");
+    timer_refused(&revoked, 5 * DAY + LABEL, "wake", "designation revoked");
+    assert!(!revoked.join("wake.json").exists());
+    for dir in [&stale_handoff, &pinned_handoff, &revoked_handoff] {
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
     }
     assert_eq!(commands(), command_bytes);
@@ -608,8 +640,10 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
     // preparation deadline. Lose the reply after both commits.
     let later_page = prepare(&second_cursor, 5 * DAY + LABEL, 1);
     let status = Command::new(binary)
-        .args(["__daily_schedule_operator", "wake-once"])
+        .args([group, "wake-once"])
         .arg(&resumed_profile)
+        .current_dir(resumed_profile.parent().unwrap())
+        .env_remove("PYTHONPATH")
         .stdout(Stdio::null())
         .status()
         .unwrap();

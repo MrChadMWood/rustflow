@@ -14,6 +14,7 @@ use flow_model::{native_history::OutcomeBatch, native_task::TaskCommands};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
+pub(super) mod packed_seal;
 pub(super) mod preparation;
 
 pub(super) const SCHEMA: &str = "
@@ -43,14 +44,14 @@ pub(super) struct Intent {
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reservation {
+pub(super) struct Reservation {
     id: String,
     members: String,
     visible: Option<(ObjectPin, ObjectPin)>,
 }
 
 impl Reservation {
-    fn members(batch: &OutcomeBatch) -> Result<String> {
+    pub(super) fn members(batch: &OutcomeBatch) -> Result<String> {
         // The native batch ID pins source and event IDs, not the exact rows.
         let exact = batch
             .events
@@ -424,7 +425,7 @@ impl Intent {
     }
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| CommandError::Format)
 }
 
@@ -489,7 +490,7 @@ pub(super) fn pending(store: &SqliteTaskStore) -> Result<Option<OutcomeBatch>> {
     pending_in(&tx, &store.deployment().namespace)
 }
 
-fn pending_in(conn: &Connection, namespace: &str) -> Result<Option<OutcomeBatch>> {
+pub(super) fn pending_in(conn: &Connection, namespace: &str) -> Result<Option<OutcomeBatch>> {
     let mut statement =
         conn.prepare("SELECT id FROM history_batch WHERE manifest_hash IS NULL LIMIT 2")?;
     let ids = statement

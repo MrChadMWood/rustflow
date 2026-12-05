@@ -97,7 +97,7 @@ fn reservation(guard: &ScopeGuard, source: &SqliteTaskStore) -> Result<Option<Re
         .transpose()
 }
 
-fn no_journals(dir: &File, name: &str) -> Result<()> {
+pub(super) fn no_journals(dir: &File, name: &str) -> Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         require(absent(dir, &format!("{name}{suffix}"))?)?;
     }
@@ -185,9 +185,19 @@ fn stat(dir: &File, name: &str, links: u8) -> Result<Identity> {
 }
 
 fn digest_closed(dir: &File, links: u8, expected: &Identity) -> Result<String> {
-    no_journals(dir, STORE)?;
+    digest_closed_target(dir, STORE, links, expected, true)
+}
+
+pub(super) fn digest_closed_target(
+    dir: &File,
+    name: &str,
+    links: u8,
+    expected: &Identity,
+    sync: bool,
+) -> Result<String> {
+    no_journals(dir, name)?;
     // No SQLite connection to the staged/final inode may be live here.
-    let file: File = fs::openat(dir, STORE, FILE_FLAGS | OFlags::RDONLY, Mode::empty())
+    let file: File = fs::openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty())
         .map_err(io_error)?
         .into();
     require(
@@ -195,9 +205,47 @@ fn digest_closed(dir: &File, links: u8, expected: &Identity) -> Result<String> {
     )?;
     let mut bytes = Vec::new();
     (&file).take(MAX_COPY_BYTES + 1).read_to_end(&mut bytes)?;
-    require(bytes.len() as u64 <= MAX_COPY_BYTES && stat(dir, STORE, links)? == *expected)?;
-    file.sync_all()?;
+    require(bytes.len() as u64 <= MAX_COPY_BYTES && stat(dir, name, links)? == *expected)?;
+    no_journals(dir, name)?;
+    if sync {
+        file.sync_all()?;
+    }
     Ok(blob_digest(&bytes))
+}
+
+/// Packed custody only reads closed, quiescent copies. A standard SQLite
+/// read-only WAL open can create WAL/SHM entries and spoil that boundary.
+pub(in crate::native_task::history_scope) fn open_closed_target(path: &Path) -> Result<Connection> {
+    use std::fmt::Write as _;
+
+    require(exact_locator(path))?;
+    let parent = open_directory(path.parent().ok_or(CommandError::Format)?)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(CommandError::Format)?;
+    entry(&parent, name)?;
+    no_journals(&parent, name)?;
+    let mut uri = String::from("file:");
+    for byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(byte) {
+            uri.push(char::from(*byte));
+        } else {
+            write!(&mut uri, "%{byte:02X}").map_err(|_| CommandError::Format)?;
+        }
+    }
+    uri.push_str("?immutable=1");
+    let conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    use crate::native_task::{APPLICATION_ID, NativeSchema};
+    require((app, version) == (APPLICATION_ID, NativeSchema::Configured.version()?))?;
+    Ok(conn)
 }
 
 fn stage(
