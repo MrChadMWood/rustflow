@@ -339,16 +339,22 @@ fn sensor_pinned_load_atomically_admits_original_gated_root() {
     exercise_sensor_load(Exercise::AtomicGated);
 }
 
+#[test]
+fn sensor_pinned_load_authorizes_only_original_gated_attempt() {
+    exercise_sensor_load(Exercise::GatedWorker);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exercise {
     Ordinary,
     Lookalike,
     AtomicGated,
+    GatedWorker,
 }
 
 fn exercise_sensor_load(exercise: Exercise) {
     let protected = exercise != Exercise::Ordinary;
-    let atomic = exercise == Exercise::AtomicGated;
+    let atomic = matches!(exercise, Exercise::AtomicGated | Exercise::GatedWorker);
     // Unlike the older format-specific cases, a skipped run must not be
     // mistaken for positive evidence here.
     assert_eq!(FORMAT_VERSION, 70);
@@ -600,6 +606,7 @@ fn exercise_sensor_load(exercise: Exercise) {
             worker: &worker,
             destination: destination.as_ref().unwrap(),
             correction: &corrected_exact,
+            worker_cas: (exercise == Exercise::GatedWorker).then_some(&cas),
         });
         return;
     }
