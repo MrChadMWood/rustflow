@@ -279,4 +279,20 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
 }
 
 #[cfg(all(test, target_os = "linux"))]
+pub(super) fn read_fixture_audit_at(
+    tx: &rusqlite::Transaction<'_>,
+    namespace: &str,
+    commit: &str,
+) -> Result<ConsumptionReconciliationRecord> {
+    let mut stmt = tx.prepare(&format!("{AUDIT} WHERE q.commit_id = ?1"))?;
+    let mut rows = stmt.query([commit])?;
+    let row = rows.next()?.ok_or(CommandError::Format)?;
+    require(row.get::<_, Option<String>>(11)?.is_none())?;
+    let (request, receipt) = decode_audit(tx, row, namespace)?;
+    Ok(ConsumptionReconciliationRecord::from_retained(
+        request, receipt,
+    ))
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

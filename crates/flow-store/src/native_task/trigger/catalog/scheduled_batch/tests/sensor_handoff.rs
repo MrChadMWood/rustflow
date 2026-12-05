@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::native_task::{
-    CatalogConsumptionEvidence, CatalogConsumptionSelection, CatalogExactCheckSelection,
-    FORMAT_VERSION, Fence, InvocationId, LossPolicy, read_invocation,
+    CatalogCaptureWindowCheckSelection, CatalogCaptureWindowSelection, CatalogConsumptionEvidence,
+    CatalogConsumptionSelection, CatalogExactCheckSelection, FORMAT_VERSION, Fence, InvocationId,
+    LossPolicy, read_invocation,
     trigger::{
         journey::selected::pinned_load::atomic_handoff::{exact_version, fresh_writer},
         sensor_fixture::{
@@ -13,6 +14,7 @@ use crate::native_task::{
         },
     },
 };
+use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     check::Verdict,
     native_consumption::{
@@ -698,15 +700,28 @@ fn exercise(reconcile: bool) {
         operation: intent.operation().into(),
     };
     let invocations = std::slice::from_ref(&root.id);
-    let (load_run, points, point) = reader
-        .read_catalog_export_with_consumption(&root.id.run, &[], &[], invocations, &chosen)
-        .unwrap();
-    let [load_task] = load_run.tasks.as_slice() else {
+    let check_slot = required_check.as_ref().unwrap();
+    let independent_consumer = "independent-orders-loader";
+    let inspect = |evaluation| {
+        reader.read_reconciled_sensor_cut_fixture(
+            &chosen,
+            check_slot,
+            evaluation,
+            &corrected_recipe,
+            CORRECTION,
+            independent_consumer,
+        )
+    };
+    let cut = inspect(exact_version::PASS).unwrap();
+    assert!(is_conflict(inspect("not-the-attached-evaluation")));
+    let point = cut.capture;
+    let [load_task] = cut.run.tasks.as_slice() else {
         panic!("expected one reconciled load task");
     };
-    let [Some(load_point)] = points.as_slice() else {
-        panic!("expected exact reconciled invocation evidence");
-    };
+    let load_point = cut.invocation;
+    assert_eq!(cut.run.deployment, deployment);
+    assert_eq!(load_point.captured_at, cut.run.captured_at);
+    assert_eq!(cut.audit, record);
     assert_eq!(load_task.attempts.len(), 1);
     assert_eq!(load_task.receipt, record.result.receipt);
     assert_eq!(load_point.accepted.as_ref(), Some(&record.result.receipt));
@@ -721,6 +736,86 @@ fn exercise(reconcile: bool) {
     assert_eq!(confirmed.confirmation, record.confirmation);
     assert_eq!(record.confirmation.applied(), original_ids);
     assert_eq!(record.confirmation.changed_rows(), 0);
+
+    let (materialization, Some((evaluation, verdicts))) = cut.check else {
+        panic!("expected original materialization and attached evaluator");
+    };
+    assert_eq!(&materialization, original);
+    assert_eq!(evaluation.completion.commit, exact_version::PASS);
+    let [pass] = verdicts.as_slice() else {
+        panic!("expected one original verdict");
+    };
+    assert_eq!(pass.verdict, Verdict::Pass);
+    assert_eq!(pass.subject, original.check_subject());
+    assert_eq!(pass.contract, check_slot.contract);
+    let (corrected, Some((corrected_evaluation, verdicts))) = cut.correction else {
+        panic!("expected later materialization at the original evaluator pin");
+    };
+    assert_eq!(corrected.id, corrected_ids[0]);
+    assert_eq!(corrected.artifact, original.artifact);
+    assert_eq!(corrected_evaluation, evaluation);
+    assert!(verdicts.is_empty(), "correction check must be Unknown");
+    assert_eq!(cut.corrected_capture.materialization, corrected);
+    assert_eq!(
+        cut.corrected_capture.input_selection_digest,
+        corrected_selection.digest()
+    );
+    assert_eq!(
+        cut.corrected_capture.evidence,
+        CatalogConsumptionEvidence::Unknown
+    );
+    assert!(cut.consumed_pending.selection.batches().is_empty());
+    let unrelated = cut.independent_pending.selection;
+    assert_ne!(unrelated.scope(), intent.scope());
+    assert_eq!(unrelated.batches(), selection.batches());
+    assert_eq!(
+        cut.correction_pending.selection.batches(),
+        corrected_selection.batches()
+    );
+
+    // The installed capture/check projector has no variant for this real cut.
+    // Its v1 exact input cut must equal a later completed-empty revision.
+    // Try reusing the actual successful timer receipt: format-valid pins,
+    // but that revision is the original nonempty batch, not completion-empty.
+    let independent_request = CaptureSelectionRequest {
+        consumer: independent_consumer,
+        ..pending_scan
+    };
+    let window = CatalogCaptureWindowSelection {
+        deployment: &deployment,
+        original: &chosen.capture,
+        producer_commit: &completion.commit,
+        empty: InitialBoundary {
+            revision: request.cut,
+            commit: &completion.commit,
+        },
+        empty_window: &capture_pin.window,
+    };
+    let check = CatalogExactCheckSelection {
+        subject_commit: completion.commit.clone(),
+        materialization_id: original.id.clone(),
+        evaluation_commit: exact_version::PASS.into(),
+    };
+    assert!(is_conflict(
+        reader.read_catalog_export_with_capture_window_check(
+            &run,
+            &window,
+            &independent_request,
+            &CatalogCaptureWindowCheckSelection {
+                check: &check,
+                result_id: &original.check_subject().result_id,
+                original_selection_digest: selection.digest(),
+                pending_selection_digest: unrelated.digest(),
+            },
+        )
+    ));
+
+    // Direct exact check is readable but the joined reader also requires its
+    // evaluator to be a task of the producer run with the selection as inputs.
+    let evaluator = read_invocation(&reader.conn, &evaluation.completion.fence.invocation).unwrap();
+    let evaluator = evaluator.unwrap().invocation;
+    assert_ne!(evaluator.id.run, run);
+    assert_ne!(evaluator.inputs, selection.digest());
     let crossed = CatalogConsumptionSelection {
         consumer_invocation: timer_root.id.clone(),
         ..chosen
@@ -732,69 +827,10 @@ fn exercise(reconcile: bool) {
         invocations,
         &crossed,
     )));
-
-    for (subject_commit, member, verdict) in [
-        (
-            completion.commit.as_str(),
-            &original.id,
-            Some(Verdict::Pass),
-        ),
-        (CORRECTION, &corrected_ids[0], None),
-    ] {
-        let (_, _, check) = reader
-            .read_catalog_export_with_exact_check(
-                &root.id.run,
-                &[],
-                &[],
-                invocations,
-                &CatalogExactCheckSelection {
-                    subject_commit: subject_commit.into(),
-                    materialization_id: member.clone(),
-                    evaluation_commit: exact_version::PASS.into(),
-                },
-            )
-            .unwrap();
-        let (materialization, Some((evaluation, checks))) = check.unwrap() else {
-            panic!("expected selected materialization and original evaluator");
-        };
-        assert_eq!(&materialization.id, member);
-        assert_eq!(evaluation.completion.commit, exact_version::PASS);
-        assert_eq!(checks.len(), usize::from(verdict.is_some()));
-        if let Some(verdict) = verdict {
-            assert_eq!(checks[0].verdict, verdict);
-            assert_eq!(checks[0].subject, original.check_subject());
-            assert_eq!(
-                checks[0].contract,
-                required_check.as_ref().unwrap().contract
-            );
-        }
-    }
-    assert!(
-        reader
-            .plan_pending_capture_inputs(&pending_scan)
-            .unwrap()
-            .batches()
-            .is_empty()
-    );
-    let unrelated = reader
-        .plan_pending_capture_inputs(&CaptureSelectionRequest {
-            consumer: "independent-orders-loader",
-            ..pending_scan
-        })
-        .unwrap();
-    assert_ne!(unrelated.scope(), intent.scope());
-    assert_eq!(unrelated.batches(), selection.batches());
-    let pending_correction = reader
-        .plan_pending_capture_inputs(&CaptureSelectionRequest {
-            exact_inputs: None,
-            ..corrected_recipe.as_request()
-        })
-        .unwrap();
-    assert_eq!(pending_correction.batches(), corrected_selection.batches());
     drop(reader);
     assert_eq!(database_digest(), before);
     println!(
-        "FRESH_FORMAT77_TIMER_SENSOR_RECONCILED producer={} input={} result={} check={} sensor={} selection={} load={} receipt={} passive_exact=true correction=unknown independent_consumer=pending",
+        "FRESH_FORMAT77_TIMER_SENSOR_RECONCILED producer={} input={} result={} check={} sensor={} selection={} load={} receipt={} passive_exact=true single_snapshot=true correction=unknown independent_consumer=pending capture_window=refused",
         completion.commit,
         original.id,
         original.check_subject().result_id,

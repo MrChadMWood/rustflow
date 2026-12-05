@@ -590,20 +590,58 @@ Retain the source revision, the staged executable hashes and the test
 transcript. `FRESH_FORMAT77_CAPTURE_SENSOR` is the pre-dispatch check;
 `SENSOR_FRESH_ZERO_ROW` and `SENSOR_ORIGINAL_RECONCILED` show the lost reply and
 original recovery. `FRESH_FORMAT77_TIMER_SENSOR_RECONCILED` is emitted only
-after reopening the same file read-only. The native exact catalog readers
-compare the original timer receipt, materialization/result, evaluation and
-selection with the confirmed load; the native history reader compares the
-original reconciliation record. The main database bytes must stay unchanged
+after reopening the same file read-only. `single_snapshot=true` binds the
+original timer receipt, materialization/result, sensor root's retained PASS
+attachment, exact selection, confirmed load and decoded reconciliation audit
+in one deployment-checked SQLite transaction. The same transaction sees no
+load bundle or target materialization, exact Unknown for the correction's
+check and consumption, and the original input pending for an independently
+scoped consumer. The main database bytes must stay unchanged
 and there must be no WAL frames (SQLite can create an empty WAL on read-only
 open). The timer cursor, sensor cursor and source
 checkpoint stay distinct and unchanged by the load. An independent consumer
 still sees the original input pending at the same cut. Exact reconciliation
 replay does not invoke the destination again or append a second outbox entry.
 
+#### Exact gap to stopped browser inspection
+
 This is passive **native** inspection after the writer and operator processes
-stop, not a static publication. The exact capture/check and exact consumption
-exporter commands use the stock read-only opener; they have no format-77 entry.
-The opt-in format-77 held reader is a live-hold pin check, not a stopped
-catalog exporter. Do not open this database with the stock exporter or package
-it. No installed or production route, browser generation, or release
-qualification is demonstrated here.
+stop, not a static publication. The fixture checks `capture_window=refused` on
+the same database: the existing joined capture/check input requires a later
+completed-empty receipt at the exact selection cut. Here revision 1 is the
+nonempty timer batch, and revision 2 is a correction, not an empty poll.
+Moving the cut would change the selection bound to the actual load. The joined
+reader also requires the evaluator to be a task of the producer run with the
+selection digest as its invocation input, and the existing exact-check
+projector requires the subject and evaluator receipts on the selected run.
+That is not this sensor's check authority: the original root has an exact
+retained attachment to the selected cross-run evaluation and exact
+materialization/result/contract. The standalone static
+consumption point is useful but insufficient: it shows a retained confirmation
+commit and outcome digest, not the linked reconciliation audit or no-op count,
+and has no shared native read with the capture/check projection.
+
+The missing handoff is a format-77 **read-only**, deployment-checked operator
+input to the existing publisher. It needs one typed selected snapshot joining
+the original capture and schema/reader at the load's pinned cut, the scoped
+pending page, the root's exact check attachment/verdict, and the accepted
+consumer invocation/confirmation and audit. The projection needs to represent
+the original capture and pending page **without claiming a completed-empty
+poll**, and distinguish a reconciled zero-row confirmation from ordinary
+confirmation or a target materialization. Allowlist only the exact IDs,
+digests and bounded audit facts needed to explain the result (original attempt,
+hold and resolution generations, and changed-row count); do not serialize
+native receipts, actor credentials or destination information. An exact miss
+for the selected correction stays Unknown, not inherited PASS/Confirmed.
+Once those typed operands can be projected, reuse the existing generation
+publisher and detached Chromium GET-only check; no write route or new
+publication protocol is needed.
+
+The current exact capture/check and consumption operators use the stock
+read-only opener. `sqlite-sensor-held-reader-fixture` exposes
+`check_sensor_held_pin`, which verifies a live hold, not a settled catalog
+selection; it is not a packaging substitute. A separately built reader
+artifact would need its own exact verification on this origin and must return
+only read/projection operands, not a store handle or a writer. Do not use the
+stock exporter for this database, retag it, or package it. No installed or
+production route, browser generation, or release qualification is shown here.

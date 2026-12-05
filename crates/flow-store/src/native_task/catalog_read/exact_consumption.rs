@@ -184,3 +184,6 @@ impl SqliteTaskStore {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod reconciled_sensor_fixture;
