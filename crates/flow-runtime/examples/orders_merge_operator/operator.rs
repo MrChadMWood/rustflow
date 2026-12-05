@@ -34,7 +34,7 @@ use std::{
 #[path = "destination.rs"]
 mod destination;
 #[path = "endpoint.rs"]
-mod endpoint;
+pub(crate) mod endpoint;
 #[path = "target_manifest.rs"]
 mod target_manifest;
 
@@ -45,7 +45,7 @@ const INPUT_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BindingConfig {
+pub(crate) struct BindingConfig {
     version: u8,
     namespace: String,
     incarnation: String,
@@ -94,17 +94,17 @@ struct DestinationSelection {
     resource: String,
 }
 
-struct Binding {
+pub(crate) struct Binding {
     deployment: Deployment,
     id: InvocationId,
-    intent: ProtectedConsumptionIntent,
-    writes: WriteSet,
+    pub(crate) intent: ProtectedConsumptionIntent,
+    pub(crate) writes: WriteSet,
     identity: String,
     roles: Roles,
 }
 
 impl BindingConfig {
-    fn bind(self) -> Result<Binding, Error> {
+    pub(crate) fn bind(self) -> Result<Binding, Error> {
         let namespace = key(&self.namespace)?;
         key(&self.incarnation)?;
         let deployment = Deployment {
@@ -415,13 +415,13 @@ impl Binding {
     }
 }
 
-struct ReceiptPort<'a> {
+pub(crate) struct ReceiptPort<'a> {
     binding: &'a Binding,
     original: Option<ConsumptionConfirmation>,
 }
 
 impl<'a> ReceiptPort<'a> {
-    fn new(binding: &'a Binding) -> Self {
+    pub(crate) fn new(binding: &'a Binding) -> Self {
         Self {
             binding,
             original: None,

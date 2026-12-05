@@ -16,6 +16,7 @@ use std::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -58,11 +59,18 @@ pub(super) fn serve(binding: &Binding, reader: &destination::OriginalReader) -> 
 }
 
 pub(super) fn lookup(binding: &Binding) -> Result<ConsumptionConfirmation, Error> {
-    receipt_endpoint(binding)?;
-    let path = &binding.roles.receipt_socket;
+    let stream = connect_pinned(&binding.roles.receipt_socket, binding.roles.receipt_uid)?;
+    request_original(stream, binding)
+}
+
+/// Check the filesystem and kernel peer pins before returning a stream.
+pub(crate) fn connect_pinned(path: &Path, expected_uid: u32) -> Result<UnixStream, Error> {
+    if endpoint_mode(path, expected_uid).ok() != Some(0o660) {
+        return Err(CONFIG);
+    }
     let metadata = fs::symlink_metadata(path).map_err(|_| UNCONFIRMED)?;
     if !metadata.file_type().is_socket()
-        || metadata.uid() != binding.roles.receipt_uid
+        || metadata.uid() != expected_uid
         || metadata.mode() & 0o7777 != 0o660
     {
         return Err(UNCONFIRMED);
@@ -78,7 +86,8 @@ pub(super) fn lookup(binding: &Binding) -> Result<ConsumptionConfirmation, Error
     connect(&fd, &address).map_err(|_| UNCONFIRMED)?;
     let stream = UnixStream::from(fd);
     stream.set_nonblocking(false).map_err(|_| UNCONFIRMED)?;
-    request_original(stream, binding)
+    authenticate(&stream, expected_uid)?;
+    Ok(stream)
 }
 
 fn request_original(
@@ -110,7 +119,7 @@ fn read_reply(
     destination::parse_confirmation(binding, raw)
 }
 
-fn authenticate(fd: impl std::os::fd::AsFd, expected_uid: u32) -> Result<(), Error> {
+pub(crate) fn authenticate(fd: impl std::os::fd::AsFd, expected_uid: u32) -> Result<(), Error> {
     if socket_peercred(fd).is_ok_and(|c| c.uid.as_raw() == expected_uid) {
         Ok(())
     } else {
@@ -127,7 +136,7 @@ fn check_request(stream: &mut UnixStream, identity: &str) -> Result<(), Error> {
     }
 }
 
-fn frame<'a>(stream: &mut UnixStream, buf: &'a mut [u8]) -> Result<&'a [u8], Error> {
+pub(crate) fn frame<'a>(stream: &mut UnixStream, buf: &'a mut [u8]) -> Result<&'a [u8], Error> {
     let deadline = Instant::now() + TIMEOUT;
     let mut used = 0;
     while used < buf.len() {
@@ -144,7 +153,7 @@ fn frame<'a>(stream: &mut UnixStream, buf: &'a mut [u8]) -> Result<&'a [u8], Err
     Err(UNCONFIRMED)
 }
 
-fn write(stream: &mut UnixStream, mut bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn write(stream: &mut UnixStream, mut bytes: &[u8]) -> Result<(), Error> {
     let deadline = Instant::now() + TIMEOUT;
     while !bytes.is_empty() {
         stream
@@ -160,7 +169,7 @@ fn write(stream: &mut UnixStream, mut bytes: &[u8]) -> Result<(), Error> {
     stream.shutdown(Shutdown::Write).map_err(|_| UNCONFIRMED)
 }
 
-fn remaining(deadline: Instant) -> Result<Duration, Error> {
+pub(crate) fn remaining(deadline: Instant) -> Result<Duration, Error> {
     let time = deadline.saturating_duration_since(Instant::now());
     if time.is_zero() {
         Err(UNCONFIRMED)

@@ -152,7 +152,11 @@ fn read(conn: &Connection, fence: &Fence) -> Result<Option<Completion>> {
     Ok(Some(completion))
 }
 
-fn read_attempt(conn: &Connection, namespace: &str, attempt: &str) -> Result<(Fence, String)> {
+pub(super) fn read_attempt(
+    conn: &Connection,
+    namespace: &str,
+    attempt: &str,
+) -> Result<(Fence, String)> {
     conn.query_row("SELECT a.run,a.revision,a.task,a.epoch,a.deployment,a.worker,a.state
         FROM attempt a JOIN worker w ON w.incarnation = a.worker AND w.deployment = a.deployment WHERE a.id = ?1",
         [attempt], |r| Ok((Fence { deployment: Deployment { namespace: namespace.into(), incarnation: r.get(4)? },
