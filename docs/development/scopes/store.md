@@ -1354,9 +1354,44 @@ handoff is
 cargo test --offline --locked -j1 -p flow-store --lib native_task::trigger:: -- --test-threads=1
 ```
 
-This is private transaction and process-loss evidence only. Production still
-needs authorized planner/cut selection, artifact custody and worker/consumer
-wiring. No installed, public, or PostgreSQL sensor acceptance is enabled.
+The Linux format-77 suite also has a private checked selection handoff. The
+fixture plays the deployed ordinary plan resolver: it supplies the exact native
+invocation ID and installed-definition pin, deployment, trigger, occurrence,
+and full prior cursor. The same owner supplies a named ordered observation
+feed with one to eight nonoverlapping half-open offset windows and an exact
+evidence digest per window. A gap is deliberate; this selection does not claim
+continuous coverage. The owner supplies a maximum request count and a set of
+permitted `(key, exact catalog cut)` pairs within the existing wire bounds.
+The selection commits the definition, feed, windows, count and normalized
+request set to the existing origin input digest. Result ordering is independent
+of the request-set encoding. No evaluator callback selects or changes policy.
+
+The selected completion path compares the full offered invocation and checks
+the verified structured result against its request count and exact allowed
+pairs **before** passing the prepared result to the existing native writer.
+Catalog presence alone is insufficient. Native acceptance still checks the
+retained invocation and does the fenced full-cursor comparison and occurrence
+deduplication in the transaction. The fixture refuses an over-budget page,
+a published but unapproved cut/key, a substituted evaluator definition, a late
+result, and a self-consistent selection with the wrong bytes at the live cursor
+revision. Even a replacement plan with the live cursor cannot reaccept the
+original occurrence. Reopen resolves the original receipt without CAS or a
+second evaluation, and a consumer that loses the first logical-run ACK resumes
+from the same ordered durable intents.
+
+This is private prepared-result and transaction evidence, not installed
+execution: the fixture supplies the definition and observation pins rather than
+authenticating an installation or reading a production feed. The lower-level
+format-77 tests are not a deployment authority. Before exposing a fresh sensor
+writer, decide which deployment-scoped principal can issue and retain the exact
+evaluator definition/invocation, historical feed windows and full cursor, and
+request allowance; how native admission verifies that principal and fences old
+selection authority on a definition or policy change; and how original
+selection evidence and artifact custody survive an uncertain completion.
+Fresh success must require that checked attachment and prevent detached
+acceptance from bypassing it for a managed sensor. Historical replay must
+resolve the original commitment without consulting current policy. No installed,
+public, or PostgreSQL sensor acceptance is enabled.
 
 These delivery primitives do not run a sensor or dispatcher, establish execution
 or external-effect success, or implement reset or retention. They do not activate the legacy
