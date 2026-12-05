@@ -549,30 +549,58 @@ producer, substituted slice set, and fabricated coverage are not replays.
 The fixture chooses the historical sequence explicitly on a fresh read-only
 connection; there is no durable campaign/restart service or public command.
 
-**Remaining admission and cancellation seam.** Selection eligibility is not
-claim eligibility. The native consumer must bind a stable operation/request
-identity and the exact selected slice to the authenticated executable
-revision, ordinary native selected task plan, and stable output/write scope.
-Matching a task path or copying a workspace Plan ID into a native invocation
-does not do this. Native same-run task-success predecessors are not this
-cross-run materialization gate. Before effects, common native admission must
-recheck the required accepted predecessor, current permission, capacity,
-cancellation and overlapping/held/once-only scope under its transaction and
-fences. No new run, retry, restart or regroup can bypass a hold. A later
-predecessor repair needs an explicit new decision with retained evidence;
-it must not rewrite the original read.
-
-Cancellation must close future admission for the exact campaign/request
-identity and arbitrate against claim/dispatch. It cannot undo accepted
-coverage, release an uncertain in-flight write, or infer no start. Actual
-execution, materialization, and checks need separately accepted native
-receipts bound to the same slice; never advance coverage from selection,
-cancellation, or task success alone. Durable paging, progress, concurrency,
-cancellation and recovery, PostgreSQL, and installed activation remain
-unqualified by this fixture.
-
 ```sh
 cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_selection -- --test-threads=1
+```
+
+#### Private one-slice SQLite admission consumer
+
+The Linux fixture recomputes the retained selection at its original cut, then
+binds one explicitly chosen eligible row. It authenticates the predecessor's
+materialization and producing task command at that cut and reads the retained
+admission and captured source. Exact source bytes must match the independently
+configured fixture source. The native invocation pins that source, callable,
+definition, environment and declared outputs, and uses the already recorded
+run identity; the historical Plan did not authorize the new slice. The
+canonical input preimage includes the cut, selection digest, exact destination
+binding/partition, and predecessor slice, materialization ID and producer
+command and admission digest. Native `inputs` commits to those bytes; the
+full preimage is rebuilt from the retained original-cut evidence and is not a
+new native record. This is a materialization gate, not a native same-run
+task-success edge or a consumption receipt.
+
+The fixture sink defines a distinct write partition per exact UTC day start.
+Its single asset/slice exclusion and stable operation key do not use membership
+indices, definition or cut revisions, or worker identities. The full TIME-bound
+partition is kept separately for provenance. This is an explicit fixture sink
+convention, not support for general TIME scopes in the dynamic write helper;
+all writers to that sink would have to use the same coordinate convention.
+
+The `428400` UTC-start day has an unproved predecessor and leaves no
+declaration or attempt. It does not stop the `342000` day, whose `259200`
+predecessor is materialized, from acquiring the ordinary native attempt
+fence and write reservation through the existing protected claim. There is
+no ordinary claim bypass. A source substitution and a changed input
+commitment refuse; reopening the exact native declaration reproduces its
+pins and a second claim cannot create another attempt. Native cancellation
+before claim of the exact declaration (a separate fixture deployment) leaves
+no attempt or reservation. Neither refusal nor native admission changes
+workspace coverage.
+
+This is private, bounded local SQLite admission evidence, with
+controller-synthetic historical execution and no worker process or external
+write. The native transaction arbitrates native cancellation and exclusion;
+it does not create a cross-database transaction with the workspace reader.
+Trusted frozen source/history, an explicitly pinned original cut, and one
+trusted native submitter are fixture inputs. No installed dispatch, deployment
+authority/custody, backfill completion, live predecessor repair, durable
+campaign paging/cancellation/recovery, PostgreSQL, or independent host is
+qualified. Repair would require an explicit new decision without rewriting
+the original evidence; task success alone cannot advance materialization or
+check coverage.
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_ -- --test-threads=1
 ```
 
 ### Stable partition write scope

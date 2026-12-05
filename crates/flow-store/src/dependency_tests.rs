@@ -1262,7 +1262,11 @@ enum PortOriginFixture {
 enum PartitionPlannerFixture {
     Weekly,
     BackfillDaily,
-    SparseRegions { executable: bool },
+    #[cfg(target_os = "linux")]
+    BackfillAdmission,
+    SparseRegions {
+        executable: bool,
+    },
     MappedNativeOrigin,
 }
 
@@ -1735,14 +1739,25 @@ fn genuine_fixture_with_lineage(
             partition_planner,
             Some(PartitionPlannerFixture::MappedNativeOrigin)
         );
+        #[cfg(target_os = "linux")]
+        let backfill_admission = matches!(
+            partition_planner,
+            Some(PartitionPlannerFixture::BackfillAdmission)
+        );
+        #[cfg(not(target_os = "linux"))]
+        let backfill_admission = false;
         let native_environment = native_mapped.then(sparse_port_planner_tests::observe_interpreter);
         let weekly = match partition_planner {
             Some(PartitionPlannerFixture::Weekly) => {
                 Some(weekly_planner_tests::register(&mut store, &owner))
             }
-            Some(PartitionPlannerFixture::BackfillDaily) => {
-                Some(weekly_planner_tests::register_backfill(&mut store, &owner))
-            }
+            Some(PartitionPlannerFixture::BackfillDaily) => Some(
+                weekly_planner_tests::register_backfill(&mut store, &owner, false),
+            ),
+            #[cfg(target_os = "linux")]
+            Some(PartitionPlannerFixture::BackfillAdmission) => Some(
+                weekly_planner_tests::register_backfill(&mut store, &owner, true),
+            ),
             _ => None,
         };
         let sparse = match partition_planner {
@@ -1807,6 +1822,7 @@ def up(): return {"left": False, "right": 20}
 def down(payload): return payload + 22
 "#,
                 None if native_mapped => sparse_port_planner_tests::NATIVE_SOURCE.as_bytes(),
+                None if backfill_admission => weekly_planner_tests::BACKFILL_SOURCE.as_bytes(),
                 None if exact_lineage => exact_upstream_tests::SOURCE,
                 None => b"def up(context): return None\ndef down(context): return None\n",
             },
@@ -1961,7 +1977,7 @@ def down(payload): return payload + 22
             }
             let mut result = object!({"path":name,"implementation":{"kind":"python","module":"rustflow_captured","qualname":if port_origin { name.to_owned() } else { format!("{name}.__wrapped__") },"source_identity":implementation,"environment_id":environment["record_id"]},
             "bindings":bindings,"outputs":[{"name":"result","optional":false,"codec":if file {"file"} else {"json"},"codec_version":"1","schema_id":null,"managed":true}],"control_rule":"all_success",
-            "effect_contract":{"kind":if pure {"PURE"} else {"OPAQUE"},"adapter_id":null,"scope_id":null,"dedup_contract_id":null},"dependency_contract":{"mode":if pure {"DECLARED_TRUSTED"} else {"OPAQUE_NONCACHEABLE"},"code_ids":[implementation],"environment_id":environment["record_id"],"context_fields":[],"scope_observation_ids":[]},
+            "effect_contract":{"kind":if pure || (backfill_admission && name == "up") {"PURE"} else {"OPAQUE"},"adapter_id":null,"scope_id":null,"dedup_contract_id":null},"dependency_contract":{"mode":if pure {"DECLARED_TRUSTED"} else {"OPAQUE_NONCACHEABLE"},"code_ids":[implementation],"environment_id":environment["record_id"],"context_fields":[],"scope_observation_ids":[]},
             "configuration":{"tag":"map","entries":{}},"execution_policy_id":execution["record_id"],"resources":task_resources,"mapping_id":null,"partition_policy_id":null,"branch_contract_id":null,"continuation_contract_id":null,"required_validator_ids":[]});
             if (mapped && name != "down")
                 || (port_origin && name == "up")
