@@ -1,25 +1,25 @@
-//! Consumer-side composition only. An external fixture issuer supplies the
-//! exact typed record and its expected pin; native trigger state retains neither.
+//! Consumer-side composition only. The operator retains the binding and CAS
+//! reference together; native trigger state is not the source of that authority.
 
 use super::*;
-use crate::native_task::trigger::catalog;
+use crate::native_task::{read_invocation, trigger::catalog};
 use flow_model::{
+    artifact_ref::ArtifactRef,
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
+    native_task::{Deployment, trigger_run_id},
     result_bundle::{Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence},
 };
-use std::{
-    collections::BTreeMap,
-    io::{self, Read},
-    num::NonZeroU64,
-    process::Stdio,
-};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::PermissionsExt};
 
 const SOURCE: &str = "orders";
 const LOAD_KEY: &str = "load-original";
 const BATCH_BYTES: &[u8] = b"fixture orders payload";
 const PREFLIGHT_DB: &str = "RUSTFLOW_TEST_SENSOR_LOAD_DB";
-const ISSUED_CUT: &str = "RUSTFLOW_TEST_SENSOR_LOAD_ISSUED_CUT";
-const ISSUED_RECORD: &str = "RUSTFLOW_TEST_SENSOR_LOAD_ISSUED_RECORD";
+const OWNER_CAS: &str = "RUSTFLOW_TEST_SENSOR_LOAD_OWNER_CAS";
+const OPERATOR_RECORD: &str = "RUSTFLOW_TEST_SENSOR_LOAD_OPERATOR_RECORD";
+const OWNER: &str = "workspace:r128:00000000000000000000000000000010";
+const OTHER_OWNER: &str = "workspace:r128:00000000000000000000000000000011";
 
 fn capture(
     store: &mut SqliteTaskStore,
@@ -125,52 +125,98 @@ fn load_cut(selection: &CaptureSelection) -> CatalogTaskCut {
     }
 }
 
-/// Trusted test harness provisioning for this deployment/trigger/occurrence/key,
-/// independent of the supplied record. These are not new native retained fields.
 #[derive(Clone, Copy)]
-struct IssuedPins<'a> {
-    cut: &'a str,
-    record: &'a str,
+struct LoadIntent<'a> {
+    trigger: &'a str,
+    occurrence: &'a str,
+    key: &'a str,
 }
 
-/// Read-only check of the retained occurrence -> request -> run -> plan chain.
-/// A reconstructed root is metadata only, not admission or delivery.
+const LOAD: LoadIntent<'static> = LoadIntent {
+    trigger: RESTART_TRIGGER,
+    occurrence: RESTART_EVALUATION,
+    key: LOAD_KEY,
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+struct LoadBinding {
+    deployment: Deployment,
+    trigger: String,
+    occurrence: String,
+    key: String,
+    root: InvocationId,
+}
+
+/// One trusted operator-retained value, not input supplied by the evaluator
+/// or by the object being read. The existing ArtifactRef identifies the
+/// exact bytes and custody namespace, not the identity of whoever sent it.
+#[derive(Clone)]
+struct RetainedLoad {
+    binding: LoadBinding,
+    recipe: ArtifactRef,
+}
+
+struct OwnerCustody<'a> {
+    namespace: &'a str,
+    root: &'a Path,
+}
+
+/// Compare the operator's binding to the independently selected native
+/// occurrence and root, then reopen the exact typed bytes in the selected
+/// owner's CAS. The projected root is metadata only, not admission/delivery.
 fn load_preflight(
     store: &SqliteTaskStore,
-    issued: IssuedPins<'_>,
-    retained: Option<&str>,
+    intent: LoadIntent<'_>,
+    owner: OwnerCustody<'_>,
+    retained: Option<&RetainedLoad>,
 ) -> Result<(Invocation, ExactCaptureRequest, CaptureSelection)> {
+    let retained = retained.ok_or(Rejection::Stale)?;
+    let binding = &retained.binding;
+    if retained.recipe.workspace_id() != owner.namespace
+        || &binding.deployment != store.deployment()
+        || binding.trigger != intent.trigger
+        || binding.occurrence != intent.occurrence
+        || binding.key != intent.key
+    {
+        return Err(Rejection::Conflict.into());
+    }
     let evaluation = store
-        .lookup_trigger_evaluation(RESTART_TRIGGER, RESTART_EVALUATION)?
+        .lookup_trigger_evaluation(intent.trigger, intent.occurrence)?
         .ok_or(Rejection::Stale)?;
     let request = evaluation
         .requests
         .iter()
-        .find(|request| request.key == LOAD_KEY)
+        .find(|request| request.key == intent.key)
         .ok_or(Rejection::Stale)?;
     let run = store
-        .lookup_trigger_run(RESTART_TRIGGER, LOAD_KEY)?
+        .lookup_trigger_run(intent.trigger, intent.key)?
         .ok_or(Rejection::Stale)?;
     let pin = request.catalog_cut()?.ok_or(Rejection::Invalid)?;
-    if run.request != *request || pin != issued.cut {
+    if run.request != *request {
         return Err(Rejection::Conflict.into());
     }
     let cut = catalog::read_cut(&store.conn, pin)?.ok_or(Rejection::Stale)?;
-    let raw = retained.ok_or(Rejection::Stale)?;
-    let recipe = ExactCaptureRequest::parse_retained(raw).map_err(CommandError::Selection)?;
-    // Selection identity does not cover unused reader entries or every
-    // request field. Check the byte pin separately, never supplied by `raw`.
-    if blob_digest(raw.as_bytes()) != issued.record {
+    let root = cut.invocation(&run.id).ok_or(CommandError::Format)?;
+    if root.id != binding.root {
         return Err(Rejection::Conflict.into());
     }
+    let cas = LocalArtifacts::open(owner.root, owner.namespace).map_err(CommandError::Artifact)?;
+    let raw = cas
+        .read_verified(
+            &retained.recipe,
+            ExactCaptureRequest::MAX_BYTES as u64,
+            deadline(),
+        )
+        .map_err(CommandError::Artifact)?;
+    let raw = std::str::from_utf8(&raw).map_err(|_| Rejection::Invalid)?;
+    let recipe = ExactCaptureRequest::parse_retained(raw).map_err(CommandError::Selection)?;
     if recipe.as_request().exact_inputs.map(<[_]>::len) != Some(1) {
         return Err(Rejection::Invalid.into());
     }
     let selection = store.plan_capture_inputs(&recipe.as_request())?;
-    if load_cut(&selection) != cut {
+    if selection.digest() != root.inputs {
         return Err(Rejection::Conflict.into());
     }
-    let root = cut.invocation(&run.id).ok_or(CommandError::Format)?;
     Ok((root, recipe, selection))
 }
 
@@ -181,20 +227,21 @@ fn subprocess_preflights_retained_sensor_load() {
     };
     let store = SqliteTaskStore::open_sensor_fixture(Path::new(&path), true).unwrap();
     assert_eq!(store.deployment().namespace, RESTART_WORKSPACE);
-    let issued_cut = std::env::var(ISSUED_CUT).unwrap();
-    let issued_record = std::env::var(ISSUED_RECORD).unwrap();
-    let issued = IssuedPins {
-        cut: &issued_cut,
-        record: &issued_record,
+    let owner_path = std::env::var_os(OWNER_CAS).unwrap();
+    let owner = OwnerCustody {
+        namespace: OWNER,
+        root: Path::new(&owner_path),
     };
-    // The record transport is separate from the trusted fixture configuration.
-    // Bound the read as well as the canonical parser.
-    let mut raw = String::new();
-    io::stdin()
-        .take(ExactCaptureRequest::MAX_BYTES as u64 + 1)
-        .read_to_string(&mut raw)
-        .unwrap();
-    let report = match load_preflight(&store, issued, (!raw.is_empty()).then_some(raw.as_str())) {
+    // Test-process transport only, not a durable wire format or a way to
+    // authenticate an operator. Only the harness supplies this trusted value.
+    let retained = std::env::var(OPERATOR_RECORD).ok().map(|record| {
+        let (binding, recipe): (LoadBinding, String) = serde_json::from_str(&record).unwrap();
+        RetainedLoad {
+            binding,
+            recipe: ArtifactRef::parse(recipe.as_bytes()).unwrap(),
+        }
+    });
+    let report = match load_preflight(&store, LOAD, owner, retained.as_ref()) {
         Ok((root, recipe, selection)) => {
             let [batch] = selection.batches() else {
                 panic!("expected one exact batch");
@@ -215,28 +262,37 @@ fn subprocess_preflights_retained_sensor_load() {
         Err(CommandError::Rejected(Rejection::Stale)) => "missing".into(),
         Err(CommandError::Rejected(Rejection::Conflict)) => "conflict".into(),
         Err(CommandError::Selection(_)) => "invalid-record".into(),
+        Err(CommandError::Artifact(error)) => error.0.into(),
         other => panic!("unexpected preflight result: {other:?}"),
     };
     println!("LOAD_PREFLIGHT {report}");
 }
 
-fn check_fresh_preflight(db: &Path, issued: IssuedPins<'_>, record: Option<&Path>, expected: &str) {
+fn check_fresh_preflight(
+    db: &Path,
+    owner_cas: &Path,
+    retained: Option<&RetainedLoad>,
+    expected: &str,
+) {
     let (_, module) = module_path!().split_once("::").unwrap();
-    let input = record.map_or_else(Stdio::null, |path| {
-        Stdio::from(fs::File::open(path).unwrap())
-    });
-    let child = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
         .args([
             "--exact",
             &format!("{module}::subprocess_preflights_retained_sensor_load"),
             "--nocapture",
         ])
         .env(PREFLIGHT_DB, db)
-        .env(ISSUED_CUT, issued.cut)
-        .env(ISSUED_RECORD, issued.record)
-        .stdin(input)
-        .output()
-        .unwrap();
+        .env(OWNER_CAS, owner_cas)
+        .env_remove(OPERATOR_RECORD);
+    if let Some(retained) = retained {
+        let recipe = String::from_utf8(retained.recipe.canonical_bytes().unwrap()).unwrap();
+        child.env(
+            OPERATOR_RECORD,
+            serde_json::to_string(&(&retained.binding, recipe)).unwrap(),
+        );
+    }
+    let child = child.output().unwrap();
     assert!(child.status.success(), "{child:?}");
     let stdout = String::from_utf8(child.stdout).unwrap();
     assert_eq!(
@@ -249,6 +305,15 @@ fn check_fresh_preflight(db: &Path, issued: IssuedPins<'_>, record: Option<&Path
     );
 }
 
+fn retain_recipe(cas: &LocalArtifacts, raw: &str) -> ArtifactRef {
+    cas.install(
+        raw.as_bytes(),
+        ExactCaptureRequest::MAX_BYTES as u64,
+        deadline(),
+    )
+    .unwrap()
+}
+
 #[test]
 fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     // Unlike the older format-specific cases, a skipped run must not be
@@ -256,9 +321,11 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     assert_eq!(FORMAT_VERSION, 70);
     let scratch = Scratch::new("sensor-pinned-load");
     let path = scratch.path().join("sensor.sqlite");
-    let recipe_path = scratch.path().join("fixture-input.json");
+    let owner_scratch = Scratch::new("sensor-request-owner");
+    let owner_root = owner_scratch.path();
     let mut store = SqliteTaskStore::initialize_sensor_fixture(&path, RESTART_WORKSPACE).unwrap();
     let cas = LocalArtifacts::initialize(scratch.path(), RESTART_WORKSPACE).unwrap();
+    let owner_cas = LocalArtifacts::initialize(owner_root, OWNER).unwrap();
     let worker = store.register_worker("fixture-worker").unwrap();
     let original_schema = blob_digest(b"schema-v1");
     let original_reader = blob_digest(b"reader-v1");
@@ -319,19 +386,26 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     let cut = load_cut(&frozen);
     store.publish_catalog_task_cut(&cut).unwrap();
     let allowed = [TriggerRequest::for_catalog_task(LOAD_KEY, &cut).unwrap()];
-    // The trusted fixture publisher issues a pin for the exact canonical
-    // request under this cut. The separate scratch file is only byte custody.
+    // The catalog issuer pre-binds one exact recipe to the root. The logical
+    // ID is deterministic, so this does not require creating a run/task.
     let recipe = ExactCaptureRequest::from_request(&exact).unwrap();
     let original_record = recipe.canonical_json();
-    let record_pin = blob_digest(original_record.as_bytes());
-    let cut_pin = cut.digest().unwrap();
-    let issued = IssuedPins {
-        cut: &cut_pin,
-        record: &record_pin,
-    };
-    fs::write(&recipe_path, original_record).unwrap();
-
     let deployment = store.deployment().clone();
+    let root = cut
+        .invocation(&trigger_run_id(&deployment.namespace, LOAD.trigger, LOAD.key).unwrap())
+        .unwrap();
+    let retained = RetainedLoad {
+        binding: LoadBinding {
+            deployment: deployment.clone(),
+            trigger: LOAD.trigger.into(),
+            occurrence: LOAD.occurrence.into(),
+            key: LOAD.key.into(),
+            root: root.id.clone(),
+        },
+        recipe: retain_recipe(&owner_cas, &original_record),
+    };
+    drop(owner_cas);
+
     let cursor = store.trigger_cursor(RESTART_TRIGGER).unwrap();
     let definition = definition_pin("capture evaluator v1");
     let evaluator = identity("poll-capture", &definition);
@@ -450,17 +524,50 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
     assert_eq!(run.request, intent.request);
     assert_eq!(reader.ready(None, 1).unwrap().scanned, 0);
 
-    let changed_path = scratch.path().join("changed-input.json");
-    check_fresh_preflight(&path, issued, None, "missing");
-    check_fresh_preflight(
-        &path,
-        IssuedPins {
-            cut: &alternate_cut.digest().unwrap(),
-            ..issued
-        },
-        Some(&recipe_path),
-        "conflict",
+    let check = |retained: Option<&RetainedLoad>, expected: &str| {
+        check_fresh_preflight(&path, owner_root, retained, expected);
+    };
+    let original_report = format!(
+        "{} {} {} {} {}",
+        root.id.run,
+        root.id.revision,
+        frozen.digest(),
+        retained.recipe.blob_digest(),
+        materialization.id,
     );
+    assert_eq!(run.id, root.id.run);
+    check(Some(&retained), &original_report);
+    check(None, "missing");
+
+    // Same bytes, genuine object, different owner scope. Nothing about the
+    // hash or the native intent lets a different owner satisfy the selection.
+    let other_cas = LocalArtifacts::initialize(owner_root, OTHER_OWNER).unwrap();
+    let wrong_owner = RetainedLoad {
+        recipe: retain_recipe(&other_cas, &original_record),
+        ..retained.clone()
+    };
+    assert_eq!(
+        wrong_owner.recipe.blob_digest(),
+        retained.recipe.blob_digest()
+    );
+    check(Some(&wrong_owner), "conflict");
+
+    let mut wrong_root = retained.clone();
+    wrong_root.binding.root = alternate_cut.invocation(&run.id).unwrap().id;
+    check(Some(&wrong_root), "conflict");
+    wrong_root.binding.root = cut
+        .invocation(&trigger_run_id(&deployment.namespace, LOAD.trigger, "other-load").unwrap())
+        .unwrap()
+        .id;
+    check(Some(&wrong_root), "conflict");
+    let mut wrong_occurrence = retained.clone();
+    wrong_occurrence.binding.occurrence = "other-evaluation".into();
+    check(Some(&wrong_occurrence), "conflict");
+    let mut wrong_deployment = retained.clone();
+    wrong_deployment.binding.deployment.incarnation = "other-incarnation".into();
+    check(Some(&wrong_deployment), "conflict");
+
+    let owner_cas = LocalArtifacts::open(owner_root, OWNER).unwrap();
     let changed_reader =
         BTreeMap::from([(original_schema.clone(), blob_digest(b"substitute reader"))]);
     for substitute in [
@@ -483,51 +590,59 @@ fn sensor_pinned_load_reopens_exact_capture_and_refuses_substitution() {
         let raw = ExactCaptureRequest::from_request(&substitute)
             .unwrap()
             .canonical_json();
-        fs::write(&changed_path, &raw).unwrap();
-        check_fresh_preflight(&path, issued, Some(&changed_path), "conflict");
-        // Even a hypothetical issuer mistake (matching byte pin for the
-        // wrong record) cannot override the durable native selection digest.
-        check_fresh_preflight(
-            &path,
-            IssuedPins {
-                record: &blob_digest(raw.as_bytes()),
-                ..issued
-            },
-            Some(&changed_path),
+        // Even a hypothetical issuer mistake (an actual stored object pinned
+        // to the wrong binding) cannot override the native selection digest.
+        check(
+            Some(&RetainedLoad {
+                recipe: retain_recipe(&owner_cas, &raw),
+                ..retained.clone()
+            }),
             "conflict",
         );
     }
+    check(
+        Some(&RetainedLoad {
+            recipe: retain_recipe(&owner_cas, "not a canonical capture request"),
+            ..retained.clone()
+        }),
+        "invalid-record",
+    );
 
-    // This is a valid but different typed request yielding the *same*
-    // selection. Only the separately issued exact-record pin can reject it.
+    // A valid different recipe can yield the same native selection. It is
+    // installed in the right namespace but is not an eligible replacement.
     let different_limit = CaptureSelectionRequest { limit: 1, ..exact };
     assert_eq!(
         reader.plan_capture_inputs(&different_limit).unwrap(),
         frozen
     );
-    let different_recipe = ExactCaptureRequest::from_request(&different_limit).unwrap();
-    assert_ne!(different_recipe, recipe);
-    fs::write(&changed_path, different_recipe.canonical_json()).unwrap();
-    check_fresh_preflight(&path, issued, Some(&changed_path), "conflict");
-    fs::write(&changed_path, "not a canonical capture request").unwrap();
-    check_fresh_preflight(&path, issued, Some(&changed_path), "invalid-record");
+    let different_record = ExactCaptureRequest::from_request(&different_limit)
+        .unwrap()
+        .canonical_json();
+    let alternate = retain_recipe(&owner_cas, &different_record);
+    assert_ne!(alternate, retained.recipe);
+    assert_eq!(alternate.byte_count(), retained.recipe.byte_count());
+    drop(owner_cas);
 
-    let root = cut.invocation(&run.id).unwrap();
-    check_fresh_preflight(
-        &path,
-        issued,
-        Some(&recipe_path),
-        &format!(
-            "{} {} {} {} {}",
-            root.id.run,
-            root.id.revision,
-            frozen.digest(),
-            issued.record,
-            materialization.id,
-        ),
-    );
+    // Scratch-only fault injection. With the exact object absent, neither the
+    // equal-selection alternate nor the other owner's equal bytes suffice.
+    let object = owner_root
+        .join(OWNER)
+        .join(retained.recipe.local_blob_name().unwrap());
+    let saved_original = owner_root.join("saved-original");
+    fs::rename(&object, &saved_original).unwrap();
+    check(Some(&retained), "ARTIFACT_UNAVAILABLE");
+    // Even at the selected location, canonical same-length alternate bytes
+    // fail the existing verified read before parsing or replanning.
+    fs::write(&object, different_record).unwrap();
+    fs::set_permissions(&object, fs::Permissions::from_mode(0o400)).unwrap();
+    check(Some(&retained), "ARTIFACT_DIGEST_MISMATCH");
+    fs::rename(saved_original, object).unwrap();
+    check(Some(&retained), &original_report);
+
     // Refusals and successful preflight are equally read-only. In particular,
-    // nothing is ready to launch and the original input is still pending.
+    // the projected root was not inserted or made ready and the original input
+    // is still pending.
+    assert!(read_invocation(&reader.conn, &root.id).unwrap().is_none());
     assert_eq!(reader.ready(None, 1).unwrap().scanned, 0);
     assert_eq!(reader.pending_trigger_requests(1).unwrap(), pending);
     assert_eq!(
