@@ -626,11 +626,12 @@ impl Rules {
         #[cfg(target_os = "linux")]
         if self.admission {
             admission::check(
-                path,
                 admission::FixedSelection {
                     rules: self,
                     weekly,
-                    reader: &reopened,
+                    workspace: path,
+                    profile,
+                    sequence: original.cut,
                     cut: &cut,
                     request,
                     retained: &retained,

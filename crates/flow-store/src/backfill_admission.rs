@@ -17,7 +17,9 @@ const ORIGIN_MISMATCH: Error = Error("BACKFILL_EXECUTABLE_MISMATCH");
 pub(super) struct FixedSelection<'a, 'profile> {
     pub(super) rules: &'a Rules,
     pub(super) weekly: &'a Weekly,
-    pub(super) reader: &'a Snapshot<'profile>,
+    pub(super) workspace: &'a Path,
+    pub(super) profile: &'profile OperationalProfile,
+    pub(super) sequence: i64,
     pub(super) cut: &'a Value,
     pub(super) request: Request<'a>,
     pub(super) retained: &'a [u8],
@@ -44,7 +46,11 @@ fn digest(domain: &str, value: &Value, limits: flow_model::Limits) -> Result<Str
 
 impl FixedSelection<'_, '_> {
     fn bind(&self, selection: &PartitionSelection, source: &[u8]) -> Result<CheckedSlice, Error> {
-        let r = self.reader;
+        // Each explicit proof gets its own bounded reader, at the *same*
+        // authenticated cut. Never retry a deadline or renew an expired reader.
+        let mut reader = Snapshot::open(self.workspace, self.profile)?;
+        reader.cut = self.sequence;
+        let r = &reader;
         self.rules
             .verify(r, self.weekly, self.cut, self.request, self.retained)?;
         let limits = r.profile.limits;
@@ -243,7 +249,6 @@ impl CheckedSlice {
 }
 
 pub(super) fn check(
-    workspace: &Path,
     fixed: FixedSelection<'_, '_>,
     [eligible, blocked]: [&PartitionSelection; 2],
     pin: &Value,
@@ -278,7 +283,7 @@ pub(super) fn check(
     assert_eq!(counts(), (0, 0, 0, 0));
 
     let selected = fixed.bind(eligible, source).unwrap();
-    let evidence = json::parse(&selected.inputs, fixed.reader.profile.limits).unwrap();
+    let evidence = json::parse(&selected.inputs, fixed.profile.limits).unwrap();
     assert_eq!(evidence["predecessor"]["materialization"], *pin);
     assert_eq!(
         evidence["destination"]["slice"]["partition"],
@@ -298,14 +303,7 @@ pub(super) fn check(
     drop(native);
 
     let mut native = SqliteTaskStore::open(&path).unwrap();
-    let mut reopened = Snapshot::open(workspace, fixed.reader.profile).unwrap();
-    reopened.cut = fixed.reader.cut;
-    let rebound = FixedSelection {
-        reader: &reopened,
-        ..fixed
-    }
-    .bind(eligible, source)
-    .unwrap();
+    let rebound = fixed.bind(eligible, source).unwrap();
     assert_eq!(rebound.inputs, selected.inputs);
     assert_eq!(rebound.invocation, selected.invocation);
     assert_eq!(rebound.protected, selected.protected);
@@ -389,7 +387,6 @@ pub(super) fn check(
         )
         .unwrap();
     assert_eq!(count, 0);
-    assert_eq!(reopened.connection.total_changes(), 0);
 }
 
 #[test]
