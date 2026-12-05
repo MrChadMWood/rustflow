@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "sparse_mapped_execution.rs"]
 mod mapped_execution;
+#[path = "sparse_mapped_plan_record.rs"]
+mod mapped_plan_record;
 
 const SOURCE: [(i64, &str); 5] = [
     (259200, "a-east"),
@@ -66,6 +68,27 @@ enum FixtureSelection {
     Original,
     OtherRename,
     OtherAnchors,
+}
+
+/// Explicit finite rule inputs, not inferred from the resulting relation.
+#[derive(Clone, serde::Serialize)]
+struct SparsePolicy {
+    intermediate_space: String,
+    static_rename: String,
+    window_time_axis: String,
+    // (local anchor, UTC day label used in the raw tuple join), in rule order.
+    windows: [(i64, i64); 2],
+    x_anchors: Vec<PartitionSelection>,
+    y_anchors: Vec<PartitionSelection>,
+}
+
+#[derive(Clone, Copy)]
+enum SparseEvidence<'a> {
+    Fixture(&'a str),
+    /// One exact registered materialization from the only upstream child in
+    /// this workflow. A different assigned source member is outside this
+    /// selection, not proof of absence across the asset or other workflows.
+    SelectedChild(&'a str),
 }
 
 #[test]
@@ -983,16 +1006,15 @@ impl Sparse {
     }
 
     fn derive(
-        &self,
         reader: &Snapshot<'_>,
         hours: &PinnedSpace,
         middle: &PinnedSpace,
         days: &PinnedSpace,
-        rename_id: &str,
+        policy: &SparsePolicy,
         limits: flow_model::Limits,
     ) -> Result<MappingRelation, Error> {
         let mut charge = |n| read_operation::step(&reader.connection, n);
-        let rename = reader.asset_record(rename_id)?;
+        let rename = reader.asset_record(&policy.static_rename)?;
         let AssetPayload::Mapping(rename) =
             flow_model::asset::parse_record(&rename["record"], limits)?
         else {
@@ -1001,19 +1023,6 @@ impl Sparse {
         let rename = rename.resolve(middle, days, limits, &mut charge)?;
         // The bounded example has two authenticated calendar windows. Only
         // join registered tuples within each window on the exact raw region.
-        let windows = [
-            day_window(reader, &self.hours_time, 259200)?,
-            day_window(reader, &self.hours_time, 345600)?,
-        ];
-        assert_eq!(windows[0]["subset"]["member_indices"], object!([0, 1, 2]));
-        assert_eq!(windows[1]["subset"]["member_indices"], object!([3, 4]));
-        assert_eq!(
-            windows[0]["utc_intervals"],
-            object!([
-                {"start_utc":"259200","end_utc":"266400","offset_seconds":"0"},
-                {"start_utc":"266400","end_utc":"342000","offset_seconds":"3600"}
-            ])
-        );
         let mut by_day_region = BTreeMap::new();
         for (target, member) in middle.space().members.iter().enumerate() {
             let day = utc_value(&member["date"], &mut charge)?;
@@ -1022,7 +1031,24 @@ impl Sparse {
             by_day_region.insert((day, region), target);
         }
         let mut pairs = Vec::new();
-        for (day, window) in [259200, 342000].into_iter().zip(&windows) {
+        for (local, day) in policy.windows {
+            let window = day_window(reader, &policy.window_time_axis, local)?;
+            match (local, day) {
+                (259200, 259200) => {
+                    assert_eq!(window["subset"]["member_indices"], object!([0, 1, 2]));
+                    assert_eq!(
+                        window["utc_intervals"],
+                        object!([
+                            {"start_utc":"259200","end_utc":"266400","offset_seconds":"0"},
+                            {"start_utc":"266400","end_utc":"342000","offset_seconds":"3600"}
+                        ])
+                    );
+                }
+                (345600, 342000) => {
+                    assert_eq!(window["subset"]["member_indices"], object!([3, 4]));
+                }
+                _ => return Err(Error("SPARSE_UNSUPPORTED_WINDOW")),
+            }
             for index in window["subset"]["member_indices"].as_array().unwrap() {
                 charge(1)?;
                 let source = index.as_u64().unwrap() as usize;
@@ -1036,6 +1062,32 @@ impl Sparse {
         }
         let time = MappingRelation::new(hours, middle, &pairs, limits)?;
         compose_with_meter(&time, &rename, hours, middle, days, limits, &mut charge)
+    }
+
+    fn policy(
+        &self,
+        variant: FixtureSelection,
+        limits: flow_model::Limits,
+    ) -> Result<SparsePolicy, Error> {
+        let anchor = |index| {
+            PartitionSelection::parse(&selection(&self.days, &self.days_time, index), limits)
+        };
+        let (x_anchors, y_anchors) = match variant {
+            _ if self.executable => (vec![anchor(0)?], vec![anchor(1)?]),
+            FixtureSelection::OtherAnchors => (vec![anchor(0)?, anchor(3)?], vec![anchor(0)?]),
+            _ => (vec![anchor(3)?, anchor(0)?], vec![anchor(1)?]),
+        };
+        Ok(SparsePolicy {
+            intermediate_space: self.raw_days.clone(),
+            static_rename: match variant {
+                FixtureSelection::OtherRename => self.unselected_rename.clone().unwrap(),
+                _ => self.rename.clone(),
+            },
+            window_time_axis: self.hours_time.clone(),
+            windows: [(259200, 259200), (345600, 342000)],
+            x_anchors,
+            y_anchors,
+        })
     }
 
     fn with_plan<T>(
@@ -1067,6 +1119,29 @@ impl Sparse {
         binding: &str,
         materialization: &str,
         variant: FixtureSelection,
+        consume: impl FnOnce(
+            &ports::PortPlan<'_>,
+            &WorkflowInitialView,
+            PortCut<'_>,
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.with_policy_plan(
+            reader,
+            workflow,
+            binding,
+            &self.policy(variant, reader.profile.limits)?,
+            SparseEvidence::Fixture(materialization),
+            consume,
+        )
+    }
+
+    fn with_policy_plan<T>(
+        &self,
+        reader: &Snapshot<'_>,
+        workflow: &str,
+        binding: &str,
+        policy: &SparsePolicy,
+        evidence: SparseEvidence<'_>,
         consume: impl FnOnce(
             &ports::PortPlan<'_>,
             &WorkflowInitialView,
@@ -1126,7 +1201,7 @@ impl Sparse {
             let load_space =
                 |id| PinnedSpace::from_record(&reader.asset_record(id)?["record"], p.limits);
             let hours = load_space(&self.hours)?;
-            let middle = load_space(&self.raw_days)?;
+            let middle = load_space(&policy.intermediate_space)?;
             let days = load_space(&self.days)?;
             let record = reader.asset_record(&self.mapping)?;
             let sequence: i64 = c
@@ -1140,31 +1215,17 @@ impl Sparse {
                 bytes: p.limits.bytes.min(8192),
                 ..p.limits
             };
-            let rename = match variant {
-                FixtureSelection::OtherRename => {
-                    let other = self.unselected_rename.as_deref().unwrap();
-                    assert_ne!(other, self.rename);
-                    other
-                }
-                _ => &self.rename,
-            };
-            let derived = self.derive(reader, &hours, &middle, &days, rename, limits)?;
+            if hour_bound.time_axis().map(|pin| pin.binding_id())
+                != Some(policy.window_time_axis.as_str())
+            {
+                return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
+            }
+            let derived = Self::derive(reader, &hours, &middle, &days, policy, limits)?;
             if record["record"]["payload"] != serde_json::to_value(derived).unwrap() {
                 return Err(Error("SPARSE_RELATION_DERIVATION_MISMATCH"));
             }
 
-            let anchor =
-                |index| PartitionSelection::for_member(&days, index, day_bound.time_axis());
-            let assigned = PartitionSelection::parse(&assigned["down"], p.limits)?;
-            let x_anchors = match variant {
-                _ if self.executable => vec![assigned.clone()],
-                FixtureSelection::OtherAnchors => vec![assigned.clone(), anchor(3)?],
-                _ => vec![anchor(3)?, assigned.clone()],
-            };
-            let y_anchors = [match variant {
-                FixtureSelection::OtherAnchors => assigned,
-                _ => anchor(1)?,
-            }];
+            let source_assignment = PartitionSelection::parse(&assigned["up"], p.limits)?;
             let select = |input, anchors| {
                 ports::select_mapped(
                     MappedPortInput {
@@ -1194,8 +1255,8 @@ impl Sparse {
                     &mut |n| read_operation::step(c, n),
                 )
             };
-            let x_slices = select(&x, &x_anchors)?;
-            let y_slices = select(&y, &y_anchors)?;
+            let x_slices = select(&x, &policy.x_anchors)?;
+            let y_slices = select(&y, &policy.y_anchors)?;
             let inputs = [
                 InputBinding {
                     input: &x,
@@ -1222,6 +1283,20 @@ impl Sparse {
                 inputs: &inputs,
                 outputs: &[],
             }];
+            let selected_child = if let SparseEvidence::SelectedChild(id) = evidence {
+                let slice = flow_model::workflow::partitions::ports::AssetSlice::new(
+                    &asset_key,
+                    Some(source_assignment),
+                )?;
+                let pin = read_acceptance(reader, id, binding, &upstream, &slice, &hours)?
+                    .ok_or(Error("MAPPED_RECORD_ACCEPTANCE_UNAVAILABLE"))?;
+                if initial["task_commands"]["up"] != pin.commit() {
+                    return Err(Error("MAPPED_RECORD_ACCEPTANCE_MISMATCH"));
+                }
+                Some((slice, pin))
+            } else {
+                None
+            };
             let mut lookups = Vec::new();
             let plan = ports::plan(
                 &batch,
@@ -1232,23 +1307,33 @@ impl Sparse {
                     assert_eq!(actual_cut, cut);
                     assert_eq!(port, &upstream);
                     let index = slice.partition().unwrap().member_index();
-                    assert!([0, 2, 4].contains(&index), "unexpected historical lookup");
-                    lookups.push(index);
-                    if index == 0 {
-                        read_acceptance(reader, materialization, binding, port, slice, &hours)
-                    } else {
-                        Ok(None)
+                    match evidence {
+                        SparseEvidence::Fixture(id) => {
+                            assert!([0, 2, 4].contains(&index), "unexpected historical lookup");
+                            lookups.push(index);
+                            if index == 0 {
+                                read_acceptance(reader, id, binding, port, slice, &hours)
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                        SparseEvidence::SelectedChild(_) => Ok(selected_child
+                            .as_ref()
+                            .filter(|(assigned, _)| assigned == slice)
+                            .map(|(_, pin)| pin.clone())),
                     }
                 },
             )?;
-            assert_eq!(
-                lookups.as_slice(),
-                match variant {
-                    _ if self.executable => &[0][..],
-                    FixtureSelection::OtherAnchors => &[0, 2, 4, 0, 2],
-                    _ => &[0, 2, 4],
-                }
-            );
+            if matches!(evidence, SparseEvidence::Fixture(_)) {
+                let expected: &[usize] = if self.executable {
+                    &[0]
+                } else if policy.y_anchors[0].member_index() == 0 {
+                    &[0, 2, 4, 0, 2]
+                } else {
+                    &[0, 2, 4]
+                };
+                assert_eq!(lookups.as_slice(), expected);
+            }
             consume(&plan, &initial, cut)
         })();
         operation.finish(&reader.connection, result)
