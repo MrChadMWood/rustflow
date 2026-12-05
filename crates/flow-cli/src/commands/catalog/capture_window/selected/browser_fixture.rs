@@ -389,7 +389,16 @@ fn capture_window_static_browser_fixture() {
     let rejected = |pins: &CatalogCaptureWindowSelection<'_>,
                     pending: &CaptureSelectionRequest<'_>| {
         assert_eq!(
-            export(&db, &selected, run, pins, pending, Expected { ..expected }).err(),
+            export(
+                &db,
+                &selected,
+                run,
+                pins,
+                pending,
+                Expected { ..expected },
+                None,
+            )
+            .err(),
             Some(UNAVAILABLE)
         );
         assert_eq!(files(&selected), published);

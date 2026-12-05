@@ -39,6 +39,7 @@ const CUT: i64 = 2;
 const LANDED: &str = r#"{"order":"A17","quantity":2}"#;
 const EVALUATION: &str = "evaluate-original";
 const EARLIER_EVALUATION: &str = "evaluate-original-at-earlier-cut";
+const LARGE_EVALUATION: &str = "evaluate-original-with-33-checks";
 const NO_VERDICT: &str = "accepted-without-check";
 const MISSING: &str = "missing-evaluation";
 const LIMIT: u64 = 4096;
@@ -66,33 +67,46 @@ fn evaluate_original(
     original: &NativeMaterialization,
     selection_digest: &str,
     evaluation_commit: &str,
-) -> (Receipt, ProposedCheck) {
-    let contract = CheckContract {
-        kind: CONTRACT_KIND.into(),
-        revision: "sample-quantity-v1".into(),
-        subjects: vec!["quantity".into()],
-        predicate: Predicate::ValueEquals {
-            subject: "quantity".into(),
-            expected: json!({"tag":"int","decimal":"2"}),
-        },
-    };
-    let slot = CheckSlot {
-        contract: content_id(
-            "contract",
-            &serde_json::to_value(&contract).unwrap(),
-            LIMITS,
-        )
-        .unwrap(),
-        subject_commit: original.commit.clone(),
-        subject: original.check_subject(),
-    };
+    check_count: usize,
+) -> (Receipt, Vec<ProposedCheck>) {
+    let contracts = (1..=check_count)
+        .map(|n| {
+            let contract = CheckContract {
+                kind: CONTRACT_KIND.into(),
+                revision: format!("sample-quantity-v{n}"),
+                subjects: vec!["quantity".into()],
+                predicate: Predicate::ValueEquals {
+                    subject: "quantity".into(),
+                    expected: json!({"tag":"int","decimal":"2"}),
+                },
+            };
+            let id = content_id(
+                "contract",
+                &serde_json::to_value(&contract).unwrap(),
+                LIMITS,
+            )
+            .unwrap();
+            (id, contract)
+        })
+        .collect::<BTreeMap<_, _>>();
     let report = EmptyOutputSlot {
         coordinate: format!("asset_coordinate:{}", blob_digest(b"quality-report")),
         binding: format!("asset_binding:{}", blob_digest(b"quality-report")),
         asset: "quality-report".into(),
     };
     let outputs = MaterializedOutputContract::new(vec![report.clone()]).unwrap();
-    let required = CheckedOutputContract::new(outputs, vec![slot.clone()]).unwrap();
+    let required = CheckedOutputContract::new(
+        outputs,
+        contracts
+            .keys()
+            .map(|id| CheckSlot {
+                contract: id.clone(),
+                subject_commit: original.commit.clone(),
+                subject: original.check_subject(),
+            })
+            .collect(),
+    )
+    .unwrap();
     let implementation = check::implementation_id(LIMITS).unwrap();
     let invocation = Invocation {
         id: InvocationId {
@@ -131,21 +145,22 @@ fn evaluate_original(
         "schema_version":1,"record_type":"result",
         "record_id":content_id("result", &payload, LIMITS).unwrap(),"payload":payload,
     });
-    let verdict = check::evaluate(
-        &contract,
-        &BTreeMap::from([("quantity".into(), quantity)]),
-        LIMITS,
-    )
-    .unwrap();
-    assert_eq!(verdict, Verdict::Pass);
-    let evidence = ProposedCheck {
-        contract: slot.contract,
-        subject: slot.subject,
-        verdict,
-    };
+    let inputs = BTreeMap::from([("quantity".into(), quantity)]);
+    let evidence = contracts
+        .iter()
+        .map(|(id, contract)| {
+            let verdict = check::evaluate(contract, &inputs, LIMITS).unwrap();
+            assert_eq!(verdict, Verdict::Pass);
+            ProposedCheck {
+                contract: id.clone(),
+                subject: original.check_subject(),
+                verdict,
+            }
+        })
+        .collect::<Vec<_>>();
     let report_bytes = serde_json::to_vec(&json!({
         "implementation":implementation,"selection":selection_digest,
-        "subject_commit":slot.subject_commit,"check":evidence,
+        "subject_commit":original.commit,"contracts":contracts.keys().collect::<Vec<_>>(),
     }))
     .unwrap();
     let artifact = cas
@@ -160,7 +175,7 @@ fn evaluate_original(
                 binding: report.binding,
                 coverage: Coverage::Materialized(artifact),
             }],
-            checks: vec![evidence.clone()],
+            checks: evidence.clone(),
         },
     )
     .unwrap();
@@ -333,7 +348,9 @@ fn seed_stopped_capture_check() {
         original,
         original_plan.digest(),
         EVALUATION,
+        1,
     );
+    let [evidence] = evidence.try_into().unwrap();
     let earlier_recipe = CaptureSelectionRequest { cut: 1, ..exact };
     let earlier = writer.plan_capture_inputs(&earlier_recipe).unwrap();
     let (earlier_evaluation, earlier_evidence) = evaluate_original(
@@ -343,8 +360,20 @@ fn seed_stopped_capture_check() {
         original,
         earlier.digest(),
         EARLIER_EVALUATION,
+        1,
     );
-    assert_eq!(earlier_evidence, evidence);
+    assert_eq!(earlier_evidence.as_slice(), std::slice::from_ref(&evidence));
+    // The native reader accepts this exact evaluator, but its 33 matching
+    // reports exceed the static asset-detail projector's limit.
+    let (large_evaluation, large_evidence) = evaluate_original(
+        &mut writer,
+        &cas,
+        run,
+        original,
+        original_plan.digest(),
+        LARGE_EVALUATION,
+        33,
+    );
     let no_verdict = accept_without_verdict(&mut writer, run, original_plan.digest());
     let (_, correction, landings) = poll(&writer, 3, &newer_schema, true);
     let [corrected] = landings.as_slice() else {
@@ -363,7 +392,7 @@ fn seed_stopped_capture_check() {
     drop(cas);
     fs::remove_dir_all(cas_dir).unwrap();
 
-    // All subsequent native reads (including both installed exports) use
+    // All subsequent native reads (including the installed exports) use
     // this one frozen writer-free SQLite image. CUT is a source revision,
     // not the transaction/snapshot ID; revision 3 is already retained.
     let store = SqliteTaskStore::open_read_only(&db).unwrap();
@@ -414,6 +443,7 @@ fn seed_stopped_capture_check() {
         &evaluation,
         &earlier_evaluation,
         &no_verdict,
+        &large_evaluation,
     ]
     .map(|r| r.completion.clone());
     receipts.sort_by(|a, b| a.fence.invocation.cmp(&b.fence.invocation));
@@ -483,7 +513,7 @@ fn seed_stopped_capture_check() {
             EVALUATION,
             Some((evaluation.clone(), vec![evidence.clone()])),
         ),
-        (NO_VERDICT, Some((no_verdict, vec![]))),
+        (NO_VERDICT, Some((no_verdict.clone(), vec![]))),
         (MISSING, None),
     ] {
         let (read, point) = store
@@ -524,6 +554,18 @@ fn seed_stopped_capture_check() {
         );
         assert_eq!(projected["evaluation_attempt"].is_null(), eval == MISSING);
     }
+    let (_, large) = store
+        .read_catalog_export_with_capture_window_check(
+            run,
+            &pins,
+            &pending,
+            &CatalogCaptureWindowCheckSelection {
+                check: &selection(LARGE_EVALUATION, original),
+                ..joined
+            },
+        )
+        .unwrap();
+    assert_eq!(large.check.1, Some((large_evaluation, large_evidence)));
     let refuse = |window: &CatalogCaptureWindowSelection<'_>,
                   pending: &CaptureSelectionRequest<'_>,
                   selection: &CatalogCaptureWindowCheckSelection<'_>| {
@@ -635,6 +677,8 @@ fn seed_stopped_capture_check() {
             "original":{"commit":original.commit,"subject":original.check_subject()},
             "corrected":{"commit":corrected.commit,"subject":corrected.check_subject()},
             "evaluation":evaluation.completion,"contract":evidence.contract,"missing":MISSING,
+            "earlier_evaluation":earlier_evaluation.completion.commit,"no_verdict":no_verdict.completion,
+            "large_evaluation":LARGE_EVALUATION,
         }),
     );
 }

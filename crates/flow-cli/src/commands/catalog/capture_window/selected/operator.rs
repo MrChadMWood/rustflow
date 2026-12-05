@@ -1,13 +1,17 @@
 //! An owner-provisioned selection, not an input receipt or a pending page.
 
-use super::{CaptureSelectionRequest, CatalogCaptureWindowSelection, Error, Expected, Success};
+use super::{
+    CaptureSelectionRequest, CatalogCaptureWindowSelection, CatalogExactCheckSelection, CheckPins,
+    Error, Expected, Success,
+};
 use crate::private_operator_config::read_private_config;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
+    asset::content_ref,
     native_selection::ExactCaptureRequest,
     native_task::{Deployment, valid_digest, valid_key},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -17,6 +21,7 @@ use std::{
 
 const INVALID: Error = Error("INVALID_CATALOG_CAPTURE_WINDOW_PINS");
 const FORMAT: &str = "rustflow.catalog-capture-window-pins/1";
+const CHECK_FORMAT: &str = "rustflow.catalog-capture-window-check-pins/1";
 const MAX_BYTES: u64 = 48 * 1024;
 
 #[derive(Deserialize)]
@@ -34,6 +39,16 @@ struct Pins {
     empty_window: String,
     original: Selection,
     pending: Selection,
+    #[serde(default, deserialize_with = "present_string")]
+    result_id: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    evaluation_commit: Option<String>,
+}
+
+// Distinguish an omitted field from a present null, which neither variant
+// accepts. The flag and format below determine the exact required field set.
+fn present_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -90,13 +105,15 @@ pub(in crate::commands::catalog) fn execute(
     let [flag, path] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    if flag != "--exact-capture-window" {
-        return Err(Error("INVALID_ARGUMENTS"));
-    }
+    let format = match flag.to_str() {
+        Some("--exact-capture-window") => FORMAT,
+        Some("--exact-capture-window-check") => CHECK_FORMAT,
+        _ => return Err(Error("INVALID_ARGUMENTS")),
+    };
     let run = run.to_str().filter(|s| valid_key(s)).ok_or(INVALID)?;
     let uid = rustix::process::geteuid().as_raw();
     let pins: Pins = read_private_config(Path::new(path), uid, MAX_BYTES).map_err(|_| INVALID)?;
-    if pins.format != FORMAT
+    if pins.format != format
         || pins.run != run
         || pins.source_revision_cut <= 0
         || ![
@@ -111,6 +128,22 @@ pub(in crate::commands::catalog) fn execute(
     {
         return Err(INVALID);
     }
+    let check = match (format, pins.result_id, pins.evaluation_commit) {
+        (FORMAT, None, None) => None,
+        (CHECK_FORMAT, Some(result_id), Some(evaluation_commit))
+            if content_ref(&result_id, "result").is_ok() && valid_key(&evaluation_commit) =>
+        {
+            Some(CheckPins {
+                selection: CatalogExactCheckSelection {
+                    subject_commit: pins.producer_commit.clone(),
+                    materialization_id: pins.materialization.clone(),
+                    evaluation_commit,
+                },
+                result_id,
+            })
+        }
+        _ => return Err(INVALID),
+    };
 
     let cut = pins.source_revision_cut;
     let original_readers = pins.original.readers()?;
@@ -147,5 +180,6 @@ pub(in crate::commands::catalog) fn execute(
             original: &pins.original.selection_digest,
             pending: &pins.pending.selection_digest,
         },
+        check,
     )
 }

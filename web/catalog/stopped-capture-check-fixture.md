@@ -1,10 +1,23 @@
 # Stopped inspection of original capture and check (R32-J)
 
-This fixture verifies **two separate static publications**, exported from one
-writer-free SQLite image in a disposable directory. It does not assemble a
-combined catalog. It reuses the [native capture-window
-operator](capture-point-fixture.md) and the existing `--exact-check` route of
-the same separately installed native `flow`.
+The separately installed Linux native `flow` can publish the original source
+capture window and exact check together from **one SQLite read transaction**:
+
+```sh
+flow catalog export-sqlite DB DEST RUN --exact-capture-window-check /absolute/private/pins.json
+```
+
+Use an existing trusted dedicated destination and an owner-private regular
+pins file (at most 48 KiB, no symlink or group/other permissions), under
+trusted parents. Set `format` to `rustflow.catalog-capture-window-check-pins/1`.
+Include every other field of the [capture-window pins](capture-point-fixture.md)
+plus the original `result_id` (`result:sha256:…`) and `evaluation_commit`.
+The check subject's producer commit and materialization are taken from the
+capture pins; there is no second subject, binding, or coordinate to supply.
+Unknown and duplicate fields, null/missing required fields, and mixing this
+selector with other selectors or asset arguments are refused. The pins
+identify operands; they do not grant authority. This route is not in the
+stock wheel.
 
 The installed capture producer accepts revision 1 with a landing and an observed
 source schema, then revision 2 with a different observed schema and an explicit
@@ -17,100 +30,61 @@ ID. A revision-3 correction uses the newer schema and the same landing bytes
 and coordinate, but has a different materialization and Result ID. No
 correction evaluation or consumer load is run.
 
-After the writer closes and CAS is removed, both native read contracts prove
-the same deployment and accepted run receipts in that image. The capture
-selector proves the original revision-1 landing/schema, the completed-empty
-receipt, and a separately scoped pending page that still contains the original
-input. The check selector proves original PASS. Selecting the correction with
-the original evaluator shows **Unknown**: the evaluator receipt exists but has
-no matching verdict. Selecting the original with an absent evaluator also
-shows **Unknown**, with a different cut digest that binds the absence of the
-evaluator receipt. Crossing either producer commit with the other
-materialization refuses rather than publishing a version. A genuine cut-1
-original selection with the same input and a genuine cut-3 pending selection
-each refuse at cut 2. Missing required selector fields and supplying both
-selectors also refuse before publication. Negative CLI cases check that the
-prior publication and the durable SQLite files stay byte-identical (the
-shared-memory WAL index is transient).
+## One snapshot and one generation
 
-The browser driver verifies each export's exact member references and recomputes
-its native selection digest using independently obtained acceptance metadata.
-It checks the exported frontend bytes against the fixture checkout. After the
-native processes exit and the database and selector files are removed,
-Chromium verifies the capture/empty/backlog view and the separate check views
-with an exact GET allowlist, without credentials or a live backend. The plain
-export and the check-only run view show capture **Unknown**, not completed-empty.
-
-## What is not joined
-
-`--exact-capture-window` and `--exact-check` are exclusive CLI selection modes.
-Each extends a different read-only transaction and publishes its own root,
-generation and projection-specific `native.read_cut`. The capture detail has
-no exact-check evidence or asset page; the check export names the exact subject
-and evaluator but has no capture window, completed-empty receipt or pending
-page. An equal deployment, run and accepted receipt set can be demonstrated in
-this frozen fixture; in general those identities do **not** establish that two
-export transactions share one snapshot. Source cut 2 does not identify the SQL
-snapshot or consumer watermark; revision 3 is already retained when both
-exports run. The two `read_cut` digests are not meant to match, and neither is
-a reusable historical snapshot identifier.
-
-## One native snapshot, pending shared exporter review
-
-`read_catalog_export_with_capture_window_check` now reads the accepted run,
+After the writer closes and CAS is removed, the joined operator reads the accepted run,
 capture window (with its independent pending page), and exact check through
-one active-deployment-checked SQLite read transaction. The trusted caller
-supplies the original and pending selection digests along with the exact
-producer commit, materialization, Result ID and evaluator commit. These pins
-identify operands; they are not authentication credentials. The native join
-requires the check reader's materialization to equal the original capture
-materialization and an accepted evaluator to be in the selected run and
-deployment with its invocation inputs pinned to the original selection digest.
-This last requirement is specific to the joined selector: a valid PASS for
-the same subject at another capture cut cannot stand in for the selected cut.
-The separate selectors' policies are unchanged.
+one active-deployment-checked read-only SQLite transaction. It closes the
+store before applying the existing capture and exact-check projectors and
+calling the staged publisher once. The run detail contains the original
+capture, completed-empty receipt, and scoped pending page; the asset detail
+contains the check for that materialization at its native binding/coordinate.
+They share one root, generation and `native.read_cut`. The digest covers
+both details and the exact-check evidence (including the evaluator receipt
+or its absence); that evidence is not a separate browser page or member kind.
 
-If the exact subject is proved but the evaluator receipt is absent, the
-native snapshot returns exact **Unknown**, retaining the requested evaluator
-commit. An accepted evaluator without an applicable verdict also means
-**Unknown** but retains its receipt. A missing or contradictory original
-subject is not Unknown. The native fixture exercises both Unknown cases,
-the exact original PASS, refusal of a same-byte correction and a mixed
-materialization/Result ID, a real earlier-cut PASS, and wrong capture or
-pending pins. It reads with CAS removed and compares the durable DB/WAL
-before and after the joined reads. The fixture also feeds the returned
-original and check to the existing exact-check detail projector in memory:
-missing evaluator yields null checks; an accepted evaluator without a
-matching verdict yields an empty list and retains the attempt.
+An accepted evaluator must belong to the selected run and deployment and
+its invocation inputs must match the original capture selection digest. A
+real PASS on the same subject at an earlier capture cut cannot stand in for
+this one. If the exact subject is proved but the requested evaluator receipt
+is absent, the joined view shows **Unknown** and binds the absence to its
+cut digest. An accepted evaluator without an applicable verdict also shows
+**Unknown**, with a different digest that binds the retained attempt.
+A missing or contradictory original subject is a refusal, not Unknown.
 
-**Projection prerequisite (proposed; no shared CLI edits):** Add an explicit
-Linux native joined selection mode (for example,
-`--exact-capture-window-check PINS`). Review an owner-private, strictly parsed
-pins variant that extends the existing capture-window pins with `result_id`
-and `evaluation_commit`, with no optional fallback to either separate mode.
-Derive the exact-check subject commit and materialization from those same
-capture pins. Open once, invoke the joined native read once, and close before
-projection. Extract the capture projector from its current reader wrapper;
-reuse `exact_check::project` with the exact native binding/coordinate and the
-retained evaluator key. Call `export_selected_with_invocations` once with
-both `Details.capture_window` and `Details.exact_check`, preserving both
-projectors' validation and adding a combined coverage note. Its existing
-selection digest includes both run detail (capture, empty and pending) and
-the exact-check evidence and asset detail. No new member kind or frontend
-schema is needed. Test a single generation and read-cut digest, exact Unknown
-and prior-root preservation on native/projector refusal, then check the
-detached browser using the separately installed exporter.
+The fixture compares the entire prior published tree on unsafe or mixed
+pins, genuine cross-cut requests, a same-byte correction, a substituted
+Result ID, and a native-valid evaluator whose 33 reports exceed the asset
+detail bound. It compares durable SQLite DB/WAL bytes before and after
+exports (the shared-memory WAL index is transient). It checks root and
+member hashes and recomputes the joined digest using independently obtained
+native acceptance metadata. With the native processes stopped and the
+database and pins removed, Chromium navigates from the asset check to the
+run's capture, completed-empty and pending backlog under one pinned root
+with an exact GET allowlist and no credentials or live backend.
 
-Do not merge static pages or infer action authority from displayed evidence.
-The existing browser driver still exercises **separate** publications; the
-joined proof is native-only until a matching exporter is reviewed and tested.
-No destination finality, scheduling/gating, stock activation or all-of-R32-J
-qualification is claimed.
+## Separate-mode controls
+
+`--exact-capture-window` and `--exact-check` still read and publish
+independently. The capture-only export has no check evidence or asset page.
+The check-only export shows original PASS, and the correction with the
+original evaluator shows **Unknown**; its run view and the plain export
+show capture **Unknown**, not completed-empty. Mixing either selector is
+refused. Equal run/deployment/receipt identities in this frozen fixture
+do not join separate transactions. Source revision cut 2 is neither a SQL
+snapshot nor a consumer watermark; revision 3 is already retained when
+the exports run. None of the selection digests are reusable historical
+snapshot identifiers. Displayed evidence authorizes no actions and proves
+no destination finality or full R32-J qualification.
 
 ## Reproduce offline
 
-Use the already checked separate native exporter from `f2e61dae23f45d7bd74beedb194569c22cafac42`
-and the matching capture producer wheel from `b3db1ef89f5debc155f5a312bc317a23b4e59c06`
+Use an exporter built from this source with an offline `cargo install --offline
+--locked --debug -j1 --path crates/flow-cli --bin flow --root "$OPERATOR_INSTALL"`
+in an unpacked exact source archive, following the [offline
+source install](installed-consumption-fixture.md#reproduce-offline).
+The earlier separate-mode exporter does not have the joined route. Use the
+installed capture producer wheel from `b3db1ef89f5debc155f5a312bc317a23b4e59c06`
 described in the [capture-window fixture](capture-point-fixture.md).
 Verify the recorded artifact and installed binary SHA-256 values before and
 after the run. The evaluator is native fixture code built from this checkout;

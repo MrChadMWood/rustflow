@@ -1,4 +1,4 @@
-"""Verify two exact installed exports from one frozen native SQLite fixture."""
+"""Verify joined and separate installed exports from one frozen SQLite fixture."""
 
 import argparse
 import copy
@@ -14,6 +14,10 @@ from browser_test import server
 from capture_window_browser_test import FRONTEND, FRONTEND_FILES, browse, generation
 from playwright.sync_api import expect, sync_playwright
 
+JOINED = "--exact-capture-window-check"
+INVALID_PINS = "INVALID_CATALOG_CAPTURE_WINDOW_PINS"
+UNAVAILABLE = "CATALOG_CAPTURE_WINDOW_UNAVAILABLE"
+
 
 def private_json(path, value):
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
@@ -24,7 +28,7 @@ def frozen_files(directory):
     return {p.relative_to(directory): p.read_bytes() if p.is_file() else None for p in directory.rglob("*")}
 
 
-def verify_check(directory, pins, subject, commit, evaluation, verdict):
+def verify_check(directory, pins, subject, commit, evaluation, verdict, *, capture=None):
     raw = (directory / "catalog-v1.json").read_bytes()
     root = json.loads(raw)
     gen = root["generation"]
@@ -54,7 +58,16 @@ def verify_check(directory, pins, subject, commit, evaluation, verdict):
 
     run, run_paths = detail("run", pins["run"])
     asset, asset_paths = detail("asset", pins["binding"])
-    assert "capture_window" not in run
+    if capture is None:
+        assert "capture_window" not in run
+    else:
+        assert run["capture_window"] == capture
+        assert "scoped pending page" in root["coverage"]["note"]
+        assert "evaluation selection from the same SQLite snapshot" in root["coverage"]["note"]
+        assert {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()} == {
+            *FRONTEND[1:], "index.html", ".rustflow-history.lock", f"generations/{gen}/root.json",
+            *run_paths, *asset_paths,
+        }
     assert asset["lineage"] is None
     report = f'{pins["contract"]}: {verdict} (evaluation {evaluation})' if verdict else None
     assert asset["partitions"] == [
@@ -64,7 +77,8 @@ def verify_check(directory, pins, subject, commit, evaluation, verdict):
     if evaluation == pins["missing"]:
         attempt, checks = None, None
     else:
-        retained = pins["evaluation"]
+        by_commit = {receipt["commit"]: receipt for receipt in (pins["evaluation"], pins["no_verdict"])}
+        retained = by_commit[evaluation]
         assert retained["commit"] == evaluation
         fence = retained["fence"]
         attempt = dict(invocation=fence["invocation"], id=fence["attempt"],
@@ -82,8 +96,9 @@ def verify_check(directory, pins, subject, commit, evaluation, verdict):
     return root, run_paths, asset_paths, report
 
 
-def browse_check(browser, url, root, pins, version, report, paths):
+def browse_check(browser, url, root, pins, version, report, asset_paths, *, capture=None, run_paths=()):
     page = browser.new_page()
+    paths = [*asset_paths, *run_paths]
     allowed = {url + path for path in (*FRONTEND, *paths)}
     reads = []
 
@@ -108,6 +123,29 @@ def browse_check(browser, url, root, pins, version, report, paths):
         expect(detail.locator("dt:text-is('Version') + dd")).to_have_text(version)
         expect(detail.locator("dt:text-is('Checks') + dd")).to_have_text(report or "Unknown")
         expect(detail.locator("dt:text-is('Schema') + dd")).to_have_text("Unknown")
+        if capture is not None:
+            run = pins["run"]
+            page.get_by_label("Collection").select_option("run")
+            page.get_by_label("Exact ID").fill(run)
+            page.get_by_role("button", name="Find", exact=True).click()
+            page.get_by_role("button", name=f"{run} — {run}", exact=True).click()
+            expect(page.locator("#status")).to_have_text(f'Showing run {run} in generation {root["generation"]}.')
+            expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+            region = page.get_by_role("region", name="Exact source capture window")
+            expect(region.get_by_role("button")).to_have_count(0)
+            original = region.locator("h4:text-is('Original accepted batch') + dl")
+            expect(original.locator("dt:text-is('Materializations') + dd")).to_have_text(version)
+            expect(original.locator("dt:text-is('Batch source schema') + dd")).to_have_text(
+                capture["original"]["batch"]["source_schema"],
+            )
+            expect(region.locator("dt:text-is('Poll result') + dd")).to_have_text("Completed-empty")
+            expect(region.locator("dt:text-is('Landing materialization') + dd")).to_have_text("None — completed-empty")
+            expect(region.locator("dt:text-is('Pending scope digest') + dd")).to_have_text(
+                capture["pending"]["scope"]["digest"],
+            )
+            backlog = region.locator("h3:text-is('Pending batches in application order') + ul > li")
+            expect(backlog).to_have_count(1)
+            expect(backlog.locator("dt:text-is('Materializations') + dd")).to_have_text(version)
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + path for path in paths]
         assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
         assert all(method == "GET" and target in allowed and not {"authorization", "cookie"} & headers.keys()
@@ -148,10 +186,10 @@ def main():
         assert captured["pending"]["batches"][0]["materializations"] == [old]
         assert captured["pending"]["scope"]["consumer"] != pins["capture_pins"]["original"]["consumer"]
 
-        def capture_args(name, pins_):
+        def capture_args(name, pins_, flag="--exact-capture-window"):
             path = native / f"{name}.json"
             private_json(path, pins_)
-            return ["--exact-capture-window", path]
+            return [flag, path]
 
         def check_args(version, selection, commit=None):
             return ["--exact-check", pins["binding"], pins["coordinate"], commit or version["commit"],
@@ -160,7 +198,8 @@ def main():
         def native_bytes():
             # SQLite readers may update the transient shared-memory WAL index.
             # Only the database and WAL (and the private pins) are durable here.
-            return {p.relative_to(native): p.read_bytes() for p in native.iterdir() if p.name != "run.sqlite-shm"}
+            return {p.relative_to(native): p.read_bytes() for p in native.iterdir()
+                    if p.name != "run.sqlite-shm" and p.is_file()}
 
         def export(case, options, error=None):
             directory = host / case / "catalog"
@@ -190,9 +229,63 @@ def main():
         omitted = copy.deepcopy(pins["capture_pins"])
         del omitted["empty_commit"]
         capture_refusals = [
-            (capture_args("cut-one-original", earlier), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE"),
-            (capture_args("cut-three-pending", later), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE"),
-            (capture_args("no-empty-proof", omitted), "INVALID_CATALOG_CAPTURE_WINDOW_PINS"),
+            (capture_args("cut-one-original", earlier), UNAVAILABLE),
+            (capture_args("cut-three-pending", later), UNAVAILABLE),
+            (capture_args("no-empty-proof", omitted), INVALID_PINS),
+        ]
+        joined_fields = {
+            "format": "rustflow.catalog-capture-window-check-pins/1",
+            "result_id": original["subject"]["result_id"],
+            "evaluation_commit": evaluator,
+        }
+        selected = pins["capture_pins"] | joined_fields
+        joined_pass = capture_args("joined-pass", selected, JOINED)
+        joined_unknown = capture_args("joined-miss", selected | {"evaluation_commit": pins["missing"]}, JOINED)
+        no_verdict = pins["no_verdict"]["commit"]
+        joined_no_verdict = capture_args("joined-no-verdict", selected | {"evaluation_commit": no_verdict}, JOINED)
+        joined_refusals = [
+            (capture_args("joined-earlier", earlier | joined_fields, JOINED), UNAVAILABLE),
+            (capture_args("joined-later", later | joined_fields, JOINED), UNAVAILABLE),
+            (capture_args("joined-other-evaluator-cut", selected | {
+                "evaluation_commit": pins["earlier_evaluation"],
+            }, JOINED), UNAVAILABLE),
+            (capture_args("joined-too-many-checks", selected | {
+                "evaluation_commit": pins["large_evaluation"],
+            }, JOINED), "INVALID_CATALOG_PAGE"),
+            (capture_args("joined-other-result", selected | {
+                "result_id": corrected["subject"]["result_id"],
+            }, JOINED), UNAVAILABLE),
+            (capture_args("joined-correction", selected | {
+                "producer_commit": corrected["commit"], "materialization": new,
+                "result_id": corrected["subject"]["result_id"],
+            }, JOINED), UNAVAILABLE),
+            (capture_args("joined-second-subject", selected | {"subject_commit": original["commit"]}, JOINED),
+             INVALID_PINS),
+            (capture_args("joined-null-evaluator", selected | {"evaluation_commit": None}, JOINED), INVALID_PINS),
+            (capture_args("joined-bad-result", selected | {"result_id": old}, JOINED), INVALID_PINS),
+            ([JOINED, valid_capture[1]], INVALID_PINS),
+            ([valid_capture[0], joined_pass[1]], INVALID_PINS),
+            ([JOINED], "INVALID_ARGUMENTS"),
+            ([JOINED, native / "missing.json"], INVALID_PINS),
+            ([JOINED, native], INVALID_PINS),
+        ]
+        for key in ("result_id", "evaluation_commit"):
+            missing_key = {name: value for name, value in selected.items() if name != key}
+            joined_refusals.append((capture_args(f"joined-missing-{key}", missing_key, JOINED), INVALID_PINS))
+        unsafe = capture_args("joined-shared", selected, JOINED)
+        unsafe[1].chmod(0o640)
+        linked = native / "joined-link.json"
+        linked.symlink_to(joined_pass[1])
+        oversized = capture_args("joined-oversized", selected, JOINED)
+        with oversized[1].open("ab") as file:
+            file.write(b" " * (48 * 1024))
+        duplicate = capture_args("joined-duplicate", selected, JOINED)
+        duplicate[1].write_text(duplicate[1].read_text()[:-1] + f', "evaluation_commit": "{evaluator}"}}')
+        joined_refusals += [
+            (unsafe, INVALID_PINS),
+            ([JOINED, linked], INVALID_PINS),
+            (oversized, INVALID_PINS),
+            (duplicate, INVALID_PINS),
         ]
         source_snapshot = native_bytes()
         capture_root, _, capture_detail, capture_paths = generation(export("capture", valid_capture), pins)
@@ -207,6 +300,15 @@ def main():
         ):
             directory = export(case, check_args(version, evaluation))
             checks[case] = verify_check(directory, pins, version["subject"], version["commit"], evaluation, verdict)
+        joined_checks = {}
+        for case, options, evaluation, verdict in (
+            ("joined", joined_pass, evaluator, "PASS"),
+            ("joined-no-evaluation", joined_unknown, pins["missing"], None),
+            ("joined-no-verdict", joined_no_verdict, no_verdict, None),
+        ):
+            joined_checks[case] = verify_check(
+                export(case, options), pins, original["subject"], original["commit"], evaluation, verdict, capture=captured,
+            )
         plain_root, _, plain_detail, plain_paths = generation(export("no-selector", []), pins)
         assert "capture_window" not in plain_detail["data"]
         for options, code in capture_refusals:
@@ -219,7 +321,17 @@ def main():
             ([*valid_check, *valid_capture], "INVALID_ARGUMENTS"),
         ):
             export("check", options, code)
-        roots = {"capture": capture_root, "no-selector": plain_root} | {case: check[0] for case, check in checks.items()}
+        for extra in (valid_capture, valid_check, joined_pass, ["--exact-consumption", joined_pass[1]],
+                      ["--invocations", "extra"], ["--archive", native, "extra"]):
+            joined_refusals += [
+                ([*joined_pass, *extra], "INVALID_ARGUMENTS"),
+                ([*extra, *joined_pass], "INVALID_ARGUMENTS"),
+            ]
+        for options, code in joined_refusals:
+            export("joined", options, code)
+        roots = {"capture": capture_root, "no-selector": plain_root} | {
+            case: check[0] for case, check in (checks | joined_checks).items()
+        }
         assert len({root["generation"] for root in roots.values()}) == len(roots)
         assert len({root["native"]["read_cut"] for root in roots.values()}) == len(roots)
         for case, root in roots.items():
@@ -248,10 +360,13 @@ def main():
                 for case, (root, _, asset_paths, report) in checks.items():
                     version = new if case == "correction" else old
                     browse_check(browser, f"{base}{case}/catalog/", root, pins, version, report, asset_paths)
+                for case, (root, run_paths, asset_paths, report) in joined_checks.items():
+                    browse_check(browser, f"{base}{case}/catalog/", root, pins, old, report, asset_paths,
+                                 capture=captured, run_paths=run_paths)
             finally:
                 browser.close()
-    print("Stopped GET-only: exact original capture and PASS verified in separate generations from one frozen SQLite image;"
-          " completed-empty and scoped backlog retained; correction and omitted evidence never show original PASS.")
+    print("Stopped GET-only: joined generations show the exact original capture, completed-empty, scoped backlog,"
+          " and original PASS or exact Unknown; separate capture/check/ordinary exports also verified.")
 
 
 if __name__ == "__main__":
