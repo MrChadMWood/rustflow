@@ -1409,6 +1409,47 @@ selection of a newer cut if the required cut is missing, and acknowledgement
 does not clear the pending request before the matching invocation exists. Exact
 planning replay neither changes the invocation nor requeues it.
 
+#### Private sensor-to-capture input pin
+
+The Linux SQLite format-77 consumer fixture binds one pending materialization
+to a load root without changing the trigger request envelope. After an accepted
+empty poll, it reads the native pending page at source cut 2 and freezes the
+original materialization as an `ExactCaptureRequest`. The catalog cut's
+`inputs` is the **exact** selection digest (not the pending page digest). The
+verified evaluator may return only the allowed `(key, catalog cut digest)`.
+On reopen, the consumer follows the accepted occurrence/request to that
+retained catalog cut, reconstructs the exact selection from accepted source
+history, and compares the digest before planning the root. The exact digest
+binds the source cut, consumer/target scope and generation, policy,
+materialization, artifact reference, schema and selected reader.
+
+A later correction uses the same coordinate and artifact bytes but has a
+different materialization and schema. Neither that correction, a newer cut
+with the original ID, nor a changed reader can satisfy the original request.
+Reopen recovers the original evaluator receipt after discarding its reply.
+A separate subprocess exits at the logical-run WAL commit before it can reply;
+read-only lookup finds the original run and pending intent without creating
+another. Planning and acknowledging that root leave capture and consumption
+unchanged; the acknowledgement is for **trigger delivery**, not load success.
+
+The catalog/intent rows authenticate the selection but do not retain or locate
+its typed recipe. The fixture supplies the existing canonical
+`ExactCaptureRequest` in a separate scratch file; without it the candidate
+consumer refuses rather than inferring the ID, cut or reader from the current
+head. The missing production handoff is a retained typed recipe (or a durable,
+resolvable reference to it), reopened against the original `inputs` digest
+before load execution. The generic trigger planner does not enforce that
+handoff. This is one request, one input, one bounded page (two batches), and
+canonical recipe parsing bounded by `ExactCaptureRequest::MAX_BYTES`. There
+is no production recipe custody, reader execution, destination write, installed
+or public route, PostgreSQL, or power-loss qualification in this check.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib \
+  native_task::trigger::journey::selected::pinned_load::sensor_pinned_load_reopens_exact_capture_and_refuses_substitution \
+  -- --exact --test-threads=1
+```
+
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.
