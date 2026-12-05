@@ -1267,6 +1267,7 @@ enum PartitionPlannerFixture {
     SparseRegions {
         executable: bool,
     },
+    SparseRecordAuthority,
     MappedNativeOrigin,
 }
 
@@ -1763,6 +1764,9 @@ fn genuine_fixture_with_lineage(
         let sparse = match partition_planner {
             Some(PartitionPlannerFixture::SparseRegions { executable }) => Some(
                 sparse_port_planner_tests::register(&mut store, &owner, executable),
+            ),
+            Some(PartitionPlannerFixture::SparseRecordAuthority) => Some(
+                sparse_port_planner_tests::register(&mut store, &owner, false),
             ),
             Some(PartitionPlannerFixture::MappedNativeOrigin) => Some(
                 sparse_port_planner_tests::register(&mut store, &owner, true),
@@ -3209,14 +3213,27 @@ def down(payload): return payload + 22
             if let Some(sparse) = &sparse {
                 assert_eq!(name, "up");
                 let (binding, active) = sparse_active.unwrap();
-                sparse.check(
-                    &mut store,
-                    &path,
-                    &workflow_id,
-                    &completed,
-                    (&binding, &active),
-                    native_environment.as_ref(),
-                );
+                if matches!(
+                    partition_planner,
+                    Some(PartitionPlannerFixture::SparseRecordAuthority)
+                ) {
+                    sparse.check_record_authority(
+                        &mut store,
+                        &path,
+                        &workflow_id,
+                        &completed,
+                        &binding,
+                    );
+                } else {
+                    sparse.check(
+                        &mut store,
+                        &path,
+                        &workflow_id,
+                        &completed,
+                        (&binding, &active),
+                        native_environment.as_ref(),
+                    );
+                }
                 if native_mapped {
                     drop(active);
                     drop(prior_completion);

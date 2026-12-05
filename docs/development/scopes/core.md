@@ -385,8 +385,81 @@ deployment to the rule operands, ordered per-port anchors and an exact
 acceptance read (including accepted materialization/commit identities and
 missing vs empty evidence) so the reader can independently resolve the cut
 and compare the existing `SubmissionPins`. Do not promote caller arrays,
-latest membership, or output bytes to that authority. No persistence surface
-or registry is added here.
+latest membership, or output bytes to that authority.
+
+#### Ownership decision: issue the selection on the existing workflow history
+
+There is no existing workspace receipt that can safely be reused unchanged.
+`WORKFLOW_INTENDED` is immutable and precedes this same-workflow producer's
+acceptance. A saved workflow plan is also pre-intention and must match the
+plan at intention; `plan_requests` is a closed command envelope, not a
+post-intention evidence record. Repurposing a policy, materialization or
+ordinary `TASK_ADMITTED` receipt would either change what that record proves
+or require admitting a task to retain a selection that may be blocked.
+The native mapped admission lives in a separate database and cannot atomically
+issue workspace facts.
+
+The proposed minimum is a versioned **mapped selection attachment receipt**
+on the existing workflow aggregate, after intention and before any downstream
+claim. Use the existing workflow fact, intent receipt and reference-retention
+mechanisms, not a selection registry or an overwrite of the Plan. For the
+bounded case, allow one original selection per exact downstream child
+command. Use a separate issuance intent (do not occupy the child command's
+task-admission intent); use the child as the fact entity and enforce
+one attachment there under the single fenced writer transaction. The
+authenticated workspace selection owner, not a request from a reader or
+worker, chooses the derivation and evidence policy at issuance.
+Do not backfill old selections from pins or pretend this choice was made at
+workflow intention.
+
+- Bind the workspace and incarnation, original workflow intent, Run/Plan,
+  Definition and downstream child; bind the explicit rule version and
+  operands (intermediate space, calendar/window parameters and static rename
+  for this example), each named input and upstream port with its pinned
+  domain/membership, calendar and finite relation, and each ordered anchor
+  list. Existing immutable references are sufficient for referenced fields.
+- Inside one fenced workspace write transaction, validate that identity,
+  resolve policy and read the evidence at one explicit cut no later than
+  the transaction's predecessor. Commit the cut, exact acceptance scope
+  and existing canonical pins (or an immutable reference and digest) with
+  the attachment fact and its intent receipt. Retain exact commit and
+  materialization references for accepted slices, and rederivable scoped
+  absence witnesses for required-but-missing slices. `NoDependencies` is
+  an empty mapping result, not a coverage assertion, and is distinct from
+  completed-empty capture; an uncovered slice is not proof of absence.
+  This contract must refuse unsupported or ambiguous evidence, not fill
+  gaps with the latest accepted value.
+- In that transaction, an existing receipt for the child resolves against
+  its original intent, exact operands and cut; a changed request conflicts
+  without re-issuing. On reopen, select the attachment through the checked
+  workflow/child history, verify fact/receipt equality and rederive at the
+  original cut in one read transaction before handing off
+  `RetainedMappedInputs`. Retention must include the original policy,
+  operand/membership/calendar and evidence closure. A native admission can
+  later bind the verified attachment reference to its own deployment and
+  operation in its existing transaction; that is not a cross-database atomic
+  write and must not promote an unverified or legacy row to the new route.
+
+`sparse_port_planner_reopens_exact_mapped_record_draft` tests this handoff
+without a persistent-format change. A test-only producer reads the existing
+authenticated workflow and accepted materialization receipts in one SQLite
+snapshot. A fresh read-only connection after discovery resolves an in-memory
+draft through the same existing record types at the original cut, then uses
+the existing `RetainedMappedInputs` interface. `x` yields the exact accepted
+command/materialization and two required misses **relative to the one
+selected upstream child and its fixed assignment**; neither miss certifies
+asset-wide absence. `y` yields `NoDependencies`. Substituting the registered
+rename with equal pins, reversing one port's anchors, advancing the original
+cut, using another incarnation or requesting the materialization before
+registration all refuse.
+The draft is under fixture-controller custody only. There is no persisted
+attachment, production issuer authentication, general coverage authority,
+restore/archive or PostgreSQL check, stock admission change, or dispatch.
+
+```sh
+cargo test --locked --offline -j1 -p flow-store --lib \
+  sparse_port_planner_reopens_exact_mapped_record_draft -- --test-threads=1
+```
 
 ### Read-only condition on mapped prerequisites (bounded R32-S15)
 
