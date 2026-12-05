@@ -3,8 +3,13 @@
 mod catalog;
 #[path = "schema_lineage/consumer_definition.rs"]
 mod consumer_definition;
+#[path = "schema_lineage/owner_retention.rs"]
+mod owner_retention;
 
-use self::consumer_definition::{ConsumerDefinition, policy};
+use self::{
+    consumer_definition::{ConsumerDefinition, deadline, policy},
+    owner_retention::OwnerPin,
+};
 use super::{
     Completed, LIMIT, NAMESPACE, STREAM, durable_database_bytes, journey, observe, schema, window,
 };
@@ -25,9 +30,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions},
     num::NonZeroU64,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Output},
     time::{Duration, Instant},
@@ -38,6 +43,8 @@ const INCARNATION: &str = "sample-warehouse-1";
 const LANDING_DATASET: [&str; 2] = ["fixture-landing", "orders"];
 const TARGET_DATASET: [&str; 2] = ["fixture-target", "orders"];
 const TRANSFORM: &[u8] = include_bytes!("schema_lineage/original_transform.json");
+const ORIGINAL_CUSTODY: &str = "sample-orders-custody-original";
+const OTHER_CUSTODY: &str = "sample-orders-custody-other";
 const LANDING_SHAPE: [[&str; 2]; 3] = [
     ["order", "string"],
     ["quantity", "integer"],
@@ -56,8 +63,8 @@ fn exact_observed_schema_lineage_and_refusal() {
 
 pub(super) struct Original {
     native: NativePoint,
-    definition: ConsumerDefinition,
-    declaration: ArtifactRef,
+    owner: OwnerPin,
+    custody_root: PathBuf,
     later_definition: ConsumerDefinition,
     later_declaration: ArtifactRef,
     source: PathBuf,
@@ -111,6 +118,7 @@ enum Refusal {
     WrongSelection,
     WrongObservation,
     WrongTransform,
+    UnboundOwner,
     UnboundDefinition,
     UnavailableNativeEvidence,
     UnavailableDefinition,
@@ -282,7 +290,6 @@ impl Original {
         root: &Path,
         db: &Path,
         writer: &mut SqliteTaskStore,
-        artifacts: &LocalArtifacts,
         reader: &str,
     ) -> Self {
         let store = SqliteTaskStore::open_read_only(db).unwrap();
@@ -300,8 +307,14 @@ impl Original {
             revision: "original".into(),
             task: "normalize".into(),
         };
+        // This independently configured owner root is not the landing CAS
+        // and is not selected by either the declared object or the inspector.
+        let custody_root = root.join("transform-custody");
+        DirBuilder::new().mode(0o700).create(&custody_root).unwrap();
+        File::open(root).unwrap().sync_all().unwrap();
+        let custody = LocalArtifacts::initialize(&custody_root, NAMESPACE).unwrap();
         let (definition, declaration) =
-            ConsumerDefinition::stage(artifacts, invocation.clone(), TRANSFORM);
+            ConsumerDefinition::stage(&custody, invocation.clone(), TRANSFORM);
         let request = request(
             1,
             0,
@@ -312,13 +325,31 @@ impl Original {
         );
         let native = select(&store, &request, &batch.commit);
         drop(store);
-        definition.submit(writer, artifacts, &native);
+        definition.submit(writer, &custody, &native);
+        let owner = OwnerPin::issue(
+            writer,
+            &custody,
+            &native,
+            &definition,
+            &declaration,
+            ORIGINAL_CUSTODY,
+        );
+        // Another genuinely accepted receipt from a different invocation and
+        // worker carries the same bundle. It is not the provisioned owner.
+        OwnerPin::issue(
+            writer,
+            &custody,
+            &native,
+            &definition,
+            &declaration,
+            OTHER_CUSTODY,
+        );
         // Stage an independently valid later event and its Definition, but
         // do not authorize them under the original invocation.
         let mut newer: Value = serde_json::from_slice(TRANSFORM).unwrap();
         newer["eventTime"] = json!("2026-12-05T01:00:00Z");
         let (later_definition, later_declaration) =
-            ConsumerDefinition::stage(artifacts, invocation, &serde_json::to_vec(&newer).unwrap());
+            ConsumerDefinition::stage(&custody, invocation, &serde_json::to_vec(&newer).unwrap());
         // Fixture-local immutable source export, independent of moving source
         // metadata. At inspection this still has to match the native window.
         let source = root.join("original-source.json");
@@ -341,8 +372,8 @@ impl Original {
         let target_version = target_version(&target).unwrap();
         Self {
             native,
-            definition,
-            declaration,
+            owner,
+            custody_root,
             later_definition,
             later_declaration,
             source,
@@ -385,7 +416,9 @@ impl Original {
         artifacts: &LocalArtifacts,
         target_path: &Path,
     ) -> Result<Checked<'a>, Refusal> {
-        let declaration = self.definition.resolve(store, artifacts, native)?;
+        let custody = LocalArtifacts::open(&self.custody_root, NAMESPACE)
+            .map_err(|_| Refusal::UnavailableDefinition)?;
+        let declaration = self.owner.resolve(store, &custody, native)?;
         let [selected] = native.plan.batches() else {
             return Err(Refusal::WrongSelection);
         };
@@ -496,7 +529,6 @@ impl Original {
         &self,
         store: &SqliteTaskStore,
         artifacts: &LocalArtifacts,
-        cas: &Path,
         corrected: &Completed,
         corrected_reader: &str,
     ) {
@@ -504,6 +536,36 @@ impl Original {
         let commit = &self.native.receipt.completion.commit;
         let selected = select(store, &self.native.request, commit);
         assert!(selected == self.native);
+        // Both owners and their writer handles have gone away. Recover the
+        // refs from the exact native result, not from the staging response.
+        let custody = LocalArtifacts::open(&self.custody_root, NAMESPACE).unwrap();
+        let (definition, declaration) = self.owner.references(store, ORIGINAL_CUSTODY).unwrap();
+        let (original_receipt, original_bundle) = store
+            .lookup_named_bundle(ORIGINAL_CUSTODY)
+            .unwrap()
+            .unwrap();
+        let (other_receipt, other_bundle) =
+            store.lookup_named_bundle(OTHER_CUSTODY).unwrap().unwrap();
+        let original_fence = &original_receipt.completion.fence;
+        let other_fence = &other_receipt.completion.fence;
+        assert_ne!(other_fence.invocation, original_fence.invocation);
+        assert_ne!(
+            other_fence.worker_incarnation,
+            original_fence.worker_incarnation
+        );
+        assert_eq!(other_bundle, original_bundle);
+        for offer in [OTHER_CUSTODY, definition.object.blob_digest(), commit] {
+            assert_eq!(
+                self.owner.references(store, offer).err(),
+                Some(Refusal::UnboundOwner)
+            );
+        }
+        for reference in [&definition.object, &declaration] {
+            assert_eq!(
+                artifacts.read_verified(reference, LIMIT, deadline()),
+                Err(flow_model::Error("ARTIFACT_UNAVAILABLE"))
+            );
+        }
         let inspect = |point, source, target| self.inspect(store, point, source, artifacts, target);
         let positive = inspect(&selected, &self.source, &self.target).unwrap();
         let source = &positive.source.capture.schema;
@@ -567,6 +629,12 @@ impl Original {
         assert_eq!(later.plan.batches(), selected.plan.batches());
         assert_ne!(later.digest(), selected.digest());
         assert_eq!(
+            definition
+                .resolve(store, &custody, &later, &declaration)
+                .err(),
+            Some(Refusal::UnboundDefinition)
+        );
+        assert_eq!(
             inspect(&later, &self.source, &self.target).err(),
             Some(Refusal::UnboundDefinition)
         );
@@ -579,7 +647,7 @@ impl Original {
 
         // A second valid declaration even with identical lineage is not the
         // original policy's exact bytes.
-        let newer = artifacts
+        let newer = custody
             .read_verified(
                 &self.later_declaration,
                 LIMIT,
@@ -590,7 +658,7 @@ impl Original {
         assert_eq!(read_declaration(&newer).unwrap(), transform.lineage);
         assert_eq!(
             self.later_definition
-                .resolve(store, artifacts, &selected)
+                .resolve(store, &custody, &selected, &self.later_declaration)
                 .err(),
             Some(Refusal::UnboundDefinition)
         );
@@ -599,13 +667,29 @@ impl Original {
         let unstored = ConsumerDefinition {
             invocation: InvocationId {
                 revision: "not-submitted".into(),
-                ..self.definition.invocation.clone()
+                ..definition.invocation.clone()
             },
-            object: self.definition.object.clone(),
+            object: definition.object.clone(),
         };
         assert_eq!(
-            unstored.resolve(store, artifacts, &selected).err(),
+            unstored
+                .resolve(store, &custody, &selected, &declaration)
+                .err(),
             Some(Refusal::UnboundDefinition)
+        );
+        let wrong_locator = ArtifactRef::s3(
+            declaration.workspace_id(),
+            declaration.blob_digest(),
+            declaration.byte_count(),
+            "different-bucket",
+            "different-version",
+        )
+        .unwrap();
+        assert_eq!(
+            definition
+                .resolve(store, &custody, &selected, &wrong_locator)
+                .err(),
+            Some(Refusal::WrongTransform)
         );
         let unbound = check_unbound_policy(store, &selected, &self.later_declaration);
         assert_eq!(
@@ -652,25 +736,29 @@ impl Original {
         // fall back to the checked-in declaration or that newer event.
         let remove = |reference: &ArtifactRef| {
             fs::remove_file(
-                cas.join(reference.workspace_id())
+                self.custody_root
+                    .join(reference.workspace_id())
                     .join(reference.local_blob_name().unwrap()),
             )
             .unwrap();
         };
-        remove(&self.declaration);
-        let reopened = LocalArtifacts::open(cas, NAMESPACE).unwrap();
+        drop(custody);
+        remove(&declaration);
         assert_eq!(
-            self.inspect(store, &selected, &self.source, &reopened, &self.target)
-                .err(),
+            inspect(&selected, &self.source, &self.target).err(),
             Some(Refusal::UnavailableDeclaration)
         );
-        remove(&self.definition.object);
+        remove(&definition.object);
         assert_eq!(
-            self.definition.resolve(store, &reopened, &selected).err(),
+            inspect(&selected, &self.source, &self.target).err(),
             Some(Refusal::UnavailableDefinition)
         );
+        let (retained_definition, retained_declaration) =
+            self.owner.references(store, ORIGINAL_CUSTODY).unwrap();
+        assert_eq!(retained_definition.object, definition.object);
+        assert_eq!(retained_declaration, declaration);
         let consumer = store
-            .read_catalog_invocation(&self.definition.invocation)
+            .read_catalog_invocation(&self.owner.consumer)
             .unwrap()
             .unwrap();
         assert!(consumer.accepted.is_none() && consumer.recovery_hold.is_none());
@@ -684,7 +772,7 @@ impl Original {
         }
         assert_eq!(durable_database_bytes(&self.target), unchanged_target);
         println!(
-            "Reopened exact consumer Definition; refused correction, same-materialization cut 2, mixed source/target, substituted Definition, unbound policy and missing declaration/Definition"
+            "Reopened owner-retained consumer Definition and declaration; refused byte-identical alternate receipt, substituted locator, correction, same-materialization cut 2, mixed source/target, substituted Definition, unbound policy and missing declaration/Definition"
         );
         println!(
             "CATALOG_TRANSFORM_HANDOFF {}",

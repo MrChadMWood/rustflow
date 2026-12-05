@@ -911,9 +911,11 @@ The fixture resolves the exact accepted producer and original capture selection
 in one read-only SQLite catalog transaction (source cut 1, reopened at head 3).
 It opens the retained sealed source export, verifies the accepted landing bytes,
 and checks the independently provisioned target schema snapshot. The native
-capture producer does not authenticate a declaration. The fixture checks one
-separately submitted ordered consumer Definition against the original recipe
-and resolves its exact OpenLineage `JobEvent` from the reopened CAS. After the
+capture producer does not authenticate a declaration. The fixture reopens the
+operator-pinned owner's native named-return receipt for the exact Definition and
+declaration references. It checks the separately submitted ordered consumer
+Definition against the original recipe, then reads that `JobEvent` from the
+owner's configured CAS. After the
 fixture exits and removes all native sources, the existing fixture publisher stages ordinary
 v1 pages from the checked projection, which binds the native cut to those page
 details. Chromium shows that native cut and follows the reported declaration
@@ -928,8 +930,9 @@ the same accepted receipt cannot borrow the original projection. A valid
 substituted declaration can yield a different caller-selected policy for the
 same cut, receipt and batch. The capture-only read does not authenticate
 that policy-to-declaration association; the consumer's retained recipe and
-Definition do. A wrong policy, an unbound Definition, or missing verified bytes
-refuse before projection.
+Definition do. A different accepted owner receipt with the same artifact pair,
+a substituted declaration locator, a wrong policy, an unbound Definition or
+missing verified bytes refuse before projection.
 The publisher
 refuses a mixed-cut handoff without changing files, and the browser's correction
 lookup finds no entry. The missing-target view keeps the same native cut,
@@ -938,5 +941,7 @@ verified, but the target version, schema, checks and attached transform
 display Unknown. In both views the browser
 uses only bounded static GETs. This is a private fixture handoff, not a deployed
 exporter, installed native selection path, or evidence for shared storage,
-archives or restore. Retained declaration custody does not replace an
-authorized historical target reader.
+archives or restore. The private owner CAS is excluded from collection by the
+fixture operator; the native receipt alone is not a collection guarantee.
+Retained declaration custody does not replace an authorized historical target
+reader.

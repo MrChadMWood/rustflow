@@ -677,34 +677,48 @@ either declaration.
 
 The [sample consumer Definition](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/schema_lineage/consumer_definition.rs)
 fills that gap for one private ordered invocation. The trusted fixture issuer
-stages the OpenLineage `JobEvent` in the workspace CAS, then stages a bounded,
+stages the OpenLineage `JobEvent` in the owner-provisioned CAS, then stages a bounded,
 canonical adapter Definition preimage containing the normalization identity and
 the full declaration `ArtifactRef`. It submits the Definition blob digest as
 the native invocation's definition with the existing
-[ordered recipe](#sqlite-materialization-inbox-destination). The issuer passes
-the exact invocation ID and Definition `ArtifactRef` as lookup pins; the pins
-do not confer authority by themselves. This is not a portable graph Definition
-or a new native registration format.
+[ordered recipe](#sqlite-materialization-inbox-destination). This is not a
+portable graph Definition or a new native registration format.
 
-After reopening the native database and CAS, the consumer checks the retained
-invocation digest, recipe, scope, and original producer commit with the native
-ordered matcher. It then verifies the Definition bytes, checks that the
-selection policy derives from the normalization identity and the declared
-object digest, and verifies and parses that exact declaration object. Neither
-the capture writer's implementation digest, a free-standing event, nor latest
-metadata can substitute. A cut-2 request for the **same** materialization and
-receipt as cut 1, a real cut-3 correction, an unbound policy, a substituted
-Definition and missing original declaration or Definition bytes all refuse.
-The later event has identical parsed lineage and remains available even when
-the original declaration is removed; the reader does not fall back to it.
+After matching that immutable consumer to the exact producer read, the
+[fixture custody owner](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/schema_lineage/owner_retention.rs)
+fence-accepts the two full references as required slots of an existing native
+named-return result. Acceptance verifies both objects in the owner's dedicated
+local CAS, separate from landing storage. The fixture operator independently
+pins the owner's original admission fence and exact commit, the recipient
+invocation and the CAS root. The owner invocation revision binds the recipient
+and original capture point. A caller's offered commit is not the source of
+those trusted pins. The accepted result is the record for the pair; there is
+no additional registry, and neither artifact reference is carried from staging
+into the reopened reader.
+
+After reopening SQLite read-only at head 3, the reader matches the exact owner
+receipt and slot contract and recovers both references from native history.
+It checks the retained consumer invocation digest, recipe, scope and producer
+commit with the native ordered matcher before reading the Definition and
+declaration. The Definition must name the **full** retained declaration
+reference, and the selection policy must derive from the normalization
+identity and declaration digest. It then verifies and parses the declaration
+bytes. A different owner receipt with the **same bundle bytes**, a bare digest,
+and an equal-digest declaration locator with a different backend/version do not
+substitute. Neither do cut 2 for the **same** materialization and receipt as
+cut 1, a real cut-3 correction, an unbound policy or a substituted Definition.
+If either original object is removed, inspection refuses even though the
+native receipt can still name it and a later valid event with identical parsed
+lineage remains available. There is no latest-pointer or digest fallback.
 
 The sample preview converts `A-17` to `order_id = 17` and copies `quantity = 2`
 to `units`. The Definition does not authenticate the target snapshot: a mixed
 source snapshot and a different target byte version with the same target schema
 both refuse. An unavailable target keeps the verified declaration and original
 source/landing evidence, but the projected target schema, version and attached
-transform stay Unknown. No attempt is dispatched; neither the declaration nor
-the schema observation proves a target write, row causality or consumption.
+transform stay Unknown. The custody attempts only retain metadata; no ordered
+consumer attempt is dispatched. Neither the declaration nor the schema
+observation proves a target write, row causality or consumption.
 
 With a private absolute Cargo target and TMPDIR and an explicit absolute
 path to `sqlite3` (with JSON CLI output), run the Linux source-built fixture:
@@ -723,14 +737,18 @@ asset details before writing a generation. Substituting the cut-2 digest into
 the cut-1 projection cannot switch the published root.
 
 This is bounded R32-J/R32-W07/R32-W17 evidence, not an installed path, a supported
-catalog selector or a target receipt. The test owns its disposable target file
-and grants no DDL authority. The fixture handoff digest is not issuer
-authentication. Integration needs authorized issuance and retention of the
-exact invocation and Definition locator, reachability of both CAS objects
-through supported retention/restore, and independently authorized readers of
-historical source and target versions. Applying a transform and recording
-consumption still needs separate destination authority and an exact effect
-receipt; neither follows from this inspection.
+catalog selector or a target receipt. The same trusted fixture UID plays
+operator and producer, supplies the trusted owner pin and keeps the owner CAS
+out of collection. The managed workflow/saved-plan retention roots do not
+cover this native ordered row or traverse opaque Definition bytes. A named
+receipt does not itself prevent collection, authorize a reader or provide a
+revocation service. Production still needs deployable owner/operator
+authorization and handoff, retention/restore that preserves the exact native
+joins and both objects, and independently authorized historical source and
+target readers.
+The fixture owns its disposable target file and grants no DDL authority.
+Applying a transform and recording consumption still needs separate
+destination authority and an exact effect receipt.
 
 #### Private timer-admitted empty capture (R32-J)
 
