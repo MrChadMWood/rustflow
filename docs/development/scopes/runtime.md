@@ -567,6 +567,56 @@ for `submit`, which checks the ordered IDs against the retained history page.
 The pending digest is not a delivery recipe. There is no public selector or
 automatic dispatch.
 
+#### Private observed-source fixture (R32-J)
+
+The [source reader fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation.rs)
+deploys disposable, content-pinned `sample-orders-v1` source snapshots. It
+reads one bounded regular file, checks its independently selected digest and
+sealed change sequence, observes its column declaration, and selects changes
+in `(after, through]`. `after` must match the native checkpoint's cursor
+(or the initial checkpoint). A source sequence is not a native revision or
+an order ID. The completed result supplies the existing capture descriptor;
+there is no second cursor store. Only a successful read of a sealed interval
+can produce `poll.kind=empty`: a missing source or valid-but-substituted
+snapshot does not produce any descriptor.
+
+The first poll captures an order; the second reads a source schema change
+but finds no new rows; the third sees a higher-sequence correction to that
+same order. A larger, genuinely read window prepared at the second poll's
+predecessor refuses at ingress after the empty poll wins. Both read refusals
+and the stale ingress attempt leave native durable bytes unchanged. After
+reopen and removal of the source snapshots, the fixture verifies the exact
+capture receipts, reads the original and corrected landing bytes by their
+retained artifact references, and checks that the installed pending pages
+at cuts 1 and 2 still contain the original while cut 3 pins both accepted
+identities and their respective schemas and readers. This fixture uses the
+one existing schema field; it is not independent source, landing and target
+schema evidence.
+
+With a private absolute Cargo target and TMPDIR, use the
+[verified wheel-installed engine](../schedule-preparation.md#exact-wheel-checks-for-schedule-restart-manual-wakes-and-ordered-inboxes)
+as `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` for the second command:
+
+```sh
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::observed_source_capture_and_backlog -- --exact
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
+  poll_observation::wheel_installed_observed_source_capture_and_backlog -- --ignored --exact
+```
+
+The ordinary worker completion path does not carry the completed capture
+window, predecessor and schema into native acceptance on its task attempt.
+An ordinary returned object or an omitted output is not permission to invoke
+the deployment-account-only `capture` operator. For automated use, a trusted
+launch/completion handoff must bind the admitted poll occurrence to the
+configured source, exact interval/query/schema policy and native predecessor,
+then bind the actual completed observation (or explicit empty) to the
+authoritative task attempt and atomic capture acceptance. Recovery needs the
+original prepared evidence and accepted receipt, not a fresh read under the
+old occurrence. Only accepted source progress supplies a `pending` cut;
+trigger progress, backlog selection and destination-confirmed progress remain
+separate. The fixture does not wire automation or grant delivery.
+
 #### Private shared ordered S3 handoff
 
 The Linux Rust embedding `capture_inbox::ordered_s3` is separate from the

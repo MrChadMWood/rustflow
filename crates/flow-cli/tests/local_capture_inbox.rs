@@ -1,5 +1,8 @@
 #![cfg(target_os = "linux")]
 
+#[path = "local_capture_inbox/poll_observation.rs"]
+mod poll_observation;
+
 use flow_model::{
     identity::blob_digest,
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
