@@ -1,4 +1,4 @@
-"""Run the private SQLite merge recovery test in a disposable mapped namespace."""
+"""Run private merge recovery or sensor association in a disposable role namespace."""
 
 import hashlib
 import os
@@ -47,7 +47,12 @@ def stage(root, source, name):
 
 
 def main():
-    check(len(sys.argv) == 3, "supply the built local_merge_binding test and installed sidecar")
+    check(
+        len(sys.argv) == 3,
+        "supply the built local_merge_binding test and installed sidecar, "
+        "or the built flow_store unit test and --sensor-association",
+    )
+    association = sys.argv[2] == "--sensor-association"
     check_namespace()
     check(os.getpid() == 1, "launch with private PID and mount namespaces; see store.md")
     check(
@@ -81,8 +86,16 @@ def main():
             device.touch()
             mount(device, "--bind", f"/dev/{name}")
         stage(root, Path(sys.argv[1]), "fixture")
-        stage(root, Path(sys.argv[2]), "sidecar")
-        (root / "merge-fixture").write_text("split roles\n")
+        if not association:
+            stage(root, Path(sys.argv[2]), "sidecar")
+        (root / "merge-fixture").write_text(
+            "sensor association\n" if association else "split roles\n"
+        )
+        test = (
+            "native_task::trigger::journey::selected::pinned_load::"
+            "sensor_pinned_load_checks_owner_role_association"
+            if association else "distinct_uid_reader_recovers_the_original_hold"
+        )
 
         def enter():
             os.chroot(root)
@@ -92,8 +105,7 @@ def main():
 
         subprocess.run(
             [
-                "/fixture", "--ignored", "--exact",
-                "distinct_uid_reader_recovers_the_original_hold", "--nocapture",
+                "/fixture", "--ignored", "--exact", test, "--nocapture",
             ],
             env={
                 "TMPDIR": "/tmp",

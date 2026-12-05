@@ -353,17 +353,33 @@ fn sensor_pinned_load_refuses_split_role_stock_entry() {
     exercise_sensor_load(Exercise::GatedWorker, Some(binary));
 }
 
+#[test]
+#[ignore = "run with the mapped orders_merge_split_roles launcher in sensor-association mode"]
+fn sensor_pinned_load_checks_owner_role_association() {
+    assert_eq!(
+        fs::read_to_string("/merge-fixture").unwrap(),
+        "sensor association\n"
+    );
+    assert_eq!(rustix::process::geteuid().as_raw(), 0);
+    exercise_sensor_load(Exercise::OwnerRoleAssociation, None);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exercise {
     Ordinary,
     Lookalike,
     AtomicGated,
     GatedWorker,
+    OwnerRoleAssociation,
 }
 
 fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
     let protected = exercise != Exercise::Ordinary;
-    let atomic = matches!(exercise, Exercise::AtomicGated | Exercise::GatedWorker);
+    let executes = matches!(
+        exercise,
+        Exercise::GatedWorker | Exercise::OwnerRoleAssociation
+    );
+    let atomic = executes || exercise == Exercise::AtomicGated;
     // Unlike the older format-specific cases, a skipped run must not be
     // mistaken for positive evidence here.
     assert_eq!(FORMAT_VERSION, 70);
@@ -615,8 +631,9 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
             worker: &worker,
             destination: destination.as_ref().unwrap(),
             correction: &corrected_exact,
-            worker_cas: (exercise == Exercise::GatedWorker).then_some(&cas),
+            worker_cas: executes.then_some(&cas),
             merge_sidecar,
+            owner_role_association: exercise == Exercise::OwnerRoleAssociation,
         });
         return;
     }

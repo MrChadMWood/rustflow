@@ -1852,6 +1852,52 @@ RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE="$CARGO_TARGET_DIR/debug/examples/orders_me
   -- --ignored --exact --test-threads=1 --nocapture
 ```
 
+##### Owner-issued association on the same held root
+
+The `--sensor-association` mode of the existing mapped split-role launcher
+checks one private owner-issued association without routing through the
+stock sidecar. The namespace supervisor is now also the separate deployment
+owner (UID 0 maps to the invoking **non-root** host account); the operator
+and independent receipt peer still run as distinct mapped non-root UIDs.
+The operator authenticates the owner socket before reading its answer. The
+owner authenticates the operator on that session, compares the exact
+operator config with a fixed owner-private slot, and independently reopens
+the original invocation, planned recipe and hold through the existing
+read-only unit-test opener. The slot retains the deployment, original
+invocation (including the unmodified catalog Definition), exact recipe and
+intent, singleton resource, attempt/epoch/hold generation, adapter, actor,
+and both peer UIDs and the exact receipt socket. These fields are compared
+as data, not presented as an authorization digest.
+
+The slot is a single `0600` config in a supervisor-controlled `0700`
+directory, not a registry. A new owner process reopens it for every
+session. It requires an exact active record before the operator probes the
+receipt address. The operator and receipt peer check each other's kernel
+UIDs; the peer probe carries no application payload and produces no receipt.
+Missing association, foreign owner/operator/receipt UID, altered
+Definition/recipe/intent/write or role config, and a stale revoke all
+refuse. The serialized fixture owner atomically replaces the exact active
+record with a retained revoked record and syncs the directory. A clean
+reopen rejects even the original offer; issuing into that occupied slot
+does not revive it. The same original hold, recipe and Definition remain
+readable, with one root/attempt and no consumption or reconciliation.
+
+This is only a local held-lookup association fixture: its single-owner
+serialization and private config path are preconditions. It does not
+implement rollback protection against the trusted owner or a restored
+authority directory, live session fencing, credential issuance, a trusted
+runtime format-77 opener, dispatch, destination finality, or hold release.
+The existing stock sidecar refusal above is unchanged.
+
+```sh
+cargo test --offline --locked -j1 -p flow-store --lib --no-run
+fixture=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f \
+  -executable -name 'flow_store-*')
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" --sensor-association
+```
+
 Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.
