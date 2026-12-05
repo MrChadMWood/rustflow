@@ -163,6 +163,8 @@ fn native_monthly_pin_reader_is_strict_bounded_and_keeps_snapshot_backup_interpr
     for wrong in invalid {
         assert_eq!(check(&wrong, None).0, Err(Error("CORRUPT_STORE")));
     }
+    let original_cut = snapshot.cut;
+    drop(snapshot);
 
     let fixture: Value = serde_json::from_slice(include_bytes!(
         "../../../../tests/fixtures/partitions/posix-calendar-libc-v2.json"
@@ -175,6 +177,10 @@ fn native_monthly_pin_reader_is_strict_bounded_and_keeps_snapshot_backup_interpr
         "start_utc":"1672531200","end_utc":"1735689600"}),
         &p,
     );
+    // The validation sweep above is independent of the held-snapshot check.
+    // Pin the same cut again immediately before changing the live calendar.
+    let snapshot = Snapshot::open(&path, &p).unwrap();
+    assert_eq!(snapshot.cut, original_cut);
     let mut writer = Store::open(&path, &p).unwrap();
     let owner = writer.stamp();
     writer
