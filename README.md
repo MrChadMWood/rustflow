@@ -38,6 +38,15 @@ security, reliability, or production readiness.
 
 Issues, independent reviews, reproducible benchmarks, and contributions are welcome.
 
+## Getting started
+
+On x86-64 Linux with glibc and standard CPython 3.13 or 3.14:
+
+1. [Build a preview wheel from source](docs/development/local-preview-package.md#build-and-install).
+2. [Install that wheel and run your first Python DAG with SQLite](docs/runbooks/local-preview.md#install-and-run-outside-the-checkout). The guide also shows how to inspect the retained results after the workers stop.
+
+For a local PostgreSQL setup, see the [Unix-socket preview guide](docs/runbooks/postgres-preview.md).
+
 ## Development
 
 Start with the [documentation](docs/index.md) and
