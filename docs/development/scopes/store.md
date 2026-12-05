@@ -1251,13 +1251,45 @@ listener or asserting the exact saved confirmation and rejects role/address
 substitution. It checks that the attempt stays held, no consumption or target
 materialization is accepted, and the destination is not applied again.
 
-A positive split-UID recovery run still needs an independently launchable
-non-root receipt UID, a receipt-owned socket directory with operator connect
-access, and read-only traversal/file access to the original operator-owned
-SQLite destination. A synthetic UID pin, a process under the operator UID,
-or existing host accounts without those grants do not provision the role.
-The previous same-UID result is not evidence for this contract. Stock/public
-activation, ordered dispatch, and multi-host provisioning are separate.
+For the positive split-UID check, run the following from the checkout with a
+fresh absolute `CARGO_TARGET_DIR`, a private absolute `TMPDIR`, and
+`installed_merge` set to the absolute path of the byte-verified sidecar built
+above. `TMPDIR` must be on a supported local CAS filesystem (not tmpfs). The
+launcher needs existing Linux unprivileged user/mount/PID/network
+namespaces and subordinate UID/GID mappings (`unshare --map-auto`), plus
+`mount`, `umount`, `ldd` and Python 3. It fails rather than substituting a
+same-UID process if those prerequisites are unavailable.
+
+```sh
+cargo test --offline --locked -j1 -p flow-runtime --test local_merge_binding --no-run
+fixture=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -type f \
+  -executable -name 'local_merge_binding-*')
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge"
+```
+
+The launcher prints the real parent UID/GID mappings and executable hashes.
+It stages the two trusted local executables and their loader/libraries in a
+private chroot, so all trusted ancestors are mapped without loosening the
+path checks. Only the fixture supervisor has namespace root. The sidecar
+processes use mapped non-root operator UID 2 and receipt UID 1 with shared
+GID 1; no host accounts, privileges, or service configuration are changed.
+
+The test commits the zero-row destination receipt with no receipt listener.
+After the writer exits, it stops the unresolved attempt through native
+cancellation, observes the retained hold on reopen, and removes the CAS.
+It refuses a listener with the expected socket owner and wrong peer UID,
+and the real receipt service refuses a connecting non-operator UID even
+with the exact binding. The receipt UID can read the original SQLite file
+but cannot write it, create a journal beside it, or open native state.
+After those refusals leave the hold untouched, a fresh receipt service and
+operator process reconcile. Passive native reopen proves the original
+attempt, exact confirmation, audited consumption and hold release with no
+target materialization. The destination bytes, singleton receipt count,
+and one apply call are unchanged. This is local split-role recovery only:
+it is not a crash-during-commit, stock/public activation, ordered dispatch,
+or multi-host provisioning result.
 
 ### Native trigger acceptance
 
