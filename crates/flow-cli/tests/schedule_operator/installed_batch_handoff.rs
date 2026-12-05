@@ -101,6 +101,21 @@ fn reserved_cut(
 #[test]
 #[ignore = "requires a matching stock wheel, separately installed typed provisioner, and Linux user namespaces"]
 fn wheel_timer_and_private_provisioner_accept_original_batch_once() {
+    exercise_installed_batch(None);
+}
+
+#[test]
+#[ignore = "requires the installed timer/provisioner pair and an exact-built Linux flow-store unit test executable"]
+fn wheel_timer_original_batch_reaches_read_only_sensor_selection() {
+    let probe = PathBuf::from(
+        std::env::var_os("RF_M405_INSTALLED_CAPTURE_SENSOR_PROBE")
+            .expect("flow-store unit test executable required"),
+    );
+    assert!(probe.is_absolute() && probe.is_file());
+    exercise_installed_batch(Some(&probe));
+}
+
+fn exercise_installed_batch(sensor_probe: Option<&Path>) {
     const PREFIX: &str = "flow-scheduled-batch-provisioner: ";
     let flow = installed_flow();
     let stock = installed_binary();
@@ -318,6 +333,7 @@ fn wheel_timer_and_private_provisioner_accept_original_batch_once() {
             .unwrap()
     );
     assert_eq!(replay["evaluation_id"], evaluation.id);
+    let evaluation_id = evaluation.id.clone();
     assert_eq!(replay["request_key"], KEY);
     assert_eq!(
         replay["capture"],
@@ -374,8 +390,92 @@ fn wheel_timer_and_private_provisioner_accept_original_batch_once() {
     assert_eq!(task.receipt, receipt);
     assert_eq!(task.attempts.len(), 1);
     assert!(reader.ready(None, 2).unwrap().ready.is_empty());
+    if let Some(probe) = sensor_probe {
+        check_sensor_selection(probe, &fixture.db, &reader, &evaluation_id, &receipt, batch);
+    }
     assert_eq!(commands(), retained_commands);
     assert_eq!(durable(), after);
+}
+
+fn check_sensor_selection(
+    probe: &Path,
+    db: &Path,
+    reader: &SqliteTaskStore,
+    occurrence: &str,
+    receipt: &Receipt,
+    batch: &flow_model::native_task::AcceptedCaptureBatch,
+) {
+    use flow_model::native_selection::{CaptureSelectionRequest, ExactCaptureRequest};
+    use std::{collections::BTreeMap, num::NonZeroU64};
+
+    let [material] = batch.materializations.as_slice() else {
+        panic!("expected one original materialization");
+    };
+    // This reader pin comes from the separately provisioned fixture's reader
+    // contract, not the latest schema or a reader inferred from native rows.
+    let schema = schema(&V1);
+    let reader_pin = blob_digest(READER);
+    assert_eq!(batch.capture.schema, schema);
+    assert_eq!(material.binding, format!("asset_binding:{reader_pin}"));
+    let cut = batch.capture.revision().unwrap();
+    assert_eq!(cut, 1);
+    let request = CaptureSelectionRequest {
+        consumer: "installed-capture-sensor-probe",
+        target: "warehouse",
+        target_incarnation: "warehouse-v1",
+        generation: NonZeroU64::MIN,
+        policy: &blob_digest(b"fixture exact scheduled capture sensor selection"),
+        source: STREAM,
+        cut,
+        after: 0,
+        limit: 1,
+        readers: &BTreeMap::from([(schema, reader_pin.clone())]),
+        exact_inputs: Some(std::slice::from_ref(&material.id)),
+    };
+    let recipe = ExactCaptureRequest::from_request(&request).unwrap();
+    let pinned = reader.plan_capture_inputs(&request).unwrap();
+    let [selected] = pinned.batches() else {
+        panic!("expected one input on the original installed source");
+    };
+    assert_eq!(&selected.batch, batch);
+    assert_eq!(selected.reader, reader_pin);
+
+    // Pass only trusted harness metadata. The selector must reopen the same
+    // path and verify the pins against native history, not import that history.
+    const CASE: &str = "native_task::trigger::journey::selected::installed_capture::read_original_format70_capture";
+    let output = Command::new(probe)
+        .args(["--exact", CASE, "--ignored", "--nocapture"])
+        .env("RUSTFLOW_TEST_INSTALLED_CAPTURE_DB", db)
+        .env(
+            "RUSTFLOW_TEST_INSTALLED_CAPTURE_PINS",
+            serde_json::to_string(&(
+                occurrence,
+                receipt,
+                recipe.canonical_json(),
+                pinned.digest(),
+            ))
+            .unwrap(),
+        )
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = format!(
+        "ORIGINAL_FORMAT70_SELECTION occurrence={} commit={} cut={} materialization={} schema={} reader={} selection={} same_store=FORMAT_REFUSED",
+        occurrence,
+        batch.commit,
+        cut,
+        material.id,
+        batch.capture.schema,
+        reader_pin,
+        pinned.digest()
+    );
+    assert!(stdout.lines().any(|line| line == report), "{stdout}");
+    println!("{report}");
 }
 
 #[test]
