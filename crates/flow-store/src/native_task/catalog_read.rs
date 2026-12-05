@@ -6,6 +6,9 @@ use flow_model::{
     protected_admission::MAX_WRITE_SCOPES,
 };
 
+mod exact_check;
+pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
+
 pub const MAX_CATALOG_BATCHES: usize = 8;
 pub const MAX_CATALOG_INVOCATIONS: usize = 64;
 
@@ -221,6 +224,14 @@ pub struct CatalogAcceptedRun {
     pub archives: Vec<OutcomeBatch>,
 }
 
+/// The accepted run, exact invocation points, and optional selected subject
+/// and evaluation evidence from the same read-only cut.
+pub type CatalogExportExactCheck = (
+    CatalogAcceptedRun,
+    Vec<Option<CatalogInvocationEvidence>>,
+    Option<CatalogVersionCheckEvidence>,
+);
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CatalogInvocationEvidence {
     pub invocation: InvocationId,
@@ -396,8 +407,8 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
     ) -> Result<CatalogAcceptedRun> {
-        self.read_catalog_run_selection(run, assets, batches, &[])
-            .map(|(read, _)| read)
+        self.read_catalog_run_selection(run, assets, batches, &[], None)
+            .map(|(read, _, _)| read)
     }
 
     /// Capture the accepted run, batch pins and exact invocation evidence in
@@ -412,7 +423,29 @@ impl SqliteTaskStore {
         invocations: &[InvocationId],
     ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>)> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
-        self.read_catalog_run_selection(run, assets, batches, invocations)
+        self.read_catalog_run_selection(run, assets, batches, invocations, None)
+            .map(|(read, points, _)| (read, points))
+    }
+
+    /// Extend the existing read-only export cut with one exact materialization
+    /// and evaluation selection. These independent points need not belong to
+    /// `run`; both are resolved by commit key in the same deployment database.
+    /// No name/head lookup, CAS access, or dispatch/gating authority.
+    ///
+    /// `None` in the third field means the exact materialization is unavailable.
+    /// See [`CatalogVersionCheckEvidence`] for absent evaluations and verdicts.
+    /// Invalid selectors and inconsistent retained evidence refuse the whole cut.
+    pub fn read_catalog_export_with_exact_check(
+        &self,
+        run: &str,
+        assets: &[String],
+        batches: &[String],
+        invocations: &[InvocationId],
+        check: &CatalogExactCheckSelection,
+    ) -> Result<CatalogExportExactCheck> {
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        check.validate()?;
+        self.read_catalog_run_selection(run, assets, batches, invocations, Some(check))
     }
 
     fn read_catalog_run_selection(
@@ -421,7 +454,8 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
         invocations: &[InvocationId],
-    ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>)> {
+        check: Option<&CatalogExactCheckSelection>,
+    ) -> Result<CatalogExportExactCheck> {
         require(
             valid_key(run)
                 && assets.len() <= 4
@@ -469,8 +503,12 @@ impl SqliteTaskStore {
                 Ok(point)
             })
             .collect::<Result<Vec<_>>>()?;
+        let checked = match check {
+            Some(check) => self.read_catalog_version_check_at(&tx, check)?,
+            None => None,
+        };
         tx.commit()?;
-        Ok((selection, points))
+        Ok((selection, points, checked))
     }
 
     pub(super) fn read_catalog_batches_at(
