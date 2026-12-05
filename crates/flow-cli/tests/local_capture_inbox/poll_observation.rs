@@ -1,6 +1,8 @@
 //! A fixture-local source reader, not a stock worker completion attachment.
 #[path = "poll_observation/ordinary_binding.rs"]
 mod ordinary_binding;
+#[path = "poll_observation/schema_lineage.rs"]
+mod schema_lineage;
 
 use super::{Scratch, durable_database_bytes};
 use flow_model::{
@@ -71,6 +73,8 @@ struct Change {
 struct Completed {
     capture: EmptyCapture,
     rows: Option<String>,
+    snapshot_pin: String,
+    columns: Vec<[String; 2]>,
 }
 
 impl Completed {
@@ -104,6 +108,19 @@ fn cursor(seq: u64) -> String {
 
 fn schema(columns: &impl Serialize) -> String {
     blob_digest(&serde_json::to_vec(&("fixture-order-columns-v1", columns)).unwrap())
+}
+
+fn window(after: u64, through: u64, snapshot_pin: &str) -> String {
+    blob_digest(
+        &serde_json::to_vec(&(
+            "fixture-order-snapshot-range-v1",
+            STREAM,
+            after,
+            through,
+            snapshot_pin,
+        ))
+        .unwrap(),
+    )
 }
 
 fn observe(
@@ -160,25 +177,18 @@ fn observe(
             source: STREAM.into(),
             expected_revision: head.revision,
             next_cursor: cursor(through),
-            window: blob_digest(
-                &serde_json::to_vec(&(
-                    "fixture-order-snapshot-range-v1",
-                    STREAM,
-                    after,
-                    through,
-                    snapshot_pin,
-                ))
-                .unwrap(),
-            ),
+            window: window(after, through, snapshot_pin),
             schema: schema(&snapshot.columns),
         },
         rows: (!rows.is_empty()).then(|| serde_json::to_string(&rows).unwrap()),
+        snapshot_pin: snapshot_pin.into(),
+        columns: snapshot.columns,
     })
 }
 
 #[test]
 fn observed_source_capture_and_backlog() {
-    journey(Path::new(env!("CARGO_BIN_EXE_flow-local")));
+    journey(Path::new(env!("CARGO_BIN_EXE_flow-local")), None);
 }
 
 #[test]
@@ -196,10 +206,10 @@ fn wheel_installed_observed_source_capture_and_backlog() {
             .canonicalize()
             .unwrap()
     );
-    journey(&engine);
+    journey(&engine, None);
 }
 
-fn journey(engine: &Path) {
+fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
     let parent = std::env::temp_dir().canonicalize().unwrap();
     let root = Scratch(parent.join(format!("rf-source-observation-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
@@ -279,6 +289,9 @@ fn journey(engine: &Path) {
     );
     let head1 = store.checkpoint(STREAM).unwrap();
     assert_eq!(head1.cursor.as_deref(), Some(cursor(1).as_str()));
+    let lineage = inspect_schema_with.map(|sqlite| {
+        schema_lineage::Original::retain(sqlite, &root.0, &store, &first_receipt, &reader1)
+    });
 
     let schema_change_pin = blob_digest(SCHEMA_CHANGE);
     let unchanged = durable_database_bytes(&db);
@@ -340,7 +353,7 @@ fn journey(engine: &Path) {
     fs::remove_file(&source).unwrap();
     fs::remove_file(&correction_source).unwrap();
     drop(store);
-    let store = SqliteTaskStore::open(&db).unwrap();
+    let store = SqliteTaskStore::open_read_only(&db).unwrap();
     assert_eq!(call("capture", &deployed(&gap), 0), gap_receipt);
     assert_eq!(
         store.checkpoint(STREAM).unwrap(),
@@ -361,16 +374,16 @@ fn journey(engine: &Path) {
     for (i, (batch, observation, receipt, reader, bytes)) in [
         (
             &batches[0],
-            first,
+            &first,
             first_receipt,
-            reader1,
+            &reader1,
             br#"[{"seq":1,"order":"A-17","quantity":2}]"#.as_slice(),
         ),
         (
             &batches[1],
-            corrected,
+            &corrected,
             corrected_receipt,
-            reader2,
+            &reader2,
             br#"[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#.as_slice(),
         ),
     ]
@@ -402,4 +415,10 @@ fn journey(engine: &Path) {
     }
     assert_eq!(page["batches"].as_array().unwrap().len(), 2);
     assert_eq!(page["next_after"], Value::Null);
+    if let Some(lineage) = lineage {
+        let unchanged = durable_database_bytes(&db);
+        lineage.check(&store, &artifacts, &first, &corrected, &reader2);
+        assert_eq!(store.checkpoint(STREAM).unwrap().revision, 3);
+        assert_eq!(durable_database_bytes(&db), unchanged);
+    }
 }
