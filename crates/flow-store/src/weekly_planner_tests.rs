@@ -19,6 +19,8 @@ use std::collections::BTreeSet;
 
 #[path = "backfill_selection.rs"]
 mod backfill_selection;
+#[cfg(target_os = "linux")]
+pub(super) use backfill_selection::observe_backfill_runtime;
 pub(super) use backfill_selection::{BACKFILL_SOURCE, register_backfill};
 
 pub(super) struct Weekly {

@@ -1,5 +1,5 @@
-//! Private one-slice consumer of the checked offline selection. Stops at the
-//! common native attempt boundary; no worker, publication or new run.
+//! Private one-slice consumer of the checked offline selection. No installed
+//! dispatch, native publication or new run.
 use super::*;
 use crate::native_task::{CommandError, SqliteTaskStore};
 use flow_model::{
@@ -8,6 +8,10 @@ use flow_model::{
     },
     protected_admission::{OperationBinding, ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
+
+#[path = "backfill_execution.rs"]
+mod execution;
+pub(crate) use execution::observe_backfill_runtime;
 
 const NAMESPACE: &str = "private-backfill-admission";
 const LEASE_MS: u32 = 30_000;
@@ -31,6 +35,14 @@ struct CheckedSlice {
     // Exact canonical preimage; only its digest is stored in native inputs.
     // Recover it from the pinned workspace and compare before another claim.
     inputs: Vec<u8>,
+    worker: Option<execution::Origin>,
+}
+
+struct Executable {
+    run: String,
+    pins: Value,
+    predecessor_admission: String,
+    worker: Option<execution::Origin>,
 }
 
 fn text(value: &Value) -> Result<&str, Error> {
@@ -66,8 +78,19 @@ impl FixedSelection<'_, '_> {
         let predecessor = &row["predecessor"];
         let commit = text(&predecessor["materialization"]["commit"])?;
         let producer = r.asset_record(self.request.producer)?;
-        let (run, executable, predecessor_admission) =
-            executable_at(r, commit, &report, &producer["record"]["payload"], source)?;
+        let Executable {
+            run,
+            pins: executable,
+            predecessor_admission,
+            worker,
+        } = executable_at(
+            r,
+            commit,
+            &report,
+            &producer["record"]["payload"],
+            source,
+            self.rules.admission == Some(true),
+        )?;
         let definition = digest(
             "rustflow/private-backfill-executable/v1",
             &executable,
@@ -138,6 +161,7 @@ impl FixedSelection<'_, '_> {
             invocation,
             protected,
             inputs,
+            worker,
         })
     }
 }
@@ -151,7 +175,8 @@ fn executable_at(
     report: &Value,
     producer: &Value,
     configured_source: &[u8],
-) -> Result<(String, Value, String), Error> {
+    execute: bool,
+) -> Result<Executable, Error> {
     let c = &reader.connection;
     let p = reader.profile;
     let operation = reader.read_operation()?;
@@ -211,16 +236,20 @@ fn executable_at(
             return Err(ORIGIN_MISMATCH);
         }
         let run = text(&admitted["binding"]["run_id"])?;
-        Ok((
-            run.to_owned(),
-            object!({
+        let worker = execute
+            .then(|| execution::Origin::read(reader, &owner, source_cut, context, &capture))
+            .transpose()?;
+        Ok(Executable {
+            run: run.to_owned(),
+            pins: object!({
                 "source":context["source_id"],"source_digest":context["source_digest"],
                 "callable":context["callable"],"environment":context["environment_id"],
                 "definition":context["definition_id"],"outputs":outputs,
                 "effect_contract":context["effect_contract"],
             }),
-            admission_digest,
-        ))
+            predecessor_admission: admission_digest,
+            worker,
+        })
     })();
     operation.finish(c, result)
 }
@@ -252,6 +281,7 @@ pub(super) fn check(
     fixed: FixedSelection<'_, '_>,
     [eligible, blocked]: [&PartitionSelection; 2],
     pin: &Value,
+    execute: bool,
 ) {
     let scratch = Scratch::new("private-backfill-admission");
     let path = scratch.path().join("native.sqlite");
@@ -307,6 +337,7 @@ pub(super) fn check(
     assert_eq!(rebound.inputs, selected.inputs);
     assert_eq!(rebound.invocation, selected.invocation);
     assert_eq!(rebound.protected, selected.protected);
+    assert_eq!(rebound.worker, selected.worker);
     let mut substituted = rebound.invocation.clone();
     substituted.inputs = identity::blob_digest(b"substituted predecessor evidence");
     assert!(matches!(
@@ -361,27 +392,50 @@ pub(super) fn check(
     assert_eq!(attempt, admission.fence.attempt);
     assert!(!released);
 
+    if execute {
+        execution::check(
+            fixed,
+            &rebound,
+            eligible,
+            admission,
+            native,
+            &path,
+            scratch.path(),
+        );
+        assert_eq!(counts(), (1, 1, 1, 0));
+    }
+
     // Cancellation arbitration on the same declaration in a separate clean
     // fixture deployment. No repeat or cross-incarnation handoff is implied.
     let cancelled_path = scratch.path().join("cancelled.sqlite");
     let mut cancelled = SqliteTaskStore::initialize(&cancelled_path, NAMESPACE).unwrap();
     let authority = cancelled.deployment().clone();
-    let worker = cancelled.register_worker("cancel-fixture").unwrap();
     selected.submit(&mut cancelled, &authority).unwrap();
     assert_eq!(
         cancelled.cancel(&selected.invocation.id).unwrap(),
         Cancellation::CancelledBeforeDispatch
     );
+    drop(cancelled);
+    let mut cancelled = SqliteTaskStore::open(&cancelled_path).unwrap();
+    assert_eq!(cancelled.deployment(), &authority);
+    assert_eq!(
+        cancelled.cancel(&selected.invocation.id).unwrap(),
+        Cancellation::CancelledBeforeDispatch
+    );
+    let worker = cancelled.register_worker("cancel-fixture").unwrap();
     assert!(
         rebound
             .claim(&mut cancelled, &authority, &worker)
             .unwrap()
             .is_none()
     );
+    assert!(cancelled.ready(None, 1).unwrap().ready.is_empty());
+    assert!(cancelled.pending_outcomes(1).unwrap().is_empty());
     let count: i64 = rusqlite::Connection::open(&cancelled_path)
         .unwrap()
         .query_row(
-            "SELECT (SELECT count(*) FROM attempt) + (SELECT count(*) FROM write_reservation)",
+            "SELECT (SELECT count(*) FROM attempt) + (SELECT count(*) FROM write_reservation)
+                  + (SELECT count(*) FROM accepted)",
             [],
             |r| r.get(0),
         )
