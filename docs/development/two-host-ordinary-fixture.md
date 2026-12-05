@@ -37,6 +37,74 @@ syntax. Other binding/route labels refer to independently reviewed operator
 inputs, **never** passwords, DSNs, S3 credentials or SSH keys. Even a valid
 operator-input file reports `live_ready: false`.
 
+## Restart preflight (separate DB host)
+
+The preceding handoff is a single-service-generation contract. The restart
+fixture places PostgreSQL outside both worker allocations and adds a checked
+split around the [maintenance barrier](postgres-maintenance-access.md). Run
+from the checkout root:
+
+```sh
+python3 -B -m tools.cross_host_restart --example
+python3 -B -m unittest tools.tests.test_cross_host_restart
+python3 -B -m tools.cross_host_restart \
+  --metadata "$REVIEWED_METADATA" --restart-inputs "$REVIEWED_RESTART_INPUTS" \
+  --plan "$REVIEWED_PLAN" --source "$FIXTURE_SOURCE"
+```
+
+The example emits synthetic metadata, restart inputs and the checked projection.
+For the operator invocation use independently reviewed values and the original
+native plan file, not the example relabeled as real provisioning. Missing or
+invalid inputs exit 2 before issuing any command, dial, allocation or grant.
+The command reads only the three named local files (bounded regular files, no
+final-component symlinks). It checks plan bytes, not native lowering or the
+authenticity of the referenced reviews. Success still reports `live_ready:
+false`. Do not ship this invocation as a public launch or deployment command.
+
+Supply the base inputs below and these restart-specific inputs:
+
+| Required input | What the coordinator and operator must resolve |
+| --- | --- |
+| Installed binaries, plan and both worker installations | Exact source, tree, lock and platform-tagged SDK artifact hashes; `flow-shared-worker`, `flow-publication-owner`, reviewed helper binaries and interpreter/dependency provenance. Reuse the byte and wheel provenance checks from [`installed_shared_preflight.py`](../../tools/tests/installed_shared_preflight.py); its scratch layout and mapped loopback runner are local-only. Measure path-local decoder origins on A and B. |
+| DB-host preselection and replacement retained-plan selection | One private bootstrap with the exact plan and the A selection; separately verify B's authorized selection against the retained plan. No fresh-plan import on restart, no forwarded registration ACK and no live debit copied to another machine. |
+| Per-host publication, independent replacement receipt caller, exact-version oracle and operator decoy | Resolve the two forced publication scopes at the DB host. B's independent recovery caller needs a provisioned TLS route and distinct discovery/replay starts, not a serving grant and not the loopback Rust fixture caller. The object operator can place a newer equal-byte version; B's input path must still issue the GET with the original version and check the returned version, not merely its bytes. |
+| Service observer and old provider/owner disposition | Pin the persistent system identifier, database OID/name, native namespace/incarnation, exact supervisor boundary and generation. Inventory each old route and principal name/OID, exact publisher binding, already delivered FDs/channels and independent B recovery principal; account also for old provider credentials, sessions and staged files. Use the real trusted `PostgresObservations` owner, not an evidence record constructed from the requested scope. Verify stale-specific denial while fresh access works; do not retire an unrelated principal. |
+| Old and fresh server-run allocations | Keep one nonreused fresh generation identifier tied by the service owner to the observed restarted postmaster. The old run covers bootstrap and A (one registration, three worker, three publication starts); the fresh run covers B's metadata recovery and consumer (two recovery, five worker, three publication starts). Count every actual startup including failed ones. Explicitly allocate setup, identity/health, every targeted old-route denial, B's authenticated probe and retirement as applicable; the example counts are not a real service capacity proof. Separate object administration from SQL accounting. |
+
+The preflight projects stage scope and budgets; it does not create assignment
+stores. `SqlEpochAdmission.maintain` owns closing and publishing readiness for
+the persistent service and returns the actual fresh `ServiceRun`.
+`PostgresMaintenanceControl` must confirm old ingress and owner disposition,
+complete stop, same database/native identity, old-access denial, exact
+publisher retirement and B's independent access before that publication.
+After the barrier, the fixture driver must bind the observed fresh generation
+to B's local, disjoint recovery/consumer allocations and gate releases against
+that confirmation. The current `SqlEpochAdmission` reuses one template across
+epochs; the projected heterogeneous stage plans are **not** templates to
+install in that root, nor permission to create ungated local grants.
+
+For the positive restart case, use the old `read_binding` and the observed
+fresh `ServiceRun` (instance = PostgreSQL allocation) to supply `check_replay`
+with independent original and replayed native snapshots. Compare the same invocation, attempt, commit,
+bucket/key/version, byte count, digest, canonical bundle and receipt digests.
+Capture all startup attempts and object operations, not just successful
+exchanges: one discovery and one replay start, zero object requests in
+recovery. Only a confirmed exact replay can proceed to the separate consumer
+case. Missing receipt or a mismatch stops the fixture without a producer
+repeat, a resend, a recovery redial, a latest GET or a fresh acceptance. No
+digest or snapshot replaces the native receipt lookup, the live barrier, or
+B's exact-version wire observation before the consumer body.
+
+The disposable PostgreSQL peer observer can check the native restart portion
+locally using the container-compatible `flow-local` test binary and the
+[existing observer command](postgres-maintenance-access.md#native-receipt-join-on-the-same-private-peer-fixture).
+That uses a test byte source and local peers. The installed HTTPS fixture
+checks decoy/latest versus original-version selection separately. Neither
+establishes independent-host recovery or their joined behavior. A real run
+still needs the independent host allocations, route/role and installation
+evidence, reviewed B-local recovery and retained-selection bindings, and
+authorized service/publisher lifecycle control.
+
 ## Inputs and scope
 
 | Supplied independently | What the offline contract checks |
