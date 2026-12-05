@@ -42,6 +42,9 @@ mod expansion_discovery;
 pub use expansion_discovery::PreparedKeyedDiscovery;
 #[path = "admitted_port.rs"]
 mod admitted_port;
+#[path = "mapped_history.rs"]
+mod mapped_history;
+pub use mapped_history::{MappedHistoryCut, MappedPairQuery, RetainedMappedPair};
 #[path = "asset_alias.rs"]
 mod asset_alias;
 #[path = "asset_capture.rs"]

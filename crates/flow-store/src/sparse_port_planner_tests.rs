@@ -445,6 +445,105 @@ impl Sparse {
             &retained,
         );
         assert_eq!(reopened.connection.total_changes(), 0);
+
+        // Separately exercise the native historical reader without changing its
+        // current cut or handing it fixture rules, plan pins or evidence maps.
+        let reader = Snapshot::open(path, profile).unwrap();
+        assert!(reader.cut > reopened.cut);
+        let plan = &readback["invocations"][0];
+        let definition = plan["asset_inputs"][0]["port"]["owner"]["definition_id"]
+            .as_str()
+            .unwrap();
+        let input = TaskPort::input(
+            &TaskOwner::new(definition, "down", profile.limits).unwrap(),
+            "x",
+            profile.limits,
+        )
+        .unwrap();
+        let anchor =
+            PartitionSelection::parse(&self.assignments()["down"], profile.limits).unwrap();
+        let at = MappedHistoryCut {
+            cut: expected_cut,
+            incarnation: namespace["incarnation"].as_str().unwrap(),
+        };
+        let query = MappedPairQuery {
+            at,
+            workflow,
+            input: &input,
+            relation: &self.mapping,
+            anchor: &anchor,
+            materialization: id,
+        };
+        let exact = reader.read_workflow_mapped_pair(query).unwrap();
+        assert_eq!(exact.workspace, expected_cut.namespace);
+        assert_eq!(exact.incarnation, at.incarnation);
+        assert_eq!(exact.evidence_sequence, expected_cut.sequence);
+        assert_eq!(exact.workflow, workflow);
+        let operation = reader.read_operation().unwrap();
+        let expected = read_workflow(&reader, &store.stamp(), workflow);
+        let (initial, _) = operation.finish(&reader.connection, expected).unwrap();
+        assert_eq!(
+            exact.workspace_plan,
+            initial["records"]["plan"]["record_id"]
+        );
+        assert_eq!(exact.consumer_command, initial["task_commands"]["down"]);
+        assert_eq!(exact.input, input);
+        assert_eq!(object!(exact.upstream), inputs[0]["upstream"]);
+        assert_eq!(exact.relation, self.mapping);
+        assert_eq!(exact.anchor, anchor);
+        assert_eq!(object!(exact.slice), slices[0]["slice"]);
+        assert_eq!(object!(exact.accepted), slices[0]["evidence"]["pin"]);
+        assert_eq!(exact.asset_binding, binding);
+        assert_eq!(exact.producer_attempt, completed["attempt_id"]);
+        assert_eq!(
+            exact.result,
+            completed["outputs"]["other"]["result"]["record_id"]
+        );
+        let other_anchor =
+            PartitionSelection::parse(&selection(&self.days, &self.days_time, 3), profile.limits)
+                .unwrap();
+        assert_eq!(
+            reader.read_workflow_mapped_pair(MappedPairQuery {
+                relation: &self.excluded,
+                ..query
+            }),
+            Err(Error("MAPPED_HISTORY_RELATION_MISMATCH"))
+        );
+        assert_eq!(
+            reader.read_workflow_mapped_pair(MappedPairQuery {
+                anchor: &other_anchor,
+                ..query
+            }),
+            Err(Error("MAPPED_HISTORY_ANCHOR_MISMATCH"))
+        );
+        for sequence in [
+            before_acceptance.cut as u64,
+            reader.cut as u64,
+            reader.cut as u64 + 1,
+        ] {
+            assert_eq!(
+                reader.read_workflow_mapped_pair(MappedPairQuery {
+                    at: MappedHistoryCut {
+                        cut: PortCut { sequence, ..at.cut },
+                        ..at
+                    },
+                    ..query
+                }),
+                Err(Error("MAPPED_HISTORY_CUT_UNAVAILABLE"))
+            );
+        }
+        assert_eq!(
+            reader.read_workflow_mapped_pair(MappedPairQuery {
+                at: MappedHistoryCut {
+                    incarnation: "different-incarnation",
+                    ..at
+                },
+                ..query
+            }),
+            Err(Error("MAPPED_HISTORY_CUT_UNAVAILABLE"))
+        );
+        assert_eq!(reader.read_workflow_mapped_pair(query), Ok(exact));
+        assert_eq!(reader.connection.total_changes(), 0);
     }
 
     fn check_replayed_inputs(
