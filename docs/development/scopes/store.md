@@ -1117,16 +1117,44 @@ the input bytes or another destination application. It consumes the exact
 input without emitting a target materialization. Exact native audit replay
 returns the existing result.
 
-```sh
-cargo test --offline --locked -j 1 -p flow-runtime --test protected_consumption_sqlite destination_no_change::
+The checked recovery input for that fixture is a strict, at-most-1024-byte
+JSON object. It names the adapter using the merge's existing receipt domain,
+and reuses the retained consumption scope digest and singleton write
+resource:
+
+```json
+{
+  "adapter": "rustflow/private-orders-merge/v1",
+  "destination_scope": "sha256:14a6c2aa171516105f1f84bb3958301b3c91c246fdb29d7ebae55a0cc39402b4",
+  "resource": "warehouse"
+}
 ```
 
-This is a private native fixture, not an inbox delivery or installed merge
-route. Installed R32-J still needs an approved destination adapter that
-applies the installed consumer's exact pinned inputs, atomically retains the
-original receipt with its effects, and can verify that final result via an
-authorized read-only recovery path. No new receipt type or repeat authority
-is implied.
+This input selects only a read-only receipt reader. The fixture provisions the
+database path separately and checks the input against the original intent and
+complete write set before opening it. The adapter name is a selector, not
+authentication or evidence; an installed operator route must obtain this
+input and the endpoint binding from trusted deployment configuration, not a
+task, a recovery request or the receipt itself. There is no default to the
+inbox and no configurable path, operation or apply mode. Malformed, unknown,
+duplicate and mismatched fields are refused before opening the destination.
+An append-only inbox at the provisioned path is incompatible even with a
+valid merge selector. Selecting a reader does not resolve a hold: lookup
+still needs the original receipt and reconciliation still needs separate
+authority and finality verification.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-runtime --test protected_consumption_sqlite destination_no_change:: -- --nocapture
+```
+
+This is a checked input/reader contract in the private fixture, not an
+installed parser, inbox delivery, or enabled merge route. The installed
+R32-J seam still needs a deployment-approved adapter and authenticated
+configuration/endpoint binding for the existing protected runner and recovery
+route. The writer must apply the installed consumer's exact pinned inputs and
+atomically retain the original receipt with its effects. The authorized
+recovery reader must verify the original result against that same authority
+without applying again. No new receipt type or repeat authority is implied.
 
 ### Native trigger acceptance
 
