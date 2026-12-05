@@ -593,28 +593,43 @@ sets of original ACK/Parquet and copied ACK/page pins, and the verified
 layout in turn pins the packed data. Capture and reservation incarnations
 stay original.
 
-The caller retains the original receipt (marker device/inode and digest)
-in trusted custody, apart from the copy being checked. `reopen` takes
-that receipt and the same explicit inputs. It rereads the marker, reruns
-the completed-chain and object checks against a fresh immutable SQLite
-read of the journal-free copy, and requires the reproduced record bytes to
-match. It does not infer the selection from a mutable head or fall back to
-the source objects. The fixture reopens after dropping and reacquiring the
-scope, returning the same four outcomes. It refuses a rename without
-completion, predecessor rollback, wrong run, a same-inode database at a
-different valid SQL cut, journal overlays, marker rollback, byte-identical
-database/marker/archive-directory substitution, and missing or changed
-target pins. No original serving head, sidecar, native authority, or
-reservation changes.
+Before returning, `seal` verifies the marker and appends its exact receipt
+(marker device/inode and digest) to the existing singleton `restore_intent`
+journal slot in the **original** owner sidecar. Fresh private format-5
+enrollment provisions that slot for the append-only
+`rustflow.inactive-packed-custody/1` record, not a format-3/4 activation
+intent. It uses the same enrolled control inode, destination lock, SQLite
+commit and control-directory sync as the restore journal. No
+`restore_completion` or activation path is available in this format.
+
+`recover` takes independently trusted original enrollment inputs, the
+exact target locators, completed root and run. It opens the owner sidecar
+read-only under the original lock, requires the recorded receipt, rereads
+its exact marker and reruns the completed-chain and object checks against
+a fresh immutable SQLite read of the journal-free copy. It returns the
+retained receipt and four exact outcomes only if the reproduced seal
+bytes match. It does not infer the selection from a mutable head or fall
+back to source objects. A subprocess exits after the owner commit and
+directory sync but before delivering the receipt; a new lock holder
+recovers it without changing the journal or target. The verifier refuses
+a rename without completion, predecessor rollback, wrong run, a
+same-inode database at a different valid SQL cut, journal overlays, marker
+rollback, byte-identical database/marker/archive-directory substitution,
+and missing or changed target pins. The original serving head, catalog
+facts, native authority and pending reservation stay unchanged.
 
 The caller must provision the private, quiescent, already durably copied
 objects; this is not a live or adversarial same-user snapshot protocol.
-There is no discovery or adoption if the trusted receipt is missing,
-including a lost response after marker creation. The marker is not an
-enrollment marker or a restore intent and cannot enter the existing scoped
-activation path. A production caller still needs reviewed durable receipt
-custody and recovery policy. This adds no registry, active restore, rebind,
-installed or serving route, power-loss qualification, or reclamation.
+A second subprocess exits after creating and syncing the marker but before
+the owner append. The exact, readable marker and inactive copy confer no
+recovery authority without the owner record. Recovery refuses and leaves
+them untouched; neither recovery nor a repeated seal at that occupied
+target adopts the marker. No search, receipt regeneration or replacement
+target is part of recovery. The supported managed format 2 does not
+express this custody; production still needs the reviewed owner and
+storage contract described below. This adds no separate registry, active
+restore, rebind, installed or serving route, power-loss qualification,
+or reclamation.
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
@@ -686,7 +701,7 @@ Preserve the sidecar rather than copying it with, or rolling it back to,
 a SQL snapshot.
 
 **Exact activation and rebind (explicit offline unit-test fixture only).**
-Only explicit fixture constructors enroll fresh sidecars with
+Only explicit fixture constructors enroll fresh sidecars with both
 `restore_intent` and `restore_completion`: version 3 for the original
 handoff, or version 4 with preparation and staged seal records as well.
 Normal enrollment, acquire,

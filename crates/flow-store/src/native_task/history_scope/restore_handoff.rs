@@ -17,11 +17,13 @@ use serde::Deserialize;
 pub(super) mod packed_seal;
 pub(super) mod preparation;
 
-pub(super) const SCHEMA: &str = "
+pub(super) const INTENT_SCHEMA: &str = "
 CREATE TABLE restore_intent (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     intent BLOB NOT NULL
-) STRICT;
+) STRICT;";
+
+pub(super) const COMPLETION_SCHEMA: &str = "
 CREATE TABLE restore_completion (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1) REFERENCES restore_intent,
     intent_digest TEXT NOT NULL
@@ -465,8 +467,12 @@ pub(super) fn require_no_intent(guard: &ScopeGuard) -> Result<()> {
 }
 
 fn write_record(guard: &ScopeGuard, sql: &str, value: impl rusqlite::ToSql) -> Result<()> {
-    guard.verify()?;
     require(guard.opened.format.has_restore())?;
+    write_owner_record(guard, sql, value)
+}
+
+fn write_owner_record(guard: &ScopeGuard, sql: &str, value: impl rusqlite::ToSql) -> Result<()> {
+    guard.verify()?;
     let mut conn = guard.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     guard.opened.verify_enrollment(&tx, &guard.binding)?;

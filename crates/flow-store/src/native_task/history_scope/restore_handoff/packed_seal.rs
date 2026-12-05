@@ -1,5 +1,5 @@
-//! A versioned, inactive-only target seal. This marker is not an enrollment
-//! marker or a restore intent and cannot be joined into an activation Handoff.
+//! A versioned inactive-only target seal and its owner-sidecar receipt.
+//! Neither is an enrollment marker or an activation Handoff.
 
 use super::*;
 use crate::native_task::history_scope::catalog::packed::inactive_fixture::{
@@ -7,7 +7,17 @@ use crate::native_task::history_scope::catalog::packed::inactive_fixture::{
 };
 
 const FORMAT: &str = "rustflow.inactive-packed-selection/1";
+const CUSTODY_FORMAT: &str = "rustflow.inactive-packed-custody/1";
 const MAX_SEAL_BYTES: usize = 16 * 1024;
+
+pub(in crate::native_task::history_scope) const IMMUTABLE_INTENT: &str = "
+CREATE TRIGGER packed_custody_once BEFORE INSERT ON restore_intent
+WHEN EXISTS (SELECT 1 FROM restore_intent)
+BEGIN SELECT RAISE(ABORT, 'packed custody already recorded'); END;
+CREATE TRIGGER packed_custody_no_update BEFORE UPDATE ON restore_intent
+BEGIN SELECT RAISE(ABORT, 'immutable packed custody'); END;
+CREATE TRIGGER packed_custody_no_delete BEFORE DELETE ON restore_intent
+BEGIN SELECT RAISE(ABORT, 'immutable packed custody'); END;";
 
 pub(in crate::native_task::history_scope) struct CopyPaths<'a> {
     pub native: &'a Path,
@@ -15,13 +25,43 @@ pub(in crate::native_task::history_scope) struct CopyPaths<'a> {
     pub archive: &'a Path,
 }
 
-/// Keep this in trusted caller custody, not beside the restorable bytes as
-/// their sole authority. Reopen does not discover or mint a replacement.
+/// Kept in the original owner sidecar, not in the detached target's domain.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::native_task::history_scope) struct Receipt {
     marker: Identity,
     digest: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Custody {
+    format: String,
+    receipt: Receipt,
+}
+
+fn custody(guard: &ScopeGuard) -> Result<Option<Receipt>> {
+    require(guard.opened.format == SidecarFormat::PackedCatalogFixture)?;
+    guard.verify()?;
+    preparation::no_journals(&guard.opened.control, SIDECAR)?;
+    let conn = guard.opened.sidecar(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = conn.unchecked_transaction()?;
+    guard.opened.verify_enrollment(&tx, &guard.binding)?;
+    let bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT intent FROM restore_intent WHERE singleton = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    bytes
+        .map(|bytes| {
+            let recorded: Custody =
+                serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
+            require(recorded.format == CUSTODY_FORMAT && encode(&recorded)? == bytes)?;
+            Ok(recorded.receipt)
+        })
+        .transpose()
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -118,13 +158,16 @@ impl CopyPaths<'_> {
     }
 
     /// The caller provisions a private, quiescent and durably copied target.
-    /// Exclusively create and sync its marker; never replace or adopt one.
+    /// Exclusively create and sync its marker, then retain the receipt in
+    /// the original owner journal. Never replace or adopt a marker.
     pub(in crate::native_task::history_scope) fn seal(
         &self,
         guard: &ScopeGuard,
         completed: &ObjectPin,
         run: &str,
+        before_intent: impl FnOnce(),
     ) -> Result<Receipt> {
+        require(custody(guard)?.is_none())?;
         let marker = native_marker(self.native)?;
         let (parent, bytes, _) = self.checked(guard, completed, run, true)?;
         let receipt = Receipt {
@@ -132,7 +175,40 @@ impl CopyPaths<'_> {
             digest: blob_digest(&bytes),
         };
         self.reopen(guard, completed, run, &receipt)?;
-        Ok(receipt)
+        before_intent();
+        let record = Custody {
+            format: CUSTODY_FORMAT.into(),
+            receipt,
+        };
+        write_owner_record(
+            guard,
+            "INSERT INTO restore_intent VALUES (1, ?1)",
+            encode(&record)?,
+        )?;
+        Ok(record.receipt)
+    }
+
+    /// Reacquire the enrolled scope without write-open or journal recovery.
+    /// Explicit original inputs are required; missing owner evidence holds,
+    /// even if a valid-looking marker exists. No Handoff can result.
+    pub(in crate::native_task::history_scope) fn recover(
+        &self,
+        owner: Locators,
+        scope: &str,
+        deployment: &Deployment,
+        completed: &ObjectPin,
+        run: &str,
+    ) -> Result<(Receipt, Rows)> {
+        let guard = reopen_enrollment(
+            owner,
+            scope,
+            deployment,
+            SidecarFormat::PackedCatalogFixture,
+            false,
+        )?;
+        let receipt = custody(&guard)?.ok_or(CommandError::Format)?;
+        let rows = self.reopen(&guard, completed, run, &receipt)?;
+        Ok((receipt, rows))
     }
 
     /// Reread the original receipt-pinned marker and reproduce its exact

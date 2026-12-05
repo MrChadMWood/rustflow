@@ -536,10 +536,17 @@ fn enroll_format(
     )?;
     tx.execute_batch(catalog::SCHEMA)?;
     #[cfg(test)]
-    if format.has_restore() {
-        tx.execute_batch(restore_handoff::SCHEMA)?;
-        if format == SidecarFormat::PreparedRestoreFixture {
-            tx.execute_batch(restore_handoff::preparation::SCHEMA)?;
+    {
+        if format.has_restore() || format == SidecarFormat::PackedCatalogFixture {
+            tx.execute_batch(restore_handoff::INTENT_SCHEMA)?;
+        }
+        if format.has_restore() {
+            tx.execute_batch(restore_handoff::COMPLETION_SCHEMA)?;
+            if format == SidecarFormat::PreparedRestoreFixture {
+                tx.execute_batch(restore_handoff::preparation::SCHEMA)?;
+            }
+        } else if format == SidecarFormat::PackedCatalogFixture {
+            tx.execute_batch(restore_handoff::packed_seal::IMMUTABLE_INTENT)?;
         }
     }
     tx.execute("INSERT INTO enrollment VALUES (1, ?1)", [&binding])?;
