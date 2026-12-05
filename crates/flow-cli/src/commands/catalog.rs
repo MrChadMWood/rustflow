@@ -109,6 +109,10 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-check") {
         return exact_check::execute(Path::new(db), Path::new(destination), run, rest);
     }
+    #[cfg(target_os = "linux")]
+    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-capture-window") {
+        return capture_window::execute(Path::new(db), Path::new(destination), run, rest);
+    }
     let (assets, observation) = match rest.iter().position(|a| a == "--observation") {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
