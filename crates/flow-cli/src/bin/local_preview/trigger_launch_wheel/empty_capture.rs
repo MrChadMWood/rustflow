@@ -1,4 +1,4 @@
-//! The wheel fixture's fixed, owner-provisioned initial sample-orders poll.
+//! The wheel fixture's fixed initial and post-batch sample-orders polls.
 //! Deliberately disjoint from Python execution and scalar acceptance.
 
 use super::{
@@ -21,10 +21,11 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 const TRIGGER: &str = "daily";
+const SUCCESSOR_TRIGGER: &str = "daily-empty-after-batch";
+const SUCCESSOR_KEY: &str = "schedule-tick-v1:172800";
 const TASK: &str = "poll-orders";
 const STREAM: &str = "sample-orders-v1";
 const SOURCE_FILE: &str = "sample-orders.json";
-const THROUGH: u64 = 1;
 const LEASE_MS: u32 = 35_000;
 const COLUMNS: [[&str; 2]; 3] = [
     ["seq", "uint64"],
@@ -50,6 +51,7 @@ struct Binding {
 struct Poll {
     version: u8,
     snapshot_digest: String,
+    predecessor_commit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,9 +60,15 @@ struct Snapshot {
     stream: String,
     sealed_through: u64,
     columns: [[String; 2]; 3],
-    // This initial poll admits only a sealed empty interval, never a batch
-    // or an omitted result. Deserialization requires an explicit empty array.
-    changes: [(); 0],
+    changes: Vec<Change>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    seq: u64,
+    order: String,
+    quantity: u64,
 }
 
 struct Prepared {
@@ -68,27 +76,38 @@ struct Prepared {
     capture: EmptyCapture,
     cut: CatalogTaskCut,
     invocation: Invocation,
+    trigger: &'static str,
+    key: &'static str,
+    after: u64,
+}
+
+fn cursor(seq: u64) -> String {
+    blob_digest(format!("fixture-order-sequence-v1\0{STREAM}\0{seq}").as_bytes())
 }
 
 impl Prepared {
     fn read(path: &Path) -> Result<Self, Error> {
         let poll: Poll = read_private_config(path, uid(), 4096).map_err(|_| CONFIG)?;
-        if poll.version != 1 || !valid_digest(&poll.snapshot_digest) {
+        if !valid_digest(&poll.snapshot_digest) {
             return Err(CONFIG);
         }
-        let run = trigger_run_id(NAMESPACE, TRIGGER, KEY).ok_or(BINDING)?;
+        let (trigger, key, after, expected_revision) =
+            match (poll.version, poll.predecessor_commit.as_deref()) {
+                (1, None) => (TRIGGER, KEY, 0, 0),
+                (2, Some(commit)) if valid_key(commit) => (SUCCESSOR_TRIGGER, SUCCESSOR_KEY, 1, 1),
+                _ => return Err(CONFIG),
+            };
+        let run = trigger_run_id(NAMESPACE, trigger, key).ok_or(BINDING)?;
         let capture = EmptyCapture {
             source: STREAM.into(),
-            expected_revision: 0,
-            next_cursor: blob_digest(
-                format!("fixture-order-sequence-v1\0{STREAM}\0{THROUGH}").as_bytes(),
-            ),
+            expected_revision,
+            next_cursor: cursor(after + 1),
             window: blob_digest(
                 &serde_json::to_vec(&(
                     "fixture-order-snapshot-range-v1",
                     STREAM,
-                    0,
-                    THROUGH,
+                    after,
+                    after + 1,
                     &poll.snapshot_digest,
                 ))
                 .map_err(|_| BINDING)?,
@@ -100,19 +119,36 @@ impl Prepared {
         // This domain binds the exact approved output (including predecessor
         // revision, window and schema) and snapshot to the deterministic run
         // and task. The schedule cut revision is derived from these pins.
-        let cut = CatalogTaskCut {
-            task: TASK.into(),
-            definition: blob_digest(b"daily-wheel-empty-sample-orders-reader-v1"),
-            inputs: blob_digest(
-                &serde_json::to_vec(&(
+        let outcome = capture.outcome_digest().ok_or(BINDING)?;
+        let (definition, inputs) = if let Some(commit) = &poll.predecessor_commit {
+            (
+                b"daily-wheel-empty-after-scheduled-batch-v1".as_slice(),
+                serde_json::to_vec(&(
+                    "daily-wheel-empty-after-scheduled-batch-inputs-v1",
+                    &run,
+                    TASK,
+                    commit,
+                    cursor(after),
+                    &poll.snapshot_digest,
+                    &outcome,
+                )),
+            )
+        } else {
+            (
+                b"daily-wheel-empty-sample-orders-reader-v1".as_slice(),
+                serde_json::to_vec(&(
                     "daily-wheel-empty-sample-orders-poll-v1",
                     &run,
                     TASK,
                     &poll.snapshot_digest,
-                    capture.outcome_digest().ok_or(BINDING)?,
-                ))
-                .map_err(|_| BINDING)?,
-            ),
+                    &outcome,
+                )),
+            )
+        };
+        let cut = CatalogTaskCut {
+            task: TASK.into(),
+            definition: blob_digest(definition),
+            inputs: blob_digest(&inputs.map_err(|_| BINDING)?),
             output_contract: capture.contract_digest().ok_or(BINDING)?,
         };
         let invocation = cut.invocation(&run).ok_or(BINDING)?;
@@ -121,6 +157,65 @@ impl Prepared {
             capture,
             cut,
             invocation,
+            trigger,
+            key,
+            after,
+        })
+    }
+
+    fn predecessor(&self, store: &SqliteTaskStore) -> Result<Checkpoint, Error> {
+        let Some(commit) = &self.poll.predecessor_commit else {
+            return Ok(Checkpoint::default());
+        };
+        let run = trigger_run_id(NAMESPACE, TRIGGER, KEY).ok_or(BINDING)?;
+        let receipt = store
+            .lookup(commit)
+            .map_err(|_| NATIVE)?
+            .ok_or(PREDECESSOR)?;
+        let fence = &receipt.completion.fence;
+        if fence.deployment != *store.deployment()
+            || fence.invocation.run != run
+            || fence.invocation.task != TASK
+            || fence.epoch != 1
+            || receipt.completion.status != OutcomeStatus::Succeeded
+            || store
+                .lookup_trigger_run(TRIGGER, KEY)
+                .map_err(|_| NATIVE)?
+                .is_none_or(|admitted| admitted.id != run)
+        {
+            return Err(PREDECESSOR);
+        }
+        let page = store
+            .capture_batches(STREAM, 1, 0, 1)
+            .map_err(|_| PREDECESSOR)?;
+        let [batch] = page.batches.as_slice() else {
+            return Err(PREDECESSOR);
+        };
+        let [materialization] = batch.materializations.as_slice() else {
+            return Err(PREDECESSOR);
+        };
+        let cursor = cursor(1);
+        if batch.commit != *commit
+            || batch.capture.next_cursor != cursor
+            || batch.capture.schema != self.capture.schema
+            || materialization.coordinate
+                != format!(
+                    "asset_coordinate:{}",
+                    blob_digest(b"scheduled-order-landing")
+                )
+            || materialization.binding
+                != format!(
+                    "asset_binding:{}",
+                    blob_digest(b"fixture-admitted-order-source-reader-v1")
+                )
+            || materialization.artifact.blob_digest()
+                != blob_digest(br#"[{"seq":1,"order":"A-17","quantity":2}]"#)
+        {
+            return Err(PREDECESSOR);
+        }
+        Ok(Checkpoint {
+            revision: 1,
+            cursor: Some(cursor),
         })
     }
 
@@ -134,9 +229,18 @@ impl Prepared {
             stream,
             sealed_through,
             columns,
-            changes: [],
+            changes,
         } = serde_json::from_slice(&bytes).map_err(|_| OBSERVATION)?;
-        if stream != STREAM || sealed_through != THROUGH || columns != COLUMNS {
+        let expected_history = match (self.after, changes.as_slice()) {
+            (0, []) => true,
+            (1, [prior]) => prior.seq == 1 && prior.order == "A-17" && prior.quantity == 2,
+            _ => false,
+        };
+        if stream != STREAM
+            || sealed_through != self.after + 1
+            || columns != COLUMNS
+            || !expected_history
+        {
             return Err(OBSERVATION);
         }
         Ok(&self.capture)
@@ -171,7 +275,7 @@ impl Prepared {
     }
 
     fn launch(&self, db: &Path, root: &Path, read: &SqliteTaskStore) -> Result<Value, Error> {
-        if read.checkpoint(STREAM).map_err(|_| NATIVE)? != Checkpoint::default() {
+        if read.checkpoint(STREAM).map_err(|_| NATIVE)? != self.predecessor(read)? {
             return Err(PREDECESSOR);
         }
         let mut writer = SqliteTaskStore::open(db).map_err(|_| NATIVE)?;
@@ -225,10 +329,13 @@ pub(super) fn cut(path: &Path) -> Result<Value, Error> {
 
 pub(super) fn execute(path: &Path, launch: bool) -> Result<Value, Error> {
     let binding: Binding = read_private_config(path, uid(), 4096).map_err(|_| CONFIG)?;
-    if binding.version != 1 || !valid_key(&binding.evaluation_id) || binding.request_key != KEY {
+    if binding.version != 1 || !valid_key(&binding.evaluation_id) {
         return Err(CONFIG);
     }
     let prepared = Prepared::read(&binding.poll)?;
+    if binding.request_key != prepared.key {
+        return Err(CONFIG);
+    }
     with_retained_admission(
         &binding.schedule_profile,
         Box::new(|db, read, schedule, admitted| {
@@ -237,7 +344,7 @@ pub(super) fn execute(path: &Path, launch: bool) -> Result<Value, Error> {
             // `with_retained_admission` checks the active deployment,
             // original occurrence command and native request admission.
             if read.deployment().namespace != NAMESPACE
-                || schedule.trigger() != TRIGGER
+                || schedule.trigger() != prepared.trigger
                 || schedule.target() != &prepared.cut
                 || admitted.evaluation_id != binding.evaluation_id
                 || admitted.request_key != binding.request_key
@@ -251,7 +358,10 @@ pub(super) fn execute(path: &Path, launch: bool) -> Result<Value, Error> {
                 .ok_or(NATIVE)?;
             if !launch {
                 return match evidence.accepted {
-                    Some(receipt) => prepared.resolve(read, receipt),
+                    Some(receipt) => {
+                        prepared.predecessor(read)?;
+                        prepared.resolve(read, receipt)
+                    }
                     None => Ok(json!({"status":"inconclusive","invocation":admitted.invocation})),
                 };
             }

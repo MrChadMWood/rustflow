@@ -141,7 +141,7 @@ restore, or the capture workflow.
 ## Matching-wheel completed-empty handoff
 
 The same hidden wheel fixture has separate `cut-empty`, `launch-empty` and
-`resolve-empty` actions for **one** fixed `sample-orders-v1` poll: the initial
+`resolve-empty` actions for a fixed `sample-orders-v1` poll: the initial
 source checkpoint and sealed interval `(0, 1]` for the same `daily` tick
 `86400` and fixture namespace. It does not execute the scalar worker, accept
 caller code or turn any Python return value into capture. The compiled native
@@ -201,6 +201,44 @@ This is an owner-provisioned SQLite fixture, not public capture or an installed
 timer service. It does not cover arbitrary source windows, nonempty output,
 Python worker-output authority, production provisioning, loss during commit,
 or destination/consumption effects.
+
+### Exact empty successor to the typed batch
+
+The same three hidden actions accept a second fixed test descriptor:
+`{"version":2,"snapshot_digest":"…","predecessor_commit":"…"}`. It applies
+only in the existing fixture namespace, on `daily-empty-after-batch` at
+tick `172800`, using a separate registered cut and caller handoff. The test
+wakes the first occurrence through the timer and its separately built typed
+batch provisioner; it wakes the second explicitly through `schedule wake-once`.
+Both occurrences use the same newly provisioned format-70 SQLite database.
+
+The successor cut pins the original batch commit, predecessor cursor and
+sealed `(1, 2]` window. The fixed successor snapshot includes the previously
+captured row at sequence 1 and no changes in `(1, 2]`. Before claiming the
+second root, the launcher verifies the original admitted batch receipt and
+landing identity in source revision 1 and requires the live checkpoint to
+match that predecessor. Native completion compares the revision again and
+accepts explicit empty coverage with no landing materialization. Resolution
+verifies the same historical predecessor and the original empty receipt
+without opening the source or claiming again.
+
+On reopen, `operator-inbox-delivery pending` at cut 1 and at cut 2 returns
+the same original batch commit, materialization, schema and reader. Both
+schedule evaluations retain their separate request/root; the source advances
+to revision 2 and no consumer is dispatched. The test keeps the original CAS
+for a later consumer. As with the initial empty fixture, the successor's
+empty contract is enforced by the private launcher and resolver; its raw
+catalog root has no native typed admission or store-level scalar prohibition.
+This is a bounded test composition, not authority to deploy scheduled capture.
+
+Use the provisioner build and environment below, then select
+`installed_batch_handoff::wheel_timer_batch_then_scheduled_empty_preserves_exact_backlog`
+in `schedule_operator` with `--ignored --exact --test-threads=1`. Without a
+matching wheel, the parallel
+`installed_batch_handoff::native_timer_batch_then_scheduled_empty_preserves_exact_backlog`
+case uses the source-built `flow-local` and test schedule shim; it still needs
+the separately built provisioner and `RF_M405_TIMER_PYTHON`, and is source-built
+evidence only.
 
 ## Matching-wheel prerequisite for a nonempty scheduled batch
 

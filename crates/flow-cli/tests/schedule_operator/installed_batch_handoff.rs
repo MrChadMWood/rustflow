@@ -119,17 +119,39 @@ fn wheel_timer_original_batch_reaches_read_only_sensor_selection() {
     exercise_installed_batch(Followup::Sensor(&probe));
 }
 
+#[test]
+#[ignore = "requires the matching stock wheel, typed provisioner, and private timer inputs"]
+fn wheel_timer_batch_then_scheduled_empty_preserves_exact_backlog() {
+    exercise_installed_batch(Followup::Joined);
+}
+
+#[test]
+#[ignore = "requires the separately built typed provisioner and private timer inputs"]
+fn native_timer_batch_then_scheduled_empty_preserves_exact_backlog() {
+    exercise_batch(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        None,
+        Followup::Joined,
+    );
+}
+
 enum Followup<'a> {
     Accept,
     Sensor(&'a Path),
+    Joined,
     #[cfg(feature = "operator-scheduled-batch")]
     Interrupt(recovery::Boundary),
 }
 
 fn exercise_installed_batch(followup: Followup<'_>) {
-    const PREFIX: &str = "flow-scheduled-batch-provisioner: ";
     let flow = installed_flow();
     let stock = installed_binary();
+    assert_eq!(flow.ancestors().nth(2), stock.ancestors().nth(6));
+    exercise_batch(&stock, Some(&flow), followup);
+}
+
+fn exercise_batch(stock: &Path, installed_flow: Option<&Path>, followup: Followup<'_>) {
+    const PREFIX: &str = "flow-scheduled-batch-provisioner: ";
     let provisioner = PathBuf::from(
         std::env::var_os("RF_M405_PRIVATE_BATCH_PROVISIONER").expect("separate installed binary"),
     );
@@ -138,12 +160,14 @@ fn exercise_installed_batch(followup: Followup<'_>) {
         stock.canonicalize().unwrap(),
         provisioner.canonicalize().unwrap()
     );
-    assert!(
-        !stock
-            .with_file_name("flow-scheduled-batch-provisioner")
-            .exists(),
-        "stock wheel must not install the provisioner"
-    );
+    if installed_flow.is_some() {
+        assert!(
+            !stock
+                .with_file_name("flow-scheduled-batch-provisioner")
+                .exists(),
+            "stock wheel must not install the provisioner"
+        );
+    }
     let scratch = scratch();
     let source = scratch.0.join("sample-orders.json");
     let cas = scratch.0.join("cas");
@@ -179,9 +203,16 @@ fn exercise_installed_batch(followup: Followup<'_>) {
     };
     let evaluation = page.evaluation;
     let expected = fixture.cut.invocation(&run_id).unwrap();
+    let shim;
+    let (flow, schedule_cli, schedule_group) = if let Some(flow) = installed_flow {
+        (flow, flow, "schedule")
+    } else {
+        shim = timer_shim(&fixture);
+        (shim.as_path(), stock, "__daily_schedule_operator")
+    };
     let (owner, handoff) = designate_timer(
         &fixture,
-        &flow,
+        flow,
         "batch",
         DAY,
         json!({"page_days":1,"after_revision":0,"evaluation_limit":2,"expected_cursor_revision":0}),
@@ -235,7 +266,7 @@ fn exercise_installed_batch(followup: Followup<'_>) {
         || ["wake.command", "occurrence.command"].map(|n| fs::read(handoff.join(n)).unwrap());
     let retained_commands = commands();
     let before = durable();
-    let stock_resolve = |ok| run(&flow, "schedule", "resolve", &profile, &[], ok);
+    let stock_resolve = |ok| run(schedule_cli, schedule_group, "resolve", &profile, &[], ok);
     assert_eq!(stock_resolve(true)["admission"]["status"], "inconclusive");
     assert_eq!(
         decode(run_private("resolve")),
@@ -388,9 +419,12 @@ fn exercise_installed_batch(followup: Followup<'_>) {
     let launched = decode(run_private("accept"));
     assert_eq!(launched["status"], "retained");
     // Drop the first caller's reply as an authority input and independently
-    // recover durable acceptance after removing both the source and the CAS.
+    // recover durable acceptance without the source. Only the joined case
+    // keeps the original CAS available for a subsequent consumer.
     fs::remove_file(&source).unwrap();
-    fs::remove_dir_all(&cas).unwrap();
+    if !matches!(followup, Followup::Joined) {
+        fs::remove_dir_all(&cas).unwrap();
+    }
     let after = durable();
     let replay = decode(run_private("resolve"));
     assert_eq!(replay, launched);
@@ -481,6 +515,241 @@ fn exercise_installed_batch(followup: Followup<'_>) {
         check_sensor_selection(probe, &fixture.db, &reader, &evaluation_id, &receipt, batch);
     }
     assert_eq!(commands(), retained_commands);
+    assert_eq!(durable(), after);
+    if matches!(followup, Followup::Joined) {
+        drop(reader);
+        check_empty_successor(
+            stock,
+            schedule_cli,
+            schedule_group,
+            &profile,
+            &receipt,
+            batch,
+        );
+        assert_eq!(commands(), retained_commands);
+        assert_eq!(decode(run_private("resolve")), replay);
+    }
+}
+
+fn check_empty_successor(
+    stock: &Path,
+    schedule_cli: &Path,
+    schedule_group: &str,
+    original_profile: &Path,
+    original: &Receipt,
+    batch: &flow_model::native_task::AcceptedCaptureBatch,
+) {
+    const GROUP: &str = "__daily_root_wheel_fixture";
+    const TRIGGER: &str = "daily-empty-after-batch";
+    const TICK: i64 = 2 * DAY;
+    const EMPTY_KEY: &str = "schedule-tick-v1:172800";
+    let mut profile: Value = serde_json::from_slice(&fs::read(original_profile).unwrap()).unwrap();
+    let db = PathBuf::from(profile["native_db"].as_str().unwrap());
+    let root = db.parent().unwrap();
+    let source = root.join("sample-orders.json");
+    let snapshot = serde_json::to_vec(&json!({
+        "stream":STREAM, "sealed_through":2, "columns":V1,
+        "changes":[{"seq":1,"order":"A-17","quantity":2}],
+    }))
+    .unwrap();
+    write_private(&source, &snapshot);
+    let snapshot_digest = blob_digest(&snapshot);
+    let poll = root.join("successor-poll.json");
+    write_private(
+        &poll,
+        json!({
+            "version":2, "snapshot_digest":snapshot_digest, "predecessor_commit":batch.commit,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let call = |mode, path: &Path, ok| run(stock, GROUP, mode, path, &[], ok);
+    let pins = call("cut-empty", &poll, true);
+    let text = |key: &str| pins[key].as_str().unwrap().to_owned();
+    let cut = CatalogTaskCut {
+        task: text("task"),
+        definition: text("definition"),
+        inputs: text("inputs"),
+        output_contract: text("output_contract"),
+    };
+    let handoff = root.join("successor-commands");
+    fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+    let successor_profile = root.join("successor-profile.json");
+    profile["commands_dir"] = json!(handoff);
+    profile["trigger"] = json!(TRIGGER);
+    profile["first_day"] = json!(2);
+    profile["last_day"] = json!(2);
+    profile["wake"]["observed_utc"] = json!(TICK);
+    for name in ["task", "definition", "inputs", "output_contract"] {
+        profile[name] = pins[name].clone();
+    }
+    write_private(&successor_profile, profile.to_string().as_bytes());
+
+    let tzif = utc_tzif();
+    let calendar =
+        PinnedCalendar::from_tzif(&tzif, -DAY, 9 * DAY, LIMITS, &mut |_| Ok(())).unwrap();
+    let spec = DailyCivilSpec {
+        first_day: 2,
+        last_day: 2,
+        ..SPEC
+    };
+    let schedule =
+        DailyCivilSchedule::new(TRIGGER, spec, &calendar, &cut, LIMITS, &mut |_| Ok(())).unwrap();
+    let ScheduleWake::Prepared(page) = schedule
+        .prepare(&TriggerCursor::default(), TICK, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected the designated second occurrence");
+    };
+    let evaluation = page.evaluation;
+    let deployment = &original.completion.fence.deployment;
+    let empty_run = trigger_run_id(&deployment.namespace, TRIGGER, EMPTY_KEY).unwrap();
+    let id = cut.invocation(&empty_run).unwrap().id;
+    assert_ne!(id.run, original.completion.fence.invocation.run);
+    let binding = root.join("successor-binding.json");
+    write_private(
+        &binding,
+        json!({
+            "version":1, "schedule_profile":successor_profile, "poll":poll,
+            "evaluation_id":evaluation.id, "request_key":EMPTY_KEY,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
+    writer.publish_catalog_task_cut(&cut).unwrap();
+    writer.register_daily_schedule(&schedule).unwrap();
+    assert_eq!(writer.trigger_cursor(TRIGGER).unwrap().revision, 0);
+    drop(writer);
+    run(
+        schedule_cli,
+        schedule_group,
+        "wake-once",
+        &successor_profile,
+        &[],
+        true,
+    );
+    let reopened = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(
+        reopened
+            .lookup_trigger_evaluation(TRIGGER, &evaluation.id)
+            .unwrap(),
+        Some(evaluation)
+    );
+    assert_eq!(
+        reopened
+            .lookup_trigger_run(TRIGGER, EMPTY_KEY)
+            .unwrap()
+            .unwrap()
+            .id,
+        empty_run
+    );
+    assert_eq!(reopened.checkpoint(STREAM).unwrap().revision, 1);
+    drop(reopened);
+    assert_eq!(
+        call("resolve-empty", &binding, true),
+        json!({"status":"inconclusive","invocation":id})
+    );
+
+    // Replacing only the predecessor refuses before a claim, even with a
+    // valid sealed empty snapshot and a ready invocation.
+    let good_poll = fs::read(&poll).unwrap();
+    let mut crossed: Value = serde_json::from_slice(&good_poll).unwrap();
+    crossed["predecessor_commit"] = json!("other-commit");
+    fs::write(&poll, crossed.to_string()).unwrap();
+    assert_eq!(
+        call("launch-empty", &binding, false),
+        "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
+    );
+    fs::write(&poll, good_poll).unwrap();
+    call("launch-empty", &binding, true);
+    fs::remove_file(&source).unwrap();
+    let durable = || scheduled_capture::durable_bytes(root).map(|f| f.filter(|b| !b.is_empty()));
+    let after = durable();
+    let replay = call("resolve-empty", &binding, true);
+    assert_eq!(replay["status"], "accepted_empty");
+    let receipt: Receipt = serde_json::from_value(replay["receipt"].clone()).unwrap();
+    let completion = &receipt.completion;
+    assert_eq!(completion.fence.invocation, id);
+    assert_eq!(completion.fence.deployment, *deployment);
+    assert_eq!(completion.fence.epoch, 1);
+    assert_ne!(completion.commit, original.completion.commit);
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(reader.trigger_cursor(TRIGGER).unwrap().revision, 1);
+    assert_eq!(reader.trigger_cursor("daily").unwrap().revision, 1);
+    assert_eq!(
+        reader.checkpoint(STREAM).unwrap(),
+        Checkpoint {
+            revision: 2,
+            cursor: Some(cursor(2))
+        }
+    );
+    assert_eq!(
+        reader.lookup(&original.completion.commit).unwrap().as_ref(),
+        Some(original)
+    );
+    assert_eq!(
+        reader
+            .read_completed_empty_capture(
+                STREAM,
+                InitialBoundary {
+                    revision: 2,
+                    commit: &completion.commit
+                },
+                &window(1, 2, &snapshot_digest),
+            )
+            .unwrap(),
+        Some(receipt.clone())
+    );
+    assert!(
+        reader
+            .materializations(&completion.commit)
+            .unwrap()
+            .is_empty()
+    );
+    let accepted = reader.read_accepted_catalog_run(&empty_run, &[]).unwrap();
+    let [task] = accepted.tasks.as_slice() else {
+        panic!("expected one successor task");
+    };
+    assert_eq!(task.receipt, receipt);
+    assert_eq!(task.attempts.len(), 1);
+    assert!(reader.ready(None, 2).unwrap().ready.is_empty());
+    drop(reader);
+
+    let mut selection = json!({
+        "version":1, "native_db":db, "namespace":deployment.namespace,
+        "incarnation":deployment.incarnation, "source":STREAM, "cut":1, "after":0,
+        "limit":4, "consumer":"installed-capture-sensor-probe", "target":"warehouse",
+        "target_incarnation":"warehouse-v1", "generation":1,
+        "policy":blob_digest(b"fixture exact scheduled capture sensor selection"),
+        "readers":[{"schema":batch.capture.schema,"reader":blob_digest(READER)}],
+    });
+    let selection_path = root.join("successor-backlog.json");
+    write_private(&selection_path, selection.to_string().as_bytes());
+    for cut in [1, 2] {
+        selection["cut"] = json!(cut);
+        fs::write(&selection_path, selection.to_string()).unwrap();
+        let page = run(
+            stock,
+            "operator-inbox-delivery",
+            "pending",
+            &selection_path,
+            &[],
+            true,
+        );
+        assert_eq!(page["cut"], cut);
+        assert_eq!(
+            page["batches"],
+            json!([{
+                "revision":1, "commit":batch.commit, "schema":batch.capture.schema,
+                "reader":blob_digest(READER), "materializations":[batch.materializations[0].id],
+            }])
+        );
+    }
+    assert_eq!(
+        call("launch-empty", &binding, false),
+        "flow-local: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE"
+    );
     assert_eq!(durable(), after);
 }
 
