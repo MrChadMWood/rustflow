@@ -1686,7 +1686,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-store --lib native_task::preview_retry::tests::retry_safe_preview_requires_the_original_expired_prefix_and_fences_old_completions -- --exact && python3 -B tests/installed/ordinary_renewal.py \"$wheel\" --runner-loss && python3 -B tests/installed/ordinary_renewal.py \"$wheel\" --retry-safe-loss",
+        "inputs": "Use Linux, locked Cargo dependencies, private scratch and a verified preview wheel built from the tested runtime, with its matching GIL-enabled CPython. See docs/runbooks/ordinary-recovery.md.",
+        "covers": "Native SQLite refuses completions from expired epochs on the original invocation and preserves the accepted receipt. Installed process-loss cases distinguish the default Hold, including a late body return and independent progress, from explicit replay-safe expiry and one acceptance on the replacement attempt.",
+        "limitations": "Local unconfigured scalar SQLite loss recovery. The native stale-completion check uses controlled expiry, and the installed recovery probe does not prove backend process stop, idempotence of undeclared effects, PostgreSQL renewal or independent-host replacement."
+      },
       "adjustments": [
         "Cover useful work continuing across lease renewal, then a worker returning after renewal loss/expiry or replacement. Only valid current authority may accept; old fences cannot overwrite accepted outputs, and expired authority does not itself establish physical stop or release unresolved effect holds. Pair the native race with R32-A installed variable-duration coverage rather than crediting an uncalled helper as the installed runner."
       ]
