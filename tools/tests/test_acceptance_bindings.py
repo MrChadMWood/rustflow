@@ -95,6 +95,11 @@ class PublicScheduleBinding(unittest.TestCase):
         timer = 'wheel_installed_schedule_timer_restart'
         installed_flow = 'RF_M405_INSTALLED_FLOW="${FLOW:?set FLOW to the exact wheel-installed console script}" '
         timer_python = 'RF_M405_TIMER_PYTHON="${PYTHON:?set PYTHON to absolute CPython 3.13+}" '
+        mapped_ordered_load = (
+            'unshare --user --map-root-user --map-auto --mount --propagation private '
+            '--pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles '
+            '"$fixture" "$installed_merge"'
+        )
         for acceptance_id, case, setup, jobs in (
             ('R32-E', manual, installed_flow, 2),
             ('R32-P10', manual, installed_flow, 2),
@@ -109,5 +114,11 @@ class PublicScheduleBinding(unittest.TestCase):
                     f'{setup}cargo test --locked --offline -j {jobs} '
                     f'-p flow-cli --test schedule_operator {case} -- --ignored --exact'
                 )
+                if acceptance_id == 'R32-E':
+                    expected += (
+                        f' && {mapped_ordered_load} --ordered-sensor "$installed_flow_local"'
+                        f' && {mapped_ordered_load} --cross-run-sensor-static '
+                        '"$installed_flow_local" "$detached"'
+                    )
                 self.assertEqual(binding['command'], expected)
                 self.assertIn('verified exact-source Linux release wheel', binding['inputs'])
