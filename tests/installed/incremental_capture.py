@@ -88,6 +88,38 @@ def capture_journey(root, flow, env):
     def snapshot():
         return db_snapshot(db, ignore_empty_wal=True)
 
+    def fetch(revision, commit, materialization, *, source=SOURCE, expected_bytes=None):
+        result = subprocess.run(
+            [
+                flow,
+                "capture",
+                "fetch",
+                workspace,
+                source,
+                "--revision",
+                str(revision),
+                "--commit",
+                commit,
+                "--materialization",
+                materialization,
+            ],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        expected_code = 2 if expected_bytes is None else 0
+        require(
+            result.returncode == expected_code,
+            f"{source} fetch at revision {revision}: expected exit {expected_code}, "
+            f"got {result.returncode}: {result.stderr!r}",
+        )
+        require(
+            result.stdout == (expected_bytes or b""),
+            f"{source} fetch at revision {revision}: wrong raw stdout for exit {expected_code}",
+        )
+
     schema_a = digest(b"orders schema A")
     schema_empty = digest(b"orders schema observed only during the empty poll")
     schema_b = digest(b"orders schema B")
@@ -317,6 +349,34 @@ def capture_journey(root, flow, env):
     require(
         snapshot() == retained and not cas.exists(), "capture reads wrote durable state"
     )
+
+    first_id = first["materializations"][0]
+    second_id = second["materializations"][0]
+    fetch(1, first["commit"], first_id)  # Exact pins, but CAS is parked.
+    require(not cas.exists(), "failed fetch recreated the CAS")
+    (root / "parked-cas").rename(cas)
+    fetch(1, first["commit"], first_id, expected_bytes=raw_a)
+    fetch(3, second["commit"], second_id, expected_bytes=raw_b)
+    fetch(3, first["commit"], first_id)
+    fetch(1, second["commit"], first_id)
+    fetch(1, first["commit"], second_id)
+    fetch(1, first["commit"], first_id, source="returns")
+
+    # Keep the path, mode and length valid. A late-byte mismatch must still
+    # result in an empty stdout rather than a partially streamed payload.
+    blob_name = "blob-" + digest(raw_b).removeprefix("sha256:")
+    (blob,) = cas.glob(f"*/{blob_name}")
+    blob_mode = stat.S_IMODE(blob.stat().st_mode)
+    original = root / "original-blob"
+    blob.rename(original)
+    corrupted = raw_b[:-1] + b"\xfe"
+    blob.write_bytes(corrupted)
+    blob.chmod(blob_mode)
+    fetch(3, second["commit"], second_id)
+    require(blob.read_bytes() == corrupted, "failed fetch modified the corrupt object")
+    original.replace(blob)
+    fetch(3, second["commit"], second_id, expected_bytes=raw_b)
+    require(snapshot() == retained, "capture fetch changed durable SQLite bytes")
 
 
 def main():
