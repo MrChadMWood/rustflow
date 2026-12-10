@@ -10,7 +10,7 @@ Alpha Preview interface. The initial beta remains unqualified.
 | Native catalog and operator paths | Source `flow` exposes native static export and recovery operations. Some wheel operator selectors verify bounded schedule/capture/inbox workflows. These have separate provisioning and evidence limits. |
 | Feature-selected shared worker | `flow-shared-worker` reuses native claims, `stage_and_exchange`, provider storage and exact completion. M2-01/M3-03 must qualify normal provisioning, channel fencing and independent-host replacement before shipping a supported shared route. |
 | Retained source `flow` execution and legacy SDK | `src/main.rs` saved-plan execution and `flow_sdk.client` use the workspace-owner engine. M2–M5 transfer required semantics and affected tests to native per-task claims, exact result acceptance and indexed reads. Retire the old execution route after required supported workflows run on its replacement. |
-| SQLite formats | Stock format 79 includes ordinary cooperative deferral and the bounded [native mapped lifecycle](../development/mapped-claim-contract.md) for trusted in-process owners. No installed mapped selector. Historical SQLite formats are refused; fixture interpreter digests do not define the beta runtime contract. |
+| SQLite formats | Stock format 79 includes ordinary cooperative deferral and bounded mapped admission, claim, and acceptance for trusted in-process owners. No installed mapped selector. Historical SQLite formats are refused; fixture interpreter digests do not define the beta runtime contract. |
 | Private capture and evidence readers | The scheduled batch provisioner, sensor/held format-77 readers, format-76 freshness fixture, and source-only observation or catalog readers verify isolated contracts. M4-02–05 and M5 move exact source/check/consumer evidence into the normal native store and read path. Retire fixture-specific readers or sidecars after the installed workflow proves the same fencing, exact evidence and stopped inspection; keep infrastructure fixtures isolated. |
 
 Ordinary explicit body retry, selected reexecution, exact acceptance replay,
@@ -18,9 +18,12 @@ and continuation after worker loss have different authorizations. The preview
 can preserve accepted work and continue eligible dependencies after restart.
 An interrupted in-flight task stays held by default. A scalar SQLite Python
 task can [declare replay-safe loss recovery](../runbooks/ordinary-recovery.md#resume-after-ordinary-runner-loss)
-for a fresh attempt on the same invocation after lease expiry. Private
-destination fixtures exercise no-op confirmation and original-identity reconciliation;
-R32-J still requires supported capture, consumption and inspection in one journey.
+for a fresh attempt on the same invocation after lease expiry. The bounded
+local SQLite R32-J journey combines installed scheduled capture, an
+owner-provisioned ordered load, and stopped catalog inspection. Mapped
+destination fixtures exercise no-op confirmation and original-identity
+reconciliation. Shared PostgreSQL and artifact access remain unqualified
+for that journey.
 
 ## Historical source assessment
 
