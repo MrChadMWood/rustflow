@@ -870,8 +870,8 @@
       "current_binding": {
         "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --sparse-associated --installed-capture \"$installed_flow_local\"",
         "inputs": "Use the exact local_merge_binding test executable and separately built orders_merge_operator, and independently verify flow-local from a preview wheel. See the Wheel-installed capture feeding the ordered owner pair section of docs/development/scopes/store.md for the mapped Linux role fixture and build setup.",
-        "covers": "A wheel-installed producer accepts exact sparse revisions 1 and 3 and an explicit empty revision 2 with no landing. The ordered merge applies those two exact materializations on one unpartitioned target, once each.",
-        "limitations": "Private Linux SQLite split-role fixture, with one source landing coordinate and two materialization identities. The native sparse control separately exercises distinct partitions. No public dispatch, scheduled source query, PostgreSQL or independent-host replacement."
+        "covers": "The installed capture engine provisions a fresh workspace and accepts exact sparse revisions 1 and 3 with an explicit empty revision 2 and no landing. A split-role ordered merge uses the same workspace and applies those exact materializations on one unpartitioned target, once each; the first no-op is reconciled from the original destination receipt before the successor applies.",
+        "limitations": "Linux SQLite, one source landing coordinate with two materialization identities, private destination and receipt role provisioning. The native sparse control separately exercises distinct partitions. No public dispatch, scheduled source query, PostgreSQL or independent-host replacement."
       }
     },
     {
