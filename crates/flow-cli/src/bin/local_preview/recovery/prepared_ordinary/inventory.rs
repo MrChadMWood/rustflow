@@ -125,6 +125,10 @@ pub(in crate::runner) fn allocate_original_publisher<'a>(
 }
 
 #[cfg(feature = "operator-publication-owner")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep distinct owner pins and deadline explicit"
+)]
 pub(in crate::runner) fn allocate_cluster_publisher(
     owner: PeerStartup<'_>,
     publisher_login: &str,
