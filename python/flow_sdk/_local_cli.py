@@ -165,12 +165,13 @@ def main(argv=None):
     )
     commands = parser.add_subparsers(dest="command", required=True)
     capture = commands.add_parser(
-        "capture", help="record completed source polls in a local workspace", allow_abbrev=False
+        "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
     capture_commands = capture.add_subparsers(dest="operation", required=True)
     for verb, help_text in (
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
+        ("poll", "observe and accept an exact sealed orders snapshot window"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
@@ -186,6 +187,12 @@ def main(argv=None):
             poll = operation.add_mutually_exclusive_group(required=True)
             poll.add_argument("--batch", metavar="FILE", help="nonempty regular file, at most 64 KiB")
             poll.add_argument("--empty", action="store_true", help="explicitly completed empty poll")
+        elif verb == "poll":
+            operation.add_argument("--snapshot", metavar="FILE", required=True)
+            operation.add_argument("--snapshot-sha256", metavar="SHA256", required=True)
+            operation.add_argument("--expect-revision", type=int, required=True)
+            operation.add_argument("--after", type=int, required=True)
+            operation.add_argument("--through", type=int, required=True)
         elif verb == "pending":
             operation.add_argument("--cut", type=int, required=True)
             operation.add_argument("--after", type=int, default=0)
@@ -762,6 +769,8 @@ def main(argv=None):
         elif options.command == "capture":
             args = ["capture", options.operation, os.path.abspath(options.directory)]
             frame = None
+            if options.operation == "poll":
+                args.append(os.path.abspath(options.snapshot))
             if options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":
@@ -771,6 +780,11 @@ def main(argv=None):
                 ))
                 if not options.empty:
                     frame = local._read_regular_file(options.batch, 64 * 1024, "capture batch")
+            elif options.operation == "poll":
+                args.extend((
+                    str(options.expect_revision), str(options.after), str(options.through),
+                    options.snapshot_sha256,
+                ))
             elif options.operation == "pending":
                 args.extend((
                     str(options.cut), str(options.after), str(options.limit),

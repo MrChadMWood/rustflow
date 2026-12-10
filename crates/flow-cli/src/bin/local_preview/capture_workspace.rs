@@ -4,8 +4,9 @@ use crate::runner::store;
 use flow_model::{
     identity,
     native_selection::CaptureSelectionRequest,
-    native_task::{EmptyCapture, TaskCommands},
+    native_task::{Checkpoint, EmptyCapture, TaskCommands},
 };
+use flow_runtime::orders_snapshot;
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use serde_json::json;
 use std::{
@@ -25,6 +26,11 @@ pub(in crate::runner) fn execute(
 ) -> Result<u8> {
     let operation = args.next().ok_or(Error::Usage)?;
     let root = PathBuf::from(args.next().ok_or(Error::Usage)?);
+    let snapshot = if operation == "poll" {
+        Some(PathBuf::from(args.next().ok_or(Error::Usage)?))
+    } else {
+        None
+    };
     let operands = args
         .map(|arg| arg.into_string().map_err(|_| Error::Usage))
         .collect::<Result<Vec<_>>>()?;
@@ -133,6 +139,40 @@ pub(in crate::runner) fn execute(
                 store::open_sqlite_worker(&db, &deployment)?,
                 poll,
                 batch,
+                uid,
+            )
+        }
+        (Some("poll"), [source, revision, after, through, snapshot_pin]) => {
+            let snapshot = snapshot.ok_or(Error::Usage)?;
+            let expected_revision: i64 = revision.parse().map_err(|_| Error::CaptureSnapshot)?;
+            let after: u64 = after.parse().map_err(|_| Error::CaptureSnapshot)?;
+            let through = through.parse().map_err(|_| Error::CaptureSnapshot)?;
+            if source != orders_snapshot::STREAM
+                || expected_revision < 0
+                || (expected_revision == 0) != (after == 0)
+            {
+                return Err(Error::CaptureSnapshot);
+            }
+            let head = reader.checkpoint(source)?;
+            let predecessor = match expected_revision.cmp(&head.revision) {
+                std::cmp::Ordering::Equal => head,
+                // Reconstruct the historical proposal. The shared recorder
+                // accepts it only if the exact original is already retained.
+                std::cmp::Ordering::Less => Checkpoint {
+                    revision: expected_revision,
+                    cursor: (after != 0).then(|| orders_snapshot::cursor(after)),
+                },
+                std::cmp::Ordering::Greater => return Err(Error::CompletionStale),
+            };
+            let observed =
+                orders_snapshot::observe(&snapshot, snapshot_pin, &predecessor, after, through)
+                    .map_err(|_| Error::CaptureSnapshot)?;
+            let deployment = reader.deployment().clone();
+            drop(reader);
+            capture::record(
+                store::open_sqlite_worker(&db, &deployment)?,
+                observed.capture,
+                observed.rows.map(|rows| (artifacts, rows.into_bytes())),
                 uid,
             )
         }

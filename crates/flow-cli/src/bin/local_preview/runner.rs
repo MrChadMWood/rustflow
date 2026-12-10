@@ -126,6 +126,7 @@ pub(crate) enum Error {
     InboxConfig,
     InboxUnconfirmed,
     CaptureConfig,
+    CaptureSnapshot,
 }
 
 impl Error {
@@ -180,6 +181,7 @@ impl Error {
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
             Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
+            Self::CaptureSnapshot => "invalid or mismatched orders snapshot, digest, or sequence window",
         }.into()
     }
 }

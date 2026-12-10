@@ -653,6 +653,49 @@ has an independent workspace identity. Keep the
 directory and SQLite sidecars together across processes. Use a fresh path
 for `init`; it never adopts an existing directory.
 
+### Poll a sealed orders snapshot
+
+For the `sample-orders-v1` source, `flow capture poll` reads a typed snapshot
+and derives the cursor, window, schema and batch from that file. An orders
+exporter can provide sealed snapshots like this one:
+
+```json
+{
+  "stream": "sample-orders-v1",
+  "sealed_through": 1,
+  "columns": [["seq", "uint64"], ["order", "string"], ["quantity", "uint32"]],
+  "changes": [{"seq": 1, "order": "A-17", "quantity": 2}]
+}
+```
+
+Pass the exporter's exact snapshot digest and expected checkpoint revision.
+The first window starts at zero. The lower bound is exclusive, and the upper
+bound must match `sealed_through`.
+
+```sh
+flow capture init ./orders-polls
+flow capture poll ./orders-polls sample-orders-v1 \
+  --snapshot orders-1.json --snapshot-sha256 "$orders_1_digest" \
+  --expect-revision 0 --after 0 --through 1
+```
+
+A later snapshot sealed through 2 can still include sequence 1. Polling
+`--expect-revision 1 --after 1 --through 2` accepts an explicitly completed
+empty interval when there are no rows in that window. Earlier batches remain
+pending. A correction uses a new sequence number even when its order ID is
+unchanged. Rows must be sorted by unique positive sequence; the reader also
+supports adding `["currency", "nullable-string"]` as the last column. A schema
+change on an empty interval retains the new schema pin without creating a
+batch. The file must be a regular file of at most 4 KiB.
+
+Use the same snapshot digest and bounds to recover the original receipt, even
+after later polls. A changed snapshot or a window starting at the wrong
+checkpoint cannot advance progress. `pending` and `fetch` work on the resulting
+batches just as they do for `record`; fetched bytes are the accepted JSON
+array of changes in the selected window. This profile reads an immutable export
+supplied by the source owner. Scheduling polls and executing destination loads
+are separate operations.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each
