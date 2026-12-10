@@ -155,8 +155,8 @@ pub(super) fn read_validated_link(tx: &mut Transaction<'_>) -> Result<Option<Pre
 /// malformed one, rules out initialization before any writes. A concurrent
 /// initializer that passed the check still cannot share the new schema: the
 /// native CREATE SCHEMA is exclusive and not IF NOT EXISTS.
-pub(super) fn initialize_preview(
-    tx: &mut Transaction<'_>,
+pub(crate) fn initialize_preview(
+    tx: &mut impl TransactionSql,
     parent: Option<&Deployment>,
 ) -> Result<Deployment, Error> {
     require_preview_server(tx)?;

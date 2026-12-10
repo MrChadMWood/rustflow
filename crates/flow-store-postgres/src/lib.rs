@@ -41,7 +41,7 @@ mod ordinary_retry;
 mod outbox;
 #[cfg(all(
     unix,
-    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
 ))]
 #[doc(hidden)]
 pub mod owned_control;
@@ -72,12 +72,12 @@ pub enum Error {
     Database(postgres::Error),
     #[cfg(all(
         unix,
-        any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+        any(test, feature = "unix-control", feature = "remote-pg-startup")
     ))]
     ControlUnacknowledged,
     #[cfg(all(
         unix,
-        any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+        any(test, feature = "unix-control", feature = "remote-pg-startup")
     ))]
     StartupExhausted,
     UnsupportedFormat,
@@ -112,14 +112,14 @@ impl fmt::Display for Error {
             Self::Database(_) => f.write_str("PostgreSQL native task command failed"),
             #[cfg(all(
                 unix,
-                any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+                any(test, feature = "unix-control", feature = "remote-pg-startup")
             ))]
             Self::ControlUnacknowledged => {
                 f.write_str("PostgreSQL control exchange unacknowledged")
             }
             #[cfg(all(
                 unix,
-                any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+                any(test, feature = "unix-control", feature = "remote-pg-startup")
             ))]
             Self::StartupExhausted => f.write_str("PostgreSQL startup allowance exhausted"),
             Self::UnsupportedFormat => f.write_str("unsupported PostgreSQL native task schema"),
@@ -160,7 +160,10 @@ impl PostgresTasks {
         Ok(())
     }
 
-    fn initialize_schema(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<(), Error> {
+    fn initialize_schema(
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+    ) -> Result<(), Error> {
         tx.batch_execute(include_str!("task_v1.sql"))?;
         tx.batch_execute(include_str!("ordinary_object.sql"))?;
         tx.batch_execute(include_str!("outbox.sql"))?;
@@ -221,31 +224,7 @@ impl PostgresTasks {
             if active_only {
                 require_active_snapshot(tx)?;
             }
-            let (run, revision, task) = after.map_or(("", "", ""), |key| {
-                (key.run.as_str(), key.revision.as_str(), key.task.as_str())
-            });
-            let rows = tx.query(sql, &[&run, &revision, &task, &i64::from(limit)])?;
-            let scanned = u32::try_from(rows.len()).map_err(|_| Error::Invariant)?;
-            let next = if scanned == limit {
-                rows.last().map(invocation_id)
-            } else {
-                None
-            };
-            let mut ready = Vec::new();
-            for row in rows {
-                let id = invocation_id(&row);
-                if !id.is_valid() {
-                    return Err(Error::Invariant);
-                }
-                if row.try_get::<_, bool>(3)? {
-                    ready.push(id);
-                }
-            }
-            Ok(ReadyPage {
-                ready,
-                scanned,
-                next,
-            })
+            ready_page(tx, sql, after, limit)
         })
     }
 
@@ -260,6 +239,45 @@ impl PostgresTasks {
         tx.commit()?;
         Ok(value)
     }
+}
+
+fn ready_page(
+    tx: &mut impl TransactionSql,
+    sql: &str,
+    after: Option<&InvocationId>,
+    limit: u32,
+) -> Result<ReadyPage, Error> {
+    let (run, revision, task) = after.map_or(("", "", ""), |key| {
+        (key.run.as_str(), key.revision.as_str(), key.task.as_str())
+    });
+    let rows = tx.query(sql, &[&run, &revision, &task, &i64::from(limit)])?;
+    let scanned = u32::try_from(rows.len()).map_err(|_| Error::Invariant)?;
+    let next = if scanned == limit {
+        rows.last().map(invocation_id)
+    } else {
+        None
+    };
+    let mut ready = Vec::new();
+    for row in rows {
+        let id = invocation_id(&row);
+        if !id.is_valid() {
+            return Err(Error::Invariant);
+        }
+        if row.try_get::<_, bool>(3)? {
+            ready.push(id);
+        }
+    }
+    Ok(ReadyPage {
+        ready,
+        scanned,
+        next,
+    })
+}
+
+fn expired_in(tx: &mut impl TransactionSql, limit: u32) -> Result<Vec<InvocationId>, Error> {
+    // A statement-stable database clock is usable as an index bound.
+    let rows = tx.query(include_str!("expired.sql"), &[&i64::from(limit)])?;
+    invocation_ids(rows)
 }
 
 fn inspect_deployment(tx: &mut impl TransactionSql, deployment: &Deployment) -> Result<(), Error> {
@@ -758,11 +776,7 @@ impl TaskCommands for PostgresTasks {
 
     fn expired(&self, limit: u32) -> Result<Vec<InvocationId>, Error> {
         validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
-        self.inspect(|tx| {
-            // A statement-stable database clock is usable as an index bound.
-            let rows = tx.query(include_str!("expired.sql"), &[&i64::from(limit)])?;
-            invocation_ids(rows)
-        })
+        self.inspect(|tx| expired_in(tx, limit))
     }
 
     fn claim(
@@ -789,32 +803,7 @@ impl TaskCommands for PostgresTasks {
         if id.run == preview_materialization::RUN {
             return Err(Rejection::Conflict.into());
         }
-        self.command(|tx| {
-            let Some(invocation) = lock_invocation(tx, id)? else {
-                return Ok(Recovery::NotExpired);
-            };
-            match invocation.state.as_str() {
-                "held" | "cancel_held" => {
-                    return Ok(if hold::exclusion_released(tx, id)? {
-                        Recovery::ExclusionReleased
-                    } else {
-                        Recovery::Held
-                    });
-                }
-                "active" => (),
-                _ => return Ok(Recovery::NotExpired),
-            }
-            let attempt = lock_attempt(tx, &invocation)?;
-            if clock_ms(tx)? < cap_lease(attempt.deadline, invocation.deadline_at_ms) {
-                return Ok(Recovery::NotExpired);
-            }
-            let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
-                LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
-                LossPolicy::Hold => ("held", "held", Recovery::Held),
-            };
-            end_attempt(tx, id, &attempt.id, attempt_state, state)?;
-            Ok(recovery)
-        })
+        self.command(|tx| recover_expired_in(tx, id))
     }
 
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Error> {
@@ -846,6 +835,33 @@ impl TaskCommands for PostgresTasks {
         validate(valid_key(commit))?;
         self.inspect(|tx| lookup_receipt(tx, commit, &self.deployment.namespace))
     }
+}
+
+fn recover_expired_in(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<Recovery, Error> {
+    let Some(invocation) = lock_invocation(tx, id)? else {
+        return Ok(Recovery::NotExpired);
+    };
+    match invocation.state.as_str() {
+        "held" | "cancel_held" => {
+            return Ok(if hold::exclusion_released(tx, id)? {
+                Recovery::ExclusionReleased
+            } else {
+                Recovery::Held
+            });
+        }
+        "active" => (),
+        _ => return Ok(Recovery::NotExpired),
+    }
+    let attempt = lock_attempt(tx, &invocation)?;
+    if clock_ms(tx)? < cap_lease(attempt.deadline, invocation.deadline_at_ms) {
+        return Ok(Recovery::NotExpired);
+    }
+    let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
+        LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
+        LossPolicy::Hold => ("held", "held", Recovery::Held),
+    };
+    end_attempt(tx, id, &attempt.id, attempt_state, state)?;
+    Ok(recovery)
 }
 
 fn lookup_receipt(

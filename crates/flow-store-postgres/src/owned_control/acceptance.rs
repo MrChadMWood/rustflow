@@ -14,7 +14,7 @@ pub struct CompletionDeadlines {
 }
 
 impl Acceptance {
-    #[cfg(any(test, feature = "unix-control-test"))]
+    #[cfg(any(test, feature = "unix-control"))]
     pub fn attach(
         path: &Path,
         config: &Config,

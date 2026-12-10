@@ -1,4 +1,4 @@
-//! Transport-owning native command sessions. No installed route selects these.
+//! Transport-owning native command sessions.
 
 use super::*;
 use postgres::{Statement, ToStatement};
@@ -15,7 +15,7 @@ use tokio::{
 };
 use tokio_postgres::{AsyncMessage, Connection};
 
-#[cfg(any(test, feature = "unix-control-test"))]
+#[cfg(any(test, feature = "unix-control"))]
 use {
     std::path::Path,
     tokio::net::UnixStream,
@@ -26,6 +26,8 @@ mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
 #[cfg(feature = "unix-control-test")]
 mod db_host_registration;
+#[cfg(feature = "unix-control")]
+mod preview;
 #[cfg(feature = "unix-control-test")]
 #[doc(hidden)]
 pub use db_host_registration::{RegistrationPins, RegistrationSelection, register_db_host_once};
@@ -113,7 +115,7 @@ fn within<T>(
 }
 
 impl Control {
-    #[cfg(any(test, feature = "unix-control-test"))]
+    #[cfg(any(test, feature = "unix-control"))]
     pub fn attach(
         path: &Path,
         config: &Config,
@@ -251,6 +253,7 @@ pub fn claim_ordinary_once(
     })
 }
 
+#[cfg(any(test, feature = "unix-control-test", feature = "remote-pg-startup"))]
 fn claim_once(
     deployment: &Deployment,
     id: &InvocationId,
@@ -276,14 +279,14 @@ pub enum FixtureEndpoint<'a> {
     Tls(&'a ProvisionedTls<'a>, &'a mut StartupAllowance),
 }
 
-#[cfg(any(test, feature = "unix-control-test"))]
+#[cfg(any(test, feature = "unix-control"))]
 pub struct PeerStartup<'a> {
     path: &'a Path,
     config: &'a Config,
     allowance: Option<&'a mut StartupAllowance>,
 }
 
-#[cfg(any(test, feature = "unix-control-test"))]
+#[cfg(any(test, feature = "unix-control"))]
 impl<'a> PeerStartup<'a> {
     pub fn guarded(
         path: &'a Path,
@@ -297,7 +300,8 @@ impl<'a> PeerStartup<'a> {
         }
     }
 
-    /// Existing Unix-only fixture wiring, outside the dedicated profile.
+    /// Unix startup after the caller has charged capacity locally. This
+    /// path does not consume a separately provisioned startup allowance.
     pub fn legacy_fixture(path: &'a Path, config: &'a Config) -> Self {
         Self {
             path,
@@ -432,7 +436,7 @@ pub fn fixture_allocate_original_ordinary<E: From<Error>>(
 }
 
 impl Session {
-    #[cfg(any(test, feature = "unix-control-test"))]
+    #[cfg(any(test, feature = "unix-control"))]
     fn attach_unix(
         path: &Path,
         config: &Config,
@@ -442,7 +446,7 @@ impl Session {
         Self::attach_peer(PeerStartup::legacy_fixture(path, config), deployment, until)
     }
 
-    #[cfg(any(test, feature = "unix-control-test"))]
+    #[cfg(any(test, feature = "unix-control"))]
     fn attach_peer(
         peer: PeerStartup<'_>,
         deployment: &Deployment,
@@ -466,7 +470,7 @@ impl Session {
         )
     }
 
-    #[cfg(any(test, feature = "unix-control-test"))]
+    #[cfg(any(test, feature = "unix-control"))]
     fn connect_peer(peer: PeerStartup<'_>, until: Instant) -> Result<Self, Error> {
         let PeerStartup {
             path,

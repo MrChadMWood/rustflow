@@ -13,6 +13,8 @@ mod configured_placement;
 mod recovery;
 mod rerun_source;
 mod rerun_target;
+#[cfg(feature = "unix-control")]
+pub(super) use rerun_target::initialize_preview;
 
 pub struct PreviewInspection {
     pub tasks: Vec<TaskSnapshot>,
@@ -89,24 +91,7 @@ impl PostgresTasks {
     pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<(), Error> {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
-        self.inspect_preview(|tx| {
-            if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            if read_tasks(tx, &self.deployment, None)?.len() != tasks.len() {
-                return Err(Rejection::Conflict.into());
-            }
-            for task in tasks {
-                ordinary_retry::verify_preview_pins(
-                    tx,
-                    task.invocation,
-                    task.predecessors,
-                    task.retry,
-                    None,
-                )?;
-            }
-            Ok(())
-        })
+        self.inspect_preview(|tx| verify_plan_in(tx, &self.deployment, tasks))
     }
 
     /// Cancel one exact name in an existing ordinary local preview. An admitted
@@ -142,42 +127,14 @@ impl PostgresTasks {
     /// Work is natively ready or has a dispatch still active in native state,
     /// even when its deadline has passed. Check against one validated snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool, Error> {
-        self.inspect_preview(|tx| {
-            read_tasks(tx, &self.deployment, None)?;
-            // If a dispatch expires after the runner's expiry scan, keep the
-            // runner alive for another sweep so it can durably hold the task.
-            if tx
-                .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE state = 'active')",
-                    &[],
-                )?
-                .try_get::<_, bool>(0)?
-            {
-                return Ok(true);
-            }
-            for row in tx.query(
-                include_str!("ready.sql"),
-                &[&"", &"", &"", &i64::from(MAX_TASKS)],
-            )? {
-                if row.try_get::<_, bool>(3)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        self.inspect_preview(|tx| has_work_in(tx, &self.deployment))
     }
 
     /// Read exact retained results without changing expired claims or otherwise
     /// making work runnable. Expired dispatches are displayed as held. Artifact
     /// results contain metadata only; this command does not read the CAS.
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>, Error> {
-        self.inspect_preview(|tx| {
-            let tasks = read_tasks(tx, &self.deployment, None)?;
-            if tasks.is_empty() {
-                return Err(Error::Invariant);
-            }
-            Ok(tasks)
-        })
+        self.inspect_preview(|tx| snapshot_in(tx, &self.deployment))
     }
 
     pub(super) fn inspect_preview<T>(
@@ -189,6 +146,58 @@ impl PostgresTasks {
             f(tx)
         })
     }
+}
+
+pub(super) fn verify_plan_in(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+) -> Result<(), Error> {
+    if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
+    if read_tasks(tx, deployment, None)?.len() != tasks.len() {
+        return Err(Rejection::Conflict.into());
+    }
+    for task in tasks {
+        ordinary_retry::verify_preview_pins(
+            tx,
+            task.invocation,
+            task.predecessors,
+            task.retry,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn has_work_in(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<bool, Error> {
+    read_tasks(tx, deployment, None)?;
+    // Keep another sweep available if a dispatch expires after the expiry scan.
+    let active = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE state = 'active')",
+            &[],
+        )?
+        .try_get(0)?;
+    Ok(active
+        || !ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
+            .ready
+            .is_empty())
+}
+
+pub(super) fn snapshot_in(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<Vec<TaskSnapshot>, Error> {
+    let tasks = read_tasks(tx, deployment, None)?;
+    if tasks.is_empty() {
+        return Err(Error::Invariant);
+    }
+    Ok(tasks)
 }
 
 fn lock_plan_table(tx: &mut impl TransactionSql) -> Result<(), Error> {
@@ -219,7 +228,7 @@ pub(super) fn has_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
 }
 
 pub(super) fn insert_plan(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     tasks: &[PreviewSubmission<'_>],
     bindings: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), Error> {
@@ -273,7 +282,7 @@ pub(super) fn require_preview(
     Ok(())
 }
 
-pub(super) fn require_preview_server(tx: &mut Transaction<'_>) -> Result<(), Error> {
+pub(super) fn require_preview_server(tx: &mut impl TransactionSql) -> Result<(), Error> {
     let supported: bool = tx
         .query_one(
             "SELECT current_setting('server_version_num')::int >= 160000",
@@ -295,7 +304,7 @@ pub(super) fn has_marker(tx: &mut impl TransactionSql) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
-fn preview_deployment(tx: &mut impl TransactionSql) -> Result<Deployment, Error> {
+pub(super) fn preview_deployment(tx: &mut impl TransactionSql) -> Result<Deployment, Error> {
     let (deployment, active) = preview_identity(tx)?;
     if !active {
         return Err(Error::UnsupportedFormat);
@@ -347,7 +356,7 @@ fn check_preview_objects(tx: &mut impl TransactionSql) -> Result<(), Error> {
 }
 
 fn read_tasks(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     required: Option<&InvocationId>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
@@ -356,7 +365,7 @@ fn read_tasks(
 }
 
 pub(super) fn read_tasks_with_objects(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     deployment: &Deployment,
     required: Option<&InvocationId>,
     objects: Option<&ordinary_object::RetainedPlan>,

@@ -335,7 +335,7 @@ impl PostgresTasks {
 
 #[cfg(all(
     unix,
-    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
 ))]
 pub(super) fn validate_preview_inline(
     deployment: &Deployment,
@@ -366,7 +366,7 @@ pub(super) fn validate_preview_inline(
 
 #[cfg(all(
     unix,
-    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
 ))]
 pub(super) fn prepare_preview_inline<'a>(
     deployment: &Deployment,
@@ -379,7 +379,7 @@ pub(super) fn prepare_preview_inline<'a>(
 
 #[cfg(all(
     unix,
-    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
 ))]
 pub(super) fn lookup_preview_inline(
     tx: &mut impl TransactionSql,
@@ -404,7 +404,7 @@ pub(super) fn lookup_preview_inline(
 
 #[cfg(all(
     unix,
-    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
 ))]
 pub(super) fn lookup_preview_predecessor(
     tx: &mut impl TransactionSql,

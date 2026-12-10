@@ -334,11 +334,11 @@ fn query_head(tx: &mut impl TransactionSql, lock: &str) -> Result<Head, Error> {
     })
 }
 
-pub(super) fn read_head_state(tx: &mut Transaction<'_>) -> Result<Head, Error> {
+pub(super) fn read_head_state(tx: &mut impl TransactionSql) -> Result<Head, Error> {
     query_head(tx, "")
 }
 
-pub(super) fn read_head(tx: &mut Transaction<'_>) -> Result<Option<i64>, Error> {
+pub(super) fn read_head(tx: &mut impl TransactionSql) -> Result<Option<i64>, Error> {
     Ok(read_head_state(tx)?.revision)
 }
 

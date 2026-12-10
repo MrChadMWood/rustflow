@@ -192,7 +192,7 @@ fn match_release(
 }
 
 pub(super) fn exclusion_released(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     id: &InvocationId,
 ) -> Result<bool, Error> {
     Ok(tx

@@ -112,7 +112,7 @@ pub(super) fn record_preview_retry(
 }
 
 pub(super) fn verify_preview_pins(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
@@ -122,7 +122,7 @@ pub(super) fn verify_preview_pins(
 }
 
 pub(super) fn verify_preview_pins_with_cutoff(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     invocation: &Invocation,
     predecessors: &[String],
     retry: Option<RetryPolicy>,
