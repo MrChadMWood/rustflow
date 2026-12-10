@@ -16,6 +16,7 @@ use flow_model::{
 };
 use flow_runtime::{
     capture_inbox::dispatch_ordered_sqlite,
+    orders_snapshot::{STREAM, V1, V2, cursor, schema, window},
     protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
 use std::os::unix::fs::MetadataExt;
@@ -24,6 +25,19 @@ const TARGET: &str = "warehouse";
 const P1: &str = "sparse-p1";
 const P3: &str = "sparse-p3";
 const P3_BODY: &str = r#"{"order":1,"note":"third window"}"#;
+
+const ORIGINAL: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":1,
+"columns":[["seq","uint64"],["order","string"],["quantity","uint32"]],
+"changes":[{"seq":1,"order":"A-17","quantity":2}]}"#;
+// The schema-change snapshot retains the earlier row but has no changes after 1.
+const SCHEMA_CHANGE: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":2,
+"columns":[["seq","uint64"],["order","string"],["quantity","uint32"],["currency","nullable-string"]],
+"changes":[{"seq":1,"order":"A-17","quantity":2}]}"#;
+const CORRECTION: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":3,
+"columns":[["seq","uint64"],["order","string"],["quantity","uint32"],["currency","nullable-string"]],
+"changes":[{"seq":1,"order":"A-17","quantity":2},{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]}"#;
+const ORIGINAL_ROWS: &str = r#"[{"seq":1,"order":"A-17","quantity":2}]"#;
+const CORRECTION_ROWS: &str = r#"[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#;
 
 fn sparse_slot(partition: &str) -> EmptyOutputSlot {
     let limits = Limits {
@@ -218,10 +232,10 @@ fn installed_captures(
     engine: &Path,
     workspace: &Path,
     native: &Path,
-    [first, empty, third]: [&EmptyCapture; 3],
-) -> ([String; 2], Receipt) {
+) -> ([EmptyCapture; 3], [String; 2], Receipt) {
+    let private = workspace.parent().unwrap();
     let capture_command = || {
-        let mut command = command_as(engine, workspace.parent().unwrap(), Some(OPERATOR));
+        let mut command = command_as(engine, private, Some(OPERATOR));
         command.arg("capture");
         command
     };
@@ -242,31 +256,58 @@ fn installed_captures(
         assert_ne!(deployment.namespace, NAMESPACE);
     }
 
-    let run = |capture: &EmptyCapture, body: Option<&str>| {
-        let mut command = capture_command();
-        command
-            .arg("record")
-            .arg(workspace)
-            .arg(&capture.source)
-            .arg(capture.expected_revision.to_string())
-            .args([&capture.next_cursor, &capture.window, &capture.schema]);
-        let Some(body) = body else {
-            return json_reply(command.arg("empty").stdin(Stdio::null()).output().unwrap());
+    struct Poll {
+        path: PathBuf,
+        digest: String,
+        after: u64,
+        through: u64,
+        expected: EmptyCapture,
+    }
+    let [first, empty, third] = [
+        (0, 1, ORIGINAL, schema(&V1)),
+        (1, 2, SCHEMA_CHANGE, schema(&V2)),
+        (2, 3, CORRECTION, schema(&V2)),
+    ]
+    .map(|(after, through, snapshot, schema)| {
+        let path = private.join(format!("orders-{through}.json"));
+        fs::write(&path, snapshot).unwrap();
+        assign_role(&path, OPERATOR);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        let digest = blob_digest(snapshot);
+        let expected = EmptyCapture {
+            source: STREAM.into(),
+            expected_revision: i64::try_from(after).unwrap(),
+            next_cursor: cursor(through),
+            window: window(after, through, &digest),
+            schema,
         };
-        let mut child = command
-            .arg("batch")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
-        input.write_all(body.as_bytes()).unwrap();
-        drop(input); // The native recorder reads until EOF.
-        json_reply(child.wait_with_output().unwrap())
+        Poll {
+            path,
+            digest,
+            after,
+            through,
+            expected,
+        }
+    });
+    let run = |poll: &Poll| {
+        json_reply(
+            capture_command()
+                .arg("poll")
+                .arg(workspace)
+                .arg(&poll.path)
+                .arg(STREAM)
+                .arg(poll.expected.expected_revision.to_string())
+                .arg(poll.after.to_string())
+                .arg(poll.through.to_string())
+                .arg(&poll.digest)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap(),
+        )
     };
-    let accept = |capture: &EmptyCapture, body: Option<&str>, count: usize| {
-        let response = run(capture, body);
+    let accept = |poll: &Poll, count: usize| {
+        let capture = &poll.expected;
+        let response = run(poll);
         assert_eq!(response["status"], "accepted");
         assert_eq!(response["revision"], capture.revision().unwrap());
         assert_eq!(response["schema"], capture.schema);
@@ -287,11 +328,19 @@ fn installed_captures(
         );
         (receipt, response)
     };
-    let (p1, _) = accept(first, Some(BODY), 1);
-    let (gap, empty_response) = accept(empty, None, 0);
-    let (p3, _) = accept(third, Some(P3_BODY), 1);
-    assert_eq!(run(empty, None), empty_response);
-    ([p1.completion.commit, p3.completion.commit], gap)
+    let (p1, _) = accept(&first, 1);
+    let (gap, empty_response) = accept(&empty, 0);
+    assert_eq!(
+        gap.completion.outcome,
+        empty.expected.outcome_digest().unwrap()
+    );
+    let (p3, _) = accept(&third, 1);
+    assert_eq!(run(&empty), empty_response);
+    (
+        [first, empty, third].map(|poll| poll.expected),
+        [p1.completion.commit, p3.completion.commit],
+        gap,
+    )
 }
 
 pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
@@ -321,35 +370,54 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     } else {
         (private.join("state.sqlite"), private.join("cas"))
     };
-    let capture = |index: i64| EmptyCapture {
-        source: "orders".into(),
-        expected_revision: index - 1,
-        next_cursor: blob_digest(format!("cursor-{index}").as_bytes()),
-        window: blob_digest(format!("window-{index}").as_bytes()),
-        schema: blob_digest(format!("schema-{index}").as_bytes()),
+    let [first_body, third_body] = if capture_engine.is_some() {
+        [ORIGINAL_ROWS, CORRECTION_ROWS]
+    } else {
+        [BODY, P3_BODY]
     };
-    let [first, empty, third] = [1, 2, 3].map(capture);
-    let ([first_commit, third_commit], empty_receipt, native_capture) =
+    let ([first, empty, third], [first_commit, third_commit], empty_receipt, native_capture) =
         if let Some(engine) = capture_engine {
             assign_role(&private, OPERATOR);
-            let (commits, gap) =
-                installed_captures(engine, &workspace, &native, [&first, &empty, &third]);
-            (commits, gap, None)
+            let (captures, commits, gap) = installed_captures(engine, &workspace, &native);
+            (captures, commits, gap, None)
         } else {
+            let [first, empty, third] = [1, 2, 3].map(|index| EmptyCapture {
+                source: "orders".into(),
+                expected_revision: index - 1,
+                next_cursor: blob_digest(format!("cursor-{index}").as_bytes()),
+                window: blob_digest(format!("window-{index}").as_bytes()),
+                schema: blob_digest(format!("schema-{index}").as_bytes()),
+            });
             fs::DirBuilder::new().mode(0o700).create(&cas).unwrap();
             let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
             let mut store = SqliteTaskStore::initialize(&native, NAMESPACE).unwrap();
             fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).unwrap();
             let [slot1, slot3] = ["P1", "P3"].map(sparse_slot);
-            let extract = capture_slot(&mut store, &artifacts, P1, BODY, &first, slot1.clone());
+            let extract = capture_slot(
+                &mut store,
+                &artifacts,
+                P1,
+                first_body,
+                &first,
+                slot1.clone(),
+            );
             let gap = finish_empty(&mut store, extract, &empty);
-            capture_slot(&mut store, &artifacts, P3, P3_BODY, &third, slot3.clone());
+            capture_slot(
+                &mut store,
+                &artifacts,
+                P3,
+                third_body,
+                &third,
+                slot3.clone(),
+            );
             (
+                [first, empty, third],
                 [P1.to_owned(), P3.to_owned()],
                 gap,
                 Some((artifacts, [slot1, slot3])),
             )
         };
+    let source = first.source.as_str();
 
     let readers = [
         (first.schema.clone(), blob_digest(b"P1 reader")),
@@ -363,7 +431,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         target_incarnation: "warehouse-v1",
         generation: NonZeroU64::MIN,
         policy: &policy,
-        source: "orders",
+        source,
         cut: 3,
         after: 0,
         limit: 2,
@@ -373,7 +441,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
     let deployment = store.deployment().clone();
     let namespace = deployment.namespace.as_str();
-    let source_checkpoint = store.checkpoint("orders").unwrap();
+    let source_checkpoint = store.checkpoint(source).unwrap();
     assert_eq!(source_checkpoint.revision, 3);
     assert_eq!(
         source_checkpoint.cursor.as_deref(),
@@ -385,7 +453,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     };
     assert_eq!(
         store
-            .read_completed_empty_capture("orders", empty_pin, &empty.window)
+            .read_completed_empty_capture(source, empty_pin, &empty.window)
             .unwrap(),
         Some(empty_receipt.clone())
     );
@@ -403,8 +471,8 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         std::slice::from_ref(p1)
     );
     for (index, (selected, capture, commit, body)) in [
-        (p1, &first, &first_commit, BODY),
-        (p3, &third, &third_commit, P3_BODY),
+        (p1, &first, &first_commit, first_body),
+        (p3, &third, &third_commit, third_body),
     ]
     .into_iter()
     .enumerate()
@@ -461,7 +529,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     let order = AuthorizedOrder {
         namespace,
         scope: &scope,
-        source: "orders",
+        source,
         cut: 3,
         policy: &policy,
         initial: Some(InitialBoundary {
@@ -503,6 +571,18 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
             .unwrap()
     };
     seed_destination(&dest, &original.manifest, Some(OPERATOR));
+    if capture_engine.is_some() {
+        // Seed the exact normalized bytes before the writer can observe the target.
+        let db = Connection::open(&dest).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE orders SET body = ?1 WHERE id = 1",
+                [first_body.as_bytes()],
+            )
+            .unwrap(),
+            1
+        );
+    }
     let pair_path = root.0.join("owner-pair.json");
     let dest_meta = fs::metadata(&dest).unwrap();
     let pair = json!({
@@ -579,7 +659,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         .unwrap()
         .unwrap();
     assert_eq!(held.intent, original.intent);
-    assert_eq!(store.checkpoint("orders").unwrap(), source_checkpoint);
+    assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
     assert_eq!(
         store.plan_pending_capture_inputs(&backlog).unwrap(),
         pending
@@ -606,7 +686,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     assert_eq!(confirmation.applied(), original.intent.inputs());
     assert_eq!(confirmation.changed_rows(), 0);
     assert_eq!(applications, 1);
-    assert_eq!(body, BODY.as_bytes());
+    assert_eq!(body, first_body.as_bytes());
     if associated {
         // An original destination receipt is not native reconciliation. The
         // queued P3 cannot reserve or apply.
@@ -793,7 +873,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
                 .batches()
                 .is_empty()
         );
-        assert_eq!(store.checkpoint("orders").unwrap(), source_checkpoint);
+        assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
         let independent = store
             .plan_pending_capture_inputs(&CaptureSelectionRequest {
                 consumer: "independent-merge-consumer",
@@ -809,7 +889,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         );
         assert_eq!(
             store
-                .read_completed_empty_capture("orders", empty_pin, &empty.window)
+                .read_completed_empty_capture(source, empty_pin, &empty.window)
                 .unwrap(),
             Some(empty_receipt)
         );
@@ -826,7 +906,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         assert_eq!(preserved, raw);
         assert_eq!(applied, 2);
         assert_eq!(count, 2);
-        assert_eq!(actual, P3_BODY.as_bytes());
+        assert_eq!(actual, third_body.as_bytes());
         assert_eq!(fs::read(&pair_path).unwrap(), unchanged_pair);
         let final_db = fs::read(&dest).unwrap();
         assert_eq!(
@@ -907,7 +987,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     );
     assert_eq!(
         store
-            .read_completed_empty_capture("orders", empty_pin, &empty.window)
+            .read_completed_empty_capture(source, empty_pin, &empty.window)
             .unwrap(),
         Some(empty_receipt)
     );
