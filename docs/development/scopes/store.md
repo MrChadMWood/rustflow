@@ -2610,3 +2610,35 @@ Each record includes the original hold and complete write scopes, actor,
 reason, action, and a separate `audit_generation`. An empty list means no
 retained decisions for that invocation. History does not describe current
 claimability or prove physical stop.
+
+#### Source-built keep-held proof for an ordered sensor
+
+The ordered orders fixture resolves the owner-provisioned pair with
+`resolve-pair` and reads the original held sensor request with `sensor-resolve`.
+Those reads do not authorize a decision. A separate, operator-owned
+`serve-held-resolution-once` grant pins the same invocation, attempt, reservation
+generation and complete writes, with its own authenticated client UID, actor
+and reason. The audit is recorded with `record-held-resolution` and reopened
+with `held-resolutions` after the listener exits.
+
+The proof checks crossed selectors, the wrong kernel peer, a mismatched scope
+grant and an exact audit replay. The conflicting writer and repeated sensor
+wake remain blocked while an unrelated scheduled empty capture completes.
+The existing stopped catalog still identifies the exact hold. Separately
+authenticated original-receipt reconciliation then settles that same attempt
+without repeating the effect or changing the sealed catalog. Passive history
+retains the keep-held audit, and a new abandon request for the settled
+reservation is stale.
+
+Run with source-built `flow`, `flow-local`, `orders_merge_operator` and the
+`local_merge_binding` test executable at the same source cut:
+
+```sh
+cargo build --offline --locked -p flow-cli -p flow-runtime \
+  --bin flow --bin flow-local --example orders_merge_operator
+cargo test --offline --locked -p flow-runtime --test local_merge_binding --no-run
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.ordered_hold_audit \
+  "$fixture" "$merge_sidecar" "$flow_local" "$flow"
+```

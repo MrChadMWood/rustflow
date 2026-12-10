@@ -28,6 +28,8 @@ const P1: &str = "sparse-p1";
 const P3: &str = "sparse-p3";
 const P3_BODY: &str = r#"{"order":1,"note":"third window"}"#;
 
+#[path = "local_merge_hold_audit.rs"]
+mod hold_audit;
 #[path = "local_merge_sensor_race.rs"]
 mod sensor_race;
 
@@ -721,7 +723,12 @@ fn check_pair_with_policy(
 ) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
+    let audit_flow = std::env::var_os("RUSTFLOW_TEST_ORDERED_HOLD_AUDIT").map(PathBuf::from);
+    if let Some(flow) = &audit_flow {
+        assert!(sensor && cross_run && flow.is_absolute() && flow.is_file());
+    }
     let root = Scratch(std::env::temp_dir().join(format!("rf-sparse-{}", std::process::id())));
+    let audit_owner_config = root.0.join("held-owner-pair.json");
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
     fs::set_permissions(&root.0, fs::Permissions::from_mode(0o755)).unwrap();
     let [private, target, endpoint] = ["private", "target", "endpoint"].map(|n| root.0.join(n));
@@ -1048,6 +1055,9 @@ fn check_pair_with_policy(
         refused(resolve(&cfg), "MERGE_BINDING_REFUSED");
         fs::rename(&saved_target, &dest).unwrap();
         assert_eq!(json_reply(resolve(&cfg)), result);
+        if audit_flow.is_some() {
+            write_config(&audit_owner_config, &cfg);
+        }
         for (config, load) in [(&dispatch, &original), (&next_dispatch, &successor)] {
             assert_eq!(config["binding"], load.binding);
             assert_eq!(config["exact_selection"], load.exact.canonical_json());
@@ -1754,6 +1764,57 @@ fn check_pair_with_policy(
             };
             assert_eq!(fs::read(&dest).unwrap(), target_bytes);
             assert!(!socket.exists());
+            let audit = audit_flow.as_deref().map(|flow| {
+                let retained_pair = json_reply(
+                    command_as(&merge, &root.0, Some(0))
+                        .arg("resolve-pair")
+                        .arg(&audit_owner_config)
+                        .output()
+                        .unwrap(),
+                );
+                assert_eq!(
+                    retained_pair,
+                    json!({
+                        "version":1, "status":"provisioned", "dispatch":[dispatch, next_dispatch],
+                    })
+                );
+                let listener =
+                    hold_audit::Audit::new(flow, &root.0, &native, &deployment, &held.hold);
+                let history = listener.keep_held(&original.id);
+                let mut contender_store = SqliteTaskStore::open(&native).unwrap();
+                let contender = Invocation {
+                    id: InvocationId {
+                        run: "overlapping-after-keep-held".into(),
+                        revision: "r1".into(),
+                        task: "competing-write".into(),
+                    },
+                    definition: blob_digest(b"competing writer"),
+                    inputs: blob_digest(b"competing inputs"),
+                    output_contract: blob_digest(b"competing output"),
+                    loss_policy: LossPolicy::Hold,
+                };
+                let worker = contender_store.register_worker("competing-worker").unwrap();
+                contender_store
+                    .submit_scoped(&contender, &held.hold.writes)
+                    .unwrap();
+                assert!(
+                    contender_store
+                        .claim(&contender.id, &worker, 60_000)
+                        .unwrap()
+                        .is_none()
+                );
+                let (_, report, head) = sensor_report.as_ref().unwrap();
+                let repeated = json_reply(launch(&next_dispatch, 1));
+                assert_eq!(repeated["admission"], report["admission"]);
+                assert_eq!(delivery(repeated)["status"], "not_admitted");
+                assert_eq!(&store.trigger_cursor(SENSOR).unwrap(), head);
+                assert_eq!(
+                    store.inspect_held_consumption(&successor.id).unwrap(),
+                    Some(held.clone())
+                );
+                assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+                (listener, history)
+            });
             drop(db);
             drop(store);
 
@@ -1768,15 +1829,15 @@ fn check_pair_with_policy(
             let checkpoint = store.checkpoint(source).unwrap();
             assert_eq!(checkpoint.revision, cut);
             assert_eq!(checkpoint.cursor, Some(later.next_cursor));
-            if let Some((profile, report, head)) = sensor_report {
-                assert_eq!(json_reply(invoke("sensor-resolve", &profile)), report);
-                let mut changed_cut = profile;
+            if let Some((profile, report, head)) = sensor_report.as_ref() {
+                assert_eq!(&json_reply(invoke("sensor-resolve", profile)), report);
+                let mut changed_cut = profile.clone();
                 changed_cut["source_cut"] = json!(cut);
                 refused(
                     invoke("sensor-resolve", &changed_cut),
                     "MERGE_BINDING_REFUSED",
                 );
-                assert_eq!(store.trigger_cursor(SENSOR).unwrap(), head);
+                assert_eq!(&store.trigger_cursor(SENSOR).unwrap(), head);
                 assert_eq!(fs::read(&dest).unwrap(), target_bytes);
                 let requests = store.discover_trigger_requests(0, 16).unwrap();
                 assert_eq!(
@@ -1865,7 +1926,9 @@ fn check_pair_with_policy(
                 original_selection.digest(),
                 original.intent.selection_digest()
             );
-            if let Some(catalog) = std::env::var_os("RUSTFLOW_TEST_CROSS_RUN_CATALOG") {
+            let published_seal = if let Some(catalog) =
+                std::env::var_os("RUSTFLOW_TEST_CROSS_RUN_CATALOG")
+            {
                 let catalog = PathBuf::from(catalog);
                 let selection = |digest: &str| {
                     json!({
@@ -2115,6 +2178,81 @@ fn check_pair_with_policy(
                     p1,
                     p3,
                     expected_lineage,
+                );
+                Some((active, seal))
+            } else {
+                None
+            };
+            if let Some((listener, history)) = audit {
+                // P4 finished after keep-held. Reopen passive history, then
+                // require the original receipt role for its separate decision.
+                listener.stopped_history(&history);
+                let recovery = json!({
+                    "binding":successor.binding, "native_db":native,
+                    "attempt":held.hold.summary.attempt, "hold_generation":held.hold.summary.generation,
+                    "actor":"orders-receipt-operator", "reason":"confirmed-original-correction",
+                });
+                refused(
+                    invoke("reconcile", &recovery),
+                    "MERGE_UNCONFIRMED_CHECK_HISTORY",
+                );
+                assert!(!socket.exists());
+                listener.stopped_history(&history);
+                reader_config(&successor);
+                let server = ReceiptService::start(&merge, &root.0, &reader_path);
+                let result = json_reply(invoke("reconcile", &recovery));
+                assert_eq!(result["status"], "accepted");
+                assert_eq!(json_reply(server.finish())["status"], "served");
+                assert!(!socket.exists());
+                let store = SqliteTaskStore::open_read_only(&native).unwrap();
+                let recovered = store
+                    .lookup_consumption_reconciliation(&successor.id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(recovered.authority, deployment);
+                assert_eq!(recovered.original, held);
+                assert_eq!(recovered.confirmation, confirmation3);
+                assert_eq!(recovered.result.receipt.completion.commit, result["commit"]);
+                assert_eq!(
+                    recovered.result.receipt.completion.outcome,
+                    confirmation3.outcome_digest()
+                );
+                let fence = &recovered.result.receipt.completion.fence;
+                assert_eq!(&fence.deployment, &deployment);
+                assert_eq!(&fence.invocation, &held.hold.summary.invocation);
+                assert_eq!(&fence.attempt, &held.hold.summary.attempt);
+                assert_eq!(fence.epoch, held.hold.summary.epoch);
+                let resolved =
+                    json_reply(invoke("sensor-resolve", &wake_profile(&next_dispatch, 1)));
+                assert_eq!(resolved["receipt"], json!(recovered.result.receipt));
+                assert!(resolved["hold"].is_null());
+                assert_eq!(
+                    resolved["admission"],
+                    sensor_report.as_ref().unwrap().1["admission"]
+                );
+                assert_eq!(
+                    store
+                        .read_consumed_input_confirmation(&scope, &successor.intent.inputs()[0])
+                        .unwrap(),
+                    Some((recovered.result.receipt, confirmation3))
+                );
+                assert_eq!(
+                    store
+                        .read_consumed_input_confirmation(&scope, &original.intent.inputs()[0])
+                        .unwrap(),
+                    Some((receipt.clone(), confirmation))
+                );
+                listener.after_reconciliation(&history);
+                assert_eq!(
+                    json_reply(launch(&next_dispatch, 1))["delivery"]["status"],
+                    "not_admitted"
+                );
+                assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+                let (active, seal) = published_seal.unwrap();
+                assert_eq!(fs::read(active).unwrap(), seal);
+                eprintln!(
+                    "ordered_hold_audit keep_held={} reconciliation={} unrelated_empty={later_commit}",
+                    history["records"][0]["audit_generation"], result["commit"]
                 );
             }
             eprintln!(
