@@ -1,22 +1,22 @@
-//! Private check-only consumer of the trusted sparse planner fixture export.
-use super::{Error, Graph, Invocation, Path, Plan, entry_for};
+//! Check-only loader for the bounded owner-approved sparse projection.
+use super::{Graph, Invocation, Path, Plan, child};
 use flow_model::{
-    Limits, environment,
+    Error, Limits, environment,
     identity::{blob_digest, canonical, content_id},
     partition::PartitionSelection,
     profile::OperationalProfile,
-    protected_admission::{StableKey, WriteScope, WriteSet},
+    protected_admission::{WriteScope, WriteSet},
 };
 use flow_store::Snapshot;
 use serde_json::{Value, json};
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
 
-const LOADER: &str =
-    include_str!("../../../../../../tests/fixtures/partitions/mapped_loader_probe.py");
+#[path = "mapped_operator.rs"]
+mod operator;
+pub(crate) use operator::execute;
+
+const LOADER: &str = include_str!("mapped_loader.py");
 const AUTHORING: &str = include_str!("../../../../../../python/flow_sdk/authoring.py");
+#[cfg(test)]
 const RESOURCE: &str = "fixture-business-sink";
 const INPUT: Error = Error("MAPPED_NATIVE_INPUT_MISMATCH");
 const ENTRY: Error = Error("MAPPED_NATIVE_ENTRY_MISMATCH");
@@ -35,37 +35,32 @@ fn digest(domain: &str, value: &Value, limits: Limits) -> Result<String, Error> 
 
 fn check_loader(python: &Path, request: &Value) -> Result<Value, Error> {
     let refused = Error("MAPPED_NATIVE_LOADER_REFUSED");
-    let mut child = Command::new(python)
-        .env_clear()
-        .args(["-I", "-S", "-c", LOADER, "check"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let reply = child::mapped_loader(python, LOADER, request.to_string().as_bytes())
         .map_err(|_| refused)?;
-    let written = child
-        .stdin
-        .take()
-        .ok_or(refused)?
-        .write_all(request.to_string().as_bytes());
-    let reply = child.wait_with_output().map_err(|_| refused)?;
-    if written.is_err() || !reply.status.success() {
-        return Err(refused);
-    }
-    serde_json::from_slice(&reply.stdout).map_err(|_| refused)
+    flow_model::json::parse(
+        &reply,
+        Limits {
+            bytes: 512,
+            depth: 3,
+            nodes: 8,
+            integer_digits: 4,
+        },
+    )
+    .map_err(|_| refused)
 }
 
 /// The proposed admission input remains separate from the checked bytes. The
 /// latter are suitable for exact comparison, not a grant or a dedup decision.
 #[derive(Debug)]
 struct CheckedMappedEntry {
+    #[cfg(test)]
     invocation: Invocation,
     admission_input: Vec<u8>,
+    selected: Vec<u8>,
 }
 
-/// `reviewed` comes only from the test-only workspace producer; the consumer
-/// independently reads the accepted receipt/result and observes the launcher.
-/// Only that producer can authenticate the construction and replay its cut.
+/// `reviewed` is the owner-reviewed construction and planner cut, independently
+/// pinned before this read. Reopen that cut and verify the exact accepted input.
 fn prepare(
     profile: &OperationalProfile,
     workspace: &Snapshot<'_>,
@@ -109,13 +104,14 @@ fn prepare(
     }
 
     let target = PartitionSelection::parse(&reviewed["target"], limits)?;
-    // Independent, finite consumer configuration: this task and target in
-    // the fixture's workspace map to one resource in native coordination.
+    let [WriteScope::Resource(resource)] = destination.scopes() else {
+        return Err(SCOPE);
+    };
     if target.member_index() != 0
         || x["mapping"]["anchors"] != json!([target])
-        || reviewed["writes"] != json!({"namespace": summary["workspace_id"], "resource":RESOURCE})
-        || destination.namespace().as_str() != super::super::NAMESPACE
-        || destination.scopes() != [WriteScope::Resource(StableKey::new(RESOURCE)?)]
+        || reviewed["writes"]
+            != json!({"namespace": summary["workspace_id"], "resource":resource.as_str()})
+        || destination.namespace().as_str() != super::NAMESPACE
     {
         return Err(SCOPE);
     }
@@ -202,7 +198,9 @@ fn prepare(
     });
     let revision = digest("rustflow/private-mapped-loader/v1", &loader, limits)?;
     let graph = Graph::build(&native_plan, revision).map_err(|_| ENTRY)?;
-    let entry = entry_for(&graph, "down")?;
+    let [entry] = graph.entries.as_slice() else {
+        return Err(ENTRY);
+    };
     let binding = json!({
         "base_inputs":entry.invocation.inputs,
         "workspace_plan":reviewed["workspace_plan"],
@@ -239,19 +237,22 @@ fn prepare(
             "loader":loader,
             "binding":binding,
             "pins":pins,
-            "destination":{"namespace":destination.namespace().as_str(),"resource":RESOURCE},
+            "destination":{"namespace":destination.namespace().as_str(),"resource":resource.as_str()},
         }),
         limits,
     )?;
     Ok(CheckedMappedEntry {
+        #[cfg(test)]
         invocation,
         admission_input,
+        selected: value_bytes,
     })
 }
 
 #[test]
 #[ignore = "requires the exported sparse mapped workspace and two isolated CPython interpreters"]
 fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
+    use flow_model::protected_admission::StableKey;
     let root = std::path::PathBuf::from(std::env::var_os("RF_MAPPED_ORIGIN_FIXTURE").unwrap());
     let python = std::path::PathBuf::from(std::env::var_os("RF_MAPPED_ORIGIN_PYTHON").unwrap());
     let wrong_python =
@@ -281,7 +282,7 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
         )
         .unwrap()
     };
-    let destination = scope(super::super::NAMESPACE, RESOURCE);
+    let destination = scope(super::NAMESPACE, RESOURCE);
     let before = Snapshot::open(&root, &profile).unwrap().summary().unwrap();
     let consume = |reviewed: &Value,
                    source: &str,
@@ -385,7 +386,7 @@ fn mapped_native_loader_checks_retained_origin_and_exact_accepted_input() {
     );
     for wrong in [
         scope("other-native-namespace", RESOURCE),
-        scope(super::super::NAMESPACE, "other-sink"),
+        scope(super::NAMESPACE, "other-sink"),
     ] {
         assert_eq!(
             consume(&reviewed, &source, &python, &wrong, None).unwrap_err(),

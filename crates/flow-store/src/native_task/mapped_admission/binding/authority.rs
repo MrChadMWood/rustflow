@@ -63,31 +63,9 @@ impl<'a> OwnerMappedInput<'a> {
         require_stock(store)?;
         let tx = store.conn.unchecked_transaction()?;
         executable_origin::require_deployment(store.deployment(), self.deployment)?;
-        let invocation = self
+        let state = self
             .verifier
-            .fresh
-            .invocation(self.deployment, self.operation);
-        self.verifier
-            .check_exact_binding(&tx, self.deployment, self.operation, &invocation.id)?;
-        let history = persistent::validate_join(
-            &tx,
-            self.deployment,
-            &invocation,
-            &self.verifier.configured_writes,
-        )?;
-        let state = match history {
-            None => MappedState::Ready,
-            Some(h) if h.held => MappedState::Held {
-                attempt: h.attempt,
-                generation: h.generation,
-            },
-            Some(h) if h.accepted => {
-                let (receipt, _) = result::terminal(&tx, self.deployment, &invocation.id, &h)?
-                    .ok_or(CommandError::Format)?;
-                MappedState::Accepted(receipt)
-            }
-            Some(_) => MappedState::Dispatched,
-        };
+            .inspect_exact(&tx, self.deployment, self.operation)?;
         tx.commit()?;
         Ok(state)
     }
@@ -121,6 +99,69 @@ impl<'a> OwnerMappedInput<'a> {
     }
 }
 
+impl SqliteTaskStore {
+    /// Passive inspection for a trusted owner reference to the original deployment
+    /// and operation. Retained bytes are only provenance; this returns no claim
+    /// or projection authority and does not require the original loader to run.
+    pub fn inspect_owner_mapped(
+        &self,
+        deployment: &Deployment,
+        operation: &StableKey,
+    ) -> Result<Option<MappedState>> {
+        require_stock(self)?;
+        executable_origin::require_deployment(self.deployment(), deployment)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let retained = tx
+            .query_row(
+                "SELECT run,revision,task,checked_input FROM mapped_admission
+                 WHERE operation = ?1 AND namespace = ?2 AND incarnation = ?3",
+                params![
+                    operation.as_str(),
+                    deployment.namespace,
+                    deployment.incarnation
+                ],
+                |row| Ok((read_id(row)?, row.get::<_, Vec<u8>>(3)?)),
+            )
+            .optional()?;
+        let state = retained
+            .as_ref()
+            .map(|(id, exact)| {
+                let fresh = CheckedMappedInput::from_authenticated(exact)
+                    .map_err(|_| CommandError::Format)?;
+                let invocation = fresh.invocation(deployment, operation);
+                if &invocation.id != id {
+                    return Err(CommandError::Format);
+                }
+                inspect_history(&tx, deployment, &invocation, &fresh.writes)
+            })
+            .transpose()?;
+        tx.commit()?;
+        Ok(state)
+    }
+}
+
+fn inspect_history(
+    tx: &Connection,
+    deployment: &Deployment,
+    invocation: &Invocation,
+    writes: &WriteSet,
+) -> Result<MappedState> {
+    let history = persistent::validate_join(tx, deployment, invocation, writes)?;
+    Ok(match history {
+        None => MappedState::Ready,
+        Some(h) if h.held => MappedState::Held {
+            attempt: h.attempt,
+            generation: h.generation,
+        },
+        Some(h) if h.accepted => {
+            let (receipt, _) = result::terminal(tx, deployment, &invocation.id, &h)?
+                .ok_or(CommandError::Format)?;
+            MappedState::Accepted(receipt)
+        }
+        Some(_) => MappedState::Dispatched,
+    })
+}
+
 fn require_stock(_store: &SqliteTaskStore) -> Result<()> {
     #[cfg(test)]
     if !matches!(_store.schema, NativeSchema::Configured) {
@@ -143,6 +184,17 @@ pub(in crate::native_task) struct VerifiedMappedBinding<'a> {
 }
 
 impl MappedVerifier<'_> {
+    fn inspect_exact(
+        &self,
+        tx: &Connection,
+        deployment: &Deployment,
+        operation: &StableKey,
+    ) -> Result<MappedState> {
+        let invocation = self.fresh.invocation(deployment, operation);
+        self.check_exact_binding(tx, deployment, operation, &invocation.id)?;
+        inspect_history(tx, deployment, &invocation, &self.configured_writes)
+    }
+
     fn binding<'a>(
         &'a self,
         deployment: &'a Deployment,

@@ -606,6 +606,53 @@ fn exchange_inner(
         command.stdin(Stdio::piped());
         None
     };
+    exchange_command(
+        command,
+        ownership,
+        socket,
+        frame,
+        stages,
+        live,
+        pipe_limit,
+        write_until,
+    )
+}
+
+/// Verify retained source before native admission with the existing bounded child transport.
+pub(super) fn mapped_loader(python: &Path, script: &str, frame: &[u8]) -> Result<Vec<u8>> {
+    if frame.len() > MAX_REQUEST_BYTES {
+        return Err(Error::Child);
+    }
+    let mut command = Command::new(python);
+    command
+        .args(["-I", "-S", "-c", script, "check"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null());
+    let until = Instant::now() + PIPE_LIMIT;
+    exchange_command(
+        command,
+        Ownership::Direct,
+        None,
+        frame,
+        Vec::new(),
+        || Instant::now() < until,
+        Some(PIPE_LIMIT),
+        Some(until),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exchange_command(
+    mut command: Command,
+    ownership: Ownership,
+    socket: Option<UnixStream>,
+    frame: &[u8],
+    stages: Vec<OwnedFd>,
+    live: impl Fn() -> bool,
+    pipe_limit: Option<Duration>,
+    write_until: Option<Instant>,
+) -> Result<Vec<u8>> {
     let child = command
         .stdout(Stdio::piped())
         .process_group(0)

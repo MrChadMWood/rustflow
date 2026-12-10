@@ -150,7 +150,7 @@ def main(argv=None):
         description=(
             "Plan, list tasks, explain placement, run, resume, rerun, or inspect a local DAG, "
             "materialize a producer's assets, cancel one task, restore a missing artifact, "
-            "recover a local deployment, or operate a provisioned SQLite schedule."
+            "recover a local deployment, or operate a provisioned SQLite schedule or projection."
         ),
         epilog="Use 'flow --version' to show the installed package version.",
         allow_abbrev=False,
@@ -519,6 +519,16 @@ def main(argv=None):
                 metavar="ABS",
                 help="absolute path to the retained artifact store",
             )
+    mapped = commands.add_parser(
+        "mapped", help="operate one owner-approved SQLite projection", allow_abbrev=False
+    )
+    mapped_commands = mapped.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("project", "project the exact selected text once"),
+        ("inspect", "read the original operation without running its loader"),
+    ):
+        command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        command.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -685,7 +695,9 @@ def main(argv=None):
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
-        if options.command == "run" and options.retained is not None:
+        if options.command == "mapped":
+            request = ["mapped", options.operation, options.name], None
+        elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
         elif options.command in ("run", "resume"):
             yaml = options.yaml

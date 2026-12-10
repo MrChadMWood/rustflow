@@ -33,6 +33,7 @@ mod approval;
 mod launch;
 #[path = "named_operator/reference.rs"]
 mod reference;
+pub(crate) use reference::valid_name as valid_retained_name;
 use approval::PendingApproval;
 
 const CONFIG: Error = Error("INVALID_NAMED_OPERATOR_CONFIG");

@@ -221,7 +221,7 @@ pub(super) fn observe_interpreter() -> Value {
             "-I",
             "-S",
             "-c",
-            include_str!("../../../tests/fixtures/partitions/mapped_loader_probe.py"),
+            include_str!("../../flow-cli/src/bin/local_preview/port_origin/mapped_loader.py"),
             "observe",
         ])
         .output()
@@ -234,6 +234,10 @@ pub(super) fn observe_interpreter() -> Value {
 #[ignore = "exports the private fixture using RF_MAPPED_ORIGIN_FIXTURE and RF_MAPPED_ORIGIN_PYTHON"]
 fn sparse_port_planner_exports_native_origin_fixture() {
     exercise(PartitionPlannerFixture::MappedNativeOrigin);
+    if let Some(path) = std::env::var_os("RF_MAPPED_OPERATOR_DATABASE") {
+        use crate::native_task::{SqliteTaskStore, local_preview::NAMESPACE};
+        SqliteTaskStore::initialize(std::path::Path::new(&path), NAMESPACE).unwrap();
+    }
 }
 
 fn exercise_sparse(executable: bool) {

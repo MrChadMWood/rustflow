@@ -1,0 +1,237 @@
+//! Installed operator entry: one original operation selected by a logical name.
+use super::{LOADER, Snapshot, prepare};
+use crate::private_operator_config::{
+    read_private_config, read_private_file, validate_private_database,
+};
+use flow_model::{
+    Error,
+    identity::{BlobHasher, blob_digest},
+    native_task::{Deployment, TaskCommands, valid_digest},
+    profile,
+    protected_admission::{StableKey, WriteScope, WriteSet},
+    result_bundle::{ProposedOutcome, ReturnValue},
+};
+use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
+use flow_store::native_task::{
+    SqliteTaskStore,
+    local_preview::NAMESPACE,
+    mapped_admission::{MappedState, OwnerMappedInput},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+const REFUSED: Error = Error("MAPPED_OPERATOR_REFERENCE_REFUSED");
+const NATIVE: Error = Error("MAPPED_OPERATOR_NATIVE_UNCONFIRMED");
+const LOADER_REFUSED: Error = Error("MAPPED_NATIVE_LOADER_REFUSED");
+const PROFILE: &[u8] =
+    include_bytes!("../../../../../../profiles/candidates/builder-linux-dx008.json");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    version: u8,
+    name: String,
+    owner_uid: u32,
+    native_db: PathBuf,
+    incarnation: String,
+    operation: String,
+    resource: String,
+    workspace: PathBuf,
+    reviewed: PathBuf,
+    reviewed_digest: String,
+    source: PathBuf,
+    python: PathBuf,
+    loader_digest: String,
+}
+
+pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    let [verb, name] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let action = match verb.to_str() {
+        Some("project") => true,
+        Some("inspect") => false,
+        _ => return Err(Error("INVALID_ARGUMENTS")),
+    };
+    let name = name.to_str().ok_or(REFUSED)?;
+    let uid = rustix::process::getuid().as_raw();
+    if uid != rustix::process::geteuid().as_raw()
+        || !crate::named_operator::valid_retained_name(name)
+    {
+        return Err(REFUSED);
+    }
+    let image = std::env::current_exe().map_err(|_| REFUSED)?;
+    if !image.ends_with("flow_sdk/_bin/flow-local") {
+        return Err(REFUSED);
+    }
+    let root = image.parent().ok_or(REFUSED)?.join(".mapped");
+    private_directory(&root, uid)?;
+    let reference: Reference =
+        read_private_config(&root.join("reference.json"), uid, 16 * 1024).map_err(|_| REFUSED)?;
+    if reference.version != 1 || reference.name != name || reference.owner_uid != uid {
+        return Err(REFUSED);
+    }
+    let deployment = Deployment {
+        namespace: NAMESPACE.into(),
+        incarnation: StableKey::new(&reference.incarnation)?.as_str().into(),
+    };
+    let operation = StableKey::new(&reference.operation)?;
+    validate_private_database(&reference.native_db, uid).map_err(|_| REFUSED)?;
+    private_directory(reference.native_db.parent().ok_or(REFUSED)?, uid)?;
+    if fs::symlink_metadata(&reference.native_db)
+        .map_err(|_| REFUSED)?
+        .nlink()
+        != 1
+    {
+        return Err(REFUSED);
+    }
+    let read = SqliteTaskStore::open_read_only(&reference.native_db).map_err(|_| NATIVE)?;
+    if read.deployment() != &deployment {
+        return Err(REFUSED);
+    }
+    if !action {
+        let state = read
+            .inspect_owner_mapped(&deployment, &operation)
+            .map_err(|_| NATIVE)?;
+        return report(&read, name, &operation, state);
+    }
+    drop(read);
+
+    if reference.loader_digest != blob_digest(LOADER.as_bytes()) {
+        return Err(LOADER_REFUSED);
+    }
+    let profile = profile::parse(PROFILE, true)?;
+    let reviewed = read_private_file(&reference.reviewed, uid, profile.limits.bytes as u64)
+        .map_err(|_| REFUSED)?;
+    if reference.reviewed_digest != blob_digest(&reviewed) {
+        return Err(REFUSED);
+    }
+    let reviewed = flow_model::json::parse(&reviewed, profile.limits)?;
+    let source = read_private_file(&reference.source, uid, profile.limits.bytes as u64)
+        .map_err(|_| REFUSED)?;
+    let source = std::str::from_utf8(&source).map_err(|_| REFUSED)?;
+    private_directory(&reference.workspace, uid)?;
+    interpreter(
+        &reference.python,
+        uid,
+        super::text(&reviewed["observation"]["image"])?,
+    )?;
+    let writes = WriteSet::new(
+        StableKey::new(NAMESPACE)?,
+        &[WriteScope::Resource(StableKey::new(&reference.resource)?)],
+    )?;
+    let checked = prepare(
+        &profile,
+        &Snapshot::open(&reference.workspace, &profile)?,
+        &reviewed,
+        source,
+        &reference.python,
+        &writes,
+        None,
+    )?;
+    // No handoff bytes or digest come from the request. This digest is the
+    // output of the loader verification above, rooted in the independent
+    // owner reference and exact workspace readback.
+    let checked_digest = blob_digest(&checked.admission_input);
+    let binding = OwnerMappedInput::new(
+        &deployment,
+        &operation,
+        writes,
+        &checked_digest,
+        &checked.admission_input,
+    )
+    .map_err(|_| NATIVE)?;
+    let mut store = SqliteTaskStore::open(&reference.native_db).map_err(|_| NATIVE)?;
+    let id = binding.admit(&mut store).map_err(|_| NATIVE)?;
+    let mut state = binding
+        .project(&mut store, &checked.selected)
+        .map_err(|_| NATIVE)?;
+    if state == MappedState::Dispatched {
+        store.recover_expired(&id).map_err(|_| NATIVE)?;
+        state = binding.inspect(&store).map_err(|_| NATIVE)?;
+    }
+    report(&store, name, &operation, Some(state))
+}
+
+fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {
+    trusted_parents(path, uid).map_err(|_| REFUSED)?;
+    let meta = fs::symlink_metadata(path).map_err(|_| REFUSED)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(REFUSED);
+    }
+    Ok(())
+}
+
+fn interpreter(path: &Path, uid: u32, expected: &str) -> Result<(), Error> {
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    trusted_parents(path, uid).map_err(|_| LOADER_REFUSED)?;
+    let metadata = fs::symlink_metadata(path).map_err(|_| LOADER_REFUSED)?;
+    if !valid_digest(expected)
+        || !metadata.is_file()
+        || ![0, uid].contains(&metadata.uid())
+        || metadata.mode() & 0o022 != 0
+        || metadata.len() > LIMIT
+    {
+        return Err(LOADER_REFUSED);
+    }
+    // Check the trusted executable before invoking it. The isolated probe
+    // independently rechecks the running image and ABI.
+    let file = File::open(path).map_err(|_| LOADER_REFUSED)?;
+    let mut reader = BufReader::new(file.take(LIMIT + 1));
+    let mut hasher = BlobHasher::default();
+    loop {
+        let bytes = reader.fill_buf().map_err(|_| LOADER_REFUSED)?;
+        if bytes.is_empty() {
+            let (actual, size) = hasher.finish();
+            return if size <= LIMIT && actual == expected {
+                Ok(())
+            } else {
+                Err(LOADER_REFUSED)
+            };
+        }
+        let count = bytes.len();
+        hasher.update(bytes)?;
+        reader.consume(count);
+    }
+}
+
+fn report(
+    store: &SqliteTaskStore,
+    name: &str,
+    operation: &StableKey,
+    state: Option<MappedState>,
+) -> Result<Value, Error> {
+    let evidence = match state {
+        None => json!({"state": "not_admitted"}),
+        Some(MappedState::Ready) => json!({"state": "ready"}),
+        Some(MappedState::Dispatched) => json!({"state": "dispatched"}),
+        Some(MappedState::Held {
+            attempt,
+            generation,
+        }) => {
+            json!({"state": "held", "attempt": attempt, "generation": generation})
+        }
+        Some(MappedState::Accepted(receipt)) => {
+            let bundle = store
+                .lookup_bundle(&receipt.completion.commit)
+                .map_err(|_| NATIVE)?
+                .ok_or(NATIVE)?;
+            let ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Integer(value)),
+                ..
+            } = bundle.proposal()
+            else {
+                return Err(NATIVE);
+            };
+            json!({"state": "accepted", "receipt": receipt, "value": value})
+        }
+    };
+    Ok(json!({"version": 1, "name": name, "operation": operation.as_str(), "evidence": evidence}))
+}

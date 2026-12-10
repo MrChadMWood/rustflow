@@ -22,10 +22,64 @@ The owner may admit the checked input, inspect that exact operation, or run
 one fixed projection of its selected canonical text. The projection uses a
 fresh native worker incarnation owned by the in-process adapter and returns
 the first 48 bits of the selected value's SHA-256 as a managed integer. It
-does not dispatch an authored callable or perform destination I/O. There is
-no installed CLI or SDK mapped selector, PostgreSQL mapped route, or general
-mapped worker protocol. The descriptor-bound producer/loader and child
-transport remain fixture tooling.
+does not dispatch an authored callable or perform destination I/O.
+
+### Installed Linux operator
+
+```sh
+flow mapped project approved-projection
+flow mapped inspect approved-projection
+```
+
+The logical name is the only command operand. It follows the same name rules
+as `flow inspect --retained`. The command takes no database, source, interpreter,
+input, digest, or JSON request from the caller. Run it as the trusted local
+deployment owner (real and effective UIDs must match). Ordinary `flow run`,
+`flow resume`, and the named retained operator use their existing interfaces.
+
+Before the first command, the owner independently reviews the
+[bounded S11/S15 construction and retained planner cut](scopes/core.md#private-mapped-loader-and-sqlite-storage-check-s11s15-handoff)
+and provisions a separate existing private format-79 SQLite deployment using
+`SqliteTaskStore::initialize` with the local preview namespace. This slice
+uses the `builder-linux-dx008` workspace profile. Keep the cut and native
+deployment separate; this route requires the exact cut to remain
+available for projection. The supported shape is the reviewed `down` port
+binding: one accepted canonical text for `x` at member zero, no dependencies
+for `y`, and no authored outputs. The bounded loader checks the declaration
+and binds its signature without invoking the body.
+
+Create an owner-only `.mapped` directory beside the installed
+`flow_sdk/_bin/flow-local`, and an owner-private `reference.json` inside it:
+
+| Field | Owner-provisioned value |
+| --- | --- |
+| `version`, `name`, `owner_uid` | `1`, the logical selector, and the numeric local owner UID |
+| `native_db`, `incarnation`, `operation` | Absolute path to the original native database, its exact incarnation, and the stable original operation key |
+| `resource` | Independently configured single resource in the native namespace, matching the reviewed destination mapping |
+| `workspace`, `reviewed`, `source` | Absolute paths to the private retained workspace, its reviewed S11/S15 planner export, and the exact retained source |
+| `reviewed_digest` | SHA-256 (`sha256:` plus lowercase hex) of the independently reviewed export's exact bytes |
+| `python`, `loader_digest` | Absolute regular-file path to the reviewed CPython (canonicalize a venv symlink), and SHA-256 of the approved embedded [`mapped_loader.py`](../../crates/flow-cli/src/bin/local_preview/port_origin/mapped_loader.py) from the deployed source |
+
+Keep the reference and source/export files owner-private, with trusted
+ancestors, and the native database under an owner-only parent. A reference is
+owner configuration; do not overwrite its approval from offered inputs.
+Projection compares the source, embedded loader and trusted CPython image,
+and then reopens the workspace to verify the exact accepted task receipt,
+materialization, producer port, partition, binding and canonical value. Only
+after those checks does it call native admission and projection. The CPython
+image pin is specific to this mapped reference.
+
+`inspect` opens the original deployment read-only and looks up only its
+original operation, without opening the workspace, source, or interpreter.
+Its JSON `evidence.state` is `not_admitted`, `ready`, `dispatched`, `held`, or
+`accepted`. Accepted evidence includes the exact receipt and projected integer.
+After a missing response, use `inspect`: the original accepted receipt is
+readable without another attempt. A subsequent authorized `project` also
+returns retained state rather than starting over; an expired dispatch can
+only transition to its original hold.
+
+The route is SQLite-only. It does not expose generic mapped Python execution,
+a PostgreSQL mapped path, or caller-specified bindings.
 
 ## Native lifecycle
 
@@ -89,3 +143,12 @@ second send. The original lease ends in a hold with overlap still excluded.
 The historical format tests can consume retained 73, 74 and 75 databases via
 `RF_MAPPED_FORMAT_73_DATABASE`, `RF_MAPPED_FORMAT_74_DATABASE` and
 `RF_MAPPED_FORMAT_75_DATABASE` respectively.
+
+For the stock console regression, set `RF_MAPPED_OPERATOR_DATABASE` to a
+fresh path in the private scratch directory before running the sparse export
+test above. It also provisions the disposable empty format-79 database.
+Stage the source-built `flow-local` and SDK together using the
+[source-run procedure](ordinary-sqlite-deferral.md#focused-source-verification), then run
+`tools/tests/installed_mapped_projection.py` with that venv's Python. The test
+uses the stock console shim with an owner reference and checks lost response,
+same-receipt readback, and no second native attempt.
