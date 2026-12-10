@@ -129,7 +129,8 @@ def run(detached):
     installed_capture = len(sys.argv) == 6 and sys.argv[3:5] == [
         "--sparse-associated", "--installed-capture",
     ]
-    cross_run_static = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static"
+    cross_run_sensor = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static"
+    cross_run_static = cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
     ordered_sensor = len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor"
     sparse = installed_capture or cross_run or ordered_sensor or (
@@ -140,7 +141,8 @@ def run(detached):
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
         "| --ordered-sensor FLOW_LOCAL "
-        "| --cross-run-hold FLOW_LOCAL | --cross-run-static FLOW_LOCAL FRESH_OUTPUT_DIR], "
+        "| --cross-run-hold FLOW_LOCAL "
+        "| [--cross-run-static | --cross-run-sensor-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
         "or the built flow_store unit test and "
@@ -248,6 +250,8 @@ def run(detached):
             )
         elif ordered_sensor:
             test = "installed_scheduled_capture_wakes_ordered_sensor"
+        elif cross_run_sensor:
+            test = "installed_sensor_cross_run_confirmation_and_hold"
         elif cross_run:
             test = "installed_scheduled_cross_run_confirmation_and_hold"
         elif installed_capture:

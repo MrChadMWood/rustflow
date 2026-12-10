@@ -232,7 +232,8 @@ capture window, confirmed receipt, and hold all come from the same SQLite
 transaction.
 
 The scheduled orders fixture exercises that profile against the owner-provisioned
-ordered merge. Use the exact `local_merge_binding` test executable (`$fixture`),
+ordered merge, launching both consumers through the bounded sensor wake.
+Use the exact `local_merge_binding` test executable (`$fixture`),
 the separately built `orders_merge_operator` (`$installed_merge`), and the
 stock wheel's `flow-local` (`$installed_flow_local`). Choose a new absolute
 path for `$detached` inside a private directory:
@@ -241,17 +242,25 @@ path for `$detached` inside a private directory:
 unshare --user --map-root-user --map-auto --mount --propagation private \
   --pid --fork --kill-child --net -- \
   python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
-  --cross-run-static "$installed_flow_local" "$detached"
+  --cross-run-sensor-static "$installed_flow_local" "$detached"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/native_consumption_browser_test.py \
-  --published-scheduled-merge "$detached/catalog"
+  --published-scheduled-sensor-merge "$detached/catalog"
 ```
 
-The publisher uses four scheduled producer runs and two consumer runs. At
-capture cut 4 the catalog shows the later completed-empty window, cut-3
-confirmation of the original input, and the held successor on its distinct
-pending input. The launcher transfers only verified static files after the
-native scratch and processes are gone; Chromium reads one sealed generation
-over GET-only HTTP.
+The fixture confirms the first sensor-launched consumer and withholds the
+successor's destination acknowledgment after its real apply. Read-only
+`sensor-resolve` recovers the original admission and hold without advancing
+the trigger or applying again. A fourth scheduled producer establishes an
+explicit empty window at cut 4. The catalog joins that window, cut-3
+confirmation of the original input, and the distinct held successor. The
+launcher transfers only verified static files after native scratch and processes
+are gone; Chromium verifies the exact scheduled-producer and sensor-trigger
+consumer identities over GET-only HTTP.
+
+The non-sensor cross-run control remains available with `--cross-run-static`
+and `--published-scheduled-merge`. The separate `--ordered-sensor` run
+exercises a zero-row original receipt reconciled after acknowledgment loss
+and a successfully confirmed successor.
 
 The confirmed delivery must link to the window's original materialization.
 The held delivery must be for a distinct pending input in the same

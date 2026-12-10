@@ -1625,6 +1625,14 @@ lost-ACK P1 on fresh pairs, a single P3 successor, original request resolution,
 and unchanged independent backlog. A held predecessor and crossed or altered
 profiles cannot advance the trigger.
 
+The detached control, `--cross-run-sensor-static FLOW_LOCAL FRESH_OUTPUT_DIR`,
+instead confirms P1 and withholds the acknowledgment of P3 after its actual
+apply. `sensor-resolve` returns the original scoped hold and exact admission
+before and after the next scheduled empty poll (P4), with the same trigger
+cursor and destination bytes. The stock exporter publishes the cut-4 window
+with the cut-3 confirmation and held input under their original run identities.
+See [the detached browser command](../../../web/catalog/README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
+
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.

@@ -197,7 +197,21 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
         page.close()
 
 
-def browse_installed_inbox(directory, *, scheduled=False):
+def native_trigger_run(namespace, trigger, request):
+    # Match flow_model::native_task::trigger_run_id: length-prefixed ASCII
+    # keys, in namespace / trigger / request order.
+    keys = [key.encode("ascii") for key in (namespace, trigger, request)]
+    assert all(0 < len(key) <= 128 for key in keys)
+    encoded = b"rustflow/native/trigger-run/v1\0" + b"".join(bytes([len(key)]) + key for key in keys)
+    return "trigger-run-v1:sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def ordered_sensor_request(scope, materialization):
+    encoded = f"rustflow/consumption-application/v1\0{scope}\0{materialization}".encode("ascii")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
     # The native fixture independently checked the receipt and hold pins
     # before detaching just the sealed frontend generation.
     assert directory.name == "catalog" and set(directory.parent.iterdir()) == {directory}
@@ -210,13 +224,32 @@ def browse_installed_inbox(directory, *, scheduled=False):
         cross = detail["cross_run_delivery"]
         held = cross["held"]
         assert "invocation_evidence" not in detail
-        assert detail["id"] == f'load-{point["producer_commit"]}'
+        producer_runs = ("producer_run", "empty_run", "held_producer_run")
+        if sensor:
+            namespace = root["native"]["workspace"]
+            scope = window["pending"]["scope"]["digest"]
+            assert point["scope_digest"] == scope
+            original_request = ordered_sensor_request(scope, point["materialization"])
+            assert point["operation"] == original_request
+            trigger = "ordered-capture-sensor:sparse-orders"
+            confirmed_run = native_trigger_run(namespace, trigger, original_request)
+            held_run = native_trigger_run(namespace, trigger, ordered_sensor_request(scope, held_input))
+            for key, day in zip(producer_runs, (1, 4, 3), strict=True):
+                assert cross[key] == native_trigger_run(
+                    namespace, f"sparse-orders-{day}", f"schedule-tick-v1:{day * 86_400}",
+                )
+        else:
+            confirmed_run = f'load-{point["producer_commit"]}'
+            held_run = f'load-{pending["commit"]}'
+        assert detail["id"] == confirmed_run
+        assert point["consumer_invocation"] == {
+            "run": confirmed_run, "revision": "cut-3", "task": "merge",
+        }
         assert held["invocation"] == {
-            "run": f'load-{pending["commit"]}', "revision": "cut-3", "task": "merge",
+            "run": held_run, "revision": "cut-3", "task": "merge",
         }
         assert cross["held_producer_commit"] == pending["commit"]
-        producer_runs = ("producer_run", "empty_run", "held_producer_run")
-        assert len({cross[key] for key in producer_runs}) == len(producer_runs)
+        assert len({confirmed_run, held_run, *(cross[key] for key in producer_runs)}) == 5
         assert window["source_revision_cut"] == "4" and point["source_revision_cut"] == "3"
     else:
         [held] = detail["invocation_evidence"]["points"]
@@ -239,13 +272,21 @@ def browse_installed_inbox(directory, *, scheduled=False):
             browse(browser, url, detail["id"], root, point, paths, joined=joined, cross_run=scheduled)
         finally:
             browser.close()
-    route = "Scheduled cross-run merge" if scheduled else "Installed ordered inbox"
+    route = "Sensor-launched cross-run merge" if sensor else (
+        "Scheduled cross-run merge" if scheduled else "Installed ordered inbox"
+    )
     print(f"{route}: detached SQLite capture, confirmation and hold over GET-only HTTP.")
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] in {"--published-inbox", "--published-scheduled-merge"}:
-        browse_installed_inbox(Path(sys.argv[2]).resolve(strict=True), scheduled=sys.argv[1] == "--published-scheduled-merge")
+    if len(sys.argv) == 3 and sys.argv[1] in {
+        "--published-inbox", "--published-scheduled-merge", "--published-scheduled-sensor-merge",
+    }:
+        browse_installed_inbox(
+            Path(sys.argv[2]).resolve(strict=True),
+            scheduled=sys.argv[1] != "--published-inbox",
+            sensor=sys.argv[1] == "--published-scheduled-sensor-merge",
+        )
         return
     flow = Path(sys.argv[1]).resolve(strict=True)
     helper = Path(sys.argv[2]).resolve(strict=True)

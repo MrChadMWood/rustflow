@@ -454,6 +454,10 @@ pub(super) fn check_cross_run(engine: &Path) {
     check_pair(true, Some(engine), false, true, false);
 }
 
+pub(super) fn check_sensor_cross_run(engine: &Path) {
+    check_pair(true, Some(engine), false, true, true);
+}
+
 pub(super) fn check_sensor(engine: &Path) {
     check_pair(true, Some(engine), false, false, true);
     check_pair(true, Some(engine), true, false, true);
@@ -538,7 +542,9 @@ fn check_pair(
         };
     let source = first.source.as_str();
 
-    let sensor_cut = if sensor {
+    // The stopped journey adds P4 only after the held P3 launch. The
+    // standalone wake control already has a later empty when it wakes.
+    let sensor_cut = if sensor && !cross_run {
         let [(capture, receipt)] = scheduled_captures(
             capture_engine.unwrap(),
             &workspace,
@@ -960,7 +966,7 @@ fn check_pair(
         assert_eq!(delivery(repeat)["status"], "not_admitted");
         assert_eq!(fs::read(&dest).unwrap(), before);
         let mut wrong_cut = wake_profile(&dispatch, 0);
-        wrong_cut["source_cut"] = json!(3);
+        wrong_cut["source_cut"] = json!(if cross_run { 4 } else { 3 });
         refused(invoke("sensor-wake", &wrong_cut), "MERGE_BINDING_REFUSED");
     }
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
@@ -1198,10 +1204,7 @@ fn check_pair(
         if cross_run {
             // P1 is normally confirmed. P3 applies on the same target but has
             // no receipt listener, leaving its distinct original attempt held.
-            refused(
-                invoke("run", &next_dispatch),
-                "MERGE_UNCONFIRMED_CHECK_HISTORY",
-            );
+            refused(launch(&next_dispatch, 1), "MERGE_UNCONFIRMED_CHECK_HISTORY");
             let mut writer = SqliteTaskStore::open(&native).unwrap();
             assert_eq!(
                 writer.cancel(&successor.id).unwrap(),
@@ -1230,10 +1233,48 @@ fn check_pair(
             assert_eq!((applications, count), (2, 2));
             assert_eq!(actual, third_body.as_bytes());
             let target_bytes = fs::read(&dest).unwrap();
-            assert_eq!(
-                json_reply(invoke("run", &next_dispatch))["status"],
-                "not_admitted"
-            );
+            let sensor_report = if sensor {
+                let head = store.trigger_cursor(SENSOR).unwrap();
+                assert_eq!(head.revision, 2);
+                let profile = wake_profile(&next_dispatch, 1);
+                let reply = json_reply(invoke("sensor-resolve", &profile));
+                assert_eq!(reply["status"], "admitted");
+                assert!(reply["receipt"].is_null());
+                assert_eq!(
+                    reply["hold"],
+                    json!({"attempt": held.hold.summary.attempt, "generation": held.hold.summary.generation})
+                );
+                let request_key = successor.intent.operation();
+                let run = store
+                    .lookup_trigger_run(SENSOR, request_key)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(run.id, successor.id.run);
+                let admission = &reply["admission"];
+                let evaluation = store
+                    .lookup_trigger_evaluation(SENSOR, admission["evaluation"].as_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(evaluation.expected_revision, 1);
+                assert_eq!(evaluation.next_cursor, head.value);
+                assert_eq!(evaluation.requests, [run.request]);
+                assert_eq!(admission["request"], request_key);
+                assert_eq!(admission["invocation"], json!(successor.id));
+                assert_eq!(admission["revision"], head.revision);
+                assert_eq!(store.trigger_cursor(SENSOR).unwrap(), head);
+                assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+                let repeat = json_reply(launch(&next_dispatch, 1));
+                assert_eq!(repeat["admission"], *admission);
+                assert_eq!(delivery(repeat)["status"], "not_admitted");
+                assert_eq!(store.trigger_cursor(SENSOR).unwrap(), head);
+                Some((profile, reply, head))
+            } else {
+                assert_eq!(
+                    json_reply(invoke("run", &next_dispatch))["status"],
+                    "not_admitted"
+                );
+                None
+            };
             assert_eq!(fs::read(&dest).unwrap(), target_bytes);
             assert!(!socket.exists());
             drop(db);
@@ -1250,6 +1291,26 @@ fn check_pair(
             let checkpoint = store.checkpoint(source).unwrap();
             assert_eq!(checkpoint.revision, cut);
             assert_eq!(checkpoint.cursor, Some(later.next_cursor));
+            if let Some((profile, report, head)) = sensor_report {
+                assert_eq!(json_reply(invoke("sensor-resolve", &profile)), report);
+                let mut changed_cut = profile;
+                changed_cut["source_cut"] = json!(cut);
+                refused(
+                    invoke("sensor-resolve", &changed_cut),
+                    "MERGE_BINDING_REFUSED",
+                );
+                assert_eq!(store.trigger_cursor(SENSOR).unwrap(), head);
+                assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+                let requests = store.discover_trigger_requests(0, 16).unwrap();
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|entry| entry.trigger == SENSOR)
+                        .map(|entry| entry.request.key.as_str())
+                        .collect::<Vec<_>>(),
+                    [original.intent.operation(), successor.intent.operation()]
+                );
+            }
             let later_commit = &later_receipt.completion.commit;
             assert_eq!(
                 store
@@ -1316,6 +1377,13 @@ fn check_pair(
                 std::slice::from_ref(p3)
             );
             assert_eq!(pending_selection.selection.scope(), &scope);
+            let independent = store
+                .plan_pending_capture_inputs(&CaptureSelectionRequest {
+                    consumer: "independent-merge-consumer",
+                    ..window_request
+                })
+                .unwrap();
+            assert_eq!(independent.batches(), pending.batches());
             assert_ne!(
                 original_selection.digest(),
                 original.intent.selection_digest()
@@ -1378,7 +1446,7 @@ fn check_pair(
                 verify_cross_run_projection(&catalog, &seal, &pins, &scope.digest(), p1, p3);
             }
             eprintln!(
-                "cross_run_hold cut={cut} p1_producer={} p2_empty_producer={} p3_producer={} p4_empty_producer={} confirmed_run={} held_run={} p1_capture={first_commit} p3_capture={third_commit} p4_capture={later_commit} confirmation_commit={commit} p1_materialization={} p3_materialization={} held_attempt={} hold_generation={} scope={} policy={policy}",
+                "cross_run_hold sensor={sensor} cut={cut} p1_producer={} p2_empty_producer={} p3_producer={} p4_empty_producer={} confirmed_run={} held_run={} p1_capture={first_commit} p3_capture={third_commit} p4_capture={later_commit} confirmation_commit={commit} p1_materialization={} p3_materialization={} held_attempt={} hold_generation={} scope={} policy={policy}",
                 distinct_runs[0],
                 distinct_runs[1],
                 distinct_runs[2],
