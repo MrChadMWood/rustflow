@@ -361,6 +361,7 @@ fn incarnation_transition_between_links_refuses_manifest_and_ack() {
                     new = Some(lifecycle.activate_restored().unwrap());
                 }
             }
+            ExportBoundary::LinkInstalled => {}
             ExportBoundary::BeforeAck => panic!("old epoch reached ACK"),
         }
         Ok(())

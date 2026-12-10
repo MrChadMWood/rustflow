@@ -671,6 +671,8 @@ impl ScopeGuard {
                     self.verify_authority()?;
                     boundary(ExportBoundary::LinkFenced)?;
                     link()?;
+                    #[cfg(test)]
+                    boundary(ExportBoundary::LinkInstalled)?;
                     Ok(())
                 })
             })?;
@@ -696,6 +698,8 @@ fn validate_scope(scope: &str, deployment: &Deployment) -> Result<()> {
 enum ExportBoundary {
     BeforeLink,
     LinkFenced,
+    #[cfg(test)]
+    LinkInstalled,
     BeforeAck,
 }
 

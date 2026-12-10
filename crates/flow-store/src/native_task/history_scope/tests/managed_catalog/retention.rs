@@ -1,6 +1,7 @@
 use super::*;
 
 mod compaction;
+mod export_restart;
 
 struct Switched {
     fixture: Fixture,

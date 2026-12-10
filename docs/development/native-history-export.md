@@ -975,6 +975,26 @@ concurrent raw-file mutation protection, or host/power-loss qualification.
 
 ## Focused verification
 
+The managed SQLite export restart test kills the exporter immediately after
+the Parquet link, then repeats the test after the manifest link. In each case
+the native link fence is still held, the stage name is still present, and
+the post-link directory sync and ACK have not run.
+After the process exits, a read-only retention report still shows the exact
+reservation. A missing manifest is indeterminate; the linked manifest case
+returns positive pins for both files without acknowledging the batch.
+
+A fresh `ScopeGuard::export_next(1)` resumes the original two-member batch by
+ID, reuses the linked object bytes and inodes, and ACKs the exact manifest.
+An event accepted after the crash that sorts before both original members
+exports in the next batch. Previously served catalog roots and their archive
+pins remain valid. The abandoned stage links remain untouched; this is
+same-host process loss, not power-loss durability or reclamation evidence.
+
+```sh
+cargo test --offline --locked -p flow-store --lib \
+  managed_export_reopens_after_link_loss -- --test-threads=1
+```
+
 Run the private restore composition and ordinary sidecar controls serially:
 
 ```sh
