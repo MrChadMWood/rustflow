@@ -122,5 +122,13 @@ class PublicScheduleBinding(unittest.TestCase):
                         f' && {mapped_ordered_load} --ordered-sensor-race '
                         '"$installed_flow_local" "$installed_python"'
                     )
+                if acceptance_id == 'R32-S16':
+                    catchup = 'wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds'
+                    catchup_source = target.with_suffix('') / 'ordinary_catchup.rs'
+                    self.assertRegex(catchup_source.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {catchup}\(\)')
+                    expected += (
+                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
+                        f'-p flow-cli --test schedule_operator ordinary_catchup::{catchup} -- --ignored --exact'
+                    )
                 self.assertEqual(binding['command'], expected)
                 self.assertIn('verified exact-source Linux release wheel', binding['inputs'])

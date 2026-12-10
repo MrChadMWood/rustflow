@@ -814,7 +814,7 @@ hold-on-loss policy and cannot be relaunched by wake or resolve.
 
 #### Run an ordinary daily task
 
-For one owner-approved scalar Python task, use the one-day schedule profile
+For one owner-approved scalar Python task, use a schedule profile
 with an `ordinary_root` containing the absolute private paths `plan` and
 `retained_inputs`. `plan` is the ordinary version-1 Python plan JSON;
 `retained_inputs` is a canonical scalar JSON map keyed by the plan's input
@@ -833,6 +833,17 @@ with `flow schedule resolve`. Wake does not start the task body. Launch uses the
 CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
+
+For catch-up, provision the full range of up to 16 civil days once. Keep
+the original plan and input pins, and give each explicit wake its own
+empty, mode-0700 `commands_dir`. Set `wake.after_revision` to `0` and
+`wake.evaluation_limit` to at least the number of days in the range. One
+wake examines at most one page and admits at most one root.
+`flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` reads the
+retained decision for one day, including whether an eligible occurrence
+is queued or admitted. An unresolved earlier root blocks later launches
+for that schedule. If a wake reply is lost, resolve its original profile
+before starting a fresh wake.
 
 #### Restore a settled scheduled capture workspace
 
