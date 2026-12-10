@@ -812,6 +812,28 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
+#### Run an ordinary daily task
+
+For one owner-approved scalar Python task, use the one-day schedule profile
+with an `ordinary_root` containing the absolute private paths `plan` and
+`retained_inputs`. `plan` is the ordinary version-1 Python plan JSON;
+`retained_inputs` is a canonical scalar JSON map keyed by the plan's input
+producer names, or `{}` for a task with no inputs. See the complete profile
+example in the repository's `docs/development/trigger-launch-binding.md`.
+
+```sh
+flow schedule provision-task "$profile"
+flow schedule wake-once "$profile"
+flow schedule launch-task "$profile" "$evaluation_id" "$request_key"
+flow schedule resolve-task "$profile" "$evaluation_id" "$request_key"
+```
+
+Use the evaluation ID and request key from the admitted wake or recover them
+with `flow schedule resolve`. Wake does not start the task body. Launch uses the
+CLI's Python interpreter and claims the original invocation. After a lost
+reply, `resolve-task` reports an exact accepted result, a retained hold, or an
+inconclusive lookup without authorizing another execution.
+
 #### Restore a settled scheduled capture workspace
 
 The same `flow recovery-*` commands used for ordinary SQLite workflows also
