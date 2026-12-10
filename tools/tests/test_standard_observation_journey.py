@@ -1,9 +1,13 @@
 """Focused CLI/SQLite journey. Run with PYTHONPATH=python FLOW_BINARY=target/debug/flow."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import selectors
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -63,16 +67,20 @@ class StandardObservationJourney(unittest.TestCase):
         self.profile_id = p["profile_id"]
         self.call("init-indexed-development", intent=intent(1))
 
-    def call(self, action, **options):
+    def invoke(self, action, **options):
         args = [str(Path(FLOW).resolve()), "observation", action, "--json", "--candidate-profile",
                 "--profile", str(self.profile), "--workspace", str(self.root / "store")]
         for key, value in options.items():
             args += [f"--{key.replace('_', '-')}", str(value)]
-        result = subprocess.run(args, capture_output=True, check=False)
+        result = subprocess.run(args, capture_output=True, check=False, timeout=30)
         response = json.loads(result.stdout)
-        self.assertEqual(result.returncode, 0, (action, response, result.stderr))
         self.assertEqual(response["outcomes"]["publication"], "NOT_APPLICABLE")
         self.assertEqual(response["outcomes"]["execution"], "NOT_APPLICABLE")
+        return result, response
+
+    def call(self, action, **options):
+        result, response = self.invoke(action, **options)
+        self.assertEqual(result.returncode, 0, (action, response, result.stderr))
         return response["data"]
 
     def register(self, framing):
@@ -94,6 +102,31 @@ class StandardObservationJourney(unittest.TestCase):
     def step(self, n):
         return self.call("indexed-step", intent=intent(n), catalog=intent(3), directory=self.source)
 
+    def overlapping_step(self, n):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [
+                pool.submit(self.invoke, "indexed-step", intent=intent(n), catalog=intent(3),
+                            directory=self.source)
+                for _ in range(2)
+            ]
+            replies = [request.result() for request in requests]
+        applied = []
+        replays = []
+        for result, response in replies:
+            if result.returncode != 0:
+                self.assertEqual(response["error"]["code"], "WORKSPACE_BUSY", response)
+                self.assertIsNone(response["data"])
+            elif response["data"]["source_access"] == "READ_ONLY":
+                applied.append(response["data"]["turn"])
+            else:
+                self.assertEqual(response["data"]["source_access"], "NOT_REQUIRED")
+                replays.append(response["data"]["turn"])
+        self.assertEqual(len(applied), 1, replies)
+        original, = applied
+        for turn in replays:
+            self.assertEqual(turn, original)
+        return original
+
     def inspect(self):
         view = self.call("indexed-inspect", catalog=intent(3))
         self.assertIs(view["native_authority"], False)
@@ -107,6 +140,12 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(digest(raw), head["manifest_digest"])
         segment, = json.loads(raw)["segments"]
         return segment
+
+    def assert_no_execution(self):
+        uri = (self.root / "store" / "metadata.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM runtime_admissions").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM task_completions").fetchone(), (0,))
 
     def assert_same_inspection(self, before):
         after = self.inspect()
@@ -123,9 +162,10 @@ class StandardObservationJourney(unittest.TestCase):
 
     def test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths(self):
         reg = self.register("jsonl")
-        custom = dict(_producer="urn:test:ext", _schemaURL="https://never-fetch.invalid/v1", huge="opaque-marker")
-        complete = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build", facets={"custom": custom}))
-        complete = complete.replace(b'"opaque-marker"', b"1e999")
+        raw_facet = (b'{ "_producer": "urn:test:ext", "_schemaURL": "https://never-fetch.invalid/v1", '
+                     b'"huge": 1e999, "label": "caf\\u00e9" }')
+        complete = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build", facets={"custom": "opaque"}))
+        complete = complete.replace(b'"opaque"', raw_facet)
         job_facet = dict(_producer="urn:test:emitter", _schemaURL=FACET+"1-0-0/LineageFacet.json#/$defs/LineageJobFacet",
                          entries=[dict(named(target), type="DATASET", inputs=[dict(named(source), type="DATASET")])
                                   for source, target in [("a", "x"), ("b", "y")]])
@@ -139,6 +179,7 @@ class StandardObservationJourney(unittest.TestCase):
         first_turn = self.step(4)["turn"]
         data = first_turn["record"]["payload"]["data"]
         self.assertEqual(data["status"], "APPLIED")
+        self.assertFalse(data["progress"]["closed"], "COMPLETE is not an explicit seal")
         occurrences = data["occurrences"]
         self.assertEqual(len(occurrences), 4)
         self.assertEqual(occurrences[0]["event_offset"], "0")
@@ -146,44 +187,87 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(occurrences[0]["payload_digest"], occurrences[3]["payload_digest"])
         self.assertNotEqual(occurrences[0]["physical"], occurrences[3]["physical"])
         self.assertEqual(data["capture_bytes"].encode("latin1"), first)
-        # Each step exits before the next producer publication. Both events in
-        # the new segment are older-dated than the already accepted COMPLETE.
+        # The producer has one full new record and the beginning of the next.
+        # Both are older-dated than the already accepted COMPLETE.
         older_time = "2025-11-01T00:00:00Z"
         start = event("RunEvent", event_time=older_time, eventType="START", run=RUN, job=named("build"))
         late_lineage = dict(job_facet, entries=[dict(named("late-output"), type="DATASET",
                                                     inputs=[dict(named("late-input"), type="DATASET")])])
         other = event("RunEvent", event_time=older_time, eventType="OTHER", run=RUN,
                       job=named("build", facets={"lineage": late_lineage}))
-        second = start + b"\n" + other + b"\n"
+        active = self.source / "producer-active.jsonl"
+        split = len(other) // 2
+        active.write_bytes(start + b"\n" + other[:split])
+        names_before = set(self.source.iterdir())
+        old_head_bytes = (self.source / "head.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_TRUNCATED_FRAME"):
+            publish_openlineage_segment(self.source, reg, active.read_bytes(), locator="rotated.jsonl",
+                                        previous_head=head, seal=True, maximum_bytes=16384)
+        self.assertEqual(set(self.source.iterdir()), names_before)
+        self.assertEqual((self.source / "head.json").read_bytes(), old_head_bytes)
+        before = self.lineage_snapshot()["applied_progress"]
+        tail_turn = self.step(5)
+        tail = tail_turn["turn"]["record"]["payload"]["data"]
+        self.assertEqual(tail_turn["lists"], "0")
+        self.assertEqual(tail["status"], "UNCHANGED")
+        self.assertEqual(tail["occurrences"], [])
+        self.assertEqual(tail["progress"], data["progress"])
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], before)
+
+        # Finish the tail and rotate the producer file before making the bytes
+        # visible via the registered head. Repeat COMPLETE at a new position.
+        with active.open("ab") as stream:
+            stream.write(other[split:] + b"\n" + complete + b"\r\n")
+        rotated_input = active.rename(self.source / "producer-closed.jsonl")
+        second = rotated_input.read_bytes()
         rotated = publish_openlineage_segment(self.source, reg, second, locator="rotated.jsonl",
-                                              previous_head=head, maximum_bytes=16384)
+                                              previous_head=head, seal=True, maximum_bytes=16384)
         version = self.segment(rotated)["immutable_version"]
-        second_turn = self.step(5)["turn"]
+        second_turn = self.overlapping_step(6)
         accepted = second_turn["record"]["payload"]["data"]
         self.assertEqual(accepted["status"], "APPLIED")
-        self.assertEqual(accepted["previous_source_turn"], intent(4))
+        self.assertEqual(accepted["previous_source_turn"], intent(5))
+        self.assertTrue(accepted["progress"]["closed"])
         self.assertEqual(accepted["progress"]["publication_sequence"], rotated["publication_sequence"])
         self.assertEqual(accepted["progress"]["manifest_digest"], rotated["manifest_digest"])
         self.assertEqual(accepted["capture_bytes"].encode("latin1"), second)
         physical = [reg["source"]["source_id"], version, str(len(start) + 1)]
-        self.assertEqual(len(accepted["occurrences"]), 2)
+        self.assertEqual(len(accepted["occurrences"]), 3)
         self.assertEqual(accepted["occurrences"][1], dict(
             physical=physical, logical=None, logical_conflict=False, producer_order=None,
             locator="rotated.jsonl", source_digest=digest(second), payload_digest=digest(other),
             event_offset=physical[2], event_length=str(len(other)),
         ))
+        duplicate = accepted["occurrences"][2]
+        self.assertEqual(duplicate["payload_digest"], occurrences[0]["payload_digest"])
+        self.assertEqual(duplicate["physical"], [physical[0], version, str(len(start) + len(other) + 2)])
+        self.assertNotEqual(duplicate["physical"][1], occurrences[0]["physical"][1])
 
-        # A fresh intent on the same head must not capture those rows again.
-        unchanged = self.step(6)["turn"]["record"]["payload"]["data"]
-        self.assertEqual(unchanged["status"], "UNCHANGED")
-        self.assertEqual(unchanged["occurrences"], [])
-        self.assertEqual(unchanged["progress"], accepted["progress"])
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_GENERATION_CLOSED"):
+            publish_openlineage_segment(self.source, reg, dataset + b"\n", locator="after-seal.jsonl",
+                                        previous_head=rotated, maximum_bytes=16384)
+        self.assertFalse((self.source / "after-seal.jsonl").exists())
         self.source.rename(self.root / "offline")
+        closed = self.step(7)
+        self.assertEqual(closed["source_access"], "NOT_REQUIRED")
+        self.assertEqual(closed["reads"], "0")
+        disposition = closed["turn"]["record"]["payload"]["data"]
+        self.assertEqual(disposition["status"], "CLOSED")
+        self.assertEqual(disposition["occurrences"], [])
+        self.assertEqual(disposition["progress"], accepted["progress"])
+
         # These passive reads run in fresh CLI processes, before any replay.
-        view = self.inspect()
+        with (self.root / "store" / "owner.lock").open("r+b") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            busy, response = self.invoke("indexed-step", intent=intent(6), catalog=intent(3),
+                                         directory=self.source)
+            self.assertNotEqual(busy.returncode, 0, response)
+            self.assertEqual(response["error"]["code"], "WORKSPACE_BUSY")
+            self.assertEqual(self.call("intent", intent=intent(6))["record"], second_turn["record"])
+            view = self.inspect()
         payloads = [a["payload"] for p in view["projection"] for a in p["alternatives"]]
         self.assertEqual({p["family"] for p in payloads if "family" in p}, {"RunEvent", "DatasetEvent", "JobEvent"})
-        self.assertTrue(any("1e999" in p.get("raw", "") for p in payloads))
+        self.assertTrue(any(raw_facet.decode() in p.get("raw", "") for p in payloads))
         run, = [p for p in view["diagnostics"]["contexts"] if p["context"][0] == "openlineage-run-state"]
         self.assertEqual(run["state"], "COMPLETE")
         self.assertFalse(run["missing_start"])
@@ -207,8 +291,8 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(snapshot["source_id"], reg["source"]["source_id"])
         registration_record = self.call("intent", intent=intent(2))["record"]
         self.assertEqual(snapshot["source_registration_record_id"], registration_record["record_id"])
-        self.assertEqual(snapshot["latest_source_turn"]["status"], "UNCHANGED")
-        self.assertEqual(snapshot["applied_progress"]["receipt"]["intent_id"], intent(5))
+        self.assertEqual(snapshot["latest_source_turn"]["status"], "CLOSED")
+        self.assertEqual(snapshot["applied_progress"]["receipt"]["intent_id"], intent(6))
         self.assertEqual(snapshot["applied_progress"]["receipt"]["record_id"], second_turn["record"]["record_id"])
         self.assertEqual(snapshot["applied_progress"]["applied_input_cut"], accepted["input_cut"])
         job_claim, = [c for c in snapshot["edge_claims"] if c["event_family"] == "JobEvent"]
@@ -222,7 +306,7 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertNotIn("never-fetch", json.dumps(snapshot))
         self.assertNotIn("wrong", json.dumps(snapshot))
 
-        for n, original in [(4, first_turn), (5, second_turn)]:
+        for n, original in [(4, first_turn), (5, tail_turn["turn"]), (6, second_turn), (7, closed["turn"])]:
             historical = self.call("intent", intent=intent(n))
             self.assertEqual(historical["record"], original["record"])
             replay = self.step(n)
@@ -232,6 +316,7 @@ class StandardObservationJourney(unittest.TestCase):
         after = self.lineage_snapshot()
         self.assertGreaterEqual(int(after.pop("as_of_cut")), int(snapshot["as_of_cut"]))
         self.assertEqual(after, {key: value for key, value in snapshot.items() if key != "as_of_cut"})
+        self.assert_no_execution()
 
     def test_framed_conflicting_events_share_one_producer_key_not_one_occurrence(self):
         reg = self.register("envelope")
@@ -291,17 +376,36 @@ class StandardObservationJourney(unittest.TestCase):
 
     def test_malformed_segment_does_not_commit_a_valid_prefix(self):
         reg = self.register("jsonl")
+        original = event("RunEvent", eventType="COMPLETE", run=RUN, job=named("build")) + b"\n"
+        head = publish_openlineage_segment(self.source, reg, original, locator="original.jsonl")
+        accepted = self.step(4)["turn"]["record"]["payload"]["data"]
+        self.assertEqual(accepted["status"], "APPLIED")
+        before = self.inspect()["projection"]
+        progress = self.lineage_snapshot()["applied_progress"]
         prefix = event("DatasetEvent", dataset=named("visible-only-on-commit")) + b"\n"
-        with self.assertRaisesRegex(ValueError, "OBSERVATION_TRUNCATED_FRAME"):
-            publish_openlineage_segment(self.source, reg, prefix+b"{", locator="tail.jsonl")
-        self.assertFalse((self.source / "head.json").exists())
-        publish_openlineage_segment(self.source, reg, prefix+b"{\n", locator="malformed.jsonl")
-        data = self.step(4)["turn"]["record"]["payload"]["data"]
+        publish_openlineage_segment(self.source, reg, prefix + b"{\n", locator="malformed.jsonl",
+                                    previous_head=head, seal=True)
+        rejected = self.step(5)["turn"]
+        data = rejected["record"]["payload"]["data"]
         self.assertEqual(data["status"], "POISON")
+        self.assertEqual(data["retry_key"]["outcome"], "INVALID_OBSERVATION_EVENT")
         self.assertEqual(data["occurrences"], [])
-        self.assertIsNone(data["cuts"]["applied"])
-        self.assertEqual(self.inspect()["projection"], [])
-        self.assertIsNone(self.lineage_snapshot()["applied_progress"])
+        self.assertEqual(data["capture_bytes"], "")
+        self.assertEqual(data["cuts"]["applied"], accepted["cuts"]["applied"])
+        self.assertEqual(data["progress"], accepted["progress"])
+        blocked = self.step(6)
+        self.assertEqual(blocked["source_access"], "HEAD_ONLY")
+        self.assertEqual(blocked["parsed_objects"], "0")
+        same_head = blocked["turn"]["record"]["payload"]["data"]
+        self.assertEqual(same_head["status"], "POISON_UNCHANGED")
+        self.assertEqual(same_head["disposition_intent"], intent(5))
+        self.source.rename(self.root / "offline")
+        replay = self.step(5)
+        self.assertEqual(replay["source_access"], "NOT_REQUIRED")
+        self.assertEqual(replay["turn"], rejected)
+        self.assertEqual(self.inspect()["projection"], before)
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], progress)
+        self.assert_no_execution()
 
     @unittest.skipUnless(PINNED_READER, "set FLOW_PINNED_OBSERVATION_TEST_BINARY to the native fixture")
     def test_pinned_snapshot_excludes_late_ingestion_and_poison(self):

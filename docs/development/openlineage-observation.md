@@ -22,7 +22,10 @@ URLs, extension data and raw events are retained, not redacted.
    manifest before replacing the registered head. `publish_openlineage_segment`
    in `flow_sdk.observations` takes the exact bytes of a complete snapshot plus
    a fresh `locator` and the previous head, if any. It does not reserialize
-   events. For trusted producer order or event keys use the separately selected
+   events. With JSONL, keep an unterminated tail in the producer's active file.
+   Finish that record and rotate to a fresh immutable segment. Set `seal=True`
+   only when closing the registered generation; reported `COMPLETE` does not
+   close it. For trusted producer order or event keys use the separately selected
    `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
    envelope is transport metadata, not part of a standard OpenLineage event.
 4. Run `flow observation indexed-step` with the workspace/profile, exact
@@ -31,12 +34,27 @@ URLs, extension data and raw events are retained, not redacted.
    together. Reusing the step intent resolves the retained result without
    source access. `indexed-inspect` reads the passive view at the current
    cut; `intent` reads an exact historical receipt including the raw capture
-   and per-record byte ranges. A fresh reader does not open producer files.
+   and per-record byte ranges. A fresh reader does not open producer files
+   or require writer ownership. Overlapping `indexed-step` calls contend for
+   the existing workspace writer lock: a busy caller can look up its original
+   intent, and, when it owns the writer, replay that same intent. A closed
+   generation yields `CLOSED` for a fresh turn without reading its source.
 
 The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
-constructs the full registration/profile and exercises the commands. Run it
-with `PYTHONPATH=python FLOW_BINARY=target/debug/flow python3 -B -m unittest
-tools.tests.test_standard_observation_journey` after building `flow`.
+constructs the full registration/profile and exercises the public native
+console and SDK publisher. Stage those sources in a private disposable directory:
+
+```sh
+set -eu
+scratch=$(mktemp -d /tmp/opencode/observation-local.XXXXXX)
+mkdir "$scratch/bin" "$scratch/sdk" "$scratch/tmp"
+export CARGO_TARGET_DIR="$scratch/target"
+cargo build --offline --locked -p flow-cli --bin flow
+install -m 755 "$CARGO_TARGET_DIR/debug/flow" "$scratch/bin/flow"
+cp -a python/flow_sdk "$scratch/sdk/flow_sdk"
+FLOW_BINARY="$scratch/bin/flow" PYTHONPATH="$scratch/sdk" TMPDIR="$scratch/tmp" \
+  python3 -B -m unittest -v tools.tests.test_standard_observation_journey
+```
 
 ## Occurrences, progress and projection
 
@@ -78,20 +96,30 @@ tools.tests.test_standard_observation_journey` after building `flow`.
   does not join distinct events into a synthetic edge or resolve an omitted
   job identity beyond the declaring event context.
 
-The local CLI regression for the late-arrival slice of R32-P20 publishes a
-second JSONL segment with older-dated START and OTHER records after accepting
-COMPLETE. After a fresh step sees the head unchanged, it removes access to the
-producer directory. A fresh `indexed-inspect` still reports COMPLETE as an
-observation, and `indexed-lineage-snapshot` shows the late OTHER's edge with
-its original `eventTime` and a single occurrence ID. That ID hashes the
-registered source ID, immutable segment version and exact JSONL byte offset
-from the applied receipt, not the run ID or timestamp. Replaying both step
-intents offline returns the original receipts and does not multiply the
-occurrence. The ordered-envelope case verifies whole-facet replacement by a
+The local R32-G/P20 journey accepts COMPLETE, JobEvent and DatasetEvent from
+an open generation. While the producer writes an older-dated START and a
+partial OTHER, the publisher refuses to seal that incomplete snapshot;
+the original head and applied receipt remain unchanged. After finishing the
+tail, the producer publishes a fresh, explicitly sealed rotation. Overlapping
+calls with the same turn intent apply it once. Equal COMPLETE bytes in the two
+segments have distinct physical occurrences. With the producer offline,
+inspection still reports COMPLETE as an observation, preserves the exact raw
+extension facet, and attributes the late OTHER's edge to its original time
+and one occurrence ID. That ID hashes the registered source ID, immutable
+segment version and exact JSONL byte offset from the applied receipt. Exact
+replay returns the original receipt; a fresh turn returns `CLOSED` with no
+source reads. The observation workspace has no task admissions or completions.
+
+A separate local control publishes a sealed segment with a valid prefix and
+a malformed event after prior progress. `POISON` retains the previous applied
+receipt, cursor and projection; the same head reports `POISON_UNCHANGED`
+without reparsing the segment. The malformed seal does not close the applied
+generation. The ordered-envelope case verifies whole-facet replacement by a
 later ordinal with an older timestamp, while `intent` still returns the
-superseded facet in its original event bytes. These checks are for the local
-observation CLI and retained SQLite receipts, not Parquet export or installed
-provider qualification.
+superseded facet in its original event bytes. These checks cover the local
+indexed journal and source-staged console. They do not qualify live mutable
+tailing, the complete producer/facet or S3 matrix, the projection crash
+window, or Parquet and static catalog export.
 
 ## Coverage and limits
 
