@@ -120,20 +120,65 @@ impl SqliteTaskStore {
     /// Trusted deployment writer only. Bind one schedule to an already
     /// published exact cut. Re-registration is exact replay, never an edit.
     pub fn register_daily_schedule(&mut self, schedule: &DailyCivilSchedule<'_>) -> Result<()> {
+        self.write_schedule_registration(schedule, None)
+    }
+
+    /// Publish and register a typed empty capture cut in one write. This
+    /// provisions metadata only, and an existing registration must be exact.
+    #[cfg(target_os = "linux")]
+    pub fn provision_daily_empty_capture_schedule(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        request_key: &str,
+        capture: &scheduled_capture::ScheduledEmptyCapture<'_>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<()> {
+        schedule
+            .occurrence_request(request_key, charge)
+            .map_err(CommandError::Schedule)?;
+        let target = schedule.target();
+        let expected = capture.cut(
+            &self.deployment,
+            schedule.trigger(),
+            request_key,
+            &target.task,
+            &target.definition,
+        )?;
+        if &expected != target {
+            return Err(Rejection::Conflict.into());
+        }
+        self.write_schedule_registration(schedule, Some(publication_digest(target)?))
+    }
+
+    fn write_schedule_registration(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        publish: Option<String>,
+    ) -> Result<()> {
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
             require_schedule_store(tx, deployment)?;
+            let provisioning = publish.is_some();
+            if let Some(digest) = publish {
+                publish_cut(tx, schedule.target(), digest)?;
+            }
             require_schedule_cut(tx, schedule)?;
-            let trigger = schedule.trigger();
             #[cfg(all(test, target_os = "linux"))]
             if sensor_fixture {
-                super::sensor_fixture::require_not_sensor_trigger(tx, trigger)?;
+                super::sensor_fixture::require_not_sensor_trigger(tx, schedule.trigger())?;
             }
+            let trigger = schedule.trigger();
             if let Some(registration) = read_registration(tx, trigger)? {
                 return registration.require_match(schedule);
             }
-            if tx.query_row("SELECT EXISTS (SELECT 1 FROM trigger_logical_run WHERE trigger_key = ?1)", [trigger], |row| row.get::<_, bool>(0))? {
+            if (provisioning && read_cursor(tx, trigger)?.revision != 0)
+                || tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM trigger_logical_run WHERE trigger_key = ?1)",
+                    [trigger],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
                 return Err(Rejection::Conflict.into());
             }
             tx.execute(

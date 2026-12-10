@@ -696,31 +696,79 @@ array of changes in the selected window. This profile reads an immutable export
 supplied by the source owner. Scheduling polls and executing destination loads
 are separate operations.
 
-For an already provisioned daily schedule with an exact typed empty orders
-target, add an `empty_orders` object to its owner-private schedule profile:
+#### Schedule one typed empty orders poll
 
-```json
-{
-  "snapshot": "/absolute/path/orders-2.json",
-  "snapshot_sha256": "sha256:<64 lowercase hex digits>",
-  "expected_revision": 1,
-  "after": 1,
-  "through": 2,
-  "schema_version": 2
-}
+Use the existing capture workspace and the `namespace` and `incarnation`
+returned by `flow capture init`. The example below schedules the empty
+successor `(1, 2]` at UTC midnight on one civil day. Set `workspace` and
+`snapshot` to absolute paths, `snapshot_sha256` to the exporter's exact
+digest, and `day` to the chosen UTC date as days since 1970-01-01. Supply
+the wake observation from the trusted caller's clock when the tick is due.
+
+```sh
+mkdir -m 700 "$workspace/daily-empty-handoff"
+(
+  umask 077
+  python3.13 - "$workspace" "$namespace" "$incarnation" "$snapshot" "$snapshot_sha256" "$day" <<'PY'
+import hashlib
+import json
+import struct
+import sys
+from pathlib import Path
+
+root, namespace, incarnation, snapshot, snapshot_sha256, day = sys.argv[1:]
+root = Path(root)
+day = int(day)
+tick = day * 86400
+# A finite, fixed-offset UTC TZif v1 calendar spanning the wake.
+tzif = (b"TZif\0" + bytes(15)
+        + struct.pack(">6I2i", 0, 0, 0, 2, 1, 4, tick - 172800, tick + 259200)
+        + bytes(8) + b"UTC\0")
+with (root / "daily-empty.json").open("x") as profile:
+    json.dump({
+        "version": 1,
+        "native_db": str(root / "native.sqlite"),
+        "commands_dir": str(root / "daily-empty-handoff"),
+        "namespace": namespace, "incarnation": incarnation,
+        "trigger": "daily-empty-orders",
+        "first_day": day, "last_day": day,
+        "second_of_day": 0, "max_lateness_seconds": 0,
+        "tzif": list(tzif),
+        "horizon_start_utc": tick - 86400, "horizon_end_utc": tick + 172800,
+        "task": "capture-orders",
+        "definition": "sha256:" + hashlib.sha256(
+            b"fixture-admitted-order-source-reader-v1"
+        ).hexdigest(),
+        "empty_orders": {
+            "request_key": f"schedule-tick-v1:{tick}",
+            "snapshot": snapshot, "snapshot_sha256": snapshot_sha256,
+            "expected_revision": 1, "after": 1, "through": 2, "schema_version": 2,
+        },
+        "wake": {
+            "observed_utc": tick, "page_days": 1,
+            "after_revision": 0, "evaluation_limit": 2,
+        },
+    }, profile)
+PY
+)
+flow schedule provision-empty "$workspace/daily-empty.json"
+flow schedule wake-once "$workspace/daily-empty.json"
 ```
 
-The provisioned target must bind the original occurrence, deployment, expected
-source checkpoint and empty outcome. Use the same snapshot and sequence pins
-as the manual poll. `flow schedule wake-once PROFILE` validates the snapshot
-before admitting work and refuses a window containing rows. The fresh
-occurrence admits and completes the capture through the native engine; the
-response includes `capture_receipt`. This profile targets one original empty
-occurrence. Batch scheduling and schedule provisioning are separate operations.
+`provision-empty` registers the exact occurrence and its catalog cut together.
+It is safe to repeat with the same profile, and conflicting registrations
+refuse. Provisioning does not open the export, advance a cursor, or create
+an attempt. The keyed profile derives `inputs` and `output_contract`; if
+you include those fields, supply both exact pins. Existing pre-provisioned
+profiles with both pins and no `request_key` still work with `wake-once` and
+`resolve`.
 
-Use `flow schedule resolve PROFILE` after an uncertain response. It can return
-the original capture receipt after the snapshot file is gone. An admission
-without a capture receipt does not grant permission to run the poll again.
+`wake-once` validates the sealed snapshot and rejects a window containing
+new rows. On fresh admission it completes the capture, returning
+`capture_receipt`. Earlier nonempty batches remain pending. After an uncertain
+wake, use `flow schedule resolve "$workspace/daily-empty.json"`. It can return
+the original receipt after the snapshot file is gone. An admission without a
+receipt does not grant permission to run the poll again.
 
 ### Linux process and resource controls
 

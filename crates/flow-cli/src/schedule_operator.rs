@@ -23,6 +23,7 @@ use std::{ffi::OsString, path::Path};
 const INSPECTION_FAILED: Error = Error("DAILY_OPERATOR_INSPECTION_FAILED");
 
 enum Operation<'a> {
+    ProvisionEmpty,
     Wake,
     Resolve(Option<Box<AdmissionReader<'a>>>),
     Inspect {
@@ -50,6 +51,7 @@ pub(crate) fn with_retained_admission(
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let (operation, path) = match args {
+        [mode, path] if mode == "provision-empty" => (Operation::ProvisionEmpty, path),
         [mode, path] if mode == "wake-once" => (Operation::Wake, path),
         [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
         [mode, path, evaluation_id, request_key] if mode == "inspect" => {
@@ -76,19 +78,46 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 
 fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake);
+    let provision = matches!(operation, Operation::ProvisionEmpty);
     let uid = rustix::process::geteuid().as_raw();
     let config = Config::read(path, uid)?;
-    if wake && !config.wake.as_ref().is_some_and(Wake::is_valid) {
+    let request_key = config.empty_request_key();
+    if (wake && !config.wake.as_ref().is_some_and(Wake::is_valid))
+        || (provision && request_key.is_none())
+    {
         return Err(INVALID);
     }
     let deployment = config.deployment();
+    let typed = config
+        .empty_orders
+        .as_ref()
+        .map(schedule_profile::EmptyOrders::prepare)
+        .transpose()?;
+    let derived = if let Some(key) = request_key {
+        Some(
+            typed
+                .as_ref()
+                .ok_or(INVALID)?
+                .operands()
+                .cut(
+                    &deployment,
+                    &config.trigger,
+                    key,
+                    &config.task,
+                    &config.definition,
+                )
+                .map_err(|_| INVALID)?,
+        )
+    } else {
+        None
+    };
     let mut budget = 1_000_000usize;
     let mut meter = |n| {
         budget = budget.checked_sub(n).ok_or(Error("RESOURCE_LIMIT"))?;
         Ok(())
     };
     let calendar = config.calendar(&mut meter)?;
-    let schedule = config.schedule(&calendar, &mut meter)?;
+    let schedule = config.schedule(&calendar, derived, &mut meter)?;
     config.validate_database(uid)?;
     if let Operation::Inspect {
         evaluation_id,
@@ -135,7 +164,7 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     )
     .map_err(|_| Error("DAILY_OPERATOR_HANDOFF_BUSY"))?;
     let mut files = CallerCommandFiles::open(&config.commands_dir)?;
-    let mut store = if wake {
+    let mut store = if wake || provision {
         SqliteTaskStore::open(&config.native_db)
     } else {
         SqliteTaskStore::open_read_only(&config.native_db)
@@ -144,11 +173,26 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     if store.deployment() != &deployment {
         return Err(INVALID);
     }
-    let typed = config
-        .empty_orders
-        .as_ref()
-        .map(|orders| orders.prepare(wake))
-        .transpose()?;
+    if provision {
+        let request_key = request_key.ok_or(INVALID)?;
+        let typed = typed.as_ref().ok_or(INVALID)?;
+        store
+            .provision_daily_empty_capture_schedule(
+                &schedule,
+                request_key,
+                &typed.operands(),
+                &mut meter,
+            )
+            .map_err(|_| Error("DAILY_OPERATOR_PROVISION_REFUSED"))?;
+        return Ok(json!({
+            "status": "provisioned",
+            "request_key": request_key,
+            "catalog_cut_digest": schedule.target_digest(),
+        }));
+    }
+    if wake && let (Some(orders), Some(typed)) = (&config.empty_orders, &typed) {
+        orders.verify(typed)?;
+    }
     let mut capture_receipt = None;
     let mut data = if !wake {
         let admitted = if let Some(typed) = &typed {

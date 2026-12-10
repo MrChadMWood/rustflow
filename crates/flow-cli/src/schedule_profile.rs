@@ -27,7 +27,7 @@ pub(super) struct Config {
     pub(super) commands_dir: PathBuf,
     namespace: String,
     incarnation: String,
-    trigger: String,
+    pub(super) trigger: String,
     first_day: i64,
     last_day: i64,
     second_of_day: u32,
@@ -35,10 +35,10 @@ pub(super) struct Config {
     tzif: Vec<u8>,
     horizon_start_utc: i64,
     horizon_end_utc: i64,
-    task: String,
-    definition: String,
-    inputs: String,
-    output_contract: String,
+    pub(super) task: String,
+    pub(super) definition: String,
+    inputs: Option<String>,
+    output_contract: Option<String>,
     pub(super) wake: Option<Wake>,
     pub(super) empty_orders: Option<EmptyOrders>,
 }
@@ -58,6 +58,7 @@ pub(super) struct Wake {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EmptyOrders {
+    pub(super) request_key: Option<String>,
     pub(super) snapshot: PathBuf,
     pub(super) snapshot_sha256: String,
     pub(super) expected_revision: i64,
@@ -95,6 +96,9 @@ impl Config {
             || !valid_key(&config.namespace)
             || !valid_key(&config.incarnation)
             || config.tzif.len() > LIMITS.bytes
+            || config.inputs.is_some() != config.output_contract.is_some()
+            || (config.inputs.is_none() && config.empty_request_key().is_none())
+            || (config.empty_request_key().is_some() && config.first_day != config.last_day)
             || config
                 .empty_orders
                 .as_ref()
@@ -103,6 +107,10 @@ impl Config {
             return Err(INVALID);
         }
         Ok(config)
+    }
+
+    pub(super) fn empty_request_key(&self) -> Option<&str> {
+        self.empty_orders.as_ref()?.request_key.as_deref()
     }
 
     pub(super) fn validate_database(&self, uid: u32) -> Result<(), Error> {
@@ -132,9 +140,31 @@ impl Config {
     pub(super) fn schedule<'a>(
         &'a self,
         calendar: &'a PinnedCalendar,
+        derived: Option<CatalogTaskCut>,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<DailyCivilSchedule<'a>, Error> {
-        DailyCivilSchedule::new(
+        let target = if let Some(target) = derived {
+            if self
+                .inputs
+                .as_ref()
+                .is_some_and(|pin| pin != &target.inputs)
+                || self
+                    .output_contract
+                    .as_ref()
+                    .is_some_and(|pin| pin != &target.output_contract)
+            {
+                return Err(INVALID);
+            }
+            target
+        } else {
+            CatalogTaskCut {
+                task: self.task.clone(),
+                definition: self.definition.clone(),
+                inputs: self.inputs.clone().ok_or(INVALID)?,
+                output_contract: self.output_contract.clone().ok_or(INVALID)?,
+            }
+        };
+        let schedule = DailyCivilSchedule::new(
             &self.trigger,
             DailyCivilSpec {
                 first_day: self.first_day,
@@ -143,14 +173,13 @@ impl Config {
                 max_lateness_seconds: self.max_lateness_seconds,
             },
             calendar,
-            &CatalogTaskCut {
-                task: self.task.clone(),
-                definition: self.definition.clone(),
-                inputs: self.inputs.clone(),
-                output_contract: self.output_contract.clone(),
-            },
+            &target,
             LIMITS,
             charge,
-        )
+        )?;
+        if let Some(key) = self.empty_request_key() {
+            schedule.occurrence_request(key, charge)?;
+        }
+        Ok(schedule)
     }
 }

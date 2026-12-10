@@ -519,10 +519,11 @@ def main(argv=None):
                 help="absolute path to the retained artifact store",
             )
     schedule = commands.add_parser(
-        "schedule", help="operate a provisioned SQLite schedule", allow_abbrev=False
+        "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
     schedule_commands = schedule.add_subparsers(dest="operation", required=True)
     for verb, help_text in (
+        ("provision-empty", "register one exact typed empty orders occurrence"),
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("resolve", "read exact results from the original handoff"),

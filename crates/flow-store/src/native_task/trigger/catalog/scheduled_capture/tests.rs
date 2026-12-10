@@ -122,6 +122,47 @@ fn conflict<T>(result: Result<T>) {
 }
 
 #[test]
+fn provisioning_cannot_adopt_an_ordinary_trigger_or_leave_its_cut_published() {
+    let scratch = Scratch::new("typed-empty-provision");
+    let mut store = SqliteTaskStore::initialize(&scratch.path().join("store"), NAMESPACE).unwrap();
+    let deployment = store.deployment().clone();
+    let empty = capture(0);
+    let operands = ScheduledEmptyCapture {
+        predecessor: &Checkpoint::default(),
+        capture: &empty,
+    };
+    let cut = operands
+        .cut(
+            &deployment,
+            TRIGGER,
+            KEY,
+            TASK,
+            &blob_digest(b"typed reader"),
+        )
+        .unwrap();
+    let calendar = calendar();
+    let schedule = schedule(&calendar, &cut);
+    let evaluation = TriggerEvaluation {
+        trigger: TRIGGER.into(),
+        id: "ordinary-evaluation".into(),
+        expected_revision: 0,
+        next_cursor: b"ordinary cursor".to_vec(),
+        requests: vec![],
+    };
+    let original = store.accept_trigger_evaluation(&evaluation).unwrap();
+    conflict(
+        store.provision_daily_empty_capture_schedule(&schedule, KEY, &operands, &mut |_| Ok(())),
+    );
+    assert_eq!(store.trigger_cursor(TRIGGER).unwrap(), original);
+    assert!(
+        read_cut(&store.conn, schedule.target_digest())
+            .unwrap()
+            .is_none()
+    );
+    assert!(read_registration(&store.conn, TRIGGER).unwrap().is_none());
+}
+
+#[test]
 fn native_empty_admission_and_completion_replay_exactly_after_source_progress() {
     let scratch = Scratch::new("typed-empty-schedule");
     let path = scratch.path().join("store");

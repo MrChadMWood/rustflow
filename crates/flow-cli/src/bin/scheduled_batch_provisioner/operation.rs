@@ -278,7 +278,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         Ok(())
     };
     let calendar = config.calendar(&mut charge)?;
-    let schedule = config.schedule(&calendar, &mut charge)?;
+    let schedule = config.schedule(&calendar, None, &mut charge)?;
     if schedule.trigger() != TRIGGER || schedule.target().task != TASK {
         return Err(CONFIG);
     }

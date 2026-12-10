@@ -1,4 +1,4 @@
-//! Typed orders evidence for an already provisioned schedule occurrence.
+//! Typed orders declaration and observation for one schedule occurrence.
 use super::schedule_profile::EmptyOrders;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
@@ -19,7 +19,7 @@ pub(super) struct Prepared {
 }
 
 impl EmptyOrders {
-    pub(super) fn prepare(&self, observe: bool) -> Result<Prepared, Error> {
+    pub(super) fn prepare(&self) -> Result<Prepared, Error> {
         let schema = match self.schema_version {
             1 => orders_snapshot::schema(&V1),
             2 => orders_snapshot::schema(&V2),
@@ -36,23 +36,25 @@ impl EmptyOrders {
             window: orders_snapshot::window(self.after, self.through, &self.snapshot_sha256),
             schema,
         };
-        if observe {
-            let poll = orders_snapshot::observe(
-                &self.snapshot,
-                &self.snapshot_sha256,
-                &predecessor,
-                self.after,
-                self.through,
-            )
-            .map_err(|_| INVALID)?;
-            if poll.rows.is_some() || poll.capture != capture {
-                return Err(INVALID);
-            }
-        }
         Ok(Prepared {
             predecessor,
             capture,
         })
+    }
+
+    pub(super) fn verify(&self, prepared: &Prepared) -> Result<(), Error> {
+        let poll = orders_snapshot::observe(
+            &self.snapshot,
+            &self.snapshot_sha256,
+            &prepared.predecessor,
+            self.after,
+            self.through,
+        )
+        .map_err(|_| INVALID)?;
+        if poll.rows.is_some() || poll.capture != prepared.capture {
+            return Err(INVALID);
+        }
+        Ok(())
     }
 }
 
