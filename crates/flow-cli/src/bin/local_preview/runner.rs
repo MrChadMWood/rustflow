@@ -45,6 +45,8 @@ mod db_host_registration;
 mod inbox_delivery;
 #[path = "lease.rs"]
 mod lease;
+#[path = "port_origin/mapped.rs"]
+pub(crate) mod mapped;
 #[path = "materialize.rs"]
 mod materialize;
 #[path = "object_io.rs"]
@@ -57,8 +59,6 @@ mod placement;
 #[cfg(test)]
 #[path = "port_origin.rs"]
 mod port_origin;
-#[path = "port_origin/mapped.rs"]
-pub(crate) mod mapped;
 #[cfg(test)]
 #[path = "postgres_test_support.rs"]
 mod postgres_test_support;
