@@ -17,7 +17,7 @@ use flow_model::{
     native_task::{Deployment, InvocationId, TaskCommands},
 };
 use flow_runtime::operator_recovery::unix_inbox::{endpoint_mode, trusted_parents};
-use flow_store::native_task::SqliteTaskStore;
+use flow_store::native_task::{SqliteTaskStore, ordered_sensor_run_id};
 use rustix::fs::{CWD, Gid, Mode, RenameFlags, Uid, fchmod, fchown, renameat_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,6 +49,8 @@ pub(super) struct Config {
     resource: String,
     selection: Selection,
     operations: [Operation; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sensor_trigger: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,8 +197,17 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     };
     let history = store.read_capture_order(&order).map_err(|_| CONFIG)?;
     let plan = |op: &Operation, predecessor: Option<&str>| {
+        let mut invocation = op.invocation.clone();
+        if let Some(trigger) = cfg.sensor_trigger.as_deref() {
+            if !invocation.run.is_empty() {
+                return Err(CONFIG);
+            }
+            invocation.run =
+                ordered_sensor_run_id(&deployment.namespace, trigger, &scope, &op.materialization)
+                    .ok_or(CONFIG)?;
+        }
         if store
-            .read_catalog_invocation(&op.invocation)
+            .read_catalog_invocation(&invocation)
             .map_err(|_| CONFIG)?
             .is_some()
             || store
@@ -241,7 +252,7 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             .application_digest(&op.materialization)
             .map_err(|_| CONFIG)?;
         let intent = unit.bind_operation(&operation).map_err(|_| CONFIG)?;
-        let config = binding_config(&cfg, deployment, &op.invocation, &intent)?;
+        let config = binding_config(&cfg, deployment, &invocation, &intent)?;
         let binding = config.clone().bind()?;
         Ok((exact, config, binding))
     };
@@ -278,6 +289,11 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
         cfg.group,
         digest(&cfg)?,
         &encoded,
+        cfg.sensor_trigger.map(|trigger| target_manifest::Sensor {
+            trigger,
+            native_db: cfg.native_db,
+            artifact_root: cfg.artifact_root,
+        }),
     )?;
     Ok(report)
 }
@@ -315,6 +331,7 @@ fn publish(
     group: u32,
     profile: String,
     report: &[u8],
+    sensor: Option<target_manifest::Sensor>,
 ) -> Result<(), Error> {
     let authority = published.parent().ok_or(CONFIG)?;
     let scratch = authority.join(format!(".orders-merge-stage-{}", std::process::id()));
@@ -358,6 +375,7 @@ fn publish(
         bindings,
         profile,
         report,
+        sensor,
     )?;
     directory(&target, uid, group, 0o2750)?;
     directory(&stage, None, group, 0o750)?;

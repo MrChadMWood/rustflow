@@ -18,7 +18,7 @@ pub use catalog::scheduled_capture::ScheduledEmptyCapture;
 pub(super) use catalog::scheduled_capture::{has_capture_admission, matches_capture_completion};
 #[cfg(target_os = "linux")]
 pub(super) use catalog::validate_schedule_history;
-mod dispatch;
+pub(super) mod dispatch;
 pub use dispatch::TriggerRun;
 #[cfg(target_os = "linux")]
 mod sensor;
@@ -119,6 +119,7 @@ impl SqliteTaskStore {
 
 enum EvaluationKind<'a> {
     Detached,
+    OrderedCapture,
     Schedule(
         (
             &'a flow_core::schedule::DailyCivilSchedule<'a>,
@@ -127,6 +128,24 @@ enum EvaluationKind<'a> {
     ),
     #[cfg(all(test, target_os = "linux"))]
     FreshSensor(&'a TriggerCursor),
+}
+
+pub(super) fn accept_ordered_capture(
+    tx: &Connection,
+    deployment: &Deployment,
+    evaluation: &TriggerEvaluation,
+) -> Result<TriggerCursor> {
+    let revision = evaluation
+        .validated_next_revision()
+        .ok_or(Rejection::Invalid)?;
+    accept_in_transaction(
+        tx,
+        deployment,
+        evaluation,
+        revision,
+        EvaluationKind::OrderedCapture,
+    )
+    .map(|(cursor, _)| cursor)
 }
 
 /// Run only inside the active native writer. Both the standalone trigger
@@ -147,8 +166,12 @@ fn accept_in_transaction(
     if super::predecessors::closed_preview_graph(tx)? {
         return Err(Rejection::Conflict.into());
     }
+    require(
+        super::ordered_consumption::is_sensor_trigger(trigger)
+            == matches!(kind, EvaluationKind::OrderedCapture),
+    )?;
     let (original, allow_replay) = match kind {
-        EvaluationKind::Detached => (None, true),
+        EvaluationKind::Detached | EvaluationKind::OrderedCapture => (None, true),
         EvaluationKind::Schedule((schedule, original)) => {
             require(schedule.trigger() == trigger)?;
             catalog::require_schedule_store(tx, deployment)?;
@@ -217,7 +240,7 @@ fn cursor_from_row(row: &Row<'_>) -> rusqlite::Result<TriggerCursor> {
     })
 }
 
-fn read_cursor(conn: &Connection, trigger: &str) -> Result<TriggerCursor> {
+pub(super) fn read_cursor(conn: &Connection, trigger: &str) -> Result<TriggerCursor> {
     Ok(conn
         .query_row(
             "SELECT revision, cursor FROM trigger_evaluation WHERE trigger_key = ?1
@@ -236,7 +259,7 @@ fn request_from_row(row: &Row<'_>, key_column: usize) -> rusqlite::Result<Trigge
     })
 }
 
-fn read_evaluation(
+pub(super) fn read_evaluation(
     conn: &Connection,
     trigger: &str,
     id: &str,

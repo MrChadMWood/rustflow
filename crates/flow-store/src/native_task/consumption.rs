@@ -260,8 +260,16 @@ impl SqliteTaskStore {
         request: &CaptureSelectionRequest<'_>,
         include_gaps: bool,
     ) -> Result<PendingCapturePage> {
+        Self::read_pending_capture_page_in(tx, &self.deployment.namespace, request, include_gaps)
+    }
+
+    pub(super) fn read_pending_capture_page_in(
+        tx: &Connection,
+        namespace: &str,
+        request: &CaptureSelectionRequest<'_>,
+        include_gaps: bool,
+    ) -> Result<PendingCapturePage> {
         require(request.is_valid() && request.exact_inputs.is_none())?;
-        let namespace = &self.deployment.namespace;
         let scope = ConsumptionScope::new(
             namespace,
             request.consumer,

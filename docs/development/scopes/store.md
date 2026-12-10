@@ -1570,6 +1570,61 @@ the zero-row lost-ACK case; the acknowledged case starts with an empty target.
 This composition
 does not exercise public merge dispatch or general source querying.
 
+##### Explicit capture sensor wake for an owner-provisioned pair
+
+For a fresh pair managed by the bounded sensor, add `"sensor_trigger":
+"ordered-capture-sensor:orders"` to the owner provisioning profile and use
+`"run": ""` in each operation's invocation. Keep the native invocation
+revision and task explicit. The owner command derives the two logical run IDs
+from the approved trigger and the exact scoped materializations and includes
+them in the original dispatch report. Use a distinct trigger name for each
+pair scope. Run `bind-order` on the original dispatch as usual.
+
+The operator passes `orders_merge_operator sensor-wake PROFILE` an
+owner-approved `dispatch` object from the report, the
+`expected_revision` of the trigger cursor (initially `0`), and the observed
+`source_cut` of the accepted capture history:
+
+```json
+{"dispatch": {"...": "exact object from the owner report"},
+ "expected_revision": 0, "source_cut": 4}
+```
+
+The sidecar checks the pair, its approved workspace paths, retained exact plan
+and target. The native command
+can admit only the first pending singleton in that bounded page, under the
+original scope, policy, readers and predecessor decision. The observed source
+cut can be newer than the exact dispatch cut; it does not replace the dispatch
+recipe. This route bounds the observed source cut to revision 4096. Admission
+commits the existing trigger evaluation, stable request,
+logical run, ordered declaration and request acknowledgment together. A
+waiting candidate leaves the cursor unchanged. Generic trigger delivery and
+plain sidecar `submit` cannot admit this route.
+
+After admission, the same operator invokes the existing ordered reservation,
+fresh grant and independently verified receipt path. An acknowledgment of
+ordered admission is not proof that an effect started or finished. Use
+`sensor-resolve` with the exact original wake profile to read the acknowledged
+request and any original native receipt or hold without destination I/O.
+Repeating the same wake retains its original request and invocation. An
+unresolved effect remains held; recovery still uses `reconcile` and the
+independent receipt account. This path has no background timer, arbitrary
+sensor body, general dispatch service, or automatic sweep.
+
+Exercise the installed scheduled producer and mapped sensor sidecar with:
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --ordered-sensor "$installed_flow_local"
+```
+
+The fixture uses a final scheduled empty poll, then verifies both normal and
+lost-ACK P1 on fresh pairs, a single P3 successor, original request resolution,
+and unchanged independent backlog. A held predecessor and crossed or altered
+profiles cannot advance the trigger.
+
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.

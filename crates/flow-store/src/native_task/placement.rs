@@ -194,6 +194,19 @@ impl SqliteTaskStore {
         )
     }
 
+    /// The ordered trigger caller must atomically retain the matching run
+    /// and acknowledge its exact request around this submission.
+    pub(super) fn prepare_ordered_sensor_submission<'a>(
+        invocation: &'a Invocation,
+        writes: &'a flow_model::protected_admission::WriteSet,
+        pin: CompletionPin<'a>,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
+        require(matches!(&pin, CompletionPin::ProtectedConsumption {
+            gated_dispatch: true, gated_recipe: Some(recipe), ..
+        } if super::ordered_consumption::is_ordered_recipe(recipe)))?;
+        Self::prepare_submission(invocation, None, &[], Some(writes), None, Some(pin), true)
+    }
+
     /// Format-77 transaction only, after the caller has checked fenced sensor
     /// acceptance and linked the exact original logical run in this writer.
     #[cfg(all(test, target_os = "linux"))]

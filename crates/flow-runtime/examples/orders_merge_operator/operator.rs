@@ -47,6 +47,8 @@ pub(crate) mod fresh_fixture;
 mod order;
 #[path = "provision.rs"]
 mod provision;
+#[path = "sensor.rs"]
+mod sensor;
 #[path = "target_manifest.rs"]
 mod target_manifest;
 
@@ -215,6 +217,8 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     match mode.to_str() {
         Some("provision-pair") if uid == 0 => provision::pair(load(config, uid)?),
         Some("resolve-pair") if uid == 0 => provision::resolve(load(config, uid)?),
+        Some("sensor-wake") => sensor::wake(load(config, uid)?, uid),
+        Some("sensor-resolve") => sensor::resolve(load(config, uid)?, uid),
         Some(mode @ ("bind-order" | "submit" | "run")) => run(load(config, uid)?, uid, mode),
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
@@ -250,6 +254,15 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
     let selected = store.plan_capture_inputs(&request).map_err(|_| CONFIG)?;
     let input = binding.selected_input(&selected).ok_or(CONFIG)?;
     let association = association(cfg.target_manifest.as_deref(), &binding)?;
+    if association
+        .as_ref()
+        .and_then(|pair| pair.sensor())
+        .is_some_and(|sensor| {
+            cfg.native_db != sensor.native_db || cfg.artifact_root != sensor.artifact_root
+        })
+    {
+        return Err(CONFIG);
+    }
     if let Some(order) = &cfg.order {
         let pair = association.as_ref().ok_or(CONFIG)?;
         order.check_pair(&store, &binding, pair, &exact, &selected)?;
@@ -269,6 +282,9 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
                     )
                     .map_err(|_| CONFIG)?;
                 return Ok(json!({"version":1,"status":"bound"}));
+            }
+            if pair.sensor().is_some() {
+                return Err(CONFIG);
             }
             store
                 .submit_ordered_gated_consumption(

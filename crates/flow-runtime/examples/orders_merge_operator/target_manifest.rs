@@ -32,6 +32,16 @@ struct Provisioned {
 struct Publication {
     profile: String,
     report: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sensor: Option<Sensor>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sensor {
+    pub trigger: String,
+    pub native_db: PathBuf,
+    pub artifact_root: PathBuf,
 }
 
 pub(super) fn validate_pair(original: &Binding, successor: &Binding) -> Result<(), Error> {
@@ -56,6 +66,7 @@ pub(super) fn create(
     bindings: [BindingConfig; 2],
     profile: String,
     report: &[u8],
+    sensor: Option<Sensor>,
 ) -> Result<(), Error> {
     let bytes = serde_json::to_vec(&Provisioned {
         format: FORMAT.into(),
@@ -66,6 +77,7 @@ pub(super) fn create(
         publication: Some(Publication {
             profile,
             report: blob_digest(report),
+            sensor,
         }),
     })
     .map_err(|_| CONFIG)?;
@@ -149,6 +161,10 @@ impl Association {
 
     pub(super) fn is_provisioned(&self) -> bool {
         self.publication.is_some()
+    }
+
+    pub(super) fn sensor(&self) -> Option<&Sensor> {
+        self.publication.as_ref()?.sensor.as_ref()
     }
 
     pub(super) fn original(&self) -> &Binding {

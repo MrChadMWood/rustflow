@@ -47,7 +47,10 @@ pub use executable_origin::{ExecutableWorkerPin, LocalExecutableAttempt};
 pub use executable_origin::{NamedEdge, NamedOriginSubmission, named_origin_revision};
 pub mod capture_order;
 mod ordered_consumption;
-pub use ordered_consumption::OrderedCaptureBoundary;
+pub use ordered_consumption::{
+    OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCaptureWake, OrderedSensorAdmission,
+    ordered_sensor_run_id,
+};
 #[cfg(target_os = "linux")]
 mod catalog_read;
 #[cfg(test)]

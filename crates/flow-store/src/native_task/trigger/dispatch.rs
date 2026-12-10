@@ -30,6 +30,7 @@ impl SqliteTaskStore {
                AND (?4 IS NULL OR substr(i.request_key, 1, length(?4)) <> ?4)
                AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration s
                                WHERE s.trigger_key = i.trigger_key)
+               AND substr(CAST(i.trigger_key AS BLOB), 1, length(?5)) <> ?5
              ORDER BY position LIMIT ?1",
         )?;
         read_requests(
@@ -39,6 +40,7 @@ impl SqliteTaskStore {
                 SCHEDULE_TICK_KEY_PREFIX.as_bytes(),
                 SCHEDULE_REQUEST_PREFIX,
                 private_prefix,
+                super::super::ordered_consumption::SENSOR_TRIGGER_PREFIX.as_bytes(),
             ],
         )
     }
@@ -136,7 +138,12 @@ impl SqliteTaskStore {
     }
 }
 
-pub(super) fn insert_run(tx: &Connection, id: &str, trigger: &str, key: &str) -> Result<()> {
+pub(in crate::native_task) fn insert_run(
+    tx: &Connection,
+    id: &str,
+    trigger: &str,
+    key: &str,
+) -> Result<()> {
     // Never adopt unrelated invocations that already use this ID.
     if tx.execute(
         "INSERT INTO trigger_logical_run (run_id, trigger_key, request_key)
@@ -150,7 +157,11 @@ pub(super) fn insert_run(tx: &Connection, id: &str, trigger: &str, key: &str) ->
     Ok(())
 }
 
-pub(super) fn mark_delivered(tx: &Connection, trigger: &str, key: &str) -> Result<usize> {
+pub(in crate::native_task) fn mark_delivered(
+    tx: &Connection,
+    trigger: &str,
+    key: &str,
+) -> Result<usize> {
     Ok(tx.execute(
         "UPDATE trigger_request_intent SET pending = 0
          WHERE (trigger_key, request_key) = (?1, ?2) AND pending = 1",
@@ -158,13 +169,13 @@ pub(super) fn mark_delivered(tx: &Connection, trigger: &str, key: &str) -> Resul
     )?)
 }
 
-pub(super) struct Binding {
-    pub(super) payload: Vec<u8>,
-    pub(super) run_id: Option<String>,
-    pub(super) pending: bool,
+pub(in crate::native_task) struct Binding {
+    pub(in crate::native_task) payload: Vec<u8>,
+    pub(in crate::native_task) run_id: Option<String>,
+    pub(in crate::native_task) pending: bool,
 }
 
-pub(super) fn read_binding(
+pub(in crate::native_task) fn read_binding(
     conn: &Connection,
     trigger: &str,
     request: &str,

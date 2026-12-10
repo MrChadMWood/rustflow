@@ -131,13 +131,15 @@ def run(detached):
     ]
     cross_run_static = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static"
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
-    sparse = installed_capture or cross_run or (
+    ordered_sensor = len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor"
+    sparse = installed_capture or cross_run or ordered_sensor or (
         len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
     )
     check(
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
+        "| --ordered-sensor FLOW_LOCAL "
         "| --cross-run-hold FLOW_LOCAL | --cross-run-static FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
@@ -207,8 +209,8 @@ def run(detached):
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
-        if installed_capture or cross_run:
-            stage(root, Path(sys.argv[4] if cross_run else sys.argv[5]), "flow-local")
+        if installed_capture or cross_run or ordered_sensor:
+            stage(root, Path(sys.argv[4] if cross_run or ordered_sensor else sys.argv[5]), "flow-local")
         if static:
             stage(root, Path(sys.argv[4]), "reconciled-static-publisher")
             catalog = root / "reconciled-static/catalog"
@@ -244,6 +246,8 @@ def run(detached):
                     else "sensor_pinned_load_checks_owner_role_association"
                 )
             )
+        elif ordered_sensor:
+            test = "installed_scheduled_capture_wakes_ordered_sensor"
         elif cross_run:
             test = "installed_scheduled_cross_run_confirmation_and_hold"
         elif installed_capture:
@@ -266,7 +270,7 @@ def run(detached):
             "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
             "LD_LIBRARY_PATH": "/fixture-libs",
         }
-        if installed_capture or cross_run:
+        if installed_capture or cross_run or ordered_sensor:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
         if runtime:
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"

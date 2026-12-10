@@ -19,9 +19,11 @@ use flow_runtime::{
     orders_snapshot::{self, STREAM, V1, V2, cursor, schema, window},
     protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
+use flow_store::native_task::ordered_sensor_run_id;
 use std::os::unix::fs::MetadataExt;
 
 const TARGET: &str = "warehouse";
+const SENSOR: &str = "ordered-capture-sensor:sparse-orders";
 const P1: &str = "sparse-p1";
 const P3: &str = "sparse-p3";
 const P3_BODY: &str = r#"{"order":1,"note":"third window"}"#;
@@ -98,6 +100,7 @@ impl Singleton {
         batch: &AcceptedCaptureBatch,
         roles: &Pins<'_>,
         deployment: &Deployment,
+        sensor: bool,
     ) -> Self {
         let [input] = batch.materializations.as_slice() else {
             panic!("expected one accepted artifact per sparse partition");
@@ -116,7 +119,12 @@ impl Singleton {
         let operation = selection.scope().application_digest(&input.id).unwrap();
         let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap();
         let id = InvocationId {
-            run: format!("load-{}", batch.commit),
+            run: if sensor {
+                ordered_sensor_run_id(&deployment.namespace, SENSOR, selection.scope(), &input.id)
+                    .unwrap()
+            } else {
+                format!("load-{}", batch.commit)
+            },
             revision: "cut-3".into(),
             task: "merge".into(),
         };
@@ -439,14 +447,25 @@ fn scheduled_captures<const N: usize>(
 }
 
 pub(super) fn check(associated: bool, capture_engine: Option<&Path>, lose_ack: bool) {
-    check_pair(associated, capture_engine, lose_ack, false);
+    check_pair(associated, capture_engine, lose_ack, false, false);
 }
 
 pub(super) fn check_cross_run(engine: &Path) {
-    check_pair(true, Some(engine), false, true);
+    check_pair(true, Some(engine), false, true, false);
 }
 
-fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, cross_run: bool) {
+pub(super) fn check_sensor(engine: &Path) {
+    check_pair(true, Some(engine), false, false, true);
+    check_pair(true, Some(engine), true, false, true);
+}
+
+fn check_pair(
+    associated: bool,
+    capture_engine: Option<&Path>,
+    lose_ack: bool,
+    cross_run: bool,
+    sensor: bool,
+) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
     let root = Scratch(std::env::temp_dir().join(format!("rf-sparse-{}", std::process::id())));
@@ -519,6 +538,22 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         };
     let source = first.source.as_str();
 
+    let sensor_cut = if sensor {
+        let [(capture, receipt)] = scheduled_captures(
+            capture_engine.unwrap(),
+            &workspace,
+            &native,
+            [(4, LATER_EMPTY, 2, schema(&V2), None)],
+        );
+        assert_eq!(capture.revision(), Some(4));
+        assert_eq!(
+            receipt.completion.outcome,
+            capture.outcome_digest().unwrap()
+        );
+        Some(capture)
+    } else {
+        None
+    };
     let readers = [
         (first.schema.clone(), blob_digest(b"P1 reader")),
         (third.schema.clone(), blob_digest(b"P3 reader")),
@@ -542,10 +577,11 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
     let deployment = store.deployment().clone();
     let namespace = deployment.namespace.as_str();
     let source_checkpoint = store.checkpoint(source).unwrap();
-    assert_eq!(source_checkpoint.revision, 3);
+    let latest = sensor_cut.as_ref().unwrap_or(&third);
+    assert_eq!(Some(source_checkpoint.revision), latest.revision());
     assert_eq!(
         source_checkpoint.cursor.as_deref(),
-        Some(third.next_cursor.as_str())
+        Some(latest.next_cursor.as_str())
     );
     let empty_pin = InitialBoundary {
         revision: 2,
@@ -613,7 +649,7 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
     );
     let [b1, b3] = [&p1.batch, &p3.batch];
     let [original, successor] =
-        [b1, b3].map(|batch| Singleton::new(&store, &backlog, batch, &roles, &deployment));
+        [b1, b3].map(|batch| Singleton::new(&store, &backlog, batch, &roles, &deployment, sensor));
     let scope = ConsumptionScope::new(
         namespace,
         backlog.consumer,
@@ -683,12 +719,16 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
             |cfg: &Value, role| owner_command("provision-pair", cfg, role).output().unwrap();
         let resolve = |cfg: &Value| owner_command("resolve-pair", cfg, 0).output().unwrap();
         let pin = |load: &Singleton, batch: &AcceptedCaptureBatch| {
+            let mut invocation = load.id.clone();
+            if sensor {
+                invocation.run.clear(); // The owner command derives the trigger run.
+            }
             json!({
-                "invocation":load.id, "revision":batch.capture.revision().unwrap(),
+                "invocation":invocation, "revision":batch.capture.revision().unwrap(),
                 "commit":batch.commit, "materialization":load.intent.inputs()[0],
             })
         };
-        let cfg = json!({
+        let mut cfg = json!({
             "version":1, "authority_dir":root.0, "native_db":native, "artifact_root":cas,
             "namespace":deployment.namespace, "incarnation":deployment.incarnation,
             "group":GROUP, "roles":roles, "resource":TARGET,
@@ -700,6 +740,9 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
             },
             "operations":[pin(&original, b1), pin(&successor, b3)],
         });
+        if sensor {
+            cfg["sensor_trigger"] = json!(SENSOR);
+        }
         let mut wrong = cfg.clone();
         wrong["operations"][0]["commit"] = json!(empty_pin.commit);
         refused(provision(&wrong, 0), "MERGE_BINDING_REFUSED");
@@ -780,6 +823,26 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         assign_role(path, owner);
         fs::set_permissions(path, fs::Permissions::from_mode(0o440)).unwrap();
     };
+    let wake_profile = |config: &Value, revision: i64| {
+        json!({
+            "dispatch":config, "expected_revision":revision, "source_cut":source_checkpoint.revision,
+        })
+    };
+    let launch = |config: &Value, revision| {
+        if sensor {
+            invoke("sensor-wake", &wake_profile(config, revision))
+        } else {
+            invoke("run", config)
+        }
+    };
+    let delivery = |response: Value| {
+        if sensor {
+            assert_eq!(response["status"], "admitted");
+            response["delivery"].clone()
+        } else {
+            response
+        }
+    };
     if associated {
         let before = fs::read(&dest).unwrap();
         let mut unordered = dispatch.clone();
@@ -798,26 +861,57 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         let mut wrong = next_dispatch.clone();
         wrong["order"]["prior"] = json!({"revision":2,"commit":empty_pin.commit});
         refused(invoke("submit", &wrong), "MERGE_BINDING_REFUSED");
-        assert_eq!(
-            json_reply(invoke("submit", &next_dispatch))["status"],
-            "submitted"
-        );
-        // No P1 attempt or write hold yet: this exercises native predecessor
-        // reservation independently of the sidecar's receipt and target checks.
-        check_native_wait(&native, &successor);
-        assert_eq!(
-            json_reply(invoke("run", &next_dispatch))["status"],
-            "not_admitted"
-        );
+        if sensor {
+            refused(invoke("submit", &next_dispatch), "MERGE_BINDING_REFUSED");
+            let mut crossed = wake_profile(&dispatch, 0);
+            crossed["dispatch"]["exact_selection"] = next_dispatch["exact_selection"].clone();
+            refused(invoke("sensor-wake", &crossed), "MERGE_BINDING_REFUSED");
+            let mut other_workspace = wake_profile(&dispatch, 0);
+            other_workspace["dispatch"]["artifact_root"] = json!(private);
+            refused(
+                invoke("sensor-wake", &other_workspace),
+                "MERGE_BINDING_REFUSED",
+            );
+            let mut quoted = wake_profile(&dispatch, 0);
+            quoted["dispatch"]["binding"]["run"] = json!(format!("{}'", original.id.run));
+            refused(invoke("sensor-wake", &quoted), "MERGE_BINDING_REFUSED");
+            assert_eq!(json_reply(launch(&next_dispatch, 0))["status"], "waiting");
+            assert_eq!(
+                json_reply(invoke("sensor-resolve", &wake_profile(&dispatch, 0)))["status"],
+                "unadmitted"
+            );
+            let read = SqliteTaskStore::open_read_only(&native).unwrap();
+            assert_eq!(read.trigger_cursor(SENSOR).unwrap().revision, 0);
+            assert!(
+                read.lookup_trigger_run(SENSOR, successor.intent.operation())
+                    .unwrap()
+                    .is_none()
+            );
+        } else {
+            assert_eq!(
+                json_reply(invoke("submit", &next_dispatch))["status"],
+                "submitted"
+            );
+            // No P1 attempt or write hold yet: exercise the native gate itself.
+            check_native_wait(&native, &successor);
+            assert_eq!(
+                json_reply(invoke("run", &next_dispatch))["status"],
+                "not_admitted"
+            );
+        }
         let mut unordered = next_dispatch.clone();
         unordered.as_object_mut().unwrap().remove("order");
         refused(invoke("run", &unordered), "MERGE_BINDING_REFUSED");
         assert_eq!(fs::read(&dest).unwrap(), before);
     }
-    assert_eq!(
-        json_reply(invoke("submit", &dispatch))["status"],
-        "submitted"
-    );
+    if sensor {
+        refused(invoke("submit", &dispatch), "MERGE_BINDING_REFUSED");
+    } else {
+        assert_eq!(
+            json_reply(invoke("submit", &dispatch))["status"],
+            "submitted"
+        );
+    }
     let reader_path = endpoint.join("reader.json");
     let reader_config = |load: &Singleton| {
         let mut cfg = json!({"binding":load.binding, "merge_db":dest});
@@ -829,7 +923,7 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
     };
     let acknowledged = if lose_ack {
         // With no listener, the real destination transaction leaves P1 held.
-        refused(invoke("run", &dispatch), "MERGE_UNCONFIRMED_CHECK_HISTORY");
+        refused(launch(&dispatch, 0), "MERGE_UNCONFIRMED_CHECK_HISTORY");
         let mut store = SqliteTaskStore::open(&native).unwrap();
         assert_eq!(
             store.cancel(&original.id).unwrap(),
@@ -839,11 +933,36 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
     } else {
         reader_config(&original);
         let server = ReceiptService::start(&merge, &root.0, &reader_path);
-        let response = json_reply(invoke("run", &dispatch));
+        let response = delivery(json_reply(launch(&dispatch, 0)));
         assert_eq!(json_reply(server.finish())["status"], "served");
         assert!(!socket.exists());
         Some(response)
     };
+    if sensor {
+        let recovered = json_reply(invoke("sensor-resolve", &wake_profile(&dispatch, 0)));
+        let admission = &recovered["admission"];
+        assert_eq!(admission["revision"], 1);
+        assert_eq!(admission["invocation"], json!(original.id));
+        assert_eq!(admission["request"], original.intent.operation());
+        if let Some(response) = &acknowledged {
+            assert_eq!(
+                recovered["receipt"]["completion"]["commit"],
+                response["commit"]
+            );
+            assert!(recovered["hold"].is_null());
+        } else {
+            assert!(recovered["receipt"].is_null());
+            assert!(recovered["hold"]["attempt"].is_string());
+        }
+        let before = fs::read(&dest).unwrap();
+        let repeat = json_reply(launch(&dispatch, 0));
+        assert_eq!(repeat["admission"], *admission);
+        assert_eq!(delivery(repeat)["status"], "not_admitted");
+        assert_eq!(fs::read(&dest).unwrap(), before);
+        let mut wrong_cut = wake_profile(&dispatch, 0);
+        wrong_cut["source_cut"] = json!(3);
+        refused(invoke("sensor-wake", &wrong_cut), "MERGE_BINDING_REFUSED");
+    }
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
 
     let before = fs::read(&dest).unwrap();
@@ -900,11 +1019,22 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         if associated {
             // A target receipt alone is insufficient. Even the genuine receipt
             // account cannot settle P1 using the genuine P3 binding.
-            assert_eq!(
-                json_reply(invoke("run", &next_dispatch))["status"],
-                "not_admitted"
-            );
-            check_native_wait(&native, &successor);
+            if sensor {
+                assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+                assert_eq!(store.trigger_cursor(SENSOR).unwrap().revision, 1);
+                assert!(
+                    store
+                        .lookup_trigger_run(SENSOR, successor.intent.operation())
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert_eq!(
+                    json_reply(invoke("run", &next_dispatch))["status"],
+                    "not_admitted"
+                );
+                check_native_wait(&native, &successor);
+            }
             assert_eq!(
                 saved(),
                 (operation.clone(), raw.clone(), applications, body.clone())
@@ -1027,7 +1157,7 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
             std::slice::from_ref(p3)
         );
         assert_eq!(fs::read(&dest).unwrap(), before);
-        if !lose_ack {
+        if !lose_ack && !sensor {
             // A manifest without the owner's publication record retains the
             // legacy audit-only predecessor gate.
             let mut legacy = pair.clone();
@@ -1058,6 +1188,12 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
             refused(invoke("run", &next_dispatch), "MERGE_BINDING_REFUSED");
             assert_eq!(saved().2, 1);
             replace(&raw);
+        }
+        if sensor {
+            let mut crossed = wake_profile(&next_dispatch, 1);
+            crossed["dispatch"]["order"]["prior"] = json!({"revision":2,"commit":empty_pin.commit});
+            refused(invoke("sensor-wake", &crossed), "MERGE_BINDING_REFUSED");
+            assert_eq!(store.trigger_cursor(SENSOR).unwrap().revision, 1);
         }
         if cross_run {
             // P1 is normally confirmed. P3 applies on the same target but has
@@ -1259,7 +1395,7 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         }
         reader_config(&successor);
         let server = ReceiptService::start(&merge, &root.0, &reader_path);
-        let response = json_reply(invoke("run", &next_dispatch));
+        let response = delivery(json_reply(launch(&next_dispatch, 1)));
         assert_eq!(response["status"], "accepted");
         assert_eq!(json_reply(server.finish())["status"], "served");
         assert!(!socket.exists());
@@ -1304,6 +1440,7 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         let independent = store
             .plan_pending_capture_inputs(&CaptureSelectionRequest {
                 consumer: "independent-merge-consumer",
+                cut: source_checkpoint.revision,
                 ..backlog
             })
             .unwrap();
@@ -1336,6 +1473,63 @@ fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, c
         assert_eq!(actual, third_body.as_bytes());
         assert_eq!(fs::read(&pair_path).unwrap(), unchanged_pair);
         let final_db = fs::read(&dest).unwrap();
+        if sensor {
+            let requests = store.discover_trigger_requests(0, 16).unwrap();
+            let requests: Vec<_> = requests
+                .iter()
+                .filter(|row| row.trigger == SENSOR)
+                .collect();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(store.trigger_cursor(SENSOR).unwrap().revision, 2);
+            for (index, (load, config)) in [(&original, &dispatch), (&successor, &next_dispatch)]
+                .into_iter()
+                .enumerate()
+            {
+                let resolved = json_reply(invoke(
+                    "sensor-resolve",
+                    &wake_profile(config, index as i64),
+                ));
+                let admission = &resolved["admission"];
+                assert_eq!(admission["invocation"], json!(load.id));
+                assert_eq!(admission["request"], requests[index].request.key);
+                assert_eq!(admission["revision"], index + 1);
+                let event = store
+                    .lookup_trigger_evaluation(SENSOR, admission["evaluation"].as_str().unwrap())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(event.requests, [requests[index].request.clone()]);
+                let run = store
+                    .lookup_trigger_run(SENSOR, &requests[index].request.key)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(run.id, load.id.run);
+                let replay = json_reply(launch(config, index as i64));
+                assert_eq!(replay["admission"], *admission);
+                assert_eq!(delivery(replay)["status"], "not_admitted");
+            }
+            assert!(
+                store
+                    .pending_trigger_requests(16)
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.trigger != SENSOR)
+            );
+            let mut writer = SqliteTaskStore::open(&native).unwrap();
+            assert!(
+                writer
+                    .create_or_get_trigger_run(SENSOR, &requests[0].request)
+                    .is_err()
+            );
+            let run = store
+                .lookup_trigger_run(SENSOR, &requests[0].request.key)
+                .unwrap()
+                .unwrap();
+            assert!(writer.acknowledge_trigger_request(&run).is_err());
+            assert_eq!(fs::read(&dest).unwrap(), final_db);
+            eprintln!(
+                "ordered_capture_sensor cut=4 wakes=2 durable_requests=2 effects=2 lost_ack={lose_ack}"
+            );
+        }
         assert_eq!(
             json_reply(invoke("run", &dispatch))["status"],
             "not_admitted"

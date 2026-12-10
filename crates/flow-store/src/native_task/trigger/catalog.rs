@@ -170,6 +170,9 @@ impl SqliteTaskStore {
         schedule: &DailyCivilSchedule<'_>,
         publish: Option<String>,
     ) -> Result<()> {
+        require(!super::super::ordered_consumption::is_sensor_trigger(
+            schedule.trigger(),
+        ))?;
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
@@ -737,7 +740,10 @@ pub(super) fn require_generic_delivery(
     {
         return Err(Rejection::Conflict.into());
     }
-    if reserves_schedule_delivery(request) || read_registration(tx, trigger)?.is_some() {
+    if reserves_schedule_delivery(request)
+        || super::super::ordered_consumption::is_sensor_trigger(trigger)
+        || read_registration(tx, trigger)?.is_some()
+    {
         return Err(Rejection::Conflict.into());
     }
     if let Some(pin) = request.catalog_cut()?

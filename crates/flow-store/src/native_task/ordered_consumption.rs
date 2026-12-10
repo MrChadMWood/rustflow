@@ -11,6 +11,20 @@ use flow_model::{
 };
 use serde::{Deserialize, Serialize};
 
+mod sensor;
+pub use sensor::{OrderedCaptureWake, OrderedSensorAdmission, ordered_sensor_run_id};
+pub(super) use sensor::{SENSOR_TRIGGER_PREFIX, is_sensor_trigger};
+
+/// Owner-pinned ordered load declaration, reused by ordinary and sensor admission.
+pub struct OrderedCaptureLoad<'a> {
+    pub id: &'a InvocationId,
+    pub definition: &'a str,
+    pub scope: &'a ConsumptionScope,
+    pub exact: &'a ExactCaptureRequest,
+    pub boundary: OrderedCaptureBoundary<'a>,
+    pub writes: &'a WriteSet,
+}
+
 /// Exact predecessor convention for an immutable ordered invocation.
 pub enum OrderedCaptureBoundary<'a> {
     Initial,
@@ -20,6 +34,52 @@ pub enum OrderedCaptureBoundary<'a> {
         order: &'a CompletedEmptyOrder,
         next: InitialBoundary<'a>,
     },
+}
+
+struct OrderedSubmission {
+    invocation: Invocation,
+    intent: ProtectedConsumptionIntent,
+    recipe: Recipe,
+    raw: String,
+    admission: String,
+    encoded_intent: String,
+}
+
+impl OrderedSubmission {
+    fn pin(&self) -> placement::CompletionPin<'_> {
+        placement::CompletionPin::ProtectedConsumption {
+            binding: &self.admission,
+            contract: &self.invocation.output_contract,
+            intent: &self.encoded_intent,
+            gated_dispatch: true,
+            gated_recipe: Some(&self.raw),
+        }
+    }
+}
+
+fn prepare(store: &SqliteTaskStore, load: OrderedCaptureLoad<'_>) -> Result<OrderedSubmission> {
+    let selection = store.plan_capture_inputs(&load.exact.as_request())?;
+    let intent = derive_intent(&selection, load.scope, load.exact)?;
+    let admission = protected_admission(&selection, intent.operation(), load.writes.clone())
+        .map_err(CommandError::Selection)?;
+    let recipe = Recipe::new(load.exact, load.boundary);
+    let raw = recipe.encode()?;
+    require(raw.len() <= ExactCaptureRequest::MAX_BYTES)?;
+    let invocation = Invocation {
+        id: load.id.clone(),
+        definition: load.definition.into(),
+        inputs: selection.digest().into(),
+        output_contract: intent.contract_digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    Ok(OrderedSubmission {
+        invocation,
+        encoded_intent: intent.canonical_json(),
+        intent,
+        recipe,
+        raw,
+        admission: admission.binding_pin(),
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -244,40 +304,35 @@ impl SqliteTaskStore {
         boundary: OrderedCaptureBoundary<'_>,
         writes: &WriteSet,
     ) -> Result<()> {
-        let request = exact.as_request();
-        let selection = self.plan_capture_inputs(&request)?;
-        let intent = derive_intent(&selection, scope, exact)?;
-        let admission = protected_admission(&selection, intent.operation(), writes.clone())
-            .map_err(CommandError::Selection)?;
-        let recipe = Recipe::new(exact, boundary);
-        let raw = recipe.encode()?;
-        require(raw.len() <= ExactCaptureRequest::MAX_BYTES)?;
-        let invocation = Invocation {
-            id,
-            definition,
-            inputs: selection.digest().into(),
-            output_contract: intent.contract_digest(),
-            loss_policy: LossPolicy::Hold,
-        };
-        let binding = admission.binding_pin();
-        let encoded = intent.canonical_json();
+        let prepared = prepare(
+            self,
+            OrderedCaptureLoad {
+                id: &id,
+                definition: &definition,
+                scope,
+                exact,
+                boundary,
+                writes,
+            },
+        )?;
         let submit = Self::prepare_bound_submission(
-            &invocation,
+            &prepared.invocation,
             None,
             &[],
             Some(writes),
             None,
-            Some(placement::CompletionPin::ProtectedConsumption {
-                binding: &binding,
-                contract: &invocation.output_contract,
-                intent: &encoded,
-                gated_dispatch: true,
-                gated_recipe: Some(&raw),
-            }),
+            Some(prepared.pin()),
         )?;
         self.write(|tx, deployment| {
             let active = self::binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-            check(tx, &deployment.namespace, &active, &intent, exact, &recipe)?;
+            check(
+                tx,
+                &deployment.namespace,
+                &active,
+                &prepared.intent,
+                exact,
+                &prepared.recipe,
+            )?;
             submit(tx, deployment)
         })
     }
