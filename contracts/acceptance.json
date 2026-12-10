@@ -254,7 +254,12 @@
         "R32-M6-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null,
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --cross-run-static \"$installed_flow_local\" \"$detached\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-scheduled-merge \"$detached/catalog\"",
+        "inputs": "Linux mapped roles, exact local_merge_binding test executable and separately built orders_merge_operator, verified wheel-installed flow-local, and prepared Playwright/Chromium. See web/catalog/README.md; use a new private detached-output path.",
+        "covers": "One installed capture workspace accepts exact scheduled sparse orders batches and explicit empty windows, with separate schema and reader pins. The owner-provisioned unpartitioned target confirms the original input, and a lost acknowledgement on the successor leaves that exact input held and pending. One coherent sealed generation shows the completed-empty window, original confirmation and distinct held operation after the engine and source scratch are gone. W05 separately exercises reconciliation of a zero-row original receipt and successful successor.",
+        "limitations": "Local Linux SQLite, bounded orders adapter and explicitly provisioned ticks. General sensors/backfills, wait/skip/fail and repaired predecessor policies, broader schema and transform lineage, full protected resolution and inactive restore, shared PostgreSQL/artifacts and replacement-host qualification remain open."
+      },
       "adjustments": [
         "Exercise the installed composition of exact source capture and consumer progress: an empty poll preserves prior backlog, two consumers can retain different progress at fixed cuts, and confirmed no-op consumption need not fabricate a materialization/data change. Preserve input/application identity and required ordering through restart/regrouping; an unresolved protected scope cannot be bypassed, while independent eligible work progresses. Native helper coverage alone does not close the installed journey; ordinary success needs only its selected completion contract."
       ]
