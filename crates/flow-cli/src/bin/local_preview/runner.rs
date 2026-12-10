@@ -873,6 +873,10 @@ fn command() -> Result<u8> {
         return Err(Error::Usage);
     }
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("capture") => {
+            args.next();
+            return inbox_delivery::workspace::execute(args, io::stdin().lock());
+        }
         #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
         Some("__sqlite_deferral_candidate") => {
             args.next();

@@ -5,6 +5,7 @@ use flow_model::{
     native_selection::CaptureSelectionRequest,
     native_task::{Deployment, TaskCommands},
 };
+use flow_store::native_task::SqliteTaskStore;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -73,7 +74,11 @@ pub(super) fn inspect(path: &Path, uid: u32) -> Result<u8> {
     {
         return Err(Error::InboxConfig);
     }
-    let selection = store.plan_pending_capture_inputs(&request)?;
+    report(&store, &request)
+}
+
+pub(super) fn report(store: &SqliteTaskStore, request: &CaptureSelectionRequest<'_>) -> Result<u8> {
+    let selection = store.plan_pending_capture_inputs(request)?;
     let batches: Vec<_> = selection
         .batches()
         .iter()

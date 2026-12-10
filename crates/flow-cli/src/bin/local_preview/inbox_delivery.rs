@@ -34,6 +34,8 @@ use std::{
 mod capture;
 #[path = "inbox_pending.rs"]
 mod pending;
+#[path = "capture_workspace.rs"]
+pub(super) mod workspace;
 
 const CONFIG_LIMIT: u64 = 96 * 1024;
 const BYTE_LIMIT: u64 = 1024 * 1024;

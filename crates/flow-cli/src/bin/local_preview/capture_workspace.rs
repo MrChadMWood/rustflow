@@ -1,0 +1,144 @@
+//! Installed local entry points for recording and selecting completed polls.
+use super::{Error, Result, capture, pending, trusted_parents, validate_file, write_response};
+use crate::runner::store;
+use flow_model::{
+    native_selection::CaptureSelectionRequest,
+    native_task::{EmptyCapture, TaskCommands},
+};
+use flow_store::{native_artifacts::LocalArtifacts, native_task::local_preview::NAMESPACE};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs::{self, File},
+    io::Read,
+    num::NonZeroU64,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::PathBuf,
+};
+
+pub(in crate::runner) fn execute(
+    mut args: impl Iterator<Item = OsString>,
+    input: impl Read,
+) -> Result<u8> {
+    let operation = args.next().ok_or(Error::Usage)?;
+    let root = PathBuf::from(args.next().ok_or(Error::Usage)?);
+    let operands = args
+        .map(|arg| arg.into_string().map_err(|_| Error::Usage))
+        .collect::<Result<Vec<_>>>()?;
+    let uid = rustix::process::geteuid().as_raw();
+    trusted_parents(&root, uid).map_err(|_| Error::InboxConfig)?;
+    let db = root.join("native.sqlite");
+    let artifacts = root.join("cas");
+    if operation == "init" {
+        if !operands.is_empty() {
+            return Err(Error::Usage);
+        }
+        let mut mkdir = fs::DirBuilder::new();
+        mkdir.mode(0o700);
+        mkdir.create(&root).map_err(|_| Error::DatabasePath)?;
+        mkdir.create(&artifacts).map_err(|_| Error::Artifact)?;
+        LocalArtifacts::initialize(&artifacts, NAMESPACE).map_err(|_| Error::Artifact)?;
+        let store = store::initialize_sqlite(&db)?;
+        for directory in [&root, root.parent().ok_or(Error::DatabasePath)?] {
+            File::open(directory)
+                .and_then(|file| file.sync_all())
+                .map_err(|_| Error::DatabasePath)?;
+        }
+        write_response(&json!({
+            "version": 1, "status": "initialized", "namespace": store.deployment().namespace,
+            "incarnation": store.deployment().incarnation
+        }))?;
+        return Ok(0);
+    }
+
+    let meta = fs::symlink_metadata(&root).map_err(|_| Error::InboxConfig)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(Error::InboxConfig);
+    }
+    validate_file(&db, uid)?;
+    let reader = store::open_sqlite_read_only(&db)?;
+    if reader.deployment().namespace != NAMESPACE {
+        return Err(Error::InboxConfig);
+    }
+    match (operation.to_str(), operands.as_slice()) {
+        (Some("checkpoint"), [source]) => {
+            let head = reader.checkpoint(source)?;
+            write_response(&json!({
+                "version": 1, "source": source, "revision": head.revision, "cursor": head.cursor
+            }))?;
+            Ok(0)
+        }
+        (Some("record"), [source, revision, cursor, window, schema, kind]) => {
+            let poll = EmptyCapture {
+                source: source.clone(),
+                expected_revision: revision.parse().map_err(|_| Error::InboxConfig)?,
+                next_cursor: cursor.clone(),
+                window: window.clone(),
+                schema: schema.clone(),
+            };
+            let batch = match kind.as_str() {
+                "empty" => None,
+                "batch" => {
+                    let mut bytes = Vec::new();
+                    input
+                        .take(capture::MAX_BATCH_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| Error::Artifact)?;
+                    Some((artifacts, bytes))
+                }
+                _ => return Err(Error::Usage),
+            };
+            let deployment = reader.deployment().clone();
+            drop(reader);
+            capture::record(
+                store::open_sqlite_worker(&db, &deployment)?,
+                poll,
+                batch,
+                uid,
+            )
+        }
+        (
+            Some("pending"),
+            [
+                source,
+                cut,
+                after,
+                limit,
+                consumer,
+                target,
+                target_incarnation,
+                policy,
+                pins @ ..,
+            ],
+        ) => {
+            let mut readers = BTreeMap::new();
+            for pin in pins {
+                let (schema, reader) = pin.split_once('=').ok_or(Error::InboxConfig)?;
+                if readers
+                    .insert(schema.to_owned(), reader.to_owned())
+                    .is_some()
+                {
+                    return Err(Error::InboxConfig);
+                }
+            }
+            pending::report(
+                &reader,
+                &CaptureSelectionRequest {
+                    source,
+                    consumer,
+                    target,
+                    target_incarnation,
+                    policy,
+                    readers: &readers,
+                    generation: NonZeroU64::MIN,
+                    cut: cut.parse().map_err(|_| Error::InboxConfig)?,
+                    after: after.parse().map_err(|_| Error::InboxConfig)?,
+                    limit: limit.parse().map_err(|_| Error::InboxConfig)?,
+                    exact_inputs: None,
+                },
+            )
+        }
+        _ => Err(Error::Usage),
+    }
+}

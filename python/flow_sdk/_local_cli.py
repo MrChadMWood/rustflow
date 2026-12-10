@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 
 from . import local
@@ -163,6 +164,36 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    capture = commands.add_parser(
+        "capture", help="record completed source polls in a local workspace", allow_abbrev=False
+    )
+    capture_commands = capture.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("init", "create a fresh local capture workspace"),
+        ("record", "accept a completed batch or explicit empty poll"),
+        ("checkpoint", "read the accepted source position"),
+        ("pending", "select an exact pending page at a retained source cut"),
+    ):
+        operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
+        if verb != "init":
+            operation.add_argument("source", metavar="SOURCE", help="stable source name")
+        if verb == "record":
+            operation.add_argument("--expect-revision", type=int, required=True)
+            for pin in ("cursor", "window", "schema"):
+                operation.add_argument(f"--{pin}", metavar="SHA256", required=True)
+            poll = operation.add_mutually_exclusive_group(required=True)
+            poll.add_argument("--batch", metavar="FILE", help="nonempty regular file, at most 64 KiB")
+            poll.add_argument("--empty", action="store_true", help="explicitly completed empty poll")
+        elif verb == "pending":
+            operation.add_argument("--cut", type=int, required=True)
+            operation.add_argument("--after", type=int, default=0)
+            operation.add_argument("--limit", type=int, default=32)
+            for key in ("consumer", "target", "target-incarnation", "policy"):
+                operation.add_argument(f"--{key}", required=True)
+            operation.add_argument(
+                "--reader", metavar="SCHEMA_SHA256=READER_SHA256", action="append", default=[]
+            )
     environment = commands.add_parser(
         "environment", help="show local environment diagnostics as JSON", allow_abbrev=False
     )
@@ -723,6 +754,25 @@ def main(argv=None):
             if options.operation == "inspect":
                 args.extend((options.evaluation_id, options.request_key))
             request = args, None
+        elif options.command == "capture":
+            args = ["capture", options.operation, os.path.abspath(options.directory)]
+            frame = None
+            if options.operation != "init":
+                args.append(options.source)
+            if options.operation == "record":
+                args.extend((
+                    str(options.expect_revision), options.cursor, options.window, options.schema,
+                    "empty" if options.empty else "batch",
+                ))
+                if not options.empty:
+                    frame = local._read_regular_file(options.batch, 64 * 1024, "capture batch")
+            elif options.operation == "pending":
+                args.extend((
+                    str(options.cut), str(options.after), str(options.limit),
+                    options.consumer, options.target, options.target_incarnation,
+                    options.policy, *options.reader,
+                ))
+            request = args, frame
         else:  # cancel
             request = local._cancel_request(
                 options.task, options.db, postgres=options.postgres

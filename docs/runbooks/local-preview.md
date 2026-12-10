@@ -601,6 +601,47 @@ Reinstalling the same wheel at a different venv path does not by itself prevent
 resume or change the retained report; the native plan still checks the exact
 source and execution contract.
 
+### Record completed source polls
+
+Use `flow capture` to retain outputs from a local source reader. The reader
+defines the interval, cursor and schema; RustFlow compares the expected
+revision and atomically accepts the checkpoint and batch reference or explicit
+empty evidence. Use a single private workspace across polls:
+
+```sh
+flow capture init ./orders-capture
+flow capture checkpoint ./orders-capture orders
+flow capture record ./orders-capture orders --expect-revision 0 \
+  --cursor "$cursor1_digest" --window "$window1_digest" --schema "$schema_digest" \
+  --batch orders.batch
+flow capture record ./orders-capture orders --expect-revision 1 \
+  --cursor "$cursor2_digest" --window "$window2_digest" --schema "$schema_digest" \
+  --empty
+flow capture pending ./orders-capture orders --cut 2 \
+  --consumer warehouse-load --target warehouse --target-incarnation warehouse-v1 \
+  --policy "$policy_digest" --reader "$schema_digest=$reader_digest"
+```
+
+Pins are `sha256:` followed by 64 lowercase hex digits. Use stable identities
+for the reader and processing policy. `--batch` accepts a nonempty regular
+file of up to 64 KiB and retains its exact bytes, including binary data. Use
+`--empty` for an observed empty interval. A stale or crossed revision refuses;
+repeating a successful record with identical pins and bytes returns its original
+receipt. `checkpoint` and `pending` read metadata even if the artifact store is
+temporarily unavailable. An exact receipt replay does not restore missing bytes.
+
+`pending` keeps older batches visible after an empty poll. Specify one
+`--reader SCHEMA=READER` for each encountered schema and use `next_after`
+with `--after` to continue at the same cut. Consumer, target, and target
+incarnation identify separate progress. This command does not execute a
+source query or apply a destination effect; selecting a batch does not
+confirm consumption.
+
+The Linux preview creates a new owner-private directory with `native.sqlite`
+and `cas/` under a trusted parent on persistent local storage. Keep the
+directory and SQLite sidecars together across processes. Use a fresh path
+for `init`; it never adopts an existing directory.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each
