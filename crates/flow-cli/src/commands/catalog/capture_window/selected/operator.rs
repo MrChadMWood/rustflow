@@ -24,6 +24,7 @@ const INVALID: Error = Error("INVALID_CATALOG_CAPTURE_WINDOW_PINS");
 const FORMAT: &str = "rustflow.catalog-capture-window-pins/1";
 const CHECK_FORMAT: &str = "rustflow.catalog-capture-window-check-pins/1";
 const DELIVERY_FORMAT: &str = "rustflow.catalog-capture-window-delivery-pins/1";
+const CROSS_RUN_DELIVERY_FORMAT: &str = "rustflow.catalog-cross-run-capture-window-delivery-pins/1";
 const MAX_BYTES: u64 = 48 * 1024;
 
 #[derive(Deserialize)]
@@ -59,6 +60,12 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Optio
 #[serde(deny_unknown_fields)]
 struct Delivery {
     producer_run: String,
+    #[serde(default, deserialize_with = "present")]
+    empty_run: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    held_producer_run: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    held_run: Option<String>,
     confirmation_commit: String,
     confirmed: Consumer,
     held: Consumer,
@@ -185,8 +192,12 @@ fn export(
     let run = run.to_str().filter(|s| valid_key(s)).ok_or(INVALID)?;
     let uid = rustix::process::geteuid().as_raw();
     let pins: Pins = read_private_config(path, uid, MAX_BYTES).map_err(|_| INVALID)?;
-    if pins.format != format
-        || pins.run != run
+    let format = match pins.format.as_str() {
+        CROSS_RUN_DELIVERY_FORMAT if format == DELIVERY_FORMAT => CROSS_RUN_DELIVERY_FORMAT,
+        actual if actual == format => format,
+        _ => return Err(INVALID),
+    };
+    if pins.run != run
         || pins.source_revision_cut <= 0
         || ![
             &pins.workspace,
@@ -206,7 +217,8 @@ fn export(
         pins.evaluation_commit,
         &pins.delivery,
     ) {
-        (FORMAT, None, None, None) | (DELIVERY_FORMAT, None, None, Some(_)) => None,
+        (FORMAT, None, None, None)
+        | (DELIVERY_FORMAT | CROSS_RUN_DELIVERY_FORMAT, None, None, Some(_)) => None,
         (CHECK_FORMAT, Some(result_id), Some(evaluation_commit), None)
             if content_ref(&result_id, "result").is_ok() && valid_key(&evaluation_commit) =>
         {
@@ -254,8 +266,43 @@ fn export(
         pending: &pins.pending.selection_digest,
     };
     if let Some(delivery) = pins.delivery {
+        let (held_run, cross_run) = match (
+            format,
+            delivery.empty_run.as_deref(),
+            delivery.held_producer_run.as_deref(),
+            delivery.held_run.as_deref(),
+        ) {
+            (DELIVERY_FORMAT, None, None, None) => (run, None),
+            (
+                CROSS_RUN_DELIVERY_FORMAT,
+                Some(empty_run),
+                Some(held_producer_run),
+                Some(held_run),
+            ) if held_run != run && [empty_run, held_producer_run].into_iter().all(valid_key) => {
+                (held_run, Some((empty_run, held_producer_run)))
+            }
+            _ => return Err(INVALID),
+        };
         let confirmed = delivery.confirmed.selection(&deployment, run)?;
-        let held = delivery.held.selection(&deployment, run)?;
+        let held = delivery.held.selection(&deployment, held_run)?;
+        let delivery = CatalogCaptureWindowDeliverySelection {
+            producer_run: &delivery.producer_run,
+            confirmed: &confirmed,
+            confirmation_commit: &delivery.confirmation_commit,
+            held: &held,
+            held_attempt: &delivery.held_attempt,
+            hold_generation: delivery.hold_generation,
+        };
+        let selection = match cross_run {
+            Some((empty_run, held_producer_run)) => {
+                super::DeliverySelection::CrossRun(super::CatalogCrossRunCaptureDeliverySelection {
+                    delivery,
+                    empty_run,
+                    held_producer_run,
+                })
+            }
+            None => super::DeliverySelection::SameRun(delivery),
+        };
         return super::publish_delivery(
             db,
             destination,
@@ -263,14 +310,7 @@ fn export(
             &window,
             &pending,
             expected,
-            &CatalogCaptureWindowDeliverySelection {
-                producer_run: &delivery.producer_run,
-                confirmed: &confirmed,
-                confirmation_commit: &delivery.confirmation_commit,
-                held: &held,
-                held_attempt: &delivery.held_attempt,
-                hold_generation: delivery.hold_generation,
-            },
+            selection,
         );
     }
     super::export(db, destination, run, &window, &pending, expected, check)

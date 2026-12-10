@@ -70,6 +70,15 @@ pub struct CatalogCaptureWindowDeliverySelection<'a> {
     pub hold_generation: i64,
 }
 
+/// Select a delivery whose held invocation belongs to a different run from
+/// the confirmed invocation. Each capture receipt has its own exact run pin.
+#[doc(hidden)]
+pub struct CatalogCrossRunCaptureDeliverySelection<'a> {
+    pub delivery: CatalogCaptureWindowDeliverySelection<'a>,
+    pub empty_run: &'a str,
+    pub held_producer_run: &'a str,
+}
+
 #[doc(hidden)]
 pub type CatalogExportCaptureDelivery = (
     CatalogAcceptedRun,
@@ -92,7 +101,7 @@ impl SqliteTaskStore {
     ) -> Result<(CatalogAcceptedRun, CatalogCaptureWindow)> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         validate_window(pins, pending)?;
-        let (read, _, point) = self.read_catalog_run_selection(run, &[], &[], &[], |tx| {
+        let (read, _, point) = self.read_catalog_run_selection(run, &[], &[], &[], |tx, _| {
             self.read_catalog_capture_window_at(tx, pins, pending)
         })?;
         require_run_receipt(&read, &point.producer_receipt)?;
@@ -110,17 +119,56 @@ impl SqliteTaskStore {
         pending: &CaptureSelectionRequest<'_>,
         delivery: &CatalogCaptureWindowDeliverySelection<'_>,
     ) -> Result<CatalogExportCaptureDelivery> {
+        require(delivery.held.consumer_invocation.run == run)?;
+        self.read_capture_delivery(run, pins, pending, delivery, [delivery.producer_run; 3])
+    }
+
+    /// Read the confirmed consumer run and one explicitly pinned held
+    /// invocation from another run, without broadening general catalog reads.
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_cross_run_capture_delivery(
+        &self,
+        run: &str,
+        pins: &CatalogCaptureWindowSelection<'_>,
+        pending: &CaptureSelectionRequest<'_>,
+        selection: &CatalogCrossRunCaptureDeliverySelection<'_>,
+    ) -> Result<CatalogExportCaptureDelivery> {
+        require(selection.delivery.held.consumer_invocation.run != run)?;
+        self.read_capture_delivery(
+            run,
+            pins,
+            pending,
+            &selection.delivery,
+            [
+                selection.delivery.producer_run,
+                selection.empty_run,
+                selection.held_producer_run,
+            ],
+        )
+    }
+
+    fn read_capture_delivery(
+        &self,
+        run: &str,
+        pins: &CatalogCaptureWindowSelection<'_>,
+        pending: &CaptureSelectionRequest<'_>,
+        delivery: &CatalogCaptureWindowDeliverySelection<'_>,
+        producer_runs: [&str; 3],
+    ) -> Result<CatalogExportCaptureDelivery> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         validate_window(pins, pending)?;
         let (confirmed, held) = (delivery.confirmed, delivery.held);
+        let held_id = &held.consumer_invocation;
         require(
-            valid_key(delivery.producer_run)
+            producer_runs.into_iter().all(valid_key)
                 && valid_key(delivery.confirmation_commit)
                 && valid_key(delivery.held_attempt)
                 && delivery.hold_generation > 0
                 && confirmed.consumer_invocation.run == run
-                && held.consumer_invocation.run == run
-                && confirmed.consumer_invocation != held.consumer_invocation,
+                && run != preview_materialization::RUN
+                && held_id.is_valid()
+                && held_id.run != preview_materialization::RUN
+                && &confirmed.consumer_invocation != held_id,
         )?;
         for selection in [confirmed, held] {
             let request = selection.capture.as_request();
@@ -131,21 +179,13 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
         }
-        let (read, points, (window, confirmation, hold)) = self.read_catalog_run_selection(
-            run,
-            &[],
-            &[],
-            std::slice::from_ref(&held.consumer_invocation),
-            |tx| {
+        let (read, _, (window, confirmation, point)) =
+            self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
                 let window = self.read_catalog_capture_window_at(tx, pins, pending)?;
                 let (confirmation, _) = self.read_catalog_consumption_plan_at(tx, confirmed)?;
                 let (held_point, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
-                let hold = consumption::read_held(
-                    tx,
-                    &held.consumer_invocation,
-                    &self.deployment.namespace,
-                )?
-                .ok_or(Rejection::Conflict)?;
+                let hold = consumption::read_held(tx, held_id, &self.deployment.namespace)?
+                    .ok_or(Rejection::Conflict)?;
                 let expected_intent =
                     ProtectedConsumptionIntent::for_selection(&held_plan, &held.operation)
                         .map_err(CommandError::Selection)?;
@@ -161,7 +201,8 @@ impl SqliteTaskStore {
                     &held_point.producer_receipt,
                 ]
                 .iter()
-                .any(|receipt| receipt.completion.fence.invocation.run != delivery.producer_run)
+                .zip(producer_runs)
+                .any(|(receipt, run)| receipt.completion.fence.invocation.run != run)
                     || accepted.consumer_receipt.completion.commit != delivery.confirmation_commit
                     || confirmation.producer_receipt != window.producer_receipt
                     || original.batch.materializations.as_slice()
@@ -183,21 +224,21 @@ impl SqliteTaskStore {
                 {
                     return Err(Rejection::Conflict.into());
                 }
-                Ok((window, confirmation, hold.hold))
-            },
-        )?;
-        let [Some(point)] = <[_; 1]>::try_from(points).map_err(|_| CommandError::Format)? else {
-            return Err(CommandError::Format);
-        };
-        let CatalogConsumptionEvidence::Confirmed(accepted) = &confirmation.evidence else {
-            return Err(CommandError::Format);
-        };
-        require_run_receipt(&read, &accepted.consumer_receipt)?;
-        if point.accepted.is_some()
-            || point.recovery_hold != Some(CatalogRecoveryHold::Scoped(hold))
-        {
-            return Err(CommandError::Format);
-        }
+                require_run_receipt(read, &accepted.consumer_receipt)?;
+                let point = self
+                    .read_catalog_invocation_at(tx, held_id, read.captured_at)?
+                    .ok_or(CommandError::Format)?;
+                if point.accepted.is_some()
+                    || point.recovery_hold != Some(CatalogRecoveryHold::Scoped(hold.hold))
+                    || read
+                        .tasks
+                        .iter()
+                        .any(|task| &task.receipt.completion.fence.invocation == held_id)
+                {
+                    return Err(CommandError::Format);
+                }
+                Ok((window, confirmation, point))
+            })?;
         Ok((read, window, confirmation, point))
     }
 
@@ -220,7 +261,7 @@ impl SqliteTaskStore {
                 && valid_digest(joined.original_selection_digest)
                 && valid_digest(joined.pending_selection_digest),
         )?;
-        let (read, _, point) = self.read_catalog_run_selection(run, &[], &[], &[], |tx| {
+        let (read, _, point) = self.read_catalog_run_selection(run, &[], &[], &[], |tx, _| {
             let capture = self.read_catalog_capture_window_at(tx, pins, pending)?;
             let [batch] = capture.original.batches() else {
                 return Err(CommandError::Format);

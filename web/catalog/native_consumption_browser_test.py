@@ -13,6 +13,7 @@ from browser_test import UNAVAILABLE, server
 from playwright.sync_api import expect, sync_playwright
 
 FIXTURE = "commands::catalog::exact_consumption::browser_fixture::exact_consumption_static_browser_fixture"
+CROSS_RUN_FIXTURE = "commands::catalog::exact_consumption::browser_fixture::exact_cross_run_consumption_static_browser_fixture"
 POINT = "Exact consumption evidence"
 FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
 
@@ -58,13 +59,13 @@ def read_generation(directory, *, publisher_lock):
 
 def check_generation(directory, pins, case):
     root, detail, paths = read_generation(directory, publisher_lock=True)
-    joined = pins["joined"] if case == "joined" else None
+    joined = pins["joined"] if case in ("joined", "cross-run") else None
     assert detail["id"] == (joined["run"] if joined else pins["run"])
 
     original, sibling, accepted = pins["receipts"]
     different = case == "sibling"
     consumer_receipt = (
-        dict(commit=accepted[2], outcome_digest=accepted[3]) if case in ("confirmed", "joined") else None
+        dict(commit=accepted[2], outcome_digest=accepted[3]) if case in ("confirmed", "joined", "cross-run") else None
     )
     point = dict(
         format="rustflow.catalog-consumption-evidence/1",
@@ -87,7 +88,19 @@ def check_generation(directory, pins, case):
         [pending] = window["pending"]["batches"]
         assert pending["materializations"] == [joined["held_input"]]
         assert window["pending"]["scope"]["digest"] == point["scope_digest"]
-        [held] = detail["invocation_evidence"]["points"]
+        if case == "cross-run":
+            cross = detail["cross_run_delivery"]
+            held = cross["held"]
+            assert "invocation_evidence" not in detail
+            assert cross == {
+                "format": "rustflow.catalog-cross-run-delivery-evidence/1",
+                **{k: joined[k] for k in ("producer_run", "empty_run", "held_producer_run", "held_producer_commit")},
+                "held": held,
+            }
+            assert pending["commit"] == joined["held_producer_commit"]
+            assert held["invocation"]["run"] != detail["id"]
+        else:
+            [held] = detail["invocation_evidence"]["points"]
         assert held["invocation"] == joined["held_invocation"]
         assert held["accepted"] is None
         assert held["recovery_hold"]["attempt"] == joined["held_attempt"]
@@ -101,7 +114,7 @@ def check_generation(directory, pins, case):
     return root, point, paths
 
 
-def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True, joined=None):
+def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True, joined=None, cross_run=False):
     page = browser.new_page()
     reads = []
     allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
@@ -166,6 +179,11 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                 hold.locator("summary").click()
                 expect(hold).to_contain_text(joined["held_attempt"])
                 expect(hold).to_contain_text("No accepted receipt visible at capture.")
+                if cross_run:
+                    cross = page.get_by_role("region", name="Exact cross-run delivery")
+                    for key in ("producer_run", "empty_run", "held_producer_run", "held_producer_commit"):
+                        expect(cross).to_contain_text(joined[key])
+                    expect(hold).to_contain_text(joined["held_invocation"]["run"])
 
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
         assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
@@ -214,10 +232,11 @@ def main():
         return
     flow = Path(sys.argv[1]).resolve(strict=True)
     helper = Path(sys.argv[2]).resolve(strict=True)
+    cross_run = sys.argv[3:] == ["--cross-run"]
     with tempfile.TemporaryDirectory(prefix="rf-static-consumption-") as temp:
         work = Path(temp)
         output = subprocess.check_output(
-            [helper, "--exact", "--ignored", "--nocapture", FIXTURE],
+            [helper, "--exact", "--ignored", "--nocapture", CROSS_RUN_FIXTURE if cross_run else FIXTURE],
             env=dict(os.environ, CATALOG_TEST_CONSUMPTION_ROOT=str(work), CATALOG_TEST_FLOW=str(flow)),
             text=True, timeout=30,
         )
@@ -227,6 +246,9 @@ def main():
         assert not (work / "source").exists()
         assert list((work / "refused").iterdir()) == []
         host = work / "http"
+        if cross_run:
+            browse_cross_run(host / "joined" / "catalog", pins)
+            return
         exports = {
             case: check_generation(host / case / "catalog", pins, case)
             for case in ("before", "confirmed", "sibling", "joined")
@@ -255,6 +277,59 @@ def main():
                 browser.close()
     print("SQLite static consumption: joined capture/confirmation/hold and standalone controls over stopped"
           " GET-only HTTP; sealed cut digests verified and bad selections left publication unchanged.")
+
+
+def reseal_run_detail(directory, mutate):
+    root_file = directory / "catalog-v1.json"
+    root = json.loads(root_file.read_bytes())
+
+    def rewrite(reference, change):
+        previous = directory / reference["path"]
+        page = json.loads(previous.read_bytes())
+        change(page["data"])
+        encoded = json.dumps(page, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        path = previous.with_name(f"{digest}.json")
+        path.write_bytes(encoded)
+        previous.unlink()
+        reference.update(path=path.relative_to(directory).as_posix(), size=len(encoded), sha256=digest)
+
+    rewrite(root["indexes"]["run"][0]["ref"], lambda rows: rewrite(rows[0]["detail"], mutate))
+    encoded = json.dumps(root, separators=(",", ":")).encode()
+    root_file.write_bytes(encoded)
+    (directory / "generations" / root["generation"] / "root.json").write_bytes(encoded)
+    return read_generation(directory, publisher_lock=True)
+
+
+def browse_cross_run(directory, pins):
+    root, point, paths = check_generation(directory, pins, "cross-run")
+    joined = pins["joined"]
+    host = directory.parent.parent
+
+    def general_invocation(detail):
+        held = detail.pop("cross_run_delivery")["held"]
+        detail["invocation_evidence"] = {"format": "rustflow.catalog-invocation-evidence/1", "points": [held]}
+
+    def wrong_confirmation(detail):
+        detail["consumption_evidence"]["consumer_invocation"]["run"] = joined["held_invocation"]["run"]
+
+    refused = {}
+    for case, mutate in (("general-invocation", general_invocation), ("wrong-confirmation", wrong_confirmation)):
+        forged = host / case / "catalog"
+        shutil.copytree(directory, forged)
+        bad_root, _, bad_paths = reseal_run_detail(forged, mutate)
+        refused[case] = (bad_root, bad_paths)
+
+    with sync_playwright() as pw, server(host) as url:
+        browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+        try:
+            base = url.removesuffix("catalog/")
+            browse(browser, f"{base}joined/catalog/", joined["run"], root, point, paths, joined=joined, cross_run=True)
+            for case, (bad_root, bad_paths) in refused.items():
+                browse(browser, f"{base}{case}/catalog/", joined["run"], bad_root, point, bad_paths, mixed=True)
+        finally:
+            browser.close()
+    print("SQLite cross-run delivery: GET-only browsing after source removal; sealed cross-run controls refused.")
 
 
 if __name__ == "__main__":

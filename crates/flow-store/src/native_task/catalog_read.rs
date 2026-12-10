@@ -10,7 +10,7 @@ mod capture_window;
 pub use capture_window::{
     CatalogCaptureWindow, CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
-    CatalogExportCaptureDelivery,
+    CatalogCrossRunCaptureDeliverySelection, CatalogExportCaptureDelivery,
 };
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
@@ -429,7 +429,7 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
     ) -> Result<CatalogAcceptedRun> {
-        self.read_catalog_run_selection(run, assets, batches, &[], |_| Ok(()))
+        self.read_catalog_run_selection(run, assets, batches, &[], |_, _| Ok(()))
             .map(|(read, _, _)| read)
     }
 
@@ -445,7 +445,7 @@ impl SqliteTaskStore {
         invocations: &[InvocationId],
     ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>)> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
-        self.read_catalog_run_selection(run, assets, batches, invocations, |_| Ok(()))
+        self.read_catalog_run_selection(run, assets, batches, invocations, |_, _| Ok(()))
             .map(|(read, points, _)| (read, points))
     }
 
@@ -467,7 +467,7 @@ impl SqliteTaskStore {
     ) -> Result<CatalogExportExactCheck> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         check.validate()?;
-        self.read_catalog_run_selection(run, assets, batches, invocations, |tx| {
+        self.read_catalog_run_selection(run, assets, batches, invocations, |tx, _| {
             self.read_catalog_version_check_at(tx, check)
         })
     }
@@ -478,7 +478,7 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
         invocations: &[InvocationId],
-        read_extra: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+        read_extra: impl FnOnce(&rusqlite::Transaction<'_>, &CatalogAcceptedRun) -> Result<T>,
     ) -> Result<(
         CatalogAcceptedRun,
         Vec<Option<CatalogInvocationEvidence>>,
@@ -531,7 +531,7 @@ impl SqliteTaskStore {
                 Ok(point)
             })
             .collect::<Result<Vec<_>>>()?;
-        let extra = read_extra(&tx)?;
+        let extra = read_extra(&tx, &selection)?;
         tx.commit()?;
         Ok((selection, points, extra))
     }

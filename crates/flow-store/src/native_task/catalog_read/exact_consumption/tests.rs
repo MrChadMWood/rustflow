@@ -19,6 +19,9 @@ use std::{collections::BTreeMap, num::NonZeroU64, os::unix::fs::DirBuilderExt, t
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const RUN: &str = "incremental";
+const HELD_RUN: &str = "held-consumer";
+const EMPTY_RUN: &str = "empty-producer";
+const SIBLING_RUN: &str = "held-producer";
 
 fn invocation(task: &str, output_contract: String) -> Invocation {
     Invocation {
@@ -36,6 +39,15 @@ fn invocation(task: &str, output_contract: String) -> Invocation {
 
 #[test]
 fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
+    consumption_journey(false);
+}
+
+#[test]
+fn exact_cross_run_delivery_reads_the_held_invocation_at_the_catalog_cut() {
+    consumption_journey(true);
+}
+
+fn consumption_journey(cross_run: bool) {
     let scratch = Scratch::new("catalog-consumption");
     let db = scratch.path().join("native.sqlite");
     let mut writer = SqliteTaskStore::initialize(&db, WS).unwrap();
@@ -70,7 +82,7 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
     )
     .unwrap();
     let schema = blob_digest(b"schema");
-    let mut capture = |expected_revision: i64, commit: &str| {
+    let mut capture = |expected_revision: i64, commit: &str, run: &str| {
         let envelope = EmptyCapture {
             source: "orders".into(),
             expected_revision,
@@ -78,7 +90,8 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
             window: blob_digest(format!("window-{expected_revision}").as_bytes()),
             schema: schema.clone(),
         };
-        let task = invocation(commit, outputs.digest());
+        let mut task = invocation(commit, outputs.digest());
+        task.id.run = run.into();
         writer
             .submit_capture_batch(&task, &outputs, "orders", expected_revision)
             .unwrap();
@@ -101,8 +114,12 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
             )
             .unwrap()
     };
-    let first = capture(0, "capture-original");
-    let sibling = capture(1, "capture-sibling");
+    let first = capture(0, "capture-original", RUN);
+    let sibling = capture(
+        1,
+        "capture-sibling",
+        if cross_run { SIBLING_RUN } else { RUN },
+    );
     let original = reader
         .materializations(&first.completion.commit)
         .unwrap()
@@ -171,7 +188,7 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
     let inbox_path = scratch.path().join("inbox.sqlite");
     let mut inbox = Inbox::initialize(&inbox_path, &intent.scope_digest(), &writes).unwrap();
     let (old_run, old_invocations, (old_point, confirmation, accepted)) = reader
-        .read_catalog_run_selection(RUN, &[], &[], ids, |pinned| {
+        .read_catalog_run_selection(RUN, &[], &[], ids, |pinned, _| {
             let confirmation = inbox.apply(&intent, &writes).unwrap();
             let accepted = writer
                 .complete_consumption(
@@ -205,7 +222,7 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
         .unwrap();
     assert_eq!(old_point.evidence, CatalogConsumptionEvidence::Unknown);
     assert_eq!(old_point.producer_receipt, first);
-    assert_eq!(old_run.tasks.len(), 2);
+    assert_eq!(old_run.tasks.len(), 2 - usize::from(cross_run));
     assert!(old_invocations[0].as_ref().unwrap().accepted.is_none());
     assert_eq!(inbox.effect_count().unwrap(), 1);
     drop(inbox);
@@ -221,7 +238,7 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
     assert_eq!(new_point.input_selection_digest, plan.digest());
     assert_eq!(new_point.producer_receipt, first);
     assert_eq!(new_point.materialization, original);
-    assert_eq!(new_run.tasks.len(), 3);
+    assert_eq!(new_run.tasks.len(), 3 - usize::from(cross_run));
     assert!(new_run.tasks.iter().any(|row| row.receipt == first));
     assert!(new_run.tasks.iter().any(|row| row.receipt == accepted));
     assert_eq!(
@@ -258,10 +275,13 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
         schema: blob_digest(b"schema with no landing reader"),
         window: blob_digest(b"empty window"),
     };
-    let empty_task = invocation(
+    let mut empty_task = invocation(
         "capture-empty",
         EmptyCapture::contract_for(&empty.source, empty.expected_revision).unwrap(),
     );
+    if cross_run {
+        empty_task.id.run = EMPTY_RUN.into();
+    }
     writer.submit(&empty_task).unwrap();
     let fence = writer
         .claim(&empty_task.id, &worker, 60_000)
@@ -283,6 +303,9 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
     let hold_plan = writer.plan_capture_inputs(&hold_request).unwrap();
     let hold_operation = "write-sibling";
     let mut held_task = invocation("held", contract_digest(&hold_plan, hold_operation).unwrap());
+    if cross_run {
+        held_task.id.run = HELD_RUN.into();
+    }
     held_task.inputs = hold_plan.digest().into();
     let held_admission = writer
         .submit_protected_consumption(&held_task, &hold_request, hold_operation, &writes)
@@ -338,11 +361,31 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
         held_attempt: &original_hold.summary.attempt,
         hold_generation: original_hold.summary.generation,
     };
-    let export_joined = |delivery: &CatalogCaptureWindowDeliverySelection<'_>| {
-        reader.read_catalog_export_with_capture_delivery(RUN, &window_pins, &pending, delivery)
-    };
+    let export_joined =
+        |pending: &CaptureSelectionRequest<'_>,
+         delivery: &CatalogCaptureWindowDeliverySelection<'_>| {
+            if cross_run {
+                reader.read_catalog_export_with_cross_run_capture_delivery(
+                    RUN,
+                    &window_pins,
+                    pending,
+                    &CatalogCrossRunCaptureDeliverySelection {
+                        delivery: CatalogCaptureWindowDeliverySelection { ..*delivery },
+                        empty_run: EMPTY_RUN,
+                        held_producer_run: SIBLING_RUN,
+                    },
+                )
+            } else {
+                reader.read_catalog_export_with_capture_delivery(
+                    RUN,
+                    &window_pins,
+                    pending,
+                    delivery,
+                )
+            }
+        };
     let native_before = std::fs::read(&db).unwrap();
-    let (_, window, confirmed, held_point) = export_joined(&delivery).unwrap();
+    let (display, window, confirmed, held_point) = export_joined(&pending, &delivery).unwrap();
     assert_eq!(window.empty_receipt, empty_receipt);
     assert_eq!(window.completed_empty, empty);
     assert_eq!(confirmed, new_point);
@@ -352,6 +395,44 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
         held_point.recovery_hold,
         Some(CatalogRecoveryHold::Scoped(original_hold.clone())),
     );
+    assert_eq!(held_point.invocation, held.consumer_invocation);
+    assert_eq!(held_point.captured_at, display.captured_at);
+    assert!(held_point.accepted.is_none());
+    if cross_run {
+        assert!(matches!(
+            reader.read_catalog_export_with_capture_delivery(
+                RUN,
+                &window_pins,
+                &pending,
+                &delivery
+            ),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+        assert!(matches!(
+            reader.read_catalog_export(
+                RUN,
+                &[],
+                &[],
+                std::slice::from_ref(&held.consumer_invocation)
+            ),
+            Err(CommandError::Rejected(Rejection::Invalid))
+        ));
+        for (empty_run, held_producer_run) in [(SIBLING_RUN, EMPTY_RUN), (RUN, SIBLING_RUN)] {
+            assert!(matches!(
+                reader.read_catalog_export_with_cross_run_capture_delivery(
+                    RUN,
+                    &window_pins,
+                    &pending,
+                    &CatalogCrossRunCaptureDeliverySelection {
+                        delivery: CatalogCaptureWindowDeliverySelection { ..delivery },
+                        empty_run,
+                        held_producer_run,
+                    },
+                ),
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ));
+        }
+    }
     let later_confirmation = CatalogConsumptionSelection {
         capture: window_recipe.clone(),
         ..selection.clone()
@@ -383,7 +464,7 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
         },
     ] {
         assert!(matches!(
-            export_joined(&crossed),
+            export_joined(&pending, &crossed),
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
     }
@@ -392,12 +473,7 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
         ..pending
     };
     assert!(matches!(
-        reader.read_catalog_export_with_capture_delivery(
-            RUN,
-            &window_pins,
-            &other_scope,
-            &delivery
-        ),
+        export_joined(&other_scope, &delivery),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
     assert_eq!(std::fs::read(&db).unwrap(), native_before);

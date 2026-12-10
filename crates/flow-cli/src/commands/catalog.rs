@@ -235,6 +235,7 @@ struct Details {
     consumption: Option<Value>,
     #[cfg(target_os = "linux")]
     capture_window: Option<capture_window::Projection>,
+    cross_run_delivery: Option<Value>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -395,6 +396,12 @@ fn project_with_invocations(
     if let Some(point) = details.capture_window {
         run_detail["capture_window"] =
             serde_json::to_value(point).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    }
+    if let Some(point) = details.cross_run_delivery {
+        run_detail["status"] = json!(
+            "Retained accepted tasks and one exact cross-run delivery hold; overall run state not evaluated"
+        );
+        run_detail["cross_run_delivery"] = point;
     }
     let exact_capture_window = run_detail.get("capture_window").is_some();
     // Hash the exact detail we will seal, including selected misses, holds,

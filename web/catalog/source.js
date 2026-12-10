@@ -112,7 +112,7 @@ function rootSchema(v) {
 
 // This is the typed native point projection, not an interpretation of attempt
 // labels. Only accept it under the requested run and the pinned native capture.
-function invocationEvidence(v, run, root) {
+function invocationPoint(p, run, root) {
     const namespace = root.native.workspace;
     const accepted = a => shape(a, "commit", "status", "outcome_digest", "namespace", "attempt_incarnation", "attempt", "epoch")
         && nativeKey(a.commit) && ["succeeded", "failed"].includes(a.status) && digest(a.outcome_digest)
@@ -132,20 +132,21 @@ function invocationEvidence(v, run, root) {
             && (shape(h.reason, "kind") && ["prior_dispatch_unresolved", "cancelled_after_admission"].includes(h.reason.kind)
                 || scoped && shape(h.reason, "kind", "commit") && h.reason.kind === "accepted_failure" && nativeKey(h.reason.commit));
     };
-    const point = p => {
-        if (!shape(p, "invocation", "found", "captured_at", "accepted", "recovery_hold")) return false;
-        const {invocation: id, accepted: a, recovery_hold: h} = p;
-        if (!shape(id, "run", "revision", "task") || !Object.values(id).every(nativeKey) || id.run !== run) return false;
-        if (p.found === false) return p.captured_at === null && a === null && h === null;
-        if (p.found !== true || p.captured_at !== root.freshness.captured_at
-            || !nullable(accepted, a) || !nullable(hold, h)) return false;
-        if (h?.reason.kind === "accepted_failure") {
-            return a?.status === "failed" && a.commit === h.reason.commit && a.attempt === h.attempt && a.epoch === h.epoch;
-        }
-        return h === null || a === null;
-    };
+    if (!shape(p, "invocation", "found", "captured_at", "accepted", "recovery_hold")) return false;
+    const {invocation: id, accepted: a, recovery_hold: h} = p;
+    if (!shape(id, "run", "revision", "task") || !Object.values(id).every(nativeKey) || id.run !== run) return false;
+    if (p.found === false) return p.captured_at === null && a === null && h === null;
+    if (p.found !== true || p.captured_at !== root.freshness.captured_at
+        || !nullable(accepted, a) || !nullable(hold, h)) return false;
+    if (h?.reason.kind === "accepted_failure") {
+        return a?.status === "failed" && a.commit === h.reason.commit && a.attempt === h.attempt && a.epoch === h.epoch;
+    }
+    return h === null || a === null;
+}
+
+function invocationEvidence(v, run, root) {
     return shape(v, "format", "points") && v.format === "rustflow.catalog-invocation-evidence/1"
-        && list(v.points, 64, point)
+        && list(v.points, 64, p => invocationPoint(p, run, root))
         && new Set(v.points.map(({invocation: i}) => `${i.revision}/${i.task}`)).size === v.points.length;
 }
 
@@ -225,6 +226,24 @@ async function captureWindow(v, root) {
     const bytes = new TextEncoder().encode(["rustflow/consumption-scope/v1", root.native.workspace,
         scope.consumer, scope.target, scope.target_incarnation, scope.generation].join("\0"));
     return scope.digest === `sha256:${await sha256(bytes)}`;
+}
+
+// A sealed delivery join may carry one hold from another run. The ordinary
+// invocation-evidence list stays scoped to its own run.
+function crossRunDelivery(v, run, root, confirmation, window) {
+    if (!(shape(v, "format", "producer_run", "empty_run", "held_producer_run", "held_producer_commit", "held")
+        && v.format === "rustflow.catalog-cross-run-delivery-evidence/1"
+        && [v.producer_run, v.empty_run, v.held_producer_run, v.held_producer_commit].every(nativeKey)
+        && nativeKey(v.held?.invocation?.run) && v.held.invocation.run !== run
+        && invocationPoint(v.held, v.held.invocation.run, root)
+        && v.held.found && v.held.accepted === null && v.held.recovery_hold?.kind === "scoped")) return false;
+    const original = window.original.batch;
+    return confirmation.consumer_invocation.run === run && confirmation.retained_confirmation !== null
+        && confirmation.source === window.source && confirmation.scope_digest === window.pending.scope.digest
+        && cmpDecimal(confirmation.source_revision_cut, window.source_revision_cut) <= 0
+        && confirmation.producer_commit === original.commit
+        && confirmation.materialization === original.materializations[0]
+        && window.pending.batches.some(b => b.commit === v.held_producer_commit);
 }
 
 // This version hashes the whole run detail using sorted object keys (the
@@ -328,11 +347,13 @@ export async function openCatalog() {
             const hasInvocationEvidence = runField("invocation_evidence");
             const hasConsumptionEvidence = runField("consumption_evidence");
             const hasCaptureWindow = runField("capture_window");
+            const hasCrossRunDelivery = runField("cross_run_delivery");
             const hasReconciledSensor = runField("reconciled_sensor");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
             if (hasCaptureWindow) fields.push("capture_window");
+            if (hasCrossRunDelivery) fields.push("cross_run_delivery");
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
@@ -343,8 +364,10 @@ export async function openCatalog() {
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
+            if (hasCrossRunDelivery) check(hasCaptureWindow && hasConsumptionEvidence && !hasInvocationEvidence
+                && crossRunDelivery(v.cross_run_delivery, id, root, v.consumption_evidence, v.capture_window));
             if (hasReconciledSensor) check(!hasInvocationEvidence && !hasConsumptionEvidence && !hasCaptureWindow
-                && await reconciledSensor(v, id, root), "Invalid reconciled sensor detail");
+                && !hasCrossRunDelivery && await reconciledSensor(v, id, root), "Invalid reconciled sensor detail");
             return v;
         },
     });

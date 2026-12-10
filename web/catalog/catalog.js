@@ -111,6 +111,19 @@ function showConsumption(parent, point) {
     add(section, "p", "Retained native evidence only; independent destination finality was not checked.");
 }
 
+function showCrossRunDelivery(parent, point) {
+    if (!point) return;
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", "Exact cross-run delivery");
+    add(section, "h3", "Exact cross-run delivery");
+    const keys = add(section, "dl", "");
+    field(keys, "Original producer run", point.producer_run);
+    field(keys, "Completed-empty producer run", point.empty_run);
+    field(keys, "Held input producer run", point.held_producer_run);
+    field(keys, "Held input producer commit", point.held_producer_commit);
+    showInvocations(section, {points: [point.held]});
+}
+
 function showReconciledSensor(parent, v) {
     const section = add(parent, "section", "");
     section.setAttribute("aria-label", "Reconciled sensor snapshot");
@@ -311,6 +324,7 @@ async function start() {
                 showInvocations(detail, v.invocation_evidence);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 showCaptureWindow(detail, v.capture_window);
+                showCrossRunDelivery(detail, v.cross_run_delivery);
             }
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");

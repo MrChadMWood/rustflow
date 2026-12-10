@@ -211,6 +211,26 @@ revision. Add the `delivery` object:
 | `confirmed`, `held` | Objects with `revision`, `task`, `operation`, `producer_commit` and `recipe`. Both invocations are in `CONSUMER_RUN`. Each `recipe` is the retained `ExactCaptureRequest::canonical_json()` **string**, including its own source cut and reader map. |
 | `held_attempt`, `hold_generation` | Original unresolved native attempt and its positive integer reservation generation. |
 
+For a confirmed consumer and a held consumer in distinct runs, use
+`rustflow.catalog-cross-run-capture-window-delivery-pins/1` with the same
+command and operands. `CONSUMER_RUN` and profile `run` identify the confirmed
+consumer; the `confirmed` object still selects its exact revision, task and
+operation. In `delivery`, retain `producer_run` for the original capture and
+provide all three additional fields:
+
+| Field | Exact operand |
+| --- | --- |
+| `empty_run` | Producer run of the pinned completed-empty receipt. |
+| `held_producer_run` | Producer run of `held.producer_commit`. |
+| `held_run` | Consumer run for the held invocation, distinct from `CONSUMER_RUN`. |
+
+The original, empty and held producer run pins are checked against their
+separate retained receipts. The ordinary invocation evidence remains
+run-local. The cross-run page records the one explicitly selected scoped hold
+in its own evidence section, together with the producer run pins. The
+capture window, confirmed receipt, and hold all come from the same SQLite
+transaction.
+
 The confirmed delivery must link to the window's original materialization.
 The held delivery must be for a distinct pending input in the same
 consumption scope, present in the selected page. The export verifies both
@@ -893,6 +913,10 @@ M5 task.
   scope bindings and malformed files leave both an empty and a published
   directory unchanged. The browser uses only pinned GETs after writer, CLI
   and helper exit and source removal, and rejects cross-generation bytes.
+  Add `--cross-run` to that browser command to use distinct original, empty,
+  held-producer and held-consumer runs. It checks crossed run and receipt
+  pins, then tests that well-sealed pages cannot move the foreign hold into
+  ordinary invocation evidence or substitute another confirmed consumer run.
 - To check the installed ordered inbox on the same read path, set
   `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` and `RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW`
   to absolute paths to `flow-local` and `bin/flow` from the same verified stock

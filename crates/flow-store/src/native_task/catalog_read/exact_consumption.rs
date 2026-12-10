@@ -59,7 +59,7 @@ impl SqliteTaskStore {
     ) -> Result<(CatalogAcceptedRun, CaptureSelection, Receipt)> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         let (read, _, (plan, receipt)) =
-            self.read_catalog_run_selection(run, &[], &[], &[], |tx| {
+            self.read_catalog_run_selection(run, &[], &[], &[], |tx, _| {
                 self.read_catalog_capture_at(tx, deployment, capture, commit)
             })?;
         if !read.tasks.iter().any(|task| task.receipt == receipt) {
@@ -82,7 +82,7 @@ impl SqliteTaskStore {
         selection: &CatalogConsumptionSelection,
     ) -> Result<CatalogExportConsumption> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
-        self.read_catalog_run_selection(run, assets, batches, invocations, |tx| {
+        self.read_catalog_run_selection(run, assets, batches, invocations, |tx, _| {
             self.read_catalog_consumption_at(tx, selection)
         })
     }

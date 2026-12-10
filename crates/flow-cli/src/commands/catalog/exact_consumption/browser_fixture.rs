@@ -32,6 +32,9 @@ use std::{
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const RUN: &str = "static-consumption-run";
 const CONSUMER_RUN: &str = "static-delivery-run";
+const HELD_RUN: &str = "static-held-run";
+const EMPTY_RUN: &str = "static-empty-producer";
+const SIBLING_RUN: &str = "static-held-producer";
 const SOURCE: &str = "orders";
 
 fn invocation(task: &str, output_contract: String) -> Invocation {
@@ -72,6 +75,16 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 #[test]
 #[ignore = "explicit disposable source-built fixture for the stopped catalog browser"]
 fn exact_consumption_static_browser_fixture() {
+    fixture(false);
+}
+
+#[test]
+#[ignore = "explicit disposable source-built fixture for the stopped cross-run catalog browser"]
+fn exact_cross_run_consumption_static_browser_fixture() {
+    fixture(true);
+}
+
+fn fixture(cross_run: bool) {
     let work = PathBuf::from(std::env::var_os("CATALOG_TEST_CONSUMPTION_ROOT").unwrap())
         .canonicalize()
         .unwrap();
@@ -107,7 +120,7 @@ fn exact_consumption_static_browser_fixture() {
     )
     .unwrap();
     let schema = blob_digest(b"capture schema");
-    let mut capture = |expected_revision: i64, commit: &str| {
+    let mut capture = |expected_revision: i64, commit: &str, run: &str| {
         let envelope = EmptyCapture {
             source: SOURCE.into(),
             expected_revision,
@@ -115,7 +128,8 @@ fn exact_consumption_static_browser_fixture() {
             window: blob_digest(format!("window-{expected_revision}").as_bytes()),
             schema: schema.clone(),
         };
-        let task = invocation(commit, outputs.digest());
+        let mut task = invocation(commit, outputs.digest());
+        task.id.run = run.into();
         writer
             .submit_capture_batch(&task, &outputs, SOURCE, expected_revision)
             .unwrap();
@@ -138,8 +152,12 @@ fn exact_consumption_static_browser_fixture() {
             )
             .unwrap()
     };
-    let original = capture(0, "capture-original");
-    let sibling = capture(1, "capture-sibling");
+    let original = capture(0, "capture-original", RUN);
+    let sibling = capture(
+        1,
+        "capture-sibling",
+        if cross_run { SIBLING_RUN } else { RUN },
+    );
     let original_output = writer
         .materializations(&original.completion.commit)
         .unwrap()
@@ -303,7 +321,9 @@ fn exact_consumption_static_browser_fixture() {
     let confirmed_view = view("confirmed");
     let before = fs::read(&db).unwrap();
     assert_eq!(export(&confirmed_view, &selection), None);
-    assert_eq!(export(&view("sibling"), &sibling_selection), None);
+    if !cross_run {
+        assert_eq!(export(&view("sibling"), &sibling_selection), None);
+    }
 
     let mut wrong_cut_with_digest = wrong_cut.clone();
     wrong_cut_with_digest["input_selection_digest"] = json!(earlier.digest());
@@ -396,6 +416,7 @@ fn exact_consumption_static_browser_fixture() {
         &request,
         &selection,
         &sibling.completion.commit,
+        cross_run,
     );
     fs::remove_dir_all(source).unwrap();
     // Independent acceptance pins for the browser's check of published bytes.
@@ -432,6 +453,7 @@ fn publish_joined(
     request: &CaptureSelectionRequest<'_>,
     original_pins: &Value,
     sibling_commit: &str,
+    cross_run: bool,
 ) -> Value {
     let mut writer = SqliteTaskStore::open(db).unwrap();
     let deployment = writer.deployment().clone();
@@ -442,10 +464,13 @@ fn publish_joined(
         window: blob_digest(b"empty window"),
         schema: blob_digest(b"empty schema without a landing reader"),
     };
-    let empty_task = invocation(
+    let mut empty_task = invocation(
         "empty",
         EmptyCapture::contract_for(SOURCE, empty.expected_revision).unwrap(),
     );
+    if cross_run {
+        empty_task.id.run = EMPTY_RUN.into();
+    }
     writer.submit(&empty_task).unwrap();
     let fence = writer
         .claim(&empty_task.id, worker, 60_000)
@@ -467,7 +492,11 @@ fn publish_joined(
     let held_plan = writer.plan_capture_inputs(sibling).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&held_plan, held_operation).unwrap();
     let mut held = invocation("held", contract_digest(&held_plan, held_operation).unwrap());
-    held.id.run = load.id.run.clone();
+    held.id.run = if cross_run {
+        HELD_RUN.into()
+    } else {
+        load.id.run.clone()
+    };
     held.inputs = held_plan.digest().into();
     let admission = writer
         .submit_protected_consumption(&held, sibling, held_operation, writes)
@@ -497,7 +526,7 @@ fn publish_joined(
             "selection_digest": digest,
         })
     };
-    let pins = json!({
+    let mut pins = json!({
         "format": "rustflow.catalog-capture-window-delivery-pins/1",
         "workspace": deployment.namespace, "incarnation": deployment.incarnation,
         "run": CONSUMER_RUN, "source": SOURCE, "source_revision_cut": later.cut,
@@ -520,6 +549,12 @@ fn publish_joined(
             "held_attempt": hold.summary.attempt, "hold_generation": hold.summary.generation,
         },
     });
+    if cross_run {
+        pins["format"] = json!("rustflow.catalog-cross-run-capture-window-delivery-pins/1");
+        pins["delivery"]["empty_run"] = json!(EMPTY_RUN);
+        pins["delivery"]["held_producer_run"] = json!(SIBLING_RUN);
+        pins["delivery"]["held_run"] = json!(HELD_RUN);
+    }
     drop(writer);
     let file = db.with_file_name("joined.json");
     fs::OpenOptions::new()
@@ -552,7 +587,7 @@ fn publish_joined(
     let durable = fs::read(db).unwrap();
     assert_eq!(run(&pins, &[]), None);
     let sealed = tree(output);
-    for (pointer, substitute) in [
+    let mut crossed_pins = vec![
         (
             "/delivery/confirmed/recipe",
             json!(
@@ -563,12 +598,37 @@ fn publish_joined(
         ),
         ("/delivery/held_attempt", json!("another-attempt")),
         ("/delivery/producer_run", json!(CONSUMER_RUN)),
-    ] {
+    ];
+    if cross_run {
+        crossed_pins.extend([
+            ("/delivery/empty_run", json!(RUN)),
+            ("/delivery/held_producer_run", json!(EMPTY_RUN)),
+            ("/delivery/held_run", json!(RUN)),
+            ("/delivery/confirmation_commit", json!(sibling_commit)),
+            (
+                "/delivery/held/producer_commit",
+                original_pins["producer_commit"].clone(),
+            ),
+        ]);
+    }
+    for (pointer, substitute) in crossed_pins {
         let mut wrong = pins.clone();
         *wrong.pointer_mut(pointer).unwrap() = substitute;
         assert_eq!(
             run(&wrong, &[]).as_deref(),
             Some("CATALOG_CAPTURE_WINDOW_UNAVAILABLE")
+        );
+        assert_eq!(tree(output), sealed);
+    }
+    if cross_run {
+        let mut incomplete = pins.clone();
+        incomplete["delivery"]
+            .as_object_mut()
+            .unwrap()
+            .remove("empty_run");
+        assert_eq!(
+            run(&incomplete, &[]).as_deref(),
+            Some("INVALID_CATALOG_CAPTURE_WINDOW_PINS")
         );
         assert_eq!(tree(output), sealed);
     }
@@ -588,5 +648,8 @@ fn publish_joined(
         "run": CONSUMER_RUN, "empty_commit": "empty", "empty_schema": empty.schema, "window_cut": later.cut.to_string(),
         "held_attempt": hold.summary.attempt, "hold_generation": hold.summary.generation.to_string(),
         "held_invocation": held.id, "held_input": sibling.exact_inputs.unwrap()[0],
+        "producer_run": RUN, "empty_run": empty_task.id.run,
+        "held_producer_run": if cross_run { SIBLING_RUN } else { RUN },
+        "held_producer_commit": sibling_commit,
     })
 }
