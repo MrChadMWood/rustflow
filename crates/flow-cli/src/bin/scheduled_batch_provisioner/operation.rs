@@ -257,6 +257,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     let config = Config::read(&binding.schedule_profile, uid).map_err(|_| CONFIG)?;
+    if config.empty_orders.is_some() {
+        return Err(CONFIG);
+    }
     config.validate_database(uid).map_err(|_| CONFIG)?;
     let deployment = config.deployment();
     let directory = config.native_db.parent().ok_or(CONFIG)?;

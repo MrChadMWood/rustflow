@@ -1,10 +1,10 @@
-//! Shared parser for the unchanged owner-private v1 schedule profile.
+//! Shared parser for the owner-private v1 schedule profile.
 use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS};
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
-    native_task::{Deployment, valid_key},
+    native_task::{Deployment, valid_digest, valid_key},
     native_trigger::{CatalogTaskCut, MAX_TRIGGER_REQUESTS},
 };
 use serde::Deserialize;
@@ -40,6 +40,7 @@ pub(super) struct Config {
     inputs: String,
     output_contract: String,
     pub(super) wake: Option<Wake>,
+    pub(super) empty_orders: Option<EmptyOrders>,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +53,28 @@ pub(super) struct Wake {
     // Optional for manual callers; a one-shot owner pins the revision at
     // designation time. This narrows the manual command, not its authority.
     pub(super) expected_cursor_revision: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EmptyOrders {
+    pub(super) snapshot: PathBuf,
+    pub(super) snapshot_sha256: String,
+    pub(super) expected_revision: i64,
+    pub(super) after: u64,
+    pub(super) through: u64,
+    pub(super) schema_version: u8,
+}
+
+impl EmptyOrders {
+    fn is_valid(&self) -> bool {
+        self.snapshot.is_absolute()
+            && valid_digest(&self.snapshot_sha256)
+            && self.expected_revision >= 0
+            && (self.expected_revision == 0) == (self.after == 0)
+            && self.through > self.after
+            && matches!(self.schema_version, 1 | 2)
+    }
 }
 
 impl Wake {
@@ -72,6 +95,10 @@ impl Config {
             || !valid_key(&config.namespace)
             || !valid_key(&config.incarnation)
             || config.tzif.len() > LIMITS.bytes
+            || config
+                .empty_orders
+                .as_ref()
+                .is_some_and(|orders| !orders.is_valid())
         {
             return Err(INVALID);
         }

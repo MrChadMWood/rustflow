@@ -1,4 +1,6 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
+#[path = "schedule_orders.rs"]
+mod orders_capture;
 #[path = "schedule_profile.rs"]
 mod schedule_profile;
 use flow_core::schedule::{DailyCivilSchedule, ScheduleAdmission, ScheduleWake};
@@ -142,18 +144,33 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     if store.deployment() != &deployment {
         return Err(INVALID);
     }
-    if let Operation::Resolve(Some(read)) = operation {
-        let admitted = files
-            .resolve_admission(&deployment, &schedule, &store, &mut meter)
-            .map_err(wake_error)?;
-        return read(&config.native_db, &store, &schedule, admitted);
-    }
-    let data = if !wake {
+    let typed = config
+        .empty_orders
+        .as_ref()
+        .map(|orders| orders.prepare(wake))
+        .transpose()?;
+    let mut capture_receipt = None;
+    let mut data = if !wake {
+        let admitted = if let Some(typed) = &typed {
+            files.resolve_empty_capture_admission(
+                &deployment,
+                &schedule,
+                &store,
+                &typed.operands(),
+                &mut meter,
+            )
+        } else {
+            files.resolve_admission(&deployment, &schedule, &store, &mut meter)
+        }
+        .map_err(wake_error)?;
+        if let Operation::Resolve(Some(read)) = operation {
+            return read(&config.native_db, &store, &schedule, admitted);
+        }
+        if let (Some(typed), Some(admission)) = (&typed, &admitted) {
+            capture_receipt = typed.resolve(&store, &admission.invocation)?;
+        }
         let accepted = files
             .resolve_acceptance(&deployment, &schedule, &store, &mut meter)
-            .map_err(wake_error)?;
-        let admitted = files
-            .resolve_admission(&deployment, &schedule, &store, &mut meter)
             .map_err(wake_error)?;
         json!({
             "acceptance": resolution(accepted.map(|result| {
@@ -217,12 +234,26 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
             WakeProgress::Discovery { next, selected } => {
                 let (status, selected) = if let Some(command) = selected {
                     let occurrence = command.occurrence();
-                    let (status, invocation) = match files
-                        .admit(&command, &mut store, &schedule, &mut meter)
-                        .map_err(wake_error)?
-                    {
+                    let admission = if let Some(typed) = &typed {
+                        files.admit_empty_capture(
+                            &command,
+                            &mut store,
+                            &schedule,
+                            &typed.operands(),
+                            &mut meter,
+                        )
+                    } else {
+                        files.admit(&command, &mut store, &schedule, &mut meter)
+                    }
+                    .map_err(wake_error)?;
+                    let (status, invocation) = match admission {
                         ScheduleAdmission::Waiting => ("waiting", None),
-                        ScheduleAdmission::Admitted(invocation) => ("admitted", Some(invocation)),
+                        ScheduleAdmission::Admitted(invocation) => {
+                            if let Some(typed) = &typed {
+                                capture_receipt = Some(typed.finish(&mut store, &invocation)?);
+                            }
+                            ("admitted", Some(invocation))
+                        }
                     };
                     (
                         status,
@@ -239,6 +270,9 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
             }
         }
     };
+    if typed.is_some() {
+        data["capture_receipt"] = json!(capture_receipt);
+    }
     Ok(data)
 }
 

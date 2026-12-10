@@ -696,6 +696,32 @@ array of changes in the selected window. This profile reads an immutable export
 supplied by the source owner. Scheduling polls and executing destination loads
 are separate operations.
 
+For an already provisioned daily schedule with an exact typed empty orders
+target, add an `empty_orders` object to its owner-private schedule profile:
+
+```json
+{
+  "snapshot": "/absolute/path/orders-2.json",
+  "snapshot_sha256": "sha256:<64 lowercase hex digits>",
+  "expected_revision": 1,
+  "after": 1,
+  "through": 2,
+  "schema_version": 2
+}
+```
+
+The provisioned target must bind the original occurrence, deployment, expected
+source checkpoint and empty outcome. Use the same snapshot and sequence pins
+as the manual poll. `flow schedule wake-once PROFILE` validates the snapshot
+before admitting work and refuses a window containing rows. The fresh
+occurrence admits and completes the capture through the native engine; the
+response includes `capture_receipt`. This profile targets one original empty
+occurrence. Batch scheduling and schedule provisioning are separate operations.
+
+Use `flow schedule resolve PROFILE` after an uncertain response. It can return
+the original capture receipt after the snapshot file is gone. An admission
+without a capture receipt does not grant permission to run the poll again.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each
