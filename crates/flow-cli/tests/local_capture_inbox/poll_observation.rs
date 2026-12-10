@@ -1,12 +1,10 @@
-//! A fixture-local source reader, not a stock worker completion attachment.
+//! Source snapshots through the private capture operator and native acceptance.
 #[path = "poll_observation/capture_window.rs"]
 mod capture_window;
 #[path = "poll_observation/checkpoint_race.rs"]
 mod checkpoint_race;
 #[path = "poll_observation/ordinary_binding.rs"]
 mod ordinary_binding;
-#[path = "../fixtures/sample_orders.rs"]
-mod sample_orders;
 #[path = "poll_observation/schema_lineage.rs"]
 mod schema_lineage;
 
@@ -15,12 +13,12 @@ use flow_model::{
     identity::blob_digest,
     native_task::{Checkpoint, Deployment, EmptyCapture, TaskCommands},
 };
+use flow_runtime::orders_snapshot::{
+    Completed, LIMIT, READER, Refusal, STREAM, V1, V2, cursor, input_pin, observe, schema, window,
+};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{SqliteTaskStore, local_preview::NAMESPACE},
-};
-use sample_orders::{
-    Completed, LIMIT, READER, Refusal, STREAM, V1, V2, cursor, input_pin, observe, schema, window,
 };
 use serde_json::{Value, json};
 use std::{
@@ -45,20 +43,18 @@ const CORRECTION: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":3,
 "columns":[["seq","uint64"],["order","string"],["quantity","uint32"],["currency","nullable-string"]],
 "changes":[{"seq":1,"order":"A-17","quantity":2},{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]}"#;
 
-impl Completed {
-    fn descriptor(&self, deployment: &Deployment, db: &Path, cas: &Path) -> Value {
-        let capture = &self.capture;
-        let poll = match &self.rows {
-            Some(rows) => json!({"kind":"batch", "artifact_root":cas, "utf8":rows}),
-            None => json!({"kind":"empty"}),
-        };
-        json!({
-            "version":1, "native_db":db, "namespace":deployment.namespace,
-            "incarnation":deployment.incarnation, "source":capture.source,
-            "expected_revision":capture.expected_revision, "next_cursor":capture.next_cursor,
-            "window":capture.window, "schema":capture.schema, "poll":poll
-        })
-    }
+fn descriptor(observation: &Completed, deployment: &Deployment, db: &Path, cas: &Path) -> Value {
+    let capture = &observation.capture;
+    let poll = match &observation.rows {
+        Some(rows) => json!({"kind":"batch", "artifact_root":cas, "utf8":rows}),
+        None => json!({"kind":"empty"}),
+    };
+    json!({
+        "version":1, "native_db":db, "namespace":deployment.namespace,
+        "incarnation":deployment.incarnation, "source":capture.source,
+        "expected_revision":capture.expected_revision, "next_cursor":capture.next_cursor,
+        "window":capture.window, "schema":capture.schema, "poll":poll
+    })
 }
 
 #[test]
@@ -127,7 +123,7 @@ fn journey(engine: &Path, inspect_schema_with: Option<&Path>) {
             Value::Null
         }
     };
-    let deployed = |observation: &Completed| observation.descriptor(&deployment, &db, &cas);
+    let deployed = |observation: &Completed| descriptor(observation, &deployment, &db, &cas);
     let source = root.0.join("source.json");
     let correction_source = root.0.join("later-source.json");
     let v1 = schema(&V1);

@@ -6,8 +6,8 @@ use flow_model::{
     native_task::{Checkpoint, EmptyCapture, Rejection},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_runtime::orders_snapshot::{STREAM, V1, cursor, schema, window};
 use flow_store::native_task::CommandError;
-use scheduled_capture::sample_orders::{STREAM, V1, cursor, schema, window};
 
 const GROUP: &str = "__daily_root_wheel_fixture";
 const NAMESPACE: &str = "workspace:r128:921aff948744423cb1710b8034272dee";

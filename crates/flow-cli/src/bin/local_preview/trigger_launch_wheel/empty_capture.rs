@@ -15,6 +15,7 @@ use flow_model::{
     },
     native_trigger::CatalogTaskCut,
 };
+use flow_runtime::orders_snapshot::{LIMIT, READER, STREAM, V1, cursor, schema, window};
 use flow_store::native_task::SqliteTaskStore;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,14 +25,8 @@ const TRIGGER: &str = "daily";
 const SUCCESSOR_TRIGGER: &str = "daily-empty-after-batch";
 const SUCCESSOR_KEY: &str = "schedule-tick-v1:172800";
 const TASK: &str = "poll-orders";
-const STREAM: &str = "sample-orders-v1";
 const SOURCE_FILE: &str = "sample-orders.json";
 const LEASE_MS: u32 = 35_000;
-const COLUMNS: [[&str; 2]; 3] = [
-    ["seq", "uint64"],
-    ["order", "string"],
-    ["quantity", "uint32"],
-];
 const OBSERVATION: Error = Error("DAILY_EMPTY_FIXTURE_OBSERVATION_REFUSED");
 const PREDECESSOR: Error = Error("DAILY_EMPTY_FIXTURE_PREDECESSOR_MISMATCH");
 const NOT_CAPTURE: Error = Error("DAILY_EMPTY_FIXTURE_NOT_CAPTURE");
@@ -54,6 +49,8 @@ struct Poll {
     predecessor_commit: Option<String>,
 }
 
+// The admitted empty poll requires the exact V1 history, not just an empty
+// suffix. In particular, even a null currency field is invalid here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -81,10 +78,6 @@ struct Prepared {
     after: u64,
 }
 
-fn cursor(seq: u64) -> String {
-    blob_digest(format!("fixture-order-sequence-v1\0{STREAM}\0{seq}").as_bytes())
-}
-
 impl Prepared {
     fn read(path: &Path) -> Result<Self, Error> {
         let poll: Poll = read_private_config(path, uid(), 4096).map_err(|_| CONFIG)?;
@@ -102,19 +95,8 @@ impl Prepared {
             source: STREAM.into(),
             expected_revision,
             next_cursor: cursor(after + 1),
-            window: blob_digest(
-                &serde_json::to_vec(&(
-                    "fixture-order-snapshot-range-v1",
-                    STREAM,
-                    after,
-                    after + 1,
-                    &poll.snapshot_digest,
-                ))
-                .map_err(|_| BINDING)?,
-            ),
-            schema: blob_digest(
-                &serde_json::to_vec(&("fixture-order-columns-v1", COLUMNS)).map_err(|_| BINDING)?,
-            ),
+            window: window(after, after + 1, &poll.snapshot_digest),
+            schema: schema(&V1),
         };
         // This domain binds the exact approved output (including predecessor
         // revision, window and schema) and snapshot to the deterministic run
@@ -203,11 +185,7 @@ impl Prepared {
                     "asset_coordinate:{}",
                     blob_digest(b"scheduled-order-landing")
                 )
-            || materialization.binding
-                != format!(
-                    "asset_binding:{}",
-                    blob_digest(b"fixture-admitted-order-source-reader-v1")
-                )
+            || materialization.binding != format!("asset_binding:{}", blob_digest(READER))
             || materialization.artifact.blob_digest()
                 != blob_digest(br#"[{"seq":1,"order":"A-17","quantity":2}]"#)
         {
@@ -221,7 +199,7 @@ impl Prepared {
 
     fn observe(&self, root: &Path) -> Result<&EmptyCapture, Error> {
         let bytes =
-            read_private_file(&root.join(SOURCE_FILE), uid(), 4096).map_err(|_| OBSERVATION)?;
+            read_private_file(&root.join(SOURCE_FILE), uid(), LIMIT).map_err(|_| OBSERVATION)?;
         if blob_digest(&bytes) != self.poll.snapshot_digest {
             return Err(OBSERVATION);
         }
@@ -238,7 +216,7 @@ impl Prepared {
         };
         if stream != STREAM
             || sealed_through != self.after + 1
-            || columns != COLUMNS
+            || columns != V1
             || !expected_history
         {
             return Err(OBSERVATION);

@@ -1,4 +1,4 @@
-//! Bounded reader for the private R32-J source snapshots.
+//! Bounded reader for content-pinned `sample-orders-v1` source snapshots.
 use flow_model::{
     identity::blob_digest,
     native_task::{Checkpoint, EmptyCapture},
@@ -11,15 +11,15 @@ use std::{
     path::Path,
 };
 
-pub(crate) const STREAM: &str = "sample-orders-v1";
-pub(crate) const LIMIT: u64 = 4096;
-pub(crate) const READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
-pub(crate) const V1: [[&str; 2]; 3] = [
+pub const STREAM: &str = "sample-orders-v1";
+pub const LIMIT: u64 = 4096;
+pub const READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
+pub const V1: [[&str; 2]; 3] = [
     ["seq", "uint64"],
     ["order", "string"],
     ["quantity", "uint32"],
 ];
-pub(crate) const V2: [[&str; 2]; 4] = [
+pub const V2: [[&str; 2]; 4] = [
     ["seq", "uint64"],
     ["order", "string"],
     ["quantity", "uint32"],
@@ -45,15 +45,15 @@ struct Change {
     currency: Option<String>,
 }
 
-pub(crate) struct Completed {
-    pub(crate) capture: EmptyCapture,
-    pub(crate) rows: Option<String>,
-    pub(crate) snapshot_pin: String,
-    pub(crate) columns: Vec<[String; 2]>,
+pub struct Completed {
+    pub capture: EmptyCapture,
+    pub rows: Option<String>,
+    pub snapshot_pin: String,
+    pub columns: Vec<[String; 2]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     Read(io::ErrorKind),
     Unbounded,
     SnapshotSubstitution,
@@ -61,15 +61,15 @@ pub(crate) enum Refusal {
     WrongPredecessor,
 }
 
-pub(crate) fn cursor(seq: u64) -> String {
+pub fn cursor(seq: u64) -> String {
     blob_digest(format!("fixture-order-sequence-v1\0{STREAM}\0{seq}").as_bytes())
 }
 
-pub(crate) fn schema(columns: &impl Serialize) -> String {
+pub fn schema(columns: &impl Serialize) -> String {
     blob_digest(&serde_json::to_vec(&("fixture-order-columns-v1", columns)).unwrap())
 }
 
-pub(crate) fn window(after: u64, through: u64, snapshot_pin: &str) -> String {
+pub fn window(after: u64, through: u64, snapshot_pin: &str) -> String {
     blob_digest(
         &serde_json::to_vec(&(
             "fixture-order-snapshot-range-v1",
@@ -82,7 +82,7 @@ pub(crate) fn window(after: u64, through: u64, snapshot_pin: &str) -> String {
     )
 }
 
-pub(crate) fn input_pin(
+pub fn input_pin(
     identity: &impl Serialize,
     head: &Checkpoint,
     after: u64,
@@ -104,7 +104,10 @@ pub(crate) fn input_pin(
     )
 }
 
-pub(crate) fn observe(
+/// Read a pinned snapshot sealed through `through` and project `(after, through]`.
+/// `after` must identify the given checkpoint; an empty projection still
+/// carries the observed schema, window and next cursor.
+pub fn observe(
     file: &Path,
     snapshot_pin: &str,
     head: &Checkpoint,

@@ -92,7 +92,8 @@ fn race(engine: &Path) {
         long.capture.contract_digest(),
         "installed ingress uses one invocation/commit key per predecessor"
     );
-    let descriptor = |observation: &Completed| observation.descriptor(&deployment, &db, &cas);
+    let descriptor =
+        |observation: &Completed| super::descriptor(observation, &deployment, &db, &cas);
     let write = |name: &str, value: &Value| {
         let path = root.0.join(name);
         OpenOptions::new()

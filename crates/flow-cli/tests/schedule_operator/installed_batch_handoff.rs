@@ -10,10 +10,10 @@ use flow_model::{
         ResultBundle, ReturnValue,
     },
 };
-use flow_store::{native_artifacts::LocalArtifacts, native_task::CommandError};
-use scheduled_capture::sample_orders::{
+use flow_runtime::orders_snapshot::{
     LIMIT, READER, Refusal, STREAM, V1, cursor, input_pin, observe, schema, window,
 };
+use flow_store::{native_artifacts::LocalArtifacts, native_task::CommandError};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "operator-scheduled-batch")]

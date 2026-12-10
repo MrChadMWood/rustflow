@@ -8,9 +8,11 @@ use crate::{
 use flow_model::{native_history::OutcomeBatch, native_task::Checkpoint};
 use std::{io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
-#[path = "../../../flow-cli/tests/fixtures/sample_orders.rs"]
-mod sample_orders;
-use sample_orders::{LIMIT, READER, Refusal, STREAM, input_pin, observe};
+// Reuse the reader in this store unit test without depending on flow-runtime,
+// which itself depends on flow-store.
+#[path = "../../../flow-runtime/src/orders_snapshot.rs"]
+mod orders_snapshot;
+use orders_snapshot::{LIMIT, READER, Refusal, STREAM, input_pin, observe, schema};
 
 // Exact original and correction from the R32-J observed-source fixture.
 // Pin the bytes independently of the observed rows and the native receipt.
@@ -183,10 +185,7 @@ fn observed_sample_freshness_reopens_exact_historical_input_without_issuing_hold
         )
         .unwrap();
         assert_eq!(observed.snapshot_pin, snapshot.pin);
-        assert_eq!(
-            observed.capture.schema,
-            sample_orders::schema(&observed.columns)
-        );
+        assert_eq!(observed.capture.schema, schema(&observed.columns));
         let bytes = observed.rows.as_deref().unwrap().as_bytes();
         let artifact = cas.install(bytes, LIMIT, deadline()).unwrap();
         let bundle = ResultBundle::new(

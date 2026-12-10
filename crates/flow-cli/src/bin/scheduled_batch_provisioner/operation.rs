@@ -16,7 +16,10 @@ use flow_model::{
         OutputEvidence, ProposedOutcome, ResultBundle,
     },
 };
-use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
+use flow_runtime::{
+    operator_recovery::unix_inbox::trusted_parents,
+    orders_snapshot::{LIMIT, READER, STREAM, V1, cursor, schema, window},
+};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::SqliteTaskStore,
@@ -37,15 +40,7 @@ const TRIGGER: &str = "daily";
 const DAY: i64 = 86_400;
 const KEY: &str = "schedule-tick-v1:86400";
 const TASK: &str = "poll-orders";
-const SOURCE: &str = "sample-orders-v1";
 const ASSET: &str = "scheduled-order-landing";
-const READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
-const COLUMNS: [[&str; 2]; 3] = [
-    ["seq", "uint64"],
-    ["order", "string"],
-    ["quantity", "uint32"],
-];
-const LIMIT: u64 = 4096;
 
 const CONFIG: Error = Error("INVALID_SCHEDULED_BATCH_CONFIG");
 const HANDOFF: Error = Error("SCHEDULED_BATCH_HANDOFF_REFUSED");
@@ -66,6 +61,8 @@ struct Binding {
     member_length: u64,
 }
 
+// This occurrence requires a single strict V1 row, with no currency field
+// (even null), before the distinct prepared-member check.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -97,19 +94,11 @@ impl Prepared {
     fn new(binding: &Binding, schedule: &DailyCivilSchedule<'_>) -> Result<Self, Error> {
         let run = trigger_run_id(NAMESPACE, TRIGGER, KEY).ok_or(BINDING)?;
         let capture = EmptyCapture {
-            source: SOURCE.into(),
+            source: STREAM.into(),
             expected_revision: 0,
-            next_cursor: blob_digest(
-                format!("fixture-order-sequence-v1\0{SOURCE}\0{}", 1).as_bytes(),
-            ),
-            window: pin(&(
-                "fixture-order-snapshot-range-v1",
-                SOURCE,
-                0,
-                1,
-                &binding.snapshot_digest,
-            ))?,
-            schema: pin(&("fixture-order-columns-v1", COLUMNS))?,
+            next_cursor: cursor(1),
+            window: window(0, 1, &binding.snapshot_digest),
+            schema: schema(&V1),
         };
         let slot = EmptyOutputSlot {
             asset: ASSET.into(),
@@ -169,9 +158,9 @@ impl Prepared {
         }
         let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|_| OBSERVATION)?;
         let [row] = &snapshot.changes;
-        if snapshot.stream != SOURCE
+        if snapshot.stream != STREAM
             || snapshot.sealed_through != 1
-            || snapshot.columns != COLUMNS
+            || snapshot.columns != V1
             || row.seq != 1
             || row.order.is_empty()
             || row.order.len() > 64
@@ -224,7 +213,7 @@ impl Prepared {
         {
             return Err(BINDING);
         }
-        let page = store.capture_batches(SOURCE, 1, 0, 1).map_err(|_| NATIVE)?;
+        let page = store.capture_batches(STREAM, 1, 0, 1).map_err(|_| NATIVE)?;
         let [batch] = page.batches.as_slice() else {
             return Err(BINDING);
         };
@@ -238,12 +227,6 @@ impl Prepared {
         }
         Ok(Some(receipt))
     }
-}
-
-fn pin(value: &impl Serialize) -> Result<String, Error> {
-    Ok(blob_digest(
-        &serde_json::to_vec(value).map_err(|_| BINDING)?,
-    ))
 }
 
 fn enrolled_owner() -> Result<u32, Error> {
@@ -377,7 +360,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
             "request_key":KEY,
             "receipt":receipt,
             "capture":{
-                "source":SOURCE,
+                "source":STREAM,
                 "revision":1,
                 "cursor":prepared.capture.next_cursor,
                 "window":prepared.capture.window,

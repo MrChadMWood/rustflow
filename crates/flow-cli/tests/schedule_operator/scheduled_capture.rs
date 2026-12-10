@@ -1,6 +1,4 @@
 //! Source-built timer admission and native empty capture on the same attempt.
-#[path = "../fixtures/sample_orders.rs"]
-pub(super) mod sample_orders;
 
 use super::*;
 use flow_core::capture_order::InitialBoundary;
@@ -8,8 +6,10 @@ use flow_model::{
     native_task::{Checkpoint, EmptyCapture, Rejection, trigger_run_id},
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
+use flow_runtime::orders_snapshot::{
+    READER, Refusal, STREAM, V1, cursor, input_pin, observe, schema, window,
+};
 use flow_store::native_task::CommandError;
-use sample_orders::{READER, Refusal, STREAM, V1, cursor, input_pin, observe, schema, window};
 
 const NAMESPACE: &str = "workspace:r128:921aff948744423cb1710b8034272dee";
 const KEY: &str = "schedule-tick-v1:86400";
