@@ -1637,6 +1637,52 @@ The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.
 
+##### Owner-approved daily task success on the ordered wake
+
+The owner may set `daily_predecessor` in `orders_merge_operator provision-pair`
+when `sensor_trigger` is configured. The owner manifest binds this policy to
+the second exact operation. Its `consumer_day` is the approved civil-day
+assignment for that operation, expressed as days since 1970-01-01
+independently of the source revision. The other policy fields are:
+
+- `tzif` (an array of bytes), `horizon_start_utc`, and `horizon_end_utc`
+  identify the pinned calendar.
+- `second_of_day`, `max_lateness_seconds`, and `target_digest` match the
+  registered one-day schedule and its ordinary task cut.
+- `original` is `{trigger, evaluation}` for the previous civil day. The
+  optional `repair` uses the same fields to name a distinct registered
+  trigger and exact evaluation for that same day, calendar, and task cut.
+
+The wake first checks the sparse destination predecessor as usual. It then
+checks the exact daily evaluation and ordinary task evidence in the native
+wake transaction. An unknown evaluation, pending or running task, or recovery
+hold still waits, with no trigger advance. Only a verified missed deadline
+or civil gap, or an accepted failed task without a recovery hold, is definitive.
+The configured `on_unsatisfied` action is `wait_for_repair`, `skip`, or
+`fail_before_execution`. A before-execution result retains the exact reason
+under the trigger evaluation, with no run, invocation, attempt, reservation,
+or destination effect. `sensor-resolve` with the original profile reads
+that decision back. These records are not completed task receipts.
+
+For `wait_for_repair`, a subsequent wake uses the next trigger revision
+and the same observation and operation. Only success from the preapproved
+repair admits it, using the original sparse ordering and reservation path.
+The earlier wait and its original evidence remain readable. A daily ordinary
+success is not a sparse destination confirmation and cannot substitute for
+one. Skip and fail do not mark any capture input consumed.
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --ordered-daily-policy "$installed_flow_local"
+```
+
+This mapped control uses the installed source capture engine and the separately
+built sidecar. It covers a missed-day skip, a running then held prior day,
+settled failure, and a failed prior day repaired by its exact preapproved
+replacement. It uses one local SQLite workspace and does not exercise
+two-node scheduling or general backfills.
+
 ### Native trigger acceptance
 
 `SqliteTaskStore` reads a trigger cursor before evaluation and compares its

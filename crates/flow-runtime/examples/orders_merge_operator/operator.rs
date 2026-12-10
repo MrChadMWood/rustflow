@@ -219,7 +219,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         Some("resolve-pair") if uid == 0 => provision::resolve(load(config, uid)?),
         Some("sensor-wake") => sensor::wake(load(config, uid)?, uid),
         Some("sensor-resolve") => sensor::resolve(load(config, uid)?, uid),
-        Some(mode @ ("bind-order" | "submit" | "run")) => run(load(config, uid)?, uid, mode),
+        Some(mode @ ("bind-order" | "submit" | "run")) => run(load(config, uid)?, uid, mode, false),
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
             serve_receipt(cfg, uid)?;
@@ -240,7 +240,7 @@ fn serve_receipt(cfg: ReceiptConfig, uid: u32) -> Result<(), Error> {
     endpoint::serve(&binding, &receipt)
 }
 
-fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
+fn run(cfg: DispatchConfig, uid: u32, mode: &str, sensor_launch: bool) -> Result<Value, Error> {
     let binding = cfg.binding.bind()?;
     if uid != binding.roles.operator_uid {
         return Err(CONFIG);
@@ -254,6 +254,17 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
     let selected = store.plan_capture_inputs(&request).map_err(|_| CONFIG)?;
     let input = binding.selected_input(&selected).ok_or(CONFIG)?;
     let association = association(cfg.target_manifest.as_deref(), &binding)?;
+    if mode == "run"
+        && !sensor_launch
+        && association.as_ref().is_some_and(|pair| {
+            pair.predecessor(&binding).is_some()
+                && pair
+                    .sensor()
+                    .is_some_and(|sensor| sensor.daily_predecessor.is_some())
+        })
+    {
+        return Err(CONFIG);
+    }
     if association
         .as_ref()
         .and_then(|pair| pair.sensor())

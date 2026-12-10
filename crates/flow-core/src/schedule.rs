@@ -312,6 +312,36 @@ impl<'a> DailyCivilSchedule<'a> {
         Ok(cut)
     }
 
+    /// Verify the exact retained page and read one civil day's decision. In
+    /// particular, only an explicit missed day or civil gap proves absence.
+    pub fn verify_day(
+        &self,
+        evaluation: &TriggerEvaluation,
+        day: i64,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<TickDecision, Error> {
+        let mismatch = Error("SCHEDULE_OCCURRENCE_MISMATCH");
+        let (cut, first, entries) = self.page_fields(&evaluation.next_cursor)?;
+        let index =
+            usize::try_from(day.checked_sub(first).ok_or(mismatch)?).map_err(|_| mismatch)?;
+        let entry = entries.get(index).ok_or(mismatch)?;
+        if !self.matches_page(evaluation, cut, first, entries, charge)? {
+            return Err(mismatch);
+        }
+        let time = read_i64(&entry[1..]);
+        match entry[0] {
+            0 => Ok(TickDecision::CivilGap { settled_utc: time }),
+            1 => Ok(TickDecision::MissedDeadline { due_utc: time }),
+            2 => Ok(TickDecision::Request { due_utc: time }),
+            _ => Err(mismatch),
+        }
+    }
+
+    pub fn day_request_key(&self, day: i64) -> Result<String, Error> {
+        let local = local_seconds(day, self.spec.second_of_day)?;
+        Ok(format!("{SCHEDULE_TICK_KEY_PREFIX}{local}"))
+    }
+
     /// Append candidates from one retained evaluation. Non-schedule or changed
     /// pages are not eligible; work-meter and reconstruction errors propagate.
     /// Only a store snapshot may supply the acceptance and pending facts.

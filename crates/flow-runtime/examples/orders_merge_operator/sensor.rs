@@ -1,7 +1,7 @@
 //! Explicit one-request wake for an owner-approved ordered destination member.
 use super::*;
 use flow_store::native_task::{
-    CatalogRecoveryHold, OrderedCaptureLoad, OrderedCaptureWake, OrderedSensorAdmission,
+    CatalogRecoveryHold, OrderedCaptureLoad, OrderedCaptureWake, OrderedSensorDecision,
 };
 
 #[derive(Deserialize)]
@@ -13,17 +13,36 @@ pub(super) struct Config {
 }
 
 pub(super) fn wake(cfg: Config, uid: u32) -> Result<Value, Error> {
-    let Some((admission, store)) = admission(&cfg, uid, true)? else {
+    let Some((decision, store)) = admission(&cfg, uid, true)? else {
         return Ok(json!({"version": 1, "status": "waiting"}));
     };
     drop(store);
-    let delivery = run(cfg.dispatch, uid, "run")?;
-    Ok(json!({"version": 1, "status": "admitted", "admission": admission, "delivery": delivery}))
+    match decision {
+        OrderedSensorDecision::BeforeExecution(request, decision) => Ok(
+            json!({"version": 1, "status": "before_execution", "request": request, "decision": decision}),
+        ),
+        OrderedSensorDecision::Admit(admission, decision) => {
+            let delivery = run(cfg.dispatch, uid, "run", true)?;
+            let mut report = json!({"version": 1, "status": "admitted", "admission": admission, "delivery": delivery});
+            if let Some(decision) = decision {
+                report["decision"] = json!(decision);
+            }
+            Ok(report)
+        }
+    }
 }
 
 pub(super) fn resolve(cfg: Config, uid: u32) -> Result<Value, Error> {
-    let Some((admission, store)) = admission(&cfg, uid, false)? else {
+    let Some((decision, store)) = admission(&cfg, uid, false)? else {
         return Ok(json!({"version": 1, "status": "unadmitted"}));
+    };
+    let (admission, decision) = match decision {
+        OrderedSensorDecision::BeforeExecution(request, decision) => {
+            return Ok(
+                json!({"version": 1, "status": "before_execution", "request": request, "decision": decision}),
+            );
+        }
+        OrderedSensorDecision::Admit(admission, decision) => (admission, decision),
     };
     let evidence = store
         .read_catalog_invocation(&admission.invocation)
@@ -36,17 +55,21 @@ pub(super) fn resolve(cfg: Config, uid: u32) -> Result<Value, Error> {
         })),
         Some(_) => return Err(CONFIG),
     };
-    Ok(json!({
+    let mut report = json!({
         "version": 1, "status": "admitted", "admission": admission,
         "receipt": evidence.accepted, "hold": held,
-    }))
+    });
+    if let Some(decision) = decision {
+        report["decision"] = json!(decision);
+    }
+    Ok(report)
 }
 
 fn admission(
     cfg: &Config,
     uid: u32,
     wake: bool,
-) -> Result<Option<(OrderedSensorAdmission, SqliteTaskStore)>, Error> {
+) -> Result<Option<(OrderedSensorDecision, SqliteTaskStore)>, Error> {
     let dispatch = &cfg.dispatch;
     let binding = dispatch.binding.clone().bind()?;
     if uid != binding.roles.operator_uid {
@@ -93,6 +116,9 @@ fn admission(
         trigger: &approved.trigger,
         expected_revision: cfg.expected_revision,
         source_cut: cfg.source_cut,
+        daily: pair
+            .predecessor(&binding)
+            .and(approved.daily_predecessor.as_ref()),
     };
     if !wake {
         let retained = store

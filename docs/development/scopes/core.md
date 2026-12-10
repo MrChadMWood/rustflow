@@ -964,6 +964,11 @@ one-day-lag requirement in the pinned TIME space, preserving every other
 partition axis. An initial boundary requires explicit seed policy; missing
 evidence does not establish one. This is separate from sparse batch order.
 
+The [owner-approved ordered wake](store.md#owner-approved-daily-task-success-on-the-ordered-wake)
+reuses the single-predecessor task-success predicate for an exact registered
+prior-day schedule. SQLite owns the evidence checks and retains the decision in
+the trigger ledger; the ordinary task runner keeps its existing contract.
+
 The query names the exact deployment, immutable evidence revision, required
 producer invocation, and evidence type. Task success uses the settled accepted
 receipt. Materialization additionally requires the exact output binding and

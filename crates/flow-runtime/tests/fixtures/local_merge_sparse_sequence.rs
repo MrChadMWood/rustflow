@@ -4,13 +4,16 @@ use flow_core::capture_order::{
     AcceptancePolicy, ApplicationEvidence, AuthorizedOrder, Decision, InitialBoundary, Requirement,
     UnsatisfiedAction,
 };
+use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, ScheduleAdmission, ScheduleWake};
 use flow_model::{
     Limits,
     artifact_ref::ArtifactRef,
     asset::{AssetKey, AssetPayload, DeploymentScope, PartitionCoordinate, PartitionSpace},
+    calendar::PinnedCalendar,
     native_consumption::ConsumptionScope,
     native_selection::CaptureSelection,
     native_task::{AcceptedCaptureBatch, Deployment},
+    native_trigger::CatalogTaskCut,
     protected_admission::{StableKey, WriteScope, WriteSet},
     release::AssetCoordinate,
 };
@@ -19,7 +22,10 @@ use flow_runtime::{
     orders_snapshot::{self, STREAM, V1, V2, cursor, schema, window},
     protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
-use flow_store::native_task::ordered_sensor_run_id;
+use flow_store::{
+    native_task::{DailyPredecessorPolicy, DailySchedulePoint, ordered_sensor_run_id},
+    schedule_wake::{DailyWakeStore, WakeInput, prepare_wake},
+};
 use std::os::unix::fs::MetadataExt;
 
 const TARGET: &str = "warehouse";
@@ -279,6 +285,20 @@ fn installed_captures(
 
 type SnapshotPoll<'a> = (u64, &'a [u8], u8, String, Option<&'a str>);
 
+fn utc_calendar() -> Vec<u8> {
+    let mut tzif = b"TZif\0".to_vec();
+    tzif.extend_from_slice(&[0; 15]);
+    for n in [0u32, 0, 0, 2, 1, 4] {
+        tzif.extend_from_slice(&n.to_be_bytes());
+    }
+    for n in [-2 * 86_400i32, 10 * 86_400] {
+        tzif.extend_from_slice(&n.to_be_bytes());
+    }
+    tzif.extend_from_slice(&[0; 8]); // Two transition indices and one UTC type.
+    tzif.extend_from_slice(b"UTC\0");
+    tzif
+}
+
 fn scheduled_captures<const N: usize>(
     engine: &Path,
     workspace: &Path,
@@ -291,17 +311,7 @@ fn scheduled_captures<const N: usize>(
         .deployment()
         .clone();
     const DAY: i64 = 86_400;
-    // A bounded UTC calendar matching the installed schedule operator fixture.
-    let mut tzif = b"TZif\0".to_vec();
-    tzif.extend_from_slice(&[0; 15]);
-    for n in [0u32, 0, 0, 2, 1, 4] {
-        tzif.extend_from_slice(&n.to_be_bytes());
-    }
-    for n in [-2 * DAY, 10 * DAY] {
-        tzif.extend_from_slice(&i32::try_from(n).unwrap().to_be_bytes());
-    }
-    tzif.extend_from_slice(&[0; 8]); // Two transition indices and one UTC type.
-    tzif.extend_from_slice(b"UTC\0");
+    let tzif = utc_calendar();
     let schedule = |action: &str, profile: &Path| {
         json_reply(
             command_as(engine, private, Some(OPERATOR))
@@ -463,12 +473,173 @@ pub(super) fn check_sensor(engine: &Path) {
     check_pair(true, Some(engine), true, false, true);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DailyCase {
+    Missing,
+    Held,
+    Failed,
+    Repaired,
+}
+
+struct DailyFixture {
+    policy: DailyPredecessorPolicy,
+    original: Option<InvocationId>,
+    repair: Option<InvocationId>,
+    unapproved: Option<InvocationId>,
+}
+
+impl DailyFixture {
+    fn prepare(store: &mut SqliteTaskStore, case: DailyCase) -> Self {
+        let limits = Limits {
+            bytes: 4096,
+            depth: 16,
+            nodes: 1024,
+            integer_digits: 32,
+        };
+        let tzif = utc_calendar();
+        let horizon = (0, 5 * 86_400);
+        let mut meter = |_| Ok(());
+        let calendar =
+            PinnedCalendar::from_tzif(&tzif, horizon.0, horizon.1, limits, &mut meter).unwrap();
+        let cut = CatalogTaskCut {
+            task: "validate-daily-orders".into(),
+            definition: blob_digest(b"daily validation"),
+            inputs: blob_digest(b"prior day orders"),
+            output_contract: blob_digest(b"ordinary validation outcome"),
+        };
+        let target_digest = store.publish_catalog_task_cut(&cut).unwrap();
+        let spec = DailyCivilSpec {
+            first_day: 1,
+            last_day: 1,
+            second_of_day: 0,
+            max_lateness_seconds: 60,
+        };
+        let mut register = |trigger: &str, observed_utc| {
+            let schedule =
+                DailyCivilSchedule::new(trigger, spec, &calendar, &cut, limits, &mut meter)
+                    .unwrap();
+            store.register_daily_schedule(&schedule).unwrap();
+            let cursor = store.trigger_cursor(trigger).unwrap();
+            let ScheduleWake::Prepared(page) = schedule
+                .prepare(&cursor, observed_utc, 1, &mut meter)
+                .unwrap()
+            else {
+                panic!("expected a settled day");
+            };
+            let evaluation = page.evaluation.id.clone();
+            let wake = prepare_wake(
+                store.deployment(),
+                &schedule,
+                WakeInput {
+                    original_cursor: &cursor,
+                    observed_utc,
+                    page_days: 1,
+                    evaluation_id: Some(&evaluation),
+                },
+                &mut meter,
+            )
+            .unwrap();
+            assert!(store.accept_daily_wake(&schedule, &wake).unwrap());
+            let id = page.evaluation.requests.first().map(|request| {
+                let ScheduleAdmission::Admitted(id) = store
+                    .admit_daily_schedule_occurrence(
+                        &schedule,
+                        &evaluation,
+                        &request.key,
+                        &mut meter,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected a native invocation");
+                };
+                id
+            });
+            (
+                DailySchedulePoint {
+                    trigger: trigger.into(),
+                    evaluation,
+                },
+                id,
+            )
+        };
+        let (original_point, original) = register(
+            "orders-daily-validation",
+            if case == DailyCase::Missing {
+                86_461
+            } else {
+                86_400
+            },
+        );
+        let (repair_point, repair) = if case == DailyCase::Repaired {
+            let (point, id) = register("orders-daily-validation-approved-repair", 86_400);
+            (Some(point), id)
+        } else {
+            (None, None)
+        };
+        let unapproved = (case == DailyCase::Repaired).then(|| {
+            register("orders-daily-validation-unapproved", 86_400)
+                .1
+                .unwrap()
+        });
+        Self {
+            policy: DailyPredecessorPolicy {
+                consumer_day: 2,
+                second_of_day: spec.second_of_day,
+                max_lateness_seconds: spec.max_lateness_seconds,
+                tzif,
+                horizon_start_utc: horizon.0,
+                horizon_end_utc: horizon.1,
+                target_digest,
+                on_unsatisfied: match case {
+                    DailyCase::Missing => UnsatisfiedAction::Skip,
+                    DailyCase::Held | DailyCase::Failed => UnsatisfiedAction::FailBeforeExecution,
+                    DailyCase::Repaired => UnsatisfiedAction::WaitForRepair,
+                },
+                original: original_point,
+                repair: repair_point,
+            },
+            original,
+            repair,
+            unapproved,
+        }
+    }
+}
+
+pub(super) fn check_daily_policy(engine: &Path) {
+    for case in [
+        DailyCase::Missing,
+        DailyCase::Held,
+        DailyCase::Failed,
+        DailyCase::Repaired,
+    ] {
+        check_pair_with_policy(true, Some(engine), false, false, true, Some(case));
+    }
+}
+
 fn check_pair(
     associated: bool,
     capture_engine: Option<&Path>,
     lose_ack: bool,
     cross_run: bool,
     sensor: bool,
+) {
+    check_pair_with_policy(
+        associated,
+        capture_engine,
+        lose_ack,
+        cross_run,
+        sensor,
+        None,
+    );
+}
+
+fn check_pair_with_policy(
+    associated: bool,
+    capture_engine: Option<&Path>,
+    lose_ack: bool,
+    cross_run: bool,
+    sensor: bool,
+    daily_case: Option<DailyCase>,
 ) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
@@ -541,6 +712,8 @@ fn check_pair(
             )
         };
     let source = first.source.as_str();
+    let daily = daily_case
+        .map(|case| DailyFixture::prepare(&mut SqliteTaskStore::open(&native).unwrap(), case));
 
     // The stopped journey adds P4 only after the held P3 launch. The
     // standalone wake control already has a later empty when it wakes.
@@ -748,6 +921,9 @@ fn check_pair(
         });
         if sensor {
             cfg["sensor_trigger"] = json!(SENSOR);
+        }
+        if let Some(daily) = &daily {
+            cfg["daily_predecessor"] = json!(daily.policy);
         }
         let mut wrong = cfg.clone();
         wrong["operations"][0]["commit"] = json!(empty_pin.commit);
@@ -1200,6 +1376,128 @@ fn check_pair(
             crossed["dispatch"]["order"]["prior"] = json!({"revision":2,"commit":empty_pin.commit});
             refused(invoke("sensor-wake", &crossed), "MERGE_BINDING_REFUSED");
             assert_eq!(store.trigger_cursor(SENSOR).unwrap().revision, 1);
+        }
+        if let Some((case, daily)) = daily_case.zip(daily) {
+            let profile = wake_profile(&next_dispatch, 1);
+            let head = store.trigger_cursor(SENSOR).unwrap();
+            let target = fs::read(&dest).unwrap();
+            let no_effect = |revision| {
+                assert_eq!(store.trigger_cursor(SENSOR).unwrap().revision, revision);
+                assert!(
+                    store
+                        .read_catalog_invocation(&successor.id)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(
+                    store
+                        .lookup_trigger_run(SENSOR, successor.intent.operation())
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(fs::read(&dest).unwrap(), target);
+            };
+            let mut writer = SqliteTaskStore::open(&native).unwrap();
+            let worker = writer.register_worker("daily-validator").unwrap();
+            if let Some(id) = &daily.original {
+                assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+                no_effect(head.revision);
+                let running = writer.claim(id, &worker, 60_000).unwrap().unwrap();
+                assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+                no_effect(head.revision);
+                if case == DailyCase::Held {
+                    assert_eq!(writer.cancel(id).unwrap(), Cancellation::HeldForRecovery);
+                    assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+                    assert_eq!(
+                        json_reply(invoke("sensor-resolve", &profile))["status"],
+                        "unadmitted"
+                    );
+                    no_effect(head.revision);
+                    return;
+                }
+                writer
+                    .complete(&Completion {
+                        fence: running.fence,
+                        commit: "daily-original-failure".into(),
+                        status: OutcomeStatus::Failed,
+                        outcome: blob_digest(b"failed daily validation"),
+                    })
+                    .unwrap();
+            }
+            let report = json_reply(launch(&next_dispatch, 1));
+            assert_eq!(report["status"], "before_execution");
+            assert_eq!(
+                report["decision"]["disposition"],
+                match case {
+                    DailyCase::Missing => "skipped",
+                    DailyCase::Failed => "failed_before_execution",
+                    DailyCase::Repaired => "wait_for_repair",
+                    DailyCase::Held => unreachable!(),
+                }
+            );
+            let original = &report["decision"]["original"];
+            assert_eq!(original["evaluation"], daily.policy.original.evaluation);
+            assert_eq!(original["day"], 1);
+            if case == DailyCase::Missing {
+                assert_eq!(
+                    original["reason"],
+                    json!({"kind":"missed_deadline", "due_utc":86_400})
+                );
+            } else {
+                assert_eq!(original["reason"]["receipt"], "daily-original-failure");
+                assert_eq!(original["reason"]["invocation"], json!(daily.original));
+            }
+            assert_eq!(json_reply(invoke("sensor-resolve", &profile)), report);
+            assert_eq!(json_reply(launch(&next_dispatch, 1)), report);
+            refused(invoke("run", &next_dispatch), "MERGE_BINDING_REFUSED");
+            no_effect(head.revision + 1);
+            if let Some(repair) = daily.repair {
+                let succeed = |writer: &mut SqliteTaskStore, id: &InvocationId, commit: &str| {
+                    let admitted = writer.claim(id, &worker, 60_000).unwrap().unwrap();
+                    writer
+                        .complete(&Completion {
+                            fence: admitted.fence,
+                            commit: commit.into(),
+                            status: OutcomeStatus::Succeeded,
+                            outcome: blob_digest(b"successful daily validation"),
+                        })
+                        .unwrap();
+                };
+                succeed(
+                    &mut writer,
+                    &daily.unapproved.unwrap(),
+                    "daily-unapproved-repair",
+                );
+                assert_eq!(json_reply(launch(&next_dispatch, 2))["status"], "waiting");
+                no_effect(head.revision + 1);
+                succeed(&mut writer, &repair, "daily-approved-repair");
+                reader_config(&successor);
+                let server = ReceiptService::start(&merge, &root.0, &reader_path);
+                let admitted = json_reply(launch(&next_dispatch, 2));
+                assert_eq!(json_reply(server.finish())["status"], "served");
+                assert_eq!(admitted["status"], "admitted");
+                assert_eq!(admitted["decision"]["original"], *original);
+                assert_eq!(
+                    admitted["decision"]["repair"]["reason"]["invocation"],
+                    json!(repair)
+                );
+                assert_eq!(
+                    admitted["decision"]["repair"]["reason"]["receipt"],
+                    "daily-approved-repair"
+                );
+                assert_eq!(admitted["admission"]["invocation"], json!(successor.id));
+                assert_eq!(
+                    admitted["admission"]["request"],
+                    successor.intent.operation()
+                );
+                assert_eq!(saved().2, 2);
+                assert_eq!(json_reply(invoke("sensor-resolve", &profile)), report);
+                let resolved =
+                    json_reply(invoke("sensor-resolve", &wake_profile(&next_dispatch, 2)));
+                assert_eq!(resolved["decision"], admitted["decision"]);
+                assert!(resolved["receipt"].is_object());
+            }
+            return;
         }
         if cross_run {
             // P1 is normally confirmed. P3 applies on the same target but has

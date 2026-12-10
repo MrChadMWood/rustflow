@@ -973,7 +973,10 @@ fn publish_cut(tx: &Connection, cut: &CatalogTaskCut, digest: String) -> Result<
     Ok(digest)
 }
 
-pub(super) fn read_cut(tx: &Connection, digest: &str) -> Result<Option<CatalogTaskCut>> {
+pub(in crate::native_task) fn read_cut(
+    tx: &Connection,
+    digest: &str,
+) -> Result<Option<CatalogTaskCut>> {
     let cut = tx.query_row("SELECT task, definition, inputs, output_contract FROM catalog_task_cut WHERE digest = ?1", [digest], |row| {
         Ok(CatalogTaskCut { task: row.get(0)?, definition: row.get(1)?, inputs: row.get(2)?, output_contract: row.get(3)? })
     }).optional()?;
@@ -984,6 +987,51 @@ pub(super) fn read_cut(tx: &Connection, digest: &str) -> Result<Option<CatalogTa
         return Err(CommandError::Format);
     }
     Ok(cut)
+}
+
+/// Read an ordinary producer behind a verified schedule occurrence, without
+/// interpreting a source capture receipt as a destination confirmation.
+pub(in crate::native_task) fn read_daily_task(
+    tx: &Connection,
+    deployment: &Deployment,
+    schedule: &DailyCivilSchedule<'_>,
+    evaluation: &TriggerEvaluation,
+    key: &str,
+) -> Result<Option<flow_model::native_task::InvocationId>> {
+    let (registration, cut) = require_registration(tx, schedule)?;
+    require(!reserved_capture_cut(&cut))?;
+    let request = evaluation
+        .requests
+        .iter()
+        .find(|request| request.key == key)
+        .ok_or(CommandError::Format)?;
+    let binding = read_binding(tx, schedule.trigger(), key)?.ok_or(CommandError::Format)?;
+    if binding.payload != request.payload {
+        return Err(Rejection::Conflict.into());
+    }
+    let Some(run) = binding.run_id else {
+        require(binding.pending)?;
+        return Ok(None);
+    };
+    require(
+        !binding.pending
+            && trigger_run_id(&deployment.namespace, schedule.trigger(), key).as_deref()
+                == Some(&run),
+    )?;
+    read_admission(tx, schedule.trigger(), key)?
+        .ok_or(CommandError::Format)?
+        .check_replay(&deployment.namespace, &registration, evaluation)?;
+    let (task, placement) = catalog_root(&cut, &run)?;
+    check_planned(tx, &task, &placement)?;
+    Ok(Some(task.id))
+}
+
+pub(in crate::native_task) fn check_daily_task_registration(
+    tx: &Connection,
+    schedule: &DailyCivilSchedule<'_>,
+) -> Result<()> {
+    let (_, cut) = require_registration(tx, schedule)?;
+    require(!reserved_capture_cut(&cut))
 }
 
 fn pinned_task(

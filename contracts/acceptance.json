@@ -258,7 +258,7 @@
         "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --cross-run-sensor-static \"$installed_flow_local\" \"$detached\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-scheduled-sensor-merge \"$detached/catalog\"",
         "inputs": "Linux mapped roles, exact local_merge_binding test executable and separately built orders_merge_operator, verified wheel-installed flow-local, and prepared Playwright/Chromium. See web/catalog/README.md; use a new private detached-output path.",
         "covers": "One installed capture workspace accepts exact scheduled sparse orders batches and explicit empty windows, with separate schema and reader pins. Bounded sensor wakes launch both owner-provisioned loads. The target confirms the original input, and loss of the successor acknowledgment leaves its exact attempt held and pending. Read-only sensor resolution recovers that admission and hold without advancing the trigger. One sealed generation shows the later empty window, confirmation and distinct held operation after native scratch removal. The separate ordered-sensor control reconciles an original zero-row receipt and then confirms the successor.",
-        "limitations": "Local Linux SQLite, bounded orders adapter and explicitly provisioned ticks. General sensors/backfills, wait/skip/fail and repaired predecessor policies, broader schema and transform lineage, full protected resolution and inactive restore, shared PostgreSQL/artifacts and replacement-host qualification remain open."
+        "limitations": "Local Linux SQLite, bounded orders adapter and explicitly provisioned ticks. R32-W21 separately exercises before-execution dispositions and exact daily repair. General sensors/backfills, broader schema and transform lineage, full protected resolution and inactive restore, shared PostgreSQL/artifacts and replacement-host qualification remain open."
       },
       "adjustments": [
         "Exercise the installed composition of exact source capture and consumer progress: an empty poll preserves prior backlog, two consumers can retain different progress at fixed cuts, and confirmed no-op consumption need not fabricate a materialization/data change. Preserve input/application identity and required ordering through restart/regrouping; an unresolved protected scope cannot be bypassed, while independent eligible work progresses. Native helper coverage alone does not close the installed journey; ordinary success needs only its selected completion contract."
@@ -1217,7 +1217,12 @@
         "R32-M5-02"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --ordered-daily-policy \"$installed_flow_local\"",
+        "inputs": "Linux mapped roles, exact local_merge_binding test executable and separately built orders_merge_operator, and verified wheel-installed flow-local. See docs/development/scopes/store.md.",
+        "covers": "An owner-approved preceding civil day gates the second exact ordered load. Running or held evidence cannot advance the trigger or admit the load. A verified missed day skips, a settled failure fails before execution or waits for repair, and the exact preapproved same-day success permits the original load through the existing sparse ordering and reservation. Native resolution retains the exact before-execution evidence without a task execution or target effect.",
+        "limitations": "Local mapped SQLite, one-day schedule registrations and one preapproved repair on the same task cut. The distinct ordinary producer runs are driven by the fixture. Two-node wake and general backfill or repair discovery are outside this subset."
+      }
     },
     {
       "acceptance_id": "R32-W22",

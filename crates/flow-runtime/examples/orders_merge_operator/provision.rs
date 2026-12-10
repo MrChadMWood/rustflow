@@ -17,7 +17,7 @@ use flow_model::{
     native_task::{Deployment, InvocationId, TaskCommands},
 };
 use flow_runtime::operator_recovery::unix_inbox::{endpoint_mode, trusted_parents};
-use flow_store::native_task::{SqliteTaskStore, ordered_sensor_run_id};
+use flow_store::native_task::{DailyPredecessorPolicy, SqliteTaskStore, ordered_sensor_run_id};
 use rustix::fs::{CWD, Gid, Mode, RenameFlags, Uid, fchmod, fchown, renameat_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,6 +51,8 @@ pub(super) struct Config {
     operations: [Operation; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sensor_trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    daily_predecessor: Option<DailyPredecessorPolicy>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -184,6 +186,14 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     store.check_reconciliation_authority().map_err(|_| CONFIG)?;
+    if let Some(policy) = &cfg.daily_predecessor {
+        if cfg.sensor_trigger.is_none() {
+            return Err(CONFIG);
+        }
+        store
+            .check_daily_predecessor_policy(policy)
+            .map_err(|_| CONFIG)?;
+    }
     let sel = &cfg.selection;
     let order = AuthorizedOrder {
         namespace: &deployment.namespace,
@@ -293,6 +303,7 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             trigger,
             native_db: cfg.native_db,
             artifact_root: cfg.artifact_root,
+            daily_predecessor: cfg.daily_predecessor,
         }),
     )?;
     Ok(report)

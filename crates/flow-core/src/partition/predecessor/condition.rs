@@ -273,17 +273,24 @@ impl<'a> Daily<'a> {
                 ParentState::Failed
             }
         };
-        let decision = match evaluate(ControlRule::AllSuccess, &[parent])? {
-            ControlDecision::Satisfied => Decision::Satisfied,
-            ControlDecision::Waiting => Decision::Wait,
-            ControlDecision::Unsatisfied => Decision::Unsatisfied(query.on_unsatisfied),
-            _ => return Err(Error("DAILY_CONDITION_INVALID_PARENT")),
-        };
+        let decision = decide(parent, query.on_unsatisfied)?;
         Ok(Report {
             query,
             required,
             decision,
             reason,
         })
+    }
+}
+
+/// The shared single-day task predicate. The caller must establish the exact
+/// civil membership and whether the observed predecessor is definitive.
+pub fn decide(parent: ParentState, on_unsatisfied: UnsatisfiedAction) -> Result<Decision, Error> {
+    match evaluate(ControlRule::AllSuccess, &[parent])? {
+        ControlDecision::Satisfied => Ok(Decision::Satisfied),
+        ControlDecision::Unsatisfied => Ok(Decision::Unsatisfied(on_unsatisfied)),
+        ControlDecision::Waiting
+        | ControlDecision::UncertaintyBarrier
+        | ControlDecision::PrerequisiteBarrier => Ok(Decision::Wait),
     }
 }

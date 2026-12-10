@@ -301,7 +301,7 @@ impl SqliteTaskStore {
         Self::read_catalog_invocation_on(tx, &self.deployment.namespace, id, captured_at)
     }
 
-    fn read_catalog_invocation_on(
+    pub(super) fn read_catalog_invocation_on(
         tx: &Connection,
         namespace: &str,
         id: &InvocationId,

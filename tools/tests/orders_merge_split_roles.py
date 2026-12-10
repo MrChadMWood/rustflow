@@ -132,7 +132,8 @@ def run(detached):
     cross_run_sensor = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static"
     cross_run_static = cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
-    ordered_sensor = len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor"
+    daily_policy = len(sys.argv) == 5 and sys.argv[3] == "--ordered-daily-policy"
+    ordered_sensor = daily_policy or (len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor")
     sparse = installed_capture or cross_run or ordered_sensor or (
         len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
     )
@@ -140,7 +141,7 @@ def run(detached):
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
-        "| --ordered-sensor FLOW_LOCAL "
+        "| [--ordered-sensor | --ordered-daily-policy] FLOW_LOCAL "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
@@ -248,6 +249,8 @@ def run(detached):
                     else "sensor_pinned_load_checks_owner_role_association"
                 )
             )
+        elif daily_policy:
+            test = "installed_ordered_wake_checks_daily_predecessor_policy"
         elif ordered_sensor:
             test = "installed_scheduled_capture_wakes_ordered_sensor"
         elif cross_run_sensor:

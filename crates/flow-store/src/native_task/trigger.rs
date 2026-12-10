@@ -11,7 +11,7 @@ pub use flow_model::native_trigger::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-mod catalog;
+pub(super) mod catalog;
 #[cfg(target_os = "linux")]
 pub use catalog::scheduled_capture::ScheduledEmptyCapture;
 #[cfg(target_os = "linux")]
