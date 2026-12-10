@@ -1,4 +1,4 @@
-"""Exercise the public local capture CLI from a fresh, offline wheel install."""
+"""Exercise raw and typed local capture from a fresh, offline wheel install."""
 
 import argparse
 import hashlib
@@ -55,17 +55,30 @@ def check_receipt(receipt, revision, schema, materializations):
     )
 
 
-def capture_journey(root, flow, env):
-    workspace = root / "capture"
-    db = workspace / "native.sqlite"
-    cas = workspace / "cas"
+def batch_pin(receipt, reader):
+    return {
+        "revision": receipt["revision"],
+        "commit": receipt["commit"],
+        "schema": receipt["schema"],
+        "materializations": receipt["materializations"],
+        "reader": reader,
+    }
 
-    def invoke(verb, *args, code=0, state=workspace):
+
+class Capture:
+    def __init__(self, root, flow, env, directory, source):
+        self.root = root
+        self.flow = flow
+        self.env = env
+        self.workspace = root / directory
+        self.source = source
+
+    def invoke(self, verb, *args, code=0, state=None):
         stdout = command(
             f"capture {verb} {args}",
-            [flow, "capture", verb, state, *args],
-            root,
-            env,
+            [self.flow, "capture", verb, state or self.workspace, *args],
+            self.root,
+            self.env,
             code=code,
         )
         if code != 0:
@@ -73,9 +86,10 @@ def capture_journey(root, flow, env):
         else:
             return json.loads(stdout)
 
-    def checkpoint(revision, cursor, source=SOURCE):
+    def checkpoint(self, revision, cursor, source=None):
+        source = source or self.source
         require(
-            invoke("checkpoint", source)
+            self.invoke("checkpoint", source)
             == {
                 "version": 1,
                 "source": source,
@@ -85,16 +99,17 @@ def capture_journey(root, flow, env):
             f"{source}: wrong checkpoint at revision {revision}",
         )
 
-    def snapshot():
-        return db_snapshot(db, ignore_empty_wal=True)
+    def snapshot(self):
+        return db_snapshot(self.workspace / "native.sqlite", ignore_empty_wal=True)
 
-    def fetch(revision, commit, materialization, *, source=SOURCE, expected_bytes=None):
+    def fetch(self, revision, commit, materialization, *, source=None, expected_bytes=None):
+        source = source or self.source
         result = subprocess.run(
             [
-                flow,
+                self.flow,
                 "capture",
                 "fetch",
-                workspace,
+                self.workspace,
                 source,
                 "--revision",
                 str(revision),
@@ -103,8 +118,8 @@ def capture_journey(root, flow, env):
                 "--materialization",
                 materialization,
             ],
-            cwd=root,
-            env=env,
+            cwd=self.root,
+            env=self.env,
             capture_output=True,
             timeout=120,
             check=False,
@@ -120,25 +135,19 @@ def capture_journey(root, flow, env):
             f"{source} fetch at revision {revision}: wrong raw stdout for exit {expected_code}",
         )
 
-    schema_a = digest(b"orders schema A")
-    schema_empty = digest(b"orders schema observed only during the empty poll")
-    schema_b = digest(b"orders schema B")
-    reader_a = digest(b"reader A")
-    reader_b = digest(b"reader B")
-    first_pin = f"{schema_a}={reader_a}"
-    second_pin = f"{schema_b}={reader_b}"
-
     def pending(
+        self,
         cut,
         *pins,
         consumer="primary",
         target="warehouse",
         target_incarnation="warehouse-v1",
-        source=SOURCE,
+        source=None,
         after=0,
         limit=None,
         code=0,
     ):
+        source = source or self.source
         args = [
             source,
             "--cut",
@@ -158,7 +167,7 @@ def capture_journey(root, flow, env):
             args.extend(("--limit", str(limit)))
         for pin in pins:
             args.extend(("--reader", pin))
-        page = invoke("pending", *args, code=code)
+        page = self.invoke("pending", *args, code=code)
         if code == 0:
             require(
                 page["version"] == 1
@@ -168,6 +177,22 @@ def capture_journey(root, flow, env):
                 f"{source}: wrong pending page for cut {cut} after {after}",
             )
         return page
+
+
+def capture_journey(root, flow, env):
+    capture = Capture(root, flow, env, "capture", SOURCE)
+    workspace = capture.workspace
+    cas = workspace / "cas"
+    invoke, checkpoint, snapshot = capture.invoke, capture.checkpoint, capture.snapshot
+    fetch, pending = capture.fetch, capture.pending
+
+    schema_a = digest(b"orders schema A")
+    schema_empty = digest(b"orders schema observed only during the empty poll")
+    schema_b = digest(b"orders schema B")
+    reader_a = digest(b"reader A")
+    reader_b = digest(b"reader B")
+    first_pin = f"{schema_a}={reader_a}"
+    second_pin = f"{schema_b}={reader_b}"
 
     initialized = invoke("init")
     for directory in (workspace, cas):
@@ -217,10 +242,7 @@ def capture_journey(root, flow, env):
         "matching polls in independent workspaces share a materialization identity",
     )
     checkpoint(1, cursor_a)
-    pin_a = {
-        key: first[key] for key in ("revision", "commit", "schema", "materializations")
-    }
-    pin_a["reader"] = reader_a
+    pin_a = batch_pin(first, reader_a)
     fixed = pending(1, first_pin)
     require(
         fixed["batches"] == [pin_a] and fixed["next_after"] is None,
@@ -299,10 +321,7 @@ def capture_journey(root, flow, env):
             len(blobs) == 1 and blobs[0].read_bytes() == raw,
             "capture did not store the exact raw batch",
         )
-    pin_b = {
-        key: second[key] for key in ("revision", "commit", "schema", "materializations")
-    }
-    pin_b["reader"] = reader_b
+    pin_b = batch_pin(second, reader_b)
 
     # Separate CLI processes reopen the workspace. With CAS unavailable, exact
     # retry still compares the original batch file to accepted metadata.
@@ -388,6 +407,147 @@ def capture_journey(root, flow, env):
     require(snapshot() == retained, "capture fetch changed durable SQLite bytes")
 
 
+def typed_capture_journey(root, flow, env):
+    stream = "sample-orders-v1"
+    capture = Capture(root, flow, env, "typed-capture", stream)
+    cas = capture.workspace / "cas"
+    columns_v1 = [["seq", "uint64"], ["order", "string"], ["quantity", "uint32"]]
+    columns_v2 = [*columns_v1, ["currency", "nullable-string"]]
+
+    def schema_pin(columns):
+        return digest(
+            json.dumps(["fixture-order-columns-v1", columns], separators=(",", ":")).encode()
+        )
+
+    def source_snapshot(sealed_through, columns, changes):
+        return json.dumps(
+            {
+                "stream": stream,
+                "sealed_through": sealed_through,
+                "columns": columns,
+                "changes": changes,
+            },
+            indent=2,
+        ).encode()
+
+    def poll_args(name, raw, revision, after, through, *, pin=None):
+        path = root / f"{name}.json"
+        path.write_bytes(raw)
+        return (
+            stream,
+            "--snapshot",
+            path,
+            "--snapshot-sha256",
+            pin or digest(raw),
+            "--expect-revision",
+            str(revision),
+            "--after",
+            str(after),
+            "--through",
+            str(through),
+        )
+
+    def checkpoint(revision, seq):
+        cursor = digest(f"fixture-order-sequence-v1\0{stream}\0{seq}".encode())
+        capture.checkpoint(revision, cursor)
+
+    def durable_state():
+        return capture.snapshot(), {
+            path.relative_to(cas): path.read_bytes() if path.is_file() else None
+            for path in cas.rglob("*")
+        }
+
+    # Sparse source sequence numbers differ from the accepted poll revisions.
+    # Every snapshot is cumulative: the V2 empty poll still contains the V1 row.
+    original = {"order": "A-17", "quantity": 2, "seq": 4}
+    correction = {"currency": "USD", "order": "A-17", "quantity": 3, "seq": 10}
+    new_order = {"order": "B-19", "currency": None, "seq": 12, "quantity": 1}
+    initial_raw = source_snapshot(4, columns_v1, [original])
+    empty_raw = source_snapshot(7, columns_v2, [original])
+    corrected_raw = source_snapshot(12, columns_v2, [original, correction, new_order])
+    first_args = poll_args("typed-first", initial_raw, 0, 0, 4)
+    empty_args = poll_args("typed-empty", empty_raw, 1, 4, 7)
+    corrected_args = poll_args("typed-corrected", corrected_raw, 2, 7, 12)
+    schema_v1, schema_v2 = schema_pin(columns_v1), schema_pin(columns_v2)
+    reader_v1 = digest(b"sample-order-reader-v1")
+    reader_v2 = digest(b"sample-order-reader-v2")
+    pin_v1, pin_v2 = f"{schema_v1}={reader_v1}", f"{schema_v2}={reader_v2}"
+
+    capture.invoke("init")
+    first = capture.invoke("poll", *first_args)
+    check_receipt(first, 1, schema_v1, 1)
+    checkpoint(1, 4)
+    first_batch = batch_pin(first, reader_v1)
+    cut1 = capture.pending(1, pin_v1)
+    require(cut1["batches"] == [first_batch], "V1 cut did not retain the exact batch")
+
+    empty = capture.invoke("poll", *empty_args)
+    check_receipt(empty, 2, schema_v2, 0)
+    checkpoint(2, 7)
+    cut2 = capture.pending(2, pin_v1)
+    require(cut2["batches"] == [first_batch], "V2 empty poll changed the V1 backlog")
+
+    retained = durable_state()
+    for args in (
+        # A pin of the original file must not authenticate a byte-different
+        # export with identical parsed rows and columns.
+        poll_args("substituted", corrected_raw + b"\n", 2, 7, 12, pin=digest(corrected_raw)),
+        poll_args("wrong-predecessor", corrected_raw, 2, 4, 12),
+        poll_args("wrong-seal", corrected_raw, 2, 7, 13),
+        poll_args("truncated", corrected_raw[:-1], 2, 7, 12),
+        poll_args("wrong-columns", source_snapshot(12, columns_v2[::-1], [correction]), 2, 7, 12),
+        poll_args("v1-currency", source_snapshot(12, columns_v1, [correction]), 2, 7, 12),
+        poll_args("unsorted", source_snapshot(12, columns_v2, [new_order, correction]), 2, 7, 12),
+    ):
+        capture.invoke("poll", *args, code=2)
+        require(durable_state() == retained, f"refused poll {args} changed SQLite or CAS")
+    checkpoint(2, 7)
+
+    corrected = capture.invoke("poll", *corrected_args)
+    check_receipt(corrected, 3, schema_v2, 1)
+    final_batch = batch_pin(corrected, reader_v2)
+    require(
+        corrected["materializations"] != first["materializations"],
+        "correction replaced the original materialization identity",
+    )
+    retained = durable_state()
+    require(capture.invoke("poll", *first_args) == first, "old V1 replay changed its receipt")
+    require(capture.invoke("poll", *empty_args) == empty, "old empty V2 replay changed its receipt")
+    conflicting = poll_args("repinned-retry", initial_raw + b"\n", 0, 0, 4)
+    capture.invoke("poll", *conflicting, code=2)
+    checkpoint(3, 12)
+
+    require(
+        capture.pending(1, pin_v1) == cut1 and capture.pending(2, pin_v1) == cut2,
+        "typed fixed cuts changed after the correction",
+    )
+    head = capture.pending(3, pin_v1, pin_v2)
+    independent = capture.pending(3, pin_v1, pin_v2, consumer="secondary")
+    require(
+        head["batches"] == independent["batches"] == [first_batch, final_batch]
+        and head["scope"] != independent["scope"],
+        "typed backlog lost order, mixed-schema pins, or independent scope",
+    )
+    # Fetch accepted output, not the raw source file. Old rows are excluded from
+    # the correction, and the nullable V2 field is omitted when it has no value.
+    capture.fetch(
+        1,
+        first["commit"],
+        first["materializations"][0],
+        expected_bytes=b'[{"seq":4,"order":"A-17","quantity":2}]',
+    )
+    capture.fetch(
+        3,
+        corrected["commit"],
+        corrected["materializations"][0],
+        expected_bytes=(
+            b'[{"seq":10,"order":"A-17","quantity":3,"currency":"USD"},'
+            b'{"seq":12,"order":"B-19","quantity":1}]'
+        ),
+    )
+    require(durable_state() == retained, "typed replay, refusal or reads changed SQLite or CAS")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -409,6 +569,7 @@ def main():
             }
             flow, _ = install(root, wheel, env)
             capture_journey(root, flow, env)
+            typed_capture_journey(root, flow, env)
     except (
         AssertionError,
         KeyError,
