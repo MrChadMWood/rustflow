@@ -2134,8 +2134,8 @@
       "current_binding": {
         "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_empty_capture::wheel_installed_public_schedule_accepts_one_exact_empty_poll",
         "inputs": "Linux, cached locked Cargo inputs, private absolute Cargo target and scratch, and the verified matching local preview wheel installed outside the checkout.",
-        "covers": "Public schedule wake accepts one typed empty capture on the original occurrence. Its exact source window, schema and checkpoint remain with no landing, and older backlog is preserved. A substituted snapshot refuses before mutation. After source removal a fresh resolve returns the original receipt without another attempt.",
-        "limitations": "Linux SQLite with a test-provisioned schedule profile and explicit wake. No automatic provisioning, nonempty scheduled output, independent-host or power-loss claim."
+        "covers": "Public capture init, typed poll and schedule provision/wake accept one typed empty capture on the original occurrence. Exact repeat provisioning succeeds and conflicts refuse without mutation. The source window, schema and checkpoint remain with no landing, older backlog is preserved, and source removal does not prevent exact receipt read-back.",
+        "limitations": "Linux SQLite with an owner-private profile for one exact civil occurrence and an explicit wake. No nonempty scheduled output, general timer service, independent-host or power-loss claim."
       }
     },
     {
