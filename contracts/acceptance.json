@@ -1128,7 +1128,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.ordered_hold_audit \"$fixture\" \"$merge_sidecar\" \"$flow_local\" \"$flow\"",
+        "covers": "Record one audited keep-held decision with exact invocation, attempt, reservation generation, write scope, actor and reason. Crossed selectors and wrong peers are refused. An unrelated capture progresses while repeat dispatch remains blocked. Only the original authenticated destination receipt settles the hold; retained audit can be read afterward.",
+        "limitations": "Same-host mapped Linux SQLite orders fixture. Keep-held does not authorize deliberate retry, scope release, physical stop or shared restore. This binding does not qualify those paths.",
+        "inputs": "Exact source-built flow, flow-local, orders_merge_operator and local_merge_binding test executable, as described in docs/development/scopes/store.md."
+      }
     },
     {
       "acceptance_id": "R32-W17",
