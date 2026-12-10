@@ -333,6 +333,102 @@ impl PostgresTasks {
     }
 }
 
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+))]
+pub(super) fn validate_preview_inline(
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+) -> Result<(), Error> {
+    use flow_store::native_task::local_preview::{NAMESPACE, RUN, failed_outcome};
+    validate(
+        deployment.namespace == NAMESPACE
+            && completion.fence.deployment.namespace == NAMESPACE
+            && completion.fence.invocation.run == RUN
+            && valid_fence(&completion.fence)
+            && valid_key(&completion.commit)
+            && match bundle {
+                Some(bundle) => {
+                    bundle.is_inline_ordinary()
+                        && bundle.workspace() == NAMESPACE
+                        && bundle.status() == completion.status
+                        && bundle.outcome_digest() == completion.outcome
+                }
+                None => {
+                    completion.status == OutcomeStatus::Failed
+                        && completion.outcome == failed_outcome()
+                }
+            },
+    )
+}
+
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+))]
+pub(super) fn prepare_preview_inline<'a>(
+    deployment: &Deployment,
+    completion: &'a Completion,
+    bundle: Option<&'a ResultBundle>,
+) -> Result<PreparedAcceptance<'a>, Error> {
+    validate_preview_inline(deployment, completion, bundle)?;
+    PreparedAcceptance::new(completion, None, bundle, None, Evidence::Standard, None)
+}
+
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+))]
+pub(super) fn lookup_preview_inline(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+) -> Result<Option<Receipt>, Error> {
+    let accepted = replay_completion(
+        tx,
+        &deployment.namespace,
+        completion,
+        None,
+        bundle.map(ResultBundle::canonical_bytes),
+        None,
+        false,
+    )?;
+    if accepted.is_some() {
+        ordinary_object::validate_replay(tx, deployment, completion, bundle, true)?;
+    }
+    Ok(accepted)
+}
+
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control-test", feature = "remote-pg-startup")
+))]
+pub(super) fn lookup_preview_predecessor(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    commit: &str,
+    with_bundle: bool,
+) -> Result<Option<(Receipt, Option<ResultBundle>)>, Error> {
+    let Some(row) = tx.query_opt(LOOKUP, &[&commit])? else {
+        return Ok(None);
+    };
+    let canonical: Option<&[u8]> = row.try_get(11)?;
+    let bundle = canonical
+        .map(|bytes| bundle::decode_bytes(bytes, row.try_get(9)?, &deployment.namespace))
+        .transpose()?;
+    let accepted = receipt(row, &deployment.namespace);
+    validate_preview_inline(deployment, &accepted.completion, bundle.as_ref())?;
+    lookup_preview_inline(tx, deployment, &accepted.completion, bundle.as_ref())?
+        .ok_or(Error::Invariant)?;
+    if with_bundle && bundle.is_none() {
+        return Err(Error::Invariant);
+    }
+    Ok(Some((accepted, bundle.filter(|_| with_bundle))))
+}
+
 pub(super) fn prepare_verified_s3_return(
     verified: bundle::VerifiedS3Return<'_>,
 ) -> Result<PreparedAcceptance<'_>, Error> {

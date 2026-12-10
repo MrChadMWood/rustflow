@@ -443,7 +443,7 @@ impl SocketEndpoint {
         Self::parse(&env::var("RUSTFLOW_POSTGRES_DSN").map_err(|_| Error::Postgres)?)
     }
 
-    fn parse(dsn: &str) -> Result<Self> {
+    pub(super) fn parse(dsn: &str) -> Result<Self> {
         let dsn = dsn.trim_start();
         if dsn.len() > 8192 || dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
             return Err(Error::Postgres);
@@ -493,6 +493,26 @@ impl SocketEndpoint {
             config.password(password);
         }
         Ok(Self(config))
+    }
+
+    #[cfg(test)]
+    pub(super) fn owned_unix(&self) -> (PathBuf, tokio_postgres::Config) {
+        // parse() built this Config from exactly one Unix host and port.
+        let [Host::Unix(directory)] = self.0.get_hosts() else {
+            unreachable!("validated Unix endpoint")
+        };
+        let mut config = tokio_postgres::Config::new();
+        config
+            .dbname(self.0.get_dbname().expect("validated database"))
+            .user(self.0.get_user().expect("validated user"))
+            .ssl_mode(tokio_postgres::config::SslMode::Disable);
+        if let Some(password) = self.0.get_password() {
+            config.password(password);
+        }
+        (
+            directory.join(format!(".s.PGSQL.{}", self.0.get_ports()[0])),
+            config,
+        )
     }
 
     pub(super) fn connect(&self, read_only: bool) -> Result<Client> {

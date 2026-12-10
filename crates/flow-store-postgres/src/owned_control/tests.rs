@@ -23,7 +23,7 @@ use std::{
 mod fixture;
 #[path = "../../tests/support/hold_commit.rs"]
 mod relay;
-use relay::hold_commit;
+use relay::{hold_commit, hold_commit_ready};
 
 const IO_LIMIT: Duration = Duration::from_secs(6);
 const ACK_BUDGET: Duration = Duration::from_millis(900);
@@ -214,6 +214,42 @@ fn native_claim_acknowledges_decisions_and_bounds_lock_wait() {
         claim(&ordinary.id, "unregistered", until()),
         Err(Error::Rejected(Rejection::Stale))
     ));
+
+    let unknown = invocation("unknown");
+    work.submit(&unknown).unwrap();
+    let dir = SocketDir::new("claim-ready");
+    let (relayed, listener) = dir.listener();
+    thread::scope(|scope| {
+        let (held, wait_held) = mpsc::sync_channel(1);
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        let relay =
+            scope.spawn(|| hold_commit_ready(listener, &path, 2, held, closed, wait_release));
+        let mut owner = Control::attach(&relayed, &config(), deployment.clone(), until()).unwrap();
+        assert!(matches!(
+            owner.claim_ordinary(&unknown.id, &worker, 30_000, until()),
+            Err(Error::ControlUnacknowledged)
+        ));
+        wait_held.recv_timeout(IO_LIMIT).unwrap();
+        assert!(wait_closed.recv_timeout(IO_LIMIT).unwrap());
+        // The attempt is durable but no admission escaped the call. A second
+        // claim on the retired owner cannot issue SQL; a healthy caller sees a miss.
+        assert!(matches!(
+            owner.claim_ordinary(&unknown.id, &worker, 30_000, until()),
+            Err(Error::ControlUnacknowledged)
+        ));
+        assert!(claim(&unknown.id, &worker, until()).unwrap().is_none());
+        let row = admin
+            .query_one(
+                "SELECT state, epoch FROM flow_native_v1.invocation
+                 WHERE (run, revision, task) = ($1, $2, $3)",
+                &params(&unknown.id),
+            )
+            .unwrap();
+        assert_eq!((row.get::<_, &str>(0), row.get::<_, i64>(1)), ("active", 1));
+        release.send(()).unwrap();
+        relay.join().unwrap();
+    });
 
     let mut locker = connect();
     let mut lock = locker.transaction().unwrap();

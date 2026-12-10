@@ -48,58 +48,67 @@ impl PostgresTasks {
     /// attempt. Exact replay acknowledges the retained decision, never a grant.
     /// `false` allows terminal failure handling for a fresh fence with no budget.
     pub fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool, Error> {
-        validate(valid_fence(fence) && fence.invocation.run == RUN)?;
-        self.command(|tx| {
-            if fence.deployment != self.deployment {
-                return Err(Rejection::Stale.into());
-            }
-            local_preview::require_preview(tx, &self.deployment)?;
-            // Match claim's placement-before-invocation lock order.
-            let head = placement::lock_head_state(tx, false)?.preview_revision()?;
-            let id = &fence.invocation;
-            let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-            if !invocation.ordinary
-                || invocation.placement.is_some() != head.is_some()
-                || !preview_invocation(&invocation.invocation)
-                || (head.is_some()
-                    && invocation.invocation.output_contract == artifact_output_contract())
-                || !write_scope::matches_declaration(tx, id, None)?
-            {
-                return Err(Rejection::Conflict.into());
-            }
+        validate_preview_retry(fence)?;
+        self.command(|tx| record_preview_retry(tx, &self.deployment, fence))
+    }
+}
 
-            if let Some(audit) = scheduled(tx, &invocation)? {
-                if fence.epoch == 1
-                    && audit.attempt == fence.attempt
-                    && audit.worker == fence.worker_incarnation
-                    && audit.deployment == fence.deployment.incarnation
-                {
-                    return Ok(true);
-                }
-            } else if invocation.epoch == 2 {
-                return Err(Error::Invariant);
-            }
+pub(super) fn validate_preview_retry(fence: &Fence) -> Result<(), Error> {
+    validate(valid_fence(fence) && fence.invocation.run == RUN)
+}
 
-            // The invocation and active attempt are locked before sampling the
-            // clock; a lease may have elapsed while acquiring either lock.
-            let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
-            let Some(policy) = invocation.retry.filter(|_| invocation.epoch == 1) else {
-                return Ok(false);
-            };
-            let eligible = policy.eligible_after(now).ok_or(Error::Invariant)?;
-            if tx.execute(
-                "UPDATE flow_native_v1.attempt
+pub(super) fn record_preview_retry(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    fence: &Fence,
+) -> Result<bool, Error> {
+    if &fence.deployment != deployment {
+        return Err(Rejection::Stale.into());
+    }
+    local_preview::require_preview(tx, deployment)?;
+    // Match claim's placement-before-invocation lock order.
+    let head = placement::lock_head_state(tx, false)?.preview_revision()?;
+    let id = &fence.invocation;
+    let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+    if !invocation.ordinary
+        || invocation.placement.is_some() != head.is_some()
+        || !preview_invocation(&invocation.invocation)
+        || (head.is_some() && invocation.invocation.output_contract == artifact_output_contract())
+        || !write_scope::matches_declaration(tx, id, None)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+
+    if let Some(audit) = scheduled(tx, &invocation)? {
+        if fence.epoch == 1
+            && audit.attempt == fence.attempt
+            && audit.worker == fence.worker_incarnation
+            && audit.deployment == fence.deployment.incarnation
+        {
+            return Ok(true);
+        }
+    } else if invocation.epoch == 2 {
+        return Err(Error::Invariant);
+    }
+
+    // The invocation and active attempt are locked before sampling the
+    // clock; a lease may have elapsed while acquiring either lock.
+    let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
+    let Some(policy) = invocation.retry.filter(|_| invocation.epoch == 1) else {
+        return Ok(false);
+    };
+    let eligible = policy.eligible_after(now).ok_or(Error::Invariant)?;
+    if tx.execute(
+        "UPDATE flow_native_v1.attempt
                  SET state = 'retry_scheduled', retry_recorded_ms = $2, retry_eligible_ms = $3
                  WHERE id = $1",
-                &[&attempt.id, &now, &eligible],
-            )? != 1
-            {
-                return Err(Error::Invariant);
-            }
-            set_invocation_state(tx, id, "retry_waiting")?;
-            Ok(true)
-        })
+        &[&attempt.id, &now, &eligible],
+    )? != 1
+    {
+        return Err(Error::Invariant);
     }
+    set_invocation_state(tx, id, "retry_waiting")?;
+    Ok(true)
 }
 
 pub(super) fn verify_preview_pins(

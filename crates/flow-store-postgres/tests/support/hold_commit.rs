@@ -1,4 +1,4 @@
-//! Test relay, not a transport: pass replies until one real COMMIT is acknowledged.
+//! Test relay: pass replies until one real COMMIT reaches the selected boundary.
 
 use super::fixture::{COMMIT, frame};
 use std::{
@@ -30,6 +30,33 @@ pub fn hold_commit(
             // Both replies arrive at the relay but cannot be delivered
             // to a retired local session.
             assert!(caller.write_all(&header).is_err());
+        },
+    );
+}
+
+/// Deliver COMMIT CommandComplete, but withhold the committed ReadyForQuery.
+#[allow(
+    dead_code,
+    reason = "the relay module is shared by multiple test binaries"
+)]
+pub fn hold_commit_ready(
+    listener: UnixListener,
+    upstream: &Path,
+    commit_number: usize,
+    held: mpsc::SyncSender<()>,
+    closed: mpsc::SyncSender<bool>,
+    wait_release: mpsc::Receiver<()>,
+) {
+    at_commit(
+        listener,
+        upstream,
+        commit_number,
+        closed,
+        |caller, header| {
+            caller.write_all(&header).unwrap();
+            caller.write_all(COMMIT).unwrap();
+            held.send(()).unwrap();
+            wait_release.recv_timeout(Duration::from_secs(6)).unwrap();
         },
     );
 }

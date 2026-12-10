@@ -83,3 +83,42 @@ Without the CLI variable, the native test can run with `-p flow-store --lib`
 alone. This covers one ordinary local managed return and one SQLite process
 failure, not a killed stock Python/CLI dispatcher, a wheel install, storage
 power loss, PostgreSQL, or grouped acceptance.
+
+## Bounded PostgreSQL scalar acceptance prerequisite
+
+The native owned Unix-socket adapter has separate claim, renewal and
+acceptance sessions. A worker can retain those same physical sessions across
+acknowledged attempts; it does not dial a new renewal session for each task.
+Reserve and attach all three before issuing a claim. A timed-out startup or
+command retires that session locally and retains its capacity charge. It does
+not confirm PostgreSQL backend exit or rollback and does not supply a
+replacement start. An independent exact readback needs its own provisioned
+capacity. A readback miss is inconclusive. This local reservation accounts
+for starts within one worker cohort. It is not a PostgreSQL cluster-wide
+connection pool or a certificate of cleanup across process restarts.
+
+The focused source test uses the normal lease supervisor and a subprocess
+return to extend a native claim. It reuses the reserved sessions for multiple
+attempts and verifies exact scalar predecessor metadata and the native retry
+budget. It separately checks a cancelled fence, then delivers a real
+PostgreSQL COMMIT CommandComplete while withholding the idle ReadyForQuery.
+The original call returns unacknowledged, its owner cannot send another
+command, and the preattached read-only decision resolves only the exact
+original completion and canonical bundle. The test does not exercise public
+run/resume or execute the dependent task body.
+
+With a fresh dedicated PostgreSQL 16 Unix-socket database and a private Cargo
+target, run:
+
+```sh
+export RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/absolute/path/to/socket-directory
+export RUSTFLOW_TEST_POSTGRES_SCALAR_DATABASE=fresh_fixture_db
+cargo test --offline --locked -j2 -p flow-cli --bin flow-local \
+  runner::lease::postgres::tests::reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack \
+  -- --ignored --exact
+```
+
+Stock `flow run/resume --postgres` still uses lease-bound execution. Renewable
+dispatch requires wiring these owners through worker admission, bounded
+predecessor reads, retry and final acceptance with the confirmed window as the
+upper bound, followed by the exact installed positive and fault cases.

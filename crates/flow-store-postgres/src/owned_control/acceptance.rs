@@ -1,4 +1,4 @@
-//! Dedicated owner for an ordinary exact versioned return. No runner selects it.
+//! Dedicated owner for ordinary native acceptance.
 
 use super::*;
 use flow_model::result_bundle::ResultBundle;
@@ -34,6 +34,46 @@ impl Acceptance {
         Control::attach_tls(endpoint, allowance, deployment, until).map(Self)
     }
 
+    /// Accept an exact inline preview success or terminal failure. Completion
+    /// is confirmed only after the transaction ACK. An unacknowledged owner
+    /// cannot accept again, even with the same envelope.
+    pub fn complete_preview_inline(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        until: Instant,
+    ) -> Result<Receipt, Error> {
+        let prepared = checkpoint::prepare_preview_inline(&self.0.deployment, completion, bundle)?;
+        self.0.command(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            prepared.decide(tx, deployment)
+        })
+    }
+
+    /// Resolve a missing ACK using the exact original envelope on an
+    /// independently attached owner. A miss cannot establish rollback.
+    pub fn lookup_preview_inline(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        until: Instant,
+    ) -> Result<Option<Receipt>, Error> {
+        checkpoint::validate_preview_inline(&self.0.deployment, completion, bundle)?;
+        self.0.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_inline(tx, deployment, completion, bundle)
+        })
+    }
+
+    /// Spend the native retry budget on a known failure. An error, including
+    /// a lost ACK, must never fall through to terminal failure acceptance.
+    pub fn record_preview_retry(&mut self, fence: &Fence, until: Instant) -> Result<bool, Error> {
+        ordinary_retry::validate_preview_retry(fence)?;
+        self.0.command(until, |tx, deployment| {
+            ordinary_retry::record_preview_retry(tx, deployment, fence)
+        })
+    }
+
     /// The caller retains both parts of the original envelope, including on
     /// unacknowledged return. The trusted reader must bound its own blocking I/O.
     pub fn complete_s3_bundle(
@@ -45,20 +85,20 @@ impl Acceptance {
         deadlines: CompletionDeadlines,
     ) -> Result<Receipt, Error> {
         let exact = bundle::S3Return::new(&self.0.deployment, completion, bundle)?;
-        let fresh_limit = self.snapshot(deadlines.preflight, |tx, deployment| {
+        let fresh_limit = self.0.snapshot(deadlines.preflight, |tx, deployment| {
             if lookup_receipt(tx, &completion.commit, &deployment.namespace)?.is_some() {
                 return Ok(None);
             }
             exact.byte_limit(tx, deployment, byte_limit).map(Some)
         })?;
         let Some(fresh_limit) = fresh_limit else {
-            return self.command(deadlines.preflight, |tx, deployment| {
+            return self.0.command(deadlines.preflight, |tx, deployment| {
                 exact.replay(tx, deployment)
             });
         };
         let verified = exact.verify(reader, fresh_limit, deadlines.artifact)?;
         let prepared = checkpoint::prepare_verified_s3_return(verified)?;
-        self.command(deadlines.acceptance, |tx, deployment| {
+        self.0.command(deadlines.acceptance, |tx, deployment| {
             prepared.decide(tx, deployment)
         })
     }
@@ -72,60 +112,13 @@ impl Acceptance {
         until: Instant,
     ) -> Result<Option<Receipt>, Error> {
         let exact = bundle::S3Return::new(&self.0.deployment, completion, bundle)?;
-        if !self.snapshot(until, |tx, deployment| {
+        if !self.0.snapshot(until, |tx, deployment| {
             Ok(lookup_receipt(tx, &completion.commit, &deployment.namespace)?.is_some())
         })? {
             return Ok(None);
         }
-        self.command(until, |tx, deployment| exact.replay(tx, deployment))
+        self.0
+            .command(until, |tx, deployment| exact.replay(tx, deployment))
             .map(Some)
-    }
-
-    fn snapshot<T>(
-        &mut self,
-        until: Instant,
-        decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.exchange(
-            until,
-            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-            READ_SETTINGS,
-            |tx, deployment| {
-                inspect_deployment(tx, deployment)?;
-                decide(tx, deployment)
-            },
-        )
-    }
-
-    fn command<T>(
-        &mut self,
-        until: Instant,
-        decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.exchange(
-            until,
-            "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
-            WRITE_SETTINGS,
-            |tx, deployment| {
-                lock_active_deployment(tx, deployment)?;
-                decide(tx, deployment)
-            },
-        )
-    }
-
-    fn exchange<T>(
-        &mut self,
-        until: Instant,
-        start: &str,
-        settings: &str,
-        decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let mut session = self.0.session.take().ok_or(Error::ControlUnacknowledged)?;
-        let result =
-            session.transaction(until, start, settings, |tx| decide(tx, &self.0.deployment));
-        if result.is_ok() {
-            self.0.session = Some(session);
-        }
-        result
     }
 }

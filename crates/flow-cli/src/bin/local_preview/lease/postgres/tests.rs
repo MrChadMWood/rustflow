@@ -1,13 +1,17 @@
 use super::*;
 use crate::runner::{
-    AttemptResult, Entry, Graph, Preparation, admission::Limits, child, execute,
-    postgres_test_support::fixture, wire::Plan,
+    AttemptResult, Entry, Graph, Preparation,
+    admission::Limits,
+    child, execute,
+    postgres_test_support::{fixture, relay::hold_commit_ready},
+    store::SocketEndpoint,
+    wire::Plan,
 };
 use flow_model::{
-    native_task::{Cancellation, TaskCommands},
-    result_bundle::ReturnValue,
+    native_task::{Cancellation, Completion, OutcomeStatus, TaskCommands},
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
-use flow_store_postgres::PostgresTasks;
+use flow_store_postgres::{PostgresTasks, owned_control::Acceptance};
 use std::{
     collections::BTreeMap,
     fs,
@@ -197,6 +201,275 @@ fn prepare(
         None,
         graph.objects.as_ref(),
     )
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL Unix-socket fixture"]
+fn reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack() {
+    let directory = std::env::var("RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR").unwrap();
+    let database = std::env::var("RUSTFLOW_TEST_POSTGRES_SCALAR_DATABASE")
+        .unwrap_or_else(|_| "postgres".into());
+    let endpoint = SocketEndpoint::parse(&format!(
+        "host={directory} dbname={database} user=postgres sslmode=disable"
+    ))
+    .unwrap();
+    let (socket, config) = endpoint.owned_unix();
+    let mut work = endpoint.initialize().unwrap();
+    let deployment = work.deployment().clone();
+    let plan = Plan::read(
+        br#"{"version":1,"source":"...","tasks":[
+        {"name":"root","inputs":{}},
+        {"name":"dependent","inputs":{"value":"root"}},
+        {"name":"retry","inputs":{},"retry":{"delay_ms":1}},
+        {"name":"cancelled","inputs":{}},
+        {"name":"lost","inputs":{}}
+    ]}"#
+        .as_slice(),
+    )
+    .unwrap();
+    let graph = Graph::new(&plan).unwrap();
+    use crate::runner::store::PreviewStore;
+    PreviewStore::submit_local_preview_plan(
+        &mut work,
+        &graph.submissions(),
+        None,
+        &[],
+        &BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let worker = work.register_worker("inline-worker").unwrap();
+    let entry = |name| &graph.entries[graph.by_name[name]];
+    let pool = LocalAdmission::new(Limits {
+        tasks: 1,
+        stage_bytes: 0,
+        fds: 5 * CONTROL_FDS + 1,
+        providers: 0,
+        control_slots: 5,
+        control_fds: 5 * CONTROL_FDS,
+        attempt_fds: 1,
+        provider_fds: 0,
+    })
+    .unwrap();
+    let mut claims = ReservedControl::attach_with(&pool, None, |until| {
+        Control::attach(&socket, &config, deployment.clone(), until)
+    })
+    .unwrap();
+    let mut renewal =
+        ReservedControl::attach_unix(&pool, &socket, &config, deployment.clone(), None).unwrap();
+    let accept = |path: &Path| {
+        ReservedControl::attach_with(&pool, None, |until| {
+            Acceptance::attach(path, &config, deployment.clone(), until)
+        })
+        .unwrap()
+    };
+    let mut acceptance = accept(&socket);
+    let mut readback = accept(&socket);
+    let until = || Instant::now() + EXCHANGE_BUDGET;
+    let launch = FixtureDir::new("inline-worker");
+    let child = launch.script(
+        "#!/bin/sh\n/bin/cat >/dev/null\n/bin/sleep 15\nprintf '%s' '{\"version\":1,\"status\":\"succeeded\",\"value\":false}'\n",
+    );
+    let claim = |claims: &mut Control, name, lease_ms| {
+        let start = Instant::now();
+        let claim = claims
+            .claim_ordinary(
+                &entry(name).invocation.id,
+                &worker,
+                lease_ms,
+                start + EXCHANGE_BUDGET,
+            )
+            .unwrap()
+            .unwrap();
+        (start, claim)
+    };
+    let bundle = |returned| {
+        ResultBundle::new(
+            &deployment.namespace,
+            ProposedOutcome::Succeeded {
+                returned: Some(returned),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let completion = |claim: &Admission, bundle: &ResultBundle| Completion {
+        commit: format!("local:{}", claim.fence.attempt),
+        fence: claim.fence.clone(),
+        status: bundle.status(),
+        outcome: bundle.outcome_digest(),
+    };
+
+    let first_lease = 13_000;
+    let (start, root) = claim(&mut claims, "root", first_lease);
+    let (returned, window) = renewal
+        .supervise_attempt(&root, start, first_lease, |watch| {
+            prepare(&work, &graph, entry("root"), &root, &child, watch)
+        })
+        .unwrap();
+    let AttemptResult::Finished(ReturnValue::Bool(false), None) = returned else {
+        panic!("expected false scalar");
+    };
+    assert!(window.until_ms > root.lease_until_ms);
+    assert!(start.elapsed() > Duration::from_millis(u64::from(first_lease)));
+    let false_bundle = bundle(ReturnValue::Bool(false));
+    let root_completion = completion(&root, &false_bundle);
+    let root_receipt = acceptance
+        .complete_preview_inline(
+            &root_completion,
+            Some(&false_bundle),
+            until().min(window.io_deadline()),
+        )
+        .unwrap();
+
+    let (start, dependent) = claim(&mut claims, "dependent", LEASE_MS);
+    assert_eq!(dependent.predecessors.len(), 1);
+    let pin = &dependent.predecessors[0];
+    assert_eq!(pin.commit, root_completion.commit);
+    assert_eq!(pin.outcome, root_completion.outcome);
+    let (receipt, result) = claims
+        .lookup_preview_predecessor(&pin.commit, true, until())
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt, root_receipt);
+    assert_eq!(
+        result.unwrap().canonical_bytes(),
+        false_bundle.canonical_bytes()
+    );
+    let ((), window) = renewal
+        .supervise_attempt(&dependent, start, LEASE_MS, |_| Ok(()))
+        .unwrap();
+    let null_bundle = bundle(ReturnValue::Null);
+    let result = completion(&dependent, &null_bundle);
+    assert_eq!(
+        acceptance
+            .complete_preview_inline(
+                &result,
+                Some(&null_bundle),
+                until().min(window.io_deadline())
+            )
+            .unwrap()
+            .completion,
+        result
+    );
+    let (_, failed) = claim(&mut claims, "retry", LEASE_MS);
+    assert!(
+        acceptance
+            .record_preview_retry(&failed.fence, until())
+            .unwrap()
+    );
+    // The native database clock decides eligibility; this crosses the pinned 1 ms delay.
+    thread::sleep(Duration::from_millis(5));
+    let (_, retry) = claim(&mut claims, "retry", LEASE_MS);
+    assert_eq!(retry.fence.epoch, failed.fence.epoch + 1);
+    assert!(
+        !acceptance
+            .record_preview_retry(&retry.fence, until())
+            .unwrap()
+    );
+    let failed = Completion {
+        fence: retry.fence.clone(),
+        status: OutcomeStatus::Failed,
+        outcome: flow_store::native_task::local_preview::failed_outcome(),
+        commit: format!("local:{}", retry.fence.attempt),
+    };
+    assert_eq!(
+        acceptance
+            .complete_preview_inline(&failed, None, until())
+            .unwrap()
+            .completion,
+        failed
+    );
+    let (_, cancelled) = claim(&mut claims, "cancelled", LEASE_MS);
+
+    let result = completion(&cancelled, &null_bundle);
+    assert_eq!(
+        work.cancel(&cancelled.invocation.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    assert!(matches!(
+        acceptance.complete_preview_inline(&result, Some(&null_bundle), until()),
+        Err(PgError::Rejected(Rejection::Stale))
+    ));
+    assert!(
+        readback
+            .lookup_preview_inline(&result, Some(&null_bundle), until())
+            .unwrap()
+            .is_none()
+    );
+    assert!(pool.try_control(CONTROL_FDS).is_ok());
+
+    let relayed = FixtureDir::new("inline-acceptance");
+    let path = relayed.0.join("pg");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    thread::scope(|scope| {
+        let (held, wait_held) = mpsc::sync_channel(1);
+        let (closed, wait_closed) = mpsc::sync_channel(1);
+        let (release, wait_release) = mpsc::sync_channel(1);
+        let relay =
+            scope.spawn(|| hold_commit_ready(listener, &socket, 2, held, closed, wait_release));
+        let mut owner = accept(&path);
+        assert!(pool.try_control(CONTROL_FDS).is_err());
+        let (_, lost) = claim(&mut claims, "lost", LEASE_MS);
+        let result = completion(&lost, &false_bundle);
+        assert!(
+            readback
+                .lookup_preview_inline(&result, Some(&false_bundle), until())
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            owner.complete_preview_inline(&result, Some(&false_bundle), until()),
+            Err(PgError::ControlUnacknowledged)
+        ));
+        wait_held.recv_timeout(TEST_LIMIT).unwrap();
+        assert!(wait_closed.recv_timeout(TEST_LIMIT).unwrap());
+        assert!(pool.try_control(CONTROL_FDS).is_err());
+        assert!(matches!(
+            owner.complete_preview_inline(&result, Some(&false_bundle), until()),
+            Err(PgError::ControlUnacknowledged)
+        ));
+        assert_eq!(
+            readback
+                .lookup_preview_inline(&result, Some(&false_bundle), until())
+                .unwrap()
+                .unwrap()
+                .completion,
+            result
+        );
+        let mismatch = completion(&lost, &null_bundle);
+        assert!(matches!(
+            readback.lookup_preview_inline(&mismatch, Some(&null_bundle), until()),
+            Err(PgError::Rejected(Rejection::Conflict))
+        ));
+        assert!(
+            claims
+                .claim_ordinary(&lost.invocation.id, &worker, LEASE_MS, until())
+                .unwrap()
+                .is_none()
+        );
+        release.send(()).unwrap();
+        relay.join().unwrap();
+    });
+    let mut admin = endpoint.connect(true).unwrap();
+    let row = admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.attempt),
+                (SELECT count(*) FROM flow_native_v1.acceptance),
+                (SELECT count(*) FROM flow_native_v1.outcome_outbox)",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, i64>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, i64>(2)
+        ),
+        (6, 4, 4)
+    );
 }
 
 #[test]

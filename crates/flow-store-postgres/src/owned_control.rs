@@ -128,20 +128,93 @@ impl Control {
     }
 
     pub fn renew(&mut self, fence: &Fence, lease_ms: u32, until: Instant) -> Result<i64, Error> {
+        renewal::validate_request(fence, lease_ms)?;
+        self.command(until, |tx, deployment| {
+            renewal::decide(tx, deployment, fence, lease_ms)
+        })
+    }
+
+    /// The caller reserves distinct renewal and acceptance owners before
+    /// claiming. An acknowledged decision leaves this owner open for reuse.
+    pub fn claim_ordinary(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
+            return Ok(None);
+        };
+        self.claim_request(request, until)
+    }
+
+    fn claim_request(
+        &mut self,
+        request: protected::ClaimRequest<'_>,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        self.command(until, |tx, deployment| request.decide(tx, deployment))
+    }
+
+    /// Read a claim-pinned predecessor on the bounded command owner, never
+    /// the renewal owner. The caller compares the receipt to its admission.
+    pub fn lookup_preview_predecessor(
+        &mut self,
+        commit: &str,
+        with_bundle: bool,
+        until: Instant,
+    ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
+        validate(valid_key(commit))?;
+        self.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_predecessor(tx, deployment, commit, with_bundle)
+        })
+    }
+
+    fn snapshot<T>(
+        &mut self,
+        until: Instant,
+        decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.exchange(
+            until,
+            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            READ_SETTINGS,
+            |tx, deployment| {
+                inspect_deployment(tx, deployment)?;
+                decide(tx, deployment)
+            },
+        )
+    }
+
+    fn command<T>(
+        &mut self,
+        until: Instant,
+        decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.exchange(
+            until,
+            "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            WRITE_SETTINGS,
+            |tx, deployment| {
+                lock_active_deployment(tx, deployment)?;
+                decide(tx, deployment)
+            },
+        )
+    }
+
+    fn exchange<T>(
+        &mut self,
+        until: Instant,
+        start: &str,
+        settings: &str,
+        decide: impl FnOnce(&mut Exchange<'_>, &Deployment) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         // Take first: a timed-out, disconnected, or unwinding exchange cannot
         // leave a client or driver available for a later call.
         let mut session = self.session.take().ok_or(Error::ControlUnacknowledged)?;
-        let result = renewal::validate_request(fence, lease_ms).and_then(|()| {
-            session.transaction(
-                until,
-                "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
-                WRITE_SETTINGS,
-                |tx| {
-                    lock_active_deployment(tx, &self.deployment)?;
-                    renewal::decide(tx, &self.deployment, fence, lease_ms)
-                },
-            )
-        });
+        let result = session.transaction(until, start, settings, |tx| decide(tx, &self.deployment));
         // A definitive rejection is distinct from losing the command/rollback
         // response, but neither permits continuing with this authority.
         if result.is_ok() {
@@ -149,6 +222,14 @@ impl Control {
         }
         result
     }
+}
+
+fn ordinary_claim<'a>(
+    id: &'a InvocationId,
+    worker: &'a str,
+    lease_ms: u32,
+) -> Result<Option<protected::ClaimRequest<'a>>, Error> {
+    protected::ClaimRequest::new(id, worker, lease_ms, protected::ClaimRoute::Ordinary)
 }
 
 /// Fixture only. Uses a fresh connection for one ordinary claim, from attach
@@ -178,21 +259,14 @@ fn claim_once(
     until: Instant,
     attach: impl FnOnce() -> Result<Session, Error>,
 ) -> Result<Option<Admission>, Error> {
-    let Some(request) =
-        protected::ClaimRequest::new(id, worker, lease_ms, protected::ClaimRoute::Ordinary)?
-    else {
+    let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
         return Ok(None);
     };
-    let mut session = attach()?;
-    session.transaction(
-        until,
-        "START TRANSACTION ISOLATION LEVEL READ COMMITTED",
-        WRITE_SETTINGS,
-        |tx| {
-            lock_active_deployment(tx, deployment)?;
-            request.decide(tx, deployment)
-        },
-    )
+    let mut control = Control {
+        deployment: deployment.clone(),
+        session: Some(attach()?),
+    };
+    control.claim_request(request, until)
 }
 
 #[cfg(feature = "unix-control-test")]

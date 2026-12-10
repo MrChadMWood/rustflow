@@ -1,4 +1,4 @@
-//! Opt-in local fixture composition; not selected by the worker CLI.
+//! Bounded PostgreSQL renewal owner; no public runner selects it yet.
 
 use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, supervise_with};
 use crate::runner::{admission::LocalAdmission, child::LEASE_MS};
@@ -15,8 +15,8 @@ const EXCHANGE_BUDGET: Duration = Duration::from_millis(900);
 pub(in crate::runner) const CONTROL_FDS: u64 = 8;
 
 pub(in crate::runner) struct ReservedControl {
-    control: Control,
-    cutoff: Instant,
+    control: Option<Control>,
+    cutoff: Option<Instant>,
 }
 
 impl ReservedControl {
@@ -29,8 +29,22 @@ impl ReservedControl {
         deployment: Deployment,
         cutoff: Instant,
     ) -> Result<Self> {
-        Self::attach_with(pool, cutoff, |until| {
+        Self::attach_unix(pool, path, config, deployment, Some(cutoff))
+    }
+
+    fn attach_unix(
+        pool: &LocalAdmission,
+        path: &Path,
+        config: &Config,
+        deployment: Deployment,
+        cutoff: Option<Instant>,
+    ) -> Result<Self> {
+        let control = Self::attach_with(pool, cutoff, |until| {
             Control::attach(path, config, deployment, until)
+        })?;
+        Ok(Self {
+            control: Some(control),
+            cutoff,
         })
     }
 
@@ -45,30 +59,33 @@ impl ReservedControl {
         deployment: Deployment,
         cutoff: Instant,
     ) -> Result<Self> {
-        Self::attach_with(pool, cutoff, |until| {
+        let control = Self::attach_with(pool, Some(cutoff), |until| {
             Control::attach_tls(endpoint, allowance, deployment, until)
+        })?;
+        Ok(Self {
+            control: Some(control),
+            cutoff: Some(cutoff),
         })
     }
 
-    fn attach_with(
+    fn attach_with<T>(
         pool: &LocalAdmission,
-        cutoff: Instant,
-        attach: impl FnOnce(Instant) -> std::result::Result<Control, PgError>,
-    ) -> Result<Self> {
+        cutoff: Option<Instant>,
+        attach: impl FnOnce(Instant) -> std::result::Result<T, PgError>,
+    ) -> Result<T> {
         let now = Instant::now();
-        let until = cutoff.min(now + EXCHANGE_BUDGET);
+        let limit = now + EXCHANGE_BUDGET;
+        let until = cutoff.map_or(limit, |cutoff| cutoff.min(limit));
         if now >= until {
             return Err(Error::LeaseLost);
         }
         let permit = pool
             .try_control(CONTROL_FDS)
             .map_err(|_| Error::LeaseLost)?;
-        // Neither a failed startup nor dropping an attached socket confirms
-        // server cleanup. This one-shot fixture never returns the charge to
-        // the pool. No reconnect, automatic repeat or rollback claim.
+        // Neither failed startup nor socket retirement confirms server
+        // cleanup. Consume the slot once for the lifetime of this pool.
         permit.retain();
-        let control = attach(until).map_err(|_| Error::LeaseLost)?;
-        Ok(Self { control, cutoff })
+        attach(until).map_err(|_| Error::LeaseLost)
     }
 
     pub(in crate::runner) fn supervise<T>(
@@ -86,10 +103,11 @@ impl ReservedControl {
         started: Instant,
         lease_ms: u32,
     ) -> Window {
+        let limit = started + SUPERVISION_LIMIT;
         Window::for_claim(
             started,
             claim.lease_until_ms,
-            self.cutoff.min(started + SUPERVISION_LIMIT),
+            self.cutoff.map_or(limit, |cutoff| cutoff.min(limit)),
             lease_ms,
         )
     }
@@ -101,17 +119,28 @@ impl ReservedControl {
         first_lease_ms: u32,
         prepare: impl FnOnce(&Watch) -> Result<T>,
     ) -> Result<(T, Window)> {
+        self.supervise_attempt(claim, started, first_lease_ms, prepare)
+    }
+
+    fn supervise_attempt<T>(
+        &mut self,
+        claim: &Admission,
+        started: Instant,
+        first_lease_ms: u32,
+        prepare: impl FnOnce(&Watch) -> Result<T>,
+    ) -> Result<(T, Window)> {
         let initial = self.initial_window(claim, started, first_lease_ms);
+        let mut control = self.control.take().ok_or(Error::LeaseLost)?;
         // The shared loop joins after signalling stop. Only an in-flight
         // exchange can delay that join; it uses this absolute deadline and
         // retires locally without waiting for cleanup or a driver task.
-        supervise_with(
+        let result = supervise_with(
             initial,
             started,
             |window| {
                 window.renew_with(|sent| {
                     let until = sent + EXCHANGE_BUDGET.min(window.remaining_at(sent));
-                    self.control
+                    control
                         .renew(&claim.fence, LEASE_MS, until)
                         .map_err(|error| match error {
                             PgError::Rejected(Rejection::Stale) => Error::LeaseRenewalStale,
@@ -120,7 +149,11 @@ impl ReservedControl {
                 })
             },
             prepare,
-        )
+        );
+        if result.is_ok() {
+            self.control = Some(control);
+        }
+        result
     }
 }
 
