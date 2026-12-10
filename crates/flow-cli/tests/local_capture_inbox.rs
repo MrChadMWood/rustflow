@@ -3,6 +3,7 @@
 #[path = "local_capture_inbox/poll_observation.rs"]
 mod poll_observation;
 
+use flow_inspect::catalog::{self, MemberKind, PageKind};
 use flow_model::{
     identity::blob_digest,
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
@@ -16,8 +17,9 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{SqliteTaskStore, local_preview::NAMESPACE},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
@@ -37,12 +39,39 @@ impl Drop for Scratch {
 fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
     let engine = std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_flow-local").into());
-    inbox_journey(Path::new(&engine));
+    inbox_journey(Path::new(&engine), None);
 }
 
 #[test]
 #[ignore = "requires the independently verified wheel-installed flow-local executable"]
 fn wheel_installed_ordered_capture_and_read_only_resolution() {
+    inbox_journey(&installed_engine(), None);
+}
+
+#[test]
+#[ignore = "requires a verified wheel-installed flow-local and a separate pinned native flow exporter"]
+fn wheel_installed_ordered_capture_and_stopped_catalog() {
+    let engine = installed_engine();
+    let flow = PathBuf::from(
+        std::env::var_os("RUSTFLOW_TEST_NATIVE_CATALOG_FLOW")
+            .expect("separate exact native flow executable required"),
+    );
+    assert!(flow.is_absolute() && flow.file_name().unwrap() == "flow");
+    assert!(fs::symlink_metadata(&flow).unwrap().is_file());
+    assert_ne!(engine.canonicalize().unwrap(), flow.canonicalize().unwrap());
+    for (executable, pin) in [
+        (&engine, "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE_SHA256"),
+        (&flow, "RUSTFLOW_TEST_NATIVE_CATALOG_FLOW_SHA256"),
+    ] {
+        let expected = std::env::var(pin).expect("trusted artifact SHA-256 required");
+        let digest = blob_digest(&fs::read(executable).unwrap());
+        assert_eq!(digest.strip_prefix("sha256:"), Some(expected.as_str()));
+        println!("{pin}={expected}");
+    }
+    inbox_journey(&engine, Some(&flow));
+}
+
+fn installed_engine() -> PathBuf {
     let engine = PathBuf::from(
         std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
             .expect("exact wheel-installed executable required"),
@@ -55,7 +84,7 @@ fn wheel_installed_ordered_capture_and_read_only_resolution() {
             .canonicalize()
             .unwrap()
     );
-    inbox_journey(&engine);
+    engine
 }
 
 // Compare durable bytes; SQLite readers may update rebuildable WAL shared memory.
@@ -73,7 +102,7 @@ fn durable_database_bytes(path: &Path) -> [Option<Vec<u8>>; 3] {
     })
 }
 
-fn inbox_journey(engine: &Path) {
+fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     let parent = std::env::temp_dir().canonicalize().unwrap();
     let root = Scratch(parent.join(format!("rf-inbox-cli-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
@@ -701,8 +730,374 @@ fn inbox_journey(engine: &Path) {
             .unwrap()
             .is_none()
     );
-    assert_eq!(store.inspect_hold(&id).unwrap(), Some(original_hold));
+    assert_eq!(
+        store.inspect_hold(&id).unwrap().as_ref(),
+        Some(&original_hold)
+    );
     assert_eq!(store.checkpoint("orders").unwrap(), head);
     assert_eq!(store.trigger_cursor("orders").unwrap(), trigger);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 3);
+
+    let Some(exporter) = exporter else { return };
+    // Use the already provisioned independent destination while the ordered
+    // delivery is held. Select M4 there so M3 remains independently pending.
+    let independent_next = descriptor(
+        "independent",
+        "independent",
+        &other_path,
+        "other-after-hold",
+        3,
+        &last,
+    );
+    assert_eq!(other_inbox.effect_count().unwrap(), 1);
+    let ordered_before_independent = durable_database_bytes(&ordered_path);
+    call(&independent_next, "submit", 0);
+    let independent_receipt = call(&independent_next, "run", 0);
+    assert_eq!(independent_receipt["status"], "accepted");
+    assert_eq!(other_inbox.effect_count().unwrap(), 2);
+    assert_eq!(ordered_inbox.effect_count().unwrap(), 3);
+    assert!(
+        durable_database_bytes(&ordered_path) == ordered_before_independent,
+        "independent delivery changed the ordered inbox"
+    );
+    assert_eq!(
+        store
+            .consumed_input(&other_scope, &last[0])
+            .unwrap()
+            .as_deref(),
+        independent_receipt["commit"].as_str()
+    );
+    assert!(
+        store
+            .consumed_input(&ordered_scope, &last[0])
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.inspect_hold(&id).unwrap().as_ref(),
+        Some(&original_hold)
+    );
+
+    let producer = &batches[1].materializations[0];
+    let window = CaptureSelectionRequest {
+        cut: head.revision,
+        ..request("ordered", 1, Some(&later))
+    };
+    let pending = CaptureSelectionRequest {
+        cut: head.revision,
+        limit: 4,
+        ..request("ordered", 0, None)
+    };
+    let original_at_empty = store.plan_capture_inputs(&window).unwrap();
+    let pending_at_empty = store.pending_capture_page(&pending).unwrap();
+    assert_eq!(
+        pending_at_empty.selection.batches(),
+        &retained_pending.batches()[2..]
+    );
+    let independent = pending_at(&store, cut, 0, "independent");
+    assert_eq!(independent.batches(), &retained_pending.batches()[1..2]);
+    let consumer = &retained.completion.fence.invocation;
+    assert_eq!(consumer.run, id.run);
+    let select = |request: &CaptureSelectionRequest<'_>, digest: &str| {
+        json!({
+            "consumer": request.consumer, "target": request.target, "target_incarnation": request.target_incarnation,
+            "generation": request.generation, "policy_digest": request.policy,
+            "after": request.after, "limit": request.limit, "readers": request.readers.iter().collect::<Vec<_>>(),
+            "selection_digest": digest,
+        })
+    };
+    let pins = json!({
+        "format": "rustflow.catalog-capture-window-delivery-pins/1",
+        "workspace": deployment.namespace, "incarnation": deployment.incarnation,
+        "run": consumer.run, "source": window.source, "source_revision_cut": window.cut,
+        "producer_commit": producer_commit, "materialization": producer.id,
+        "empty_commit": empty_commit, "empty_window": empty_capture.window,
+        "original": select(&window, original_at_empty.digest()),
+        "pending": select(&pending, pending_at_empty.selection.digest()),
+        "delivery": {
+            "producer_run": store.lookup(&producer_commit).unwrap().unwrap().completion.fence.invocation.run,
+            "confirmation_commit": retained.completion.commit,
+            "confirmed": {
+                "revision": consumer.revision, "task": consumer.task, "recipe": next["selection"],
+                "operation": ordered_scope.application_digest(&producer.id).unwrap(), "producer_commit": producer_commit,
+            },
+            "held": {
+                "revision": id.revision, "task": id.task, "recipe": lost["selection"],
+                "operation": operation, "producer_commit": last_commit,
+            },
+            "held_attempt": original_hold.summary.attempt, "hold_generation": original_hold.summary.generation,
+        },
+    });
+    // Use independent retained receipts to verify the digest of the published
+    // selection, including all accepted rows of the consumer run.
+    let accepted: Vec<_> = store
+        .read_accepted_catalog_run(&consumer.run, &[])
+        .unwrap()
+        .tasks
+        .into_iter()
+        .map(|task| {
+            let c = task.receipt.completion;
+            json!([
+                c.fence.invocation.revision,
+                c.fence.invocation.task,
+                c.commit,
+                c.outcome,
+                c.status
+            ])
+        })
+        .collect();
+    let confirmed_plan = store
+        .plan_capture_inputs(&request("ordered", 1, Some(&later)))
+        .unwrap();
+    drop(ordered_inbox);
+    drop(other_inbox);
+    drop(store);
+    let parked = root.0.join("offline-inputs");
+    fs::DirBuilder::new().mode(0o700).create(&parked).unwrap();
+    let before = [&db, &ordered_path, &other_path].map(|path| durable_database_bytes(path));
+    fs::rename(&cas_path, parked.join(cas_path.file_name().unwrap())).unwrap();
+    for source in [&ordered_path, &other_path] {
+        for suffix in ["", "-wal", "-journal", "-shm"] {
+            let mut name = source.file_name().unwrap().to_owned();
+            name.push(suffix);
+            let path = root.0.join(&name);
+            if path.exists() {
+                fs::rename(&path, parked.join(&name)).unwrap();
+            }
+        }
+    }
+    let databases = [
+        db.clone(),
+        parked.join("ordered.sqlite"),
+        parked.join("independent.sqlite"),
+    ];
+    let assert_durable = || {
+        for (path, expected) in databases.iter().zip(&before) {
+            let mut current = durable_database_bytes(path);
+            if path == &db && expected[1].is_none() && current[1].as_deref() == Some(&[]) {
+                // A read-only SQLite opener may create a WAL for coordination.
+                // Its empty file contains no durable frames.
+                current[1] = None;
+            }
+            assert!(current == *expected, "durable bytes changed at {path:?}");
+        }
+    };
+    let output = root.0.join("catalog");
+    fs::create_dir(&output).unwrap();
+    let run = |pins: &Value| export_catalog(exporter, &db, &output, &config, &consumer.run, pins);
+    let exported = run(&pins).unwrap();
+    assert_durable();
+    let frozen = catalog_bytes(&output);
+    let root_bytes = &frozen[Path::new("catalog-v1.json")];
+    let generation = exported["generation"].as_str().unwrap();
+    assert_eq!(fs::read_dir(output.join("generations")).unwrap().count(), 1);
+    assert_eq!(
+        &frozen[&PathBuf::from(format!("generations/{generation}/root.json"))],
+        root_bytes
+    );
+    let root: Value = serde_json::from_slice(root_bytes).unwrap();
+    assert_eq!(root["generation"], generation);
+    assert_eq!(root["format"], catalog::FORMAT);
+    assert_eq!(root["native"], exported["native"]);
+    assert_eq!(root["native"]["workspace"], deployment.namespace);
+    assert_eq!(root["native"]["incarnation"], deployment.incarnation);
+    let read_page = |kind, reference: &Value| {
+        let path = catalog::member_path(generation, MemberKind::Page, reference).unwrap();
+        catalog::read_page(&frozen[Path::new(path)][..], generation, kind, reference).unwrap()
+    };
+    let [shard] = root["indexes"]["run"].as_array().unwrap().as_slice() else {
+        panic!("expected exactly one sealed run shard");
+    };
+    assert_eq!(shard["first"], consumer.run);
+    assert_eq!(shard["last"], consumer.run);
+    let rows = read_page(PageKind::RunIndex, &shard["ref"]);
+    let [row] = rows.as_array().unwrap().as_slice() else {
+        panic!("expected one run")
+    };
+    let detail = read_page(PageKind::RunDetail, &row["detail"]);
+    assert_eq!(detail["id"], consumer.run);
+    let read_cut = blob_digest(
+        &serde_json::to_vec(&json!([
+            "rustflow.sqlite-accepted-catalog/1",
+            deployment,
+            detail,
+            accepted,
+            [],
+            []
+        ]))
+        .unwrap(),
+    );
+    assert_eq!(
+        root["native"]["read_cut"],
+        read_cut.strip_prefix("sha256:").unwrap()
+    );
+    let window_detail = &detail["capture_window"];
+    assert_eq!(
+        window_detail["source_revision_cut"],
+        head.revision.to_string()
+    );
+    assert_eq!(window_detail["completed_empty"]["commit"], empty_commit);
+    assert_eq!(
+        window_detail["completed_empty"]["source_schema"],
+        empty_capture.schema
+    );
+    assert!(window_detail["completed_empty"]["landing_materialization"].is_null());
+    assert_eq!(
+        window_detail["original"]["batch"]["materializations"],
+        json!(later)
+    );
+    assert_eq!(
+        window_detail["original"]["batch"]["source_schema"],
+        second_schema
+    );
+    assert_eq!(
+        window_detail["original"]["batch"]["reader"],
+        readers[&second_schema]
+    );
+    let backlog = &window_detail["pending"];
+    assert_eq!(
+        backlog["selection_digest"],
+        pending_at_empty.selection.digest()
+    );
+    assert_eq!(backlog["scope"]["digest"], ordered_scope.digest());
+    let [batch] = backlog["batches"].as_array().unwrap().as_slice() else {
+        panic!("expected only the held batch")
+    };
+    assert_eq!(batch["commit"], last_commit);
+    assert_eq!(batch["materializations"], json!(last));
+    let confirmation = &detail["consumption_evidence"];
+    assert_eq!(confirmation["source_revision_cut"], cut.to_string());
+    assert_eq!(
+        confirmation["input_selection_digest"],
+        confirmed_plan.digest()
+    );
+    assert_eq!(confirmation["producer_commit"], producer_commit);
+    assert_eq!(confirmation["materialization"], producer.id);
+    assert_eq!(confirmation["consumer_invocation"], json!(consumer));
+    assert_eq!(
+        confirmation["retained_confirmation"],
+        json!({
+            "commit": retained.completion.commit, "outcome_digest": retained.completion.outcome,
+        })
+    );
+    let [held] = detail["invocation_evidence"]["points"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("expected exactly one held invocation")
+    };
+    assert_eq!(held["invocation"], json!(id));
+    assert!(held["accepted"].is_null());
+    assert_eq!(
+        held["recovery_hold"]["attempt"],
+        original_hold.summary.attempt
+    );
+    assert_eq!(
+        held["recovery_hold"]["reservation_generation"],
+        original_hold.summary.generation.to_string()
+    );
+    assert_eq!(
+        held["recovery_hold"]["reason"]["kind"],
+        "prior_dispatch_unresolved"
+    );
+    for (pointer, substitute) in [
+        (
+            "/delivery/confirmed/recipe",
+            json!(
+                ExactCaptureRequest::from_request(&window)
+                    .unwrap()
+                    .canonical_json()
+            ),
+        ),
+        ("/delivery/held_attempt", json!("wrong-original-attempt")),
+        ("/delivery/held/recipe", next["selection"].clone()),
+    ] {
+        let mut crossed = pins.clone();
+        *crossed.pointer_mut(pointer).unwrap() = substitute;
+        assert_eq!(
+            run(&crossed).unwrap_err(),
+            "CATALOG_CAPTURE_WINDOW_UNAVAILABLE"
+        );
+        assert!(
+            catalog_bytes(&output) == frozen,
+            "publication changed for {pointer}"
+        );
+        assert_eq!(fs::read_dir(output.join("generations")).unwrap().count(), 1);
+        assert_durable();
+    }
+    for source in [&cas_path, &ordered_path, &other_path] {
+        assert!(!source.exists());
+    }
+    // A browser probe can serve this detached copy after the test exits and
+    // the private native scratch is gone. The publisher lock stays private.
+    if let Some(path) = std::env::var_os("RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT") {
+        let detached = PathBuf::from(path);
+        assert!(detached.is_absolute());
+        assert!(!detached.starts_with(db.parent().unwrap()));
+        fs::DirBuilder::new().mode(0o700).create(&detached).unwrap();
+        assert_eq!(frozen.len(), 9); // four frontend files, two roots, two pages, one lock
+        for (path, bytes) in frozen {
+            if path != Path::new(".rustflow-history.lock") {
+                let file = detached.join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, bytes).unwrap();
+            }
+        }
+    }
+    println!(
+        "Installed ordered inbox: pinned generation {generation}, native cut {read_cut}, delivery cut {cut}, empty cut {}",
+        head.revision
+    );
+}
+
+fn export_catalog(
+    flow: &Path,
+    db: &Path,
+    output: &Path,
+    config: &Path,
+    run: &str,
+    pins: &Value,
+) -> Result<Value, String> {
+    fs::write(config, serde_json::to_vec(pins).unwrap()).unwrap();
+    let result = Command::new(flow)
+        .args(["catalog", "export-sqlite"])
+        .arg(db)
+        .arg(output)
+        .args([run, "--exact-capture-window-delivery"])
+        .arg(config)
+        .arg("--json")
+        .current_dir(config.parent().unwrap())
+        .env_remove("PYTHONPATH")
+        .output()
+        .unwrap();
+    assert!(result.stderr.is_empty(), "{result:?}");
+    let mut response: Value = serde_json::from_slice(&result.stdout).unwrap();
+    if result.status.success() {
+        Ok(response["data"].take())
+    } else {
+        assert_eq!(result.status.code(), Some(2));
+        Err(response["error"]["code"].as_str().unwrap().to_owned())
+    }
+}
+
+fn catalog_bytes(output: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &path, files);
+            } else {
+                assert!(entry.file_type().unwrap().is_file());
+                files.insert(
+                    path.strip_prefix(root).unwrap().into(),
+                    fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(output, output, &mut files);
+    files
 }
