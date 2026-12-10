@@ -164,6 +164,17 @@ def main(argv=None):
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    catalog = commands.add_parser(
+        "catalog", help="publish a stopped-service catalog snapshot", allow_abbrev=False
+    )
+    catalog_commands = catalog.add_subparsers(dest="operation", required=True)
+    export_capture = catalog_commands.add_parser(
+        "export-capture", help="publish an exact retained SQLite delivery cut", allow_abbrev=False
+    )
+    export_capture.add_argument("db", metavar="DB", help="owner-private native SQLite database")
+    export_capture.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
+    export_capture.add_argument("run", metavar="RUN", help="exact retained consumer run")
+    export_capture.add_argument("--pins", metavar="PROFILE", required=True)
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
@@ -768,6 +779,15 @@ def main(argv=None):
             if options.operation == "inspect":
                 args.extend((options.evaluation_id, options.request_key))
             request = args, None
+        elif options.command == "catalog":
+            request = [
+                "__catalog_export_capture",
+                os.path.abspath(options.db),
+                os.path.abspath(options.directory),
+                options.run,
+                "--pins",
+                os.path.abspath(options.pins),
+            ], None
         elif options.command == "capture":
             args = ["capture", options.operation, os.path.abspath(options.directory)]
             frame = None

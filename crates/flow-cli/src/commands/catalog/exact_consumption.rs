@@ -1,5 +1,5 @@
 //! A local operator's explicit pins for one retained native consumption point.
-use super::{Details, Error, NativeBackend, Success, export_selected_with_invocations};
+use super::{Details, Error, NativeBackend, export_selected_with_invocations};
 use flow_model::{
     asset::content_ref,
     native_consumption::ConsumptionScope,
@@ -61,7 +61,7 @@ pub(super) fn execute(
     destination: &Path,
     run: &OsStr,
     args: &[OsString],
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     let [flag, path] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };

@@ -1,5 +1,5 @@
 //! Native check point read. The caller supplies both exact commit keys.
-use super::{Error, Success, catalog, command};
+use super::{Error, catalog};
 use flow_model::{
     native_task::{Receipt, TaskCommands, valid_digest, valid_key},
     result_bundle::{NativeMaterialization, ProposedCheck},
@@ -14,7 +14,7 @@ mod static_fixture;
 const SOURCE_FAILED: Error = Error("CATALOG_SOURCE_FAILED");
 const INVALID: Error = Error("INVALID_ARGUMENTS");
 
-pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
+pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [db, subject_commit, version, evaluation_commit] = args else {
         return Err(INVALID);
     };
@@ -32,10 +32,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
         .ok_or(INVALID)?;
     let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(|_| SOURCE_FAILED)?;
     let point = read_point(&store, subject_commit, version, evaluation_commit)?;
-    Ok(Success {
-        data: point.detail()?,
-        outcomes: command::no_domain_outcomes(),
-    })
+    point.detail()
 }
 
 struct Point<'a> {

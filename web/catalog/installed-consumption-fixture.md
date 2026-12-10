@@ -176,8 +176,9 @@ manifests with any reported result.
 - The matching stock wheel is installed offline into a fresh venv. The
   installed native member matches wheel provenance and the stock console
   script refuses `catalog export-sqlite … --exact-consumption` without
-  creating a database or publication. It does not replace the native
-  operator or carry its frontend.
+  creating a database or publication. The stock wheel's
+  [joined delivery export](README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold)
+  does not expose this standalone selector.
 - The installed native operator exports from the disposable SQLite store with
   CAS and destination inbox disconnected. The native fixture refuses a
   substitute earlier source cut even though that cut contains the same

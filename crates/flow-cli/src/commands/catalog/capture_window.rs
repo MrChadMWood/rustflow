@@ -1,4 +1,4 @@
-//! Optional passive run-detail projection for the separate native operator.
+//! Optional passive run-detail projection for native catalog publication.
 //! Never deserialize a publication candidate or call the native writer.
 use serde::Serialize;
 
@@ -70,4 +70,4 @@ struct Gap {
 }
 
 mod selected;
-pub(super) use selected::execute;
+pub(super) use selected::{execute, export_delivery};

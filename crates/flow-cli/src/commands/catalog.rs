@@ -1,7 +1,6 @@
 //! Read-only native catalog queries and local snapshot publication.
-use super::Success;
 use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
-use flow_model::{Error, command, identity, native_history::OutcomeBatch};
+use flow_model::{Error, identity, native_history::OutcomeBatch};
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
@@ -86,7 +85,7 @@ fn catalog_archive_browser_fixture() {
     println!("CATALOG_FIXTURE_BATCH {}", batch.batch_id);
 }
 
-pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
+pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     #[cfg(feature = "operator-postgres-static-catalog")]
     if let [verb, rest @ ..] = args
         && verb == "export-postgres"
@@ -210,6 +209,25 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     )
 }
 
+/// The installed binary exposes only the exact joined delivery publication.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn export_capture(args: &[OsString]) -> Result<Value, Error> {
+    let [db, destination, run, flag, pins] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    if flag != "--pins" {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
+    let db = Path::new(db);
+    crate::private_operator_config::validate_private_database(
+        db,
+        rustix::process::geteuid().as_raw(),
+    )
+    .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    capture_window::export_delivery(db, Path::new(destination), run, Path::new(pins))
+}
+
 #[derive(Default)]
 struct Details {
     invocations: Option<Value>,
@@ -230,7 +248,7 @@ fn export_selected_with_invocations(
     archive_root: Option<&Path>,
     observation: Option<observed::Capture>,
     details: Details,
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     if archive_root.is_some() == read.archives.is_empty() {
         return Err(ARCHIVE_UNAVAILABLE);
     }
@@ -287,14 +305,13 @@ fn publish_projection(
         root,
     }: Projection,
     archive: Option<(&HistoryArchive, &[OutcomeBatch])>,
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     let prepared = prepare_root(destination, generation, &pages, &manifests, &root)?;
     switch_root(&prepared, archive, sync_dir)?;
-    Ok(Success {
-        data: json!({"generation":generation,"native":root["native"],"observation":root["observation"],
-            "coverage":root["coverage"]}),
-        outcomes: command::no_domain_outcomes(),
-    })
+    Ok(
+        json!({"generation":generation,"native":root["native"],"observation":root["observation"],
+        "coverage":root["coverage"]}),
+    )
 }
 
 struct Projection {

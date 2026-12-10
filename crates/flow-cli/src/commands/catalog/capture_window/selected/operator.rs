@@ -2,7 +2,7 @@
 
 use super::{
     CaptureSelectionRequest, CatalogCaptureWindowSelection, CatalogExactCheckSelection, CheckPins,
-    Error, Expected, Success,
+    Error, Expected, Value,
 };
 use crate::private_operator_config::read_private_config;
 use flow_core::capture_order::InitialBoundary;
@@ -148,12 +148,12 @@ impl Selection {
     }
 }
 
-pub(in crate::commands::catalog) fn execute(
+pub(crate) fn execute(
     db: &Path,
     destination: &Path,
     run: &OsStr,
     args: &[OsString],
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     let [flag, path] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
@@ -163,9 +163,28 @@ pub(in crate::commands::catalog) fn execute(
         Some("--exact-capture-window-delivery") => DELIVERY_FORMAT,
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
+    export(db, destination, run, Path::new(path), format)
+}
+
+pub(crate) fn export_delivery(
+    db: &Path,
+    destination: &Path,
+    run: &OsStr,
+    pins: &Path,
+) -> Result<Value, Error> {
+    export(db, destination, run, pins, DELIVERY_FORMAT)
+}
+
+fn export(
+    db: &Path,
+    destination: &Path,
+    run: &OsStr,
+    path: &Path,
+    format: &str,
+) -> Result<Value, Error> {
     let run = run.to_str().filter(|s| valid_key(s)).ok_or(INVALID)?;
     let uid = rustix::process::geteuid().as_raw();
-    let pins: Pins = read_private_config(Path::new(path), uid, MAX_BYTES).map_err(|_| INVALID)?;
+    let pins: Pins = read_private_config(path, uid, MAX_BYTES).map_err(|_| INVALID)?;
     if pins.format != format
         || pins.run != run
         || pins.source_revision_cut <= 0
@@ -237,7 +256,7 @@ pub(in crate::commands::catalog) fn execute(
     if let Some(delivery) = pins.delivery {
         let confirmed = delivery.confirmed.selection(&deployment, run)?;
         let held = delivery.held.selection(&deployment, run)?;
-        return super::export_delivery(
+        return super::publish_delivery(
             db,
             destination,
             run,

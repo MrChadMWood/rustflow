@@ -99,7 +99,10 @@ fn execute_inner(args: &[OsString]) -> Result<Success, Error> {
     }
     #[cfg(target_os = "linux")]
     if operation == "catalog" {
-        return catalog::execute(&args[1..]);
+        return catalog::execute(&args[1..]).map(|data| Success {
+            data,
+            outcomes: command::no_domain_outcomes(),
+        });
     }
     if operation == "protected-plan" {
         #[cfg(target_os = "linux")]

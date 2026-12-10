@@ -1,5 +1,5 @@
 //! An explicit native output and evaluator from the same SQLite catalog cut.
-use super::{Details, Error, NativeBackend, Success, catalog, export_selected_with_invocations};
+use super::{Details, Error, NativeBackend, catalog, export_selected_with_invocations};
 use flow_model::{
     asset::content_ref,
     check::Verdict,
@@ -20,7 +20,7 @@ pub(super) fn execute(
     destination: &Path,
     run: &OsStr,
     args: &[OsString],
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     let [
         flag,
         binding,

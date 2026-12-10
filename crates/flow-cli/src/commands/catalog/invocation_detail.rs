@@ -1,5 +1,5 @@
 //! Passive projection of one native SQLite invocation, not a recovery selector.
-use super::{Error, Success, command};
+use super::Error;
 use flow_model::{
     native_hold::HoldReason,
     native_task::{InvocationId, OutcomeStatus, valid_key},
@@ -48,7 +48,7 @@ fn exact_id(run: &str, revision: &str, task: &str) -> Result<InvocationId, Error
     })
 }
 
-pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
+pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [db, run, revision, task] = args else {
         return Err(INVALID);
     };
@@ -61,10 +61,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let evidence = store
         .read_catalog_invocation(&invocation)
         .map_err(|_| SOURCE_FAILED)?;
-    Ok(Success {
-        data: project_point(&invocation, evidence.as_ref()),
-        outcomes: command::no_domain_outcomes(),
-    })
+    Ok(project_point(&invocation, evidence.as_ref()))
 }
 
 pub(super) fn project_point(

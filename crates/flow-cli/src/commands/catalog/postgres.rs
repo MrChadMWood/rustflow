@@ -1,5 +1,5 @@
 //! Source-only, one-shot export using an owner-provisioned Unix-socket reader.
-use super::{Details, Error, NativeBackend, Success, export_selected_with_invocations};
+use super::{Details, Error, NativeBackend, export_selected_with_invocations};
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
 use flow_model::native_task::{Deployment, valid_key};
 use flow_store::native_task::{local_preview::valid_preview_asset_key, preview_materialization};
@@ -67,7 +67,7 @@ impl Profile {
     }
 }
 
-pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
+pub(super) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
     let [profile, destination] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };

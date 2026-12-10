@@ -19,8 +19,10 @@ published selection, with no live fallback.
 
 ## Export accepted native SQLite metadata
 
-On Linux, use a trusted native SQLite database and a dedicated, existing local
-directory outside the database, artifact and code trees. A materialization run
+The source-built Linux `flow` accepts a trusted native SQLite database and a
+dedicated, existing local directory outside the database, artifact and code trees.
+For the stock wheel, see [export an exact delivery cut](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
+A materialization run
 created with the local SDK's `materialize` uses the run ID below:
 
 ```sh
@@ -48,8 +50,9 @@ PostgreSQL, inactive restores, or past as-of reads.
 
 On Linux, install the native `flow` from the **full exact RustFlow source
 tree** in a separate operator prefix, using a prepared pinned toolchain and
-locked offline Cargo inputs. The ordinary `rustflow-local-preview` wheel's
-`flow` is a different entry point and does not implement `catalog`:
+locked offline Cargo inputs. The `rustflow-local-preview` wheel supports the
+joined delivery export below; this standalone consumption-point selector
+requires the source-built operator:
 
 ```sh
 cargo install --offline --locked --debug --jobs 1 --path crates/flow-cli \
@@ -68,8 +71,8 @@ Keep the two prefixes distinct and invoke the native executable by absolute
 path. This is a source-based local install, not a published Cargo crate or
 portable native release package. The native CLI embeds the four exact
 `web/catalog` frontend files; export stages them automatically, or checks
-that any preinstalled files are byte-identical. The ordinary wheel includes
-neither this exporter nor these static files. There is no maintained,
+that any preinstalled files are byte-identical. The ordinary wheel bundles
+the same frontend for the joined delivery command. There is no maintained,
 redistributable native-operator/static-site package with target/library
 compatibility guarantees; the local native package smoke is a separate
 diagnostic and does not exercise this catalog route.
@@ -180,21 +183,22 @@ does not select, validate, or switch a catalog generation. It proves
 frontend-byte agreement, not the provenance of a native binary, the correctness
 of snapshot metadata, or destination finality. The
 [installed smoke](installed-consumption-fixture.md) covers the bounded
-SQLite consumption view. This is not a redistributable native/operator
-package, an ABI or platform matrix, a stock-wheel catalog command, approval to
-publish, or support for live or mutating endpoints.
+SQLite consumption view. The frontend installer is independent of the
+publisher and does not install a native operator or serve a live endpoint.
 
 ### Export a capture window with a confirmed delivery and a recovery hold
 
-The separate native Linux `flow` can join three existing run-detail sections
-in one read-only SQLite snapshot:
+On Linux, the stock wheel's `flow` joins three run-detail sections in one
+read-only SQLite snapshot. Run the publisher as the deployment owner with the
+owner-private native database and an existing dedicated output directory:
 
 ```sh
-"$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot CONSUMER_RUN \
-  --exact-capture-window-delivery /absolute/private/delivery.json --json
+flow catalog export-capture run.sqlite snapshot CONSUMER_RUN \
+  --pins /absolute/private/delivery.json
 ```
 
-Use an owner-private selection file outside the served tree (48 KiB maximum).
+The command returns JSON with the generation, native cut and coverage. Use an
+owner-private regular selection file outside the served tree (48 KiB maximum).
 Start with the [capture-window pins](capture-point-fixture.md), set `format` to
 `rustflow.catalog-capture-window-delivery-pins/1`, and set `run` to the native
 consumer run. Keep the capture-window operands at the completed-empty source
@@ -215,15 +219,18 @@ not compare the full serialized writer recipe or its ordering boundary. A
 completed-empty window at revision 5 can appear next to confirmation at
 revision 4; replacing the delivery recipe's cut with 5 fails even if the input
 bytes did not change.
-Check, archive, observation, and separate invocation selectors cannot be
-combined with this mode. Bad or crossed pins refuse before switching the root.
+This installed mode accepts only delivery pins. Bad or crossed pins refuse
+before switching the root. The source-built
+`catalog export-sqlite … --exact-capture-window-delivery FILE` uses the same
+projection and publisher.
 
 The browser shows the window and pending page, the exact native confirmation,
 and the held invocation with no accepted receipt. The hold describes native
 exclusion; the export does not contact the destination, evaluate a predecessor
-decision, or establish whether the held delivery took effect. The stock
-wheel's `flow` remains an execution entry point; use the separate native
-exporter for inspection.
+decision, or establish whether the held delivery took effect. Serve only the
+sealed root, its referenced generation and the four matching frontend files.
+No RustFlow process, database, CAS, destination or selection file is needed on
+the static host.
 
 ### Read checks for one exact native version
 
@@ -866,8 +873,8 @@ M5 task.
   original batch, a later completed-empty poll without a landing, and a
   separately scoped bounded pending page in the normal GET-only frontend.
   The separately installed Linux native exporter accepts an owner-provisioned
-  file with `catalog export-sqlite … --exact-capture-window FILE`. The stock wheel
-  has no catalog command. The destination-confirmation fixture is separate.
+  file with `catalog export-sqlite … --exact-capture-window FILE`. The stock
+  wheel exposes the joined delivery selection above.
 - The [detached reconciled-sensor fixture](reconciled-sensor-fixture.md) uses
   a private test-only owner handoff, not a CLI selector. It projects original
   capture, cross-run PASS, scoped no-op audit, independent pending scope and
@@ -887,10 +894,10 @@ M5 task.
   directory unchanged. The browser uses only pinned GETs after writer, CLI
   and helper exit and source removal, and rejects cross-generation bytes.
 - To check the installed ordered inbox on the same read path, set
-  `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` and `RUSTFLOW_TEST_NATIVE_CATALOG_FLOW`
-  to absolute paths to the verified wheel-installed `flow-local` and separate
-  native `flow`. Set `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE_SHA256` and
-  `RUSTFLOW_TEST_NATIVE_CATALOG_FLOW_SHA256` to the independently verified
+  `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` and `RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW`
+  to absolute paths to `flow-local` and `bin/flow` from the same verified stock
+  wheel installation. Set `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE_SHA256` and
+  `RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW_SHA256` to the independently verified
   executable digests. Point `RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT` at a
   new `catalog` directory inside an otherwise empty private parent.
 

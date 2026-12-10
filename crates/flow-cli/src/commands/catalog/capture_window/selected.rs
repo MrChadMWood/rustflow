@@ -1,11 +1,8 @@
-use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Scope};
-use crate::commands::{
-    Success,
-    catalog::{
-        Details, NativeBackend, exact_check, exact_consumption, export_selected_with_invocations,
-        invocation_detail,
-    },
+use super::super::{
+    Details, NativeBackend, exact_check, exact_consumption, export_selected_with_invocations,
+    invocation_detail,
 };
+use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Scope};
 use flow_model::{
     Error,
     native_consumption::ConsumptionScope,
@@ -16,7 +13,7 @@ use flow_store::native_task::{
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
     CatalogExactCheckSelection, SqliteTaskStore,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::Path;
 
 const UNAVAILABLE: Error = Error("CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
@@ -49,7 +46,7 @@ fn export(
     pending: &CaptureSelectionRequest<'_>,
     expected: Expected<'_>,
     check: Option<CheckPins>,
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
     let (read, point, check) = if let Some(CheckPins {
         selection,
@@ -182,7 +179,7 @@ fn project(
     })
 }
 
-fn export_delivery(
+fn publish_delivery(
     db: &Path,
     destination: &Path,
     run: &str,
@@ -190,7 +187,7 @@ fn export_delivery(
     pending: &CaptureSelectionRequest<'_>,
     expected: Expected<'_>,
     delivery: &CatalogCaptureWindowDeliverySelection<'_>,
-) -> Result<Success, Error> {
+) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
     let (read, window, confirmed, held) = store
         .read_catalog_export_with_capture_delivery(run, pins, pending, delivery)
@@ -227,7 +224,7 @@ struct Expected<'a> {
 }
 
 mod operator;
-pub(in crate::commands::catalog) use operator::execute;
+pub(crate) use operator::{execute, export_delivery};
 
 #[cfg(test)]
 mod browser_fixture;

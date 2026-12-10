@@ -49,19 +49,19 @@ fn wheel_installed_ordered_capture_and_read_only_resolution() {
 }
 
 #[test]
-#[ignore = "requires a verified wheel-installed flow-local and a separate pinned native flow exporter"]
+#[ignore = "requires the verified flow and flow-local from the same stock wheel installation"]
 fn wheel_installed_ordered_capture_and_stopped_catalog() {
     let engine = installed_engine();
     let flow = PathBuf::from(
-        std::env::var_os("RUSTFLOW_TEST_NATIVE_CATALOG_FLOW")
-            .expect("separate exact native flow executable required"),
+        std::env::var_os("RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW")
+            .expect("verified wheel-installed flow console script required"),
     );
-    assert!(flow.is_absolute() && flow.file_name().unwrap() == "flow");
+    assert!(flow.is_absolute() && flow.ends_with("bin/flow"));
     assert!(fs::symlink_metadata(&flow).unwrap().is_file());
-    assert_ne!(engine.canonicalize().unwrap(), flow.canonicalize().unwrap());
+    assert_eq!(flow.ancestors().nth(2), engine.ancestors().nth(6));
     for (executable, pin) in [
         (&engine, "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE_SHA256"),
-        (&flow, "RUSTFLOW_TEST_NATIVE_CATALOG_FLOW_SHA256"),
+        (&flow, "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW_SHA256"),
     ] {
         let expected = std::env::var(pin).expect("trusted artifact SHA-256 required");
         let digest = blob_digest(&fs::read(executable).unwrap());
@@ -1026,6 +1026,21 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
         assert_eq!(fs::read_dir(output.join("generations")).unwrap().count(), 1);
         assert_durable();
     }
+    let mut window_only = pins.clone();
+    window_only["format"] = json!("rustflow.catalog-capture-window-pins/1");
+    window_only.as_object_mut().unwrap().remove("delivery");
+    assert_eq!(
+        run(&window_only).unwrap_err(),
+        "INVALID_CATALOG_CAPTURE_WINDOW_PINS"
+    );
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        run(&pins).unwrap_err(),
+        "INVALID_CATALOG_CAPTURE_WINDOW_PINS"
+    );
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(catalog_bytes(&output), frozen);
+    assert_durable();
     for source in [&cas_path, &ordered_path, &other_path] {
         assert!(!source.exists());
     }
@@ -1061,23 +1076,27 @@ fn export_catalog(
 ) -> Result<Value, String> {
     fs::write(config, serde_json::to_vec(pins).unwrap()).unwrap();
     let result = Command::new(flow)
-        .args(["catalog", "export-sqlite"])
+        .args(["catalog", "export-capture"])
         .arg(db)
         .arg(output)
-        .args([run, "--exact-capture-window-delivery"])
+        .args([run, "--pins"])
         .arg(config)
-        .arg("--json")
         .current_dir(config.parent().unwrap())
         .env_remove("PYTHONPATH")
         .output()
         .unwrap();
-    assert!(result.stderr.is_empty(), "{result:?}");
-    let mut response: Value = serde_json::from_slice(&result.stdout).unwrap();
     if result.status.success() {
-        Ok(response["data"].take())
+        assert!(result.stderr.is_empty(), "{result:?}");
+        Ok(serde_json::from_slice(&result.stdout).unwrap())
     } else {
         assert_eq!(result.status.code(), Some(2));
-        Err(response["error"]["code"].as_str().unwrap().to_owned())
+        assert!(result.stdout.is_empty(), "{result:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        Err(stderr
+            .trim_end()
+            .strip_prefix("flow-local: ")
+            .unwrap()
+            .to_owned())
     }
 }
 

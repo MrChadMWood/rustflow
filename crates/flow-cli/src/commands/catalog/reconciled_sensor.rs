@@ -167,7 +167,7 @@ fn project_checked(generation: &str, display: &native::Display) -> Result<Projec
     })
 }
 
-fn export(db: &Path, destination: &Path, pins: &Pins) -> Result<Success, Error> {
+fn export(db: &Path, destination: &Path, pins: &Pins) -> Result<Value, Error> {
     let display = pins.read(db)?;
     let generation = new_generation()?;
     let projection = project_checked(&generation, &display)?;
@@ -356,5 +356,5 @@ fn reconciled_sensor_static_browser_fixture() {
         Ok(meta) => assert_eq!(meta.len(), 0),
         Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
     }
-    println!("RECONCILED_SENSOR_STATIC_GENERATION {}", accepted.data);
+    println!("RECONCILED_SENSOR_STATIC_GENERATION {accepted}");
 }

@@ -3,6 +3,17 @@
 #[cfg(target_os = "linux")]
 #[path = "../capture_batch.rs"]
 mod capture_batch;
+// The normal executable shares the source-built publisher; only the exact
+// delivery selector is routed here. Its legacy CLI fixtures live in `flow`.
+#[cfg(all(target_os = "linux", not(test)))]
+#[path = "../commands"]
+#[allow(
+    dead_code,
+    reason = "only the exact capture delivery selector is installed"
+)]
+mod catalog_publication {
+    pub(super) mod catalog;
+}
 #[cfg(target_os = "linux")]
 #[path = "../named_operator.rs"]
 mod named_operator;
@@ -31,6 +42,8 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let kind = args.next();
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(not(test))]
+        Some("__catalog_export_capture") => catalog_publication::catalog::export_capture,
         Some("__daily_schedule_operator") => schedule_operator::execute,
         Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("__named_sqlite_operator") => named_operator::execute,
