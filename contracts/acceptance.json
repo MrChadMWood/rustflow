@@ -517,7 +517,12 @@
         "R32-M4-01"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --locked --offline -p flow-store --lib sparse_port_planner_exports_native_origin_fixture -- --ignored && \"$INSTALLED_PYTHON\" -IB tools/tests/installed_mapped_projection.py",
+        "covers": "One retained sparse planner selection crosses the static rename and time-window mapping. The stock installed operator verifies the original port, binding and accepted bytes, refuses substitutions, and reads back one original scalar result after losing its response.",
+        "limitations": "Local SQLite with a single owner-pinned fixture and fixed scalar projection. This does not qualify arbitrary mapped Python, other mapping policies, dynamic membership, PostgreSQL, backfill or restore.",
+        "inputs": "Set INSTALLED_PYTHON to the interpreter of a fresh Linux virtual environment installed from the verified exact-source wheel. Provision the scratch paths and approved and wrong-ABI interpreters as in docs/development/mapped-claim-contract.md."
+      }
     },
     {
       "acceptance_id": "R32-S12",

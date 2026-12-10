@@ -147,8 +147,10 @@ The historical format tests can consume retained 73, 74 and 75 databases via
 For the stock console regression, set `RF_MAPPED_OPERATOR_DATABASE` to a
 fresh path in the private scratch directory before running the sparse export
 test above. It also provisions the disposable empty format-79 database.
-Stage the source-built `flow-local` and SDK together using the
-[source-run procedure](ordinary-sqlite-deferral.md#focused-source-verification), then run
-`tools/tests/installed_mapped_projection.py` with that venv's Python. The test
-uses the stock console shim with an owner reference and checks lost response,
-same-receipt readback, and no second native attempt.
+Use a fresh virtual environment installed from the exact wheel and run
+`"$INSTALLED_PYTHON" -IB tools/tests/installed_mapped_projection.py`. For a
+source check, stage `flow-local` and the SDK together using the
+[source-run procedure](ordinary-sqlite-deferral.md#focused-source-verification)
+and run the same fixture. The database parent must be owner-only. The test
+checks the stock console's owner reference, lost response, same-receipt
+readback, and absence of a second native attempt.
