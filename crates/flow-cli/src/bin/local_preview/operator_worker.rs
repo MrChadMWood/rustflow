@@ -243,6 +243,10 @@ fn read_shared_plan(bytes: &[u8]) -> Result<Plan> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::items_after_test_module,
+    reason = "keep the shared entry point below its helpers"
+)]
 mod tests {
     use super::*;
     use serde_json::json;

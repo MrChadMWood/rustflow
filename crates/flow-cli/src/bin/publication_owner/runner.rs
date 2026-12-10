@@ -1,5 +1,9 @@
 //! Fixed stdio entry for the provisioned SSH command and its dropped child.
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../local_preview/postgres_test_support.rs"]
+mod postgres_test_support;
 // The operator binary consumes the same envelope and decisions; recovery and
 // disposable schema setup are not commands in this binary.
 #[allow(dead_code)]

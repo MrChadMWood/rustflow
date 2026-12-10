@@ -27,6 +27,13 @@ mod private_operator_config;
 #[path = "../private_postgres_reader.rs"]
 mod private_postgres_reader;
 #[cfg(target_os = "linux")]
+#[cfg_attr(
+    feature = "operator-shared-worker",
+    allow(
+        dead_code,
+        reason = "shared-worker feature is unified across CLI binaries"
+    )
+)]
 #[path = "local_preview/runner.rs"]
 mod runner;
 #[cfg(target_os = "linux")]
@@ -52,7 +59,7 @@ fn main() -> std::process::ExitCode {
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,
         Some("__ordered_postgres_status") => ordered_status_operator::execute,
-        Some("mapped") => runner::mapped::execute,
+        Some("mapped") => runner::mapped::operator::execute,
         _ => return runner::main(),
     };
     // Preserve one excess operand for validation; the longest request has seven.
