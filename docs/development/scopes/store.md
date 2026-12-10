@@ -1632,6 +1632,33 @@ cursor and destination bytes. The stock exporter publishes the cut-4 window
 with the cut-3 confirmation and held input under their original run identities.
 See [the detached browser command](../../../web/catalog/README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
 
+##### Concurrent ordered wakes and an independent scheduled root
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --ordered-sensor-race "$installed_flow_local" "$installed_python"
+```
+
+Two mapped sidecar processes wake the exact same ordered profile. The losing
+process reads the original admission and cannot dispatch. The fixture pauses
+the authorized receipt reader after it binds, reads the committed destination
+receipt and apply count, and kills the writer before it receives confirmation.
+Read-only `sensor-resolve` recovers the same single evaluation, request, and
+run, with the original attempt held after cancellation. A replay cannot apply
+again or release the ordered successor. The existing reconciliation path
+settles that attempt and the successor can then run.
+
+While the predecessor is held, two stock `schedule launch-task` processes
+claim the same admitted independent daily root. One executes the body and
+returns `False`; the other cannot claim. The caller discards the winner's
+reply after the ordinary acceptance, and `schedule resolve-task` recovers
+the original receipt. This is a real post-destination-commit process kill
+for the sensor and a deliberately discarded reply for the daily root.
+It exercises mapped processes on one Linux SQLite workspace; it does not
+qualify a crash before the evaluation commit or a two-host race.
+
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.

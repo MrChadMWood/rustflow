@@ -28,6 +28,9 @@ const P1: &str = "sparse-p1";
 const P3: &str = "sparse-p3";
 const P3_BODY: &str = r#"{"order":1,"note":"third window"}"#;
 
+#[path = "local_merge_sensor_race.rs"]
+mod sensor_race;
+
 const ORIGINAL: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":1,
 "columns":[["seq","uint64"],["order","string"],["quantity","uint32"]],
 "changes":[{"seq":1,"order":"A-17","quantity":2}]}"#;
@@ -467,6 +470,10 @@ pub(super) fn check_sensor(engine: &Path) {
     check_pair(true, Some(engine), true, false, true);
 }
 
+pub(super) fn check_sensor_race(engine: &Path) {
+    check_pair_with_policy(true, Some(engine), true, false, true, None, true);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DailyCase {
     Missing,
@@ -655,7 +662,7 @@ pub(super) fn check_daily_policy(engine: &Path) {
         DailyCase::Failed,
         DailyCase::Repaired,
     ] {
-        check_pair_with_policy(true, Some(engine), false, false, true, Some(case));
+        check_pair_with_policy(true, Some(engine), false, false, true, Some(case), false);
     }
 }
 
@@ -673,6 +680,7 @@ fn check_pair(
         cross_run,
         sensor,
         None,
+        false,
     );
 }
 
@@ -683,6 +691,7 @@ fn check_pair_with_policy(
     cross_run: bool,
     sensor: bool,
     daily_case: Option<DailyCase>,
+    race: bool,
 ) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
@@ -927,6 +936,7 @@ fn check_pair_with_policy(
             .output()
             .unwrap()
     };
+    let seed_noop = lose_ack && !race;
     let (dest, pair_path, pair, dispatch, next_dispatch) = if associated {
         let owner_config = root.0.join("provision.json");
         let owner_command = |action: &str, cfg: &Value, role| {
@@ -1026,7 +1036,7 @@ fn check_pair_with_policy(
         );
         // An empty target is the normal path. Seed only the lost-ACK zero-row control.
         let db = Connection::open(&dest).unwrap();
-        if lose_ack {
+        if seed_noop {
             db.execute("INSERT INTO orders VALUES (1, ?1)", [first_body.as_bytes()])
                 .unwrap();
         }
@@ -1145,9 +1155,26 @@ fn check_pair_with_policy(
         write_config(&reader_path, &cfg);
         assign_role(&reader_path, READER);
     };
+    let raced_admission = race.then(|| {
+        reader_config(&original);
+        let path = private.join("racing-wake.json");
+        write_config(&path, &wake_profile(&dispatch, 0));
+        assign_role(&path, OPERATOR);
+        let mut cmd = command_as(&merge, &root.0, Some(OPERATOR));
+        cmd.arg("sensor-wake").arg(path);
+        sensor_race::lose_after_apply(
+            cmd,
+            ReceiptService::start(&merge, &root.0, &reader_path),
+            &dest,
+            &socket,
+            original.intent.operation(),
+        )
+    });
     let acknowledged = if lose_ack {
-        // With no listener, the real destination transaction leaves P1 held.
-        refused(launch(&dispatch, 0), "MERGE_UNCONFIRMED_CHECK_HISTORY");
+        if !race {
+            // With no listener, the real destination transaction leaves P1 held.
+            refused(launch(&dispatch, 0), "MERGE_UNCONFIRMED_CHECK_HISTORY");
+        }
         let mut store = SqliteTaskStore::open(&native).unwrap();
         assert_eq!(
             store.cancel(&original.id).unwrap(),
@@ -1168,6 +1195,33 @@ fn check_pair_with_policy(
         assert_eq!(admission["revision"], 1);
         assert_eq!(admission["invocation"], json!(original.id));
         assert_eq!(admission["request"], original.intent.operation());
+        if let Some(expected) = raced_admission {
+            assert_eq!(*admission, expected);
+            let observer = SqliteTaskStore::open_read_only(&native).unwrap();
+            sensor_race::assert_single_request(
+                &observer,
+                SENSOR,
+                admission["evaluation"].as_str().unwrap(),
+                original.intent.operation(),
+                &original.id,
+            );
+            let held_bytes = fs::read(&dest).unwrap();
+            assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+            sensor_race::independent_daily(&native);
+            assert_eq!(
+                json_reply(invoke("sensor-resolve", &wake_profile(&dispatch, 0))),
+                recovered
+            );
+            assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+            assert_eq!(observer.trigger_cursor(SENSOR).unwrap().revision, 1);
+            assert!(
+                observer
+                    .read_catalog_invocation(&successor.id)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(fs::read(&dest).unwrap(), held_bytes);
+        }
         if let Some(response) = &acknowledged {
             assert_eq!(
                 recovered["receipt"]["completion"]["commit"],
@@ -1203,7 +1257,7 @@ fn check_pair_with_policy(
     assert_eq!(operation, original.intent.operation());
     assert!(original.intent.matches_confirmation(&confirmation));
     assert_eq!(confirmation.applied(), original.intent.inputs());
-    assert_eq!(confirmation.changed_rows(), u64::from(!lose_ack));
+    assert_eq!(confirmation.changed_rows(), u64::from(!seed_noop));
     assert_eq!(applications, 1);
     assert_eq!(body, first_body.as_bytes());
     let (receipt, audit) = if let Some(response) = acknowledged {
@@ -1297,6 +1351,14 @@ fn check_pair_with_policy(
     let commit = &receipt.completion.commit;
     assert_eq!(receipt.completion.fence.invocation, original.id);
     assert_eq!(receipt.completion.fence.epoch, 1);
+    if race {
+        let accepted = store
+            .read_accepted_catalog_run(&original.id.run, &[])
+            .unwrap();
+        assert_eq!(accepted.tasks.len(), 1);
+        assert_eq!(accepted.tasks[0].attempts.len(), 1);
+        assert_eq!(accepted.tasks[0].receipt, receipt);
+    }
     assert_eq!(receipt.completion.outcome, confirmation.outcome_digest());
     assert_eq!(
         store

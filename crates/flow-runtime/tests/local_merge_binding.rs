@@ -245,6 +245,15 @@ fn installed_scheduled_capture_wakes_ordered_sensor() {
 }
 
 #[test]
+#[ignore = "run with the split-role launcher --ordered-sensor-race"]
+fn installed_ordered_sensor_and_daily_root_races() {
+    require_split_roles();
+    let capture = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE").unwrap());
+    assert!(capture.is_absolute() && fs::symlink_metadata(&capture).unwrap().is_file());
+    sparse_sequence::check_sensor_race(&capture);
+}
+
+#[test]
 #[ignore = "run with the split-role launcher --ordered-daily-policy"]
 fn installed_ordered_wake_checks_daily_predecessor_policy() {
     require_split_roles();
