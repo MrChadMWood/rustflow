@@ -35,6 +35,7 @@ pub(in crate::native_task::trigger::catalog) const LIMITS: Limits = Limits {
     integer_digits: 20,
 };
 
+mod restore;
 mod sensor_handoff;
 
 pub(in crate::native_task::trigger::catalog) fn calendar() -> PinnedCalendar {
@@ -271,6 +272,13 @@ fn stock_batch_refuses_substituted_member_and_preserves_original_expired_hold() 
     )));
     assert_eq!(store.checkpoint(SOURCE).unwrap(), predecessor);
     assert!(store.pending_outcomes(2).unwrap().is_empty());
+    store.deactivate().unwrap();
+    let destination = scratch.path().join("held-copy.sqlite");
+    assert!(is_conflict(SqliteTaskStore::restore_inactive(
+        &path,
+        &destination
+    )));
+    assert!(!destination.exists());
 }
 
 #[test]

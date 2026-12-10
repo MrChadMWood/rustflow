@@ -785,6 +785,7 @@ pub(in crate::native_task) fn validate_schedule_history(
     let mut registrations = tx.prepare("SELECT trigger_key, schedule_pin, target_digest, latest_request FROM daily_schedule_registration")?;
     let mut registrations = registrations.query([])?;
     let mut history = tx.prepare("SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission WHERE trigger_key = ?1 ORDER BY ordinal")?;
+    let mut has_capture = false;
     while let Some(row) = registrations.next()? {
         let trigger: String = row.get(0)?;
         let registration = Registration {
@@ -805,37 +806,68 @@ pub(in crate::native_task) fn validate_schedule_history(
         let mut ordinal = 0i64;
         let mut prior_settled = true;
         let reserved_capture = reserved_capture_cut(&cut);
-        while let Some(row) = rows.next()? {
-            // The stock restore path has no checked capture reader/launcher
-            // authority. Do not treat this history as a scalar schedule.
-            if reserved_capture {
+        if reserved_capture {
+            // A typed cut pins a single occurrence to its original authority.
+            // An unadmitted registration cannot be carried into a new one.
+            if private_batch_cut(&cut) || registration.latest.is_none() {
                 return Err(Rejection::Conflict.into());
             }
+            has_capture = true;
+        }
+        while let Some(row) = rows.next()? {
             ordinal = ordinal.checked_add(1).ok_or(CommandError::Format)?;
             let retained = RetainedAdmission::from_row(row)?;
             if !prior_settled || ordinal != retained.ordinal {
                 return Err(CommandError::Format);
             }
             retained.check_retained(tx, namespace, &trigger, &registration)?;
-            let key = retained.key;
-            let binding = read_binding(tx, &trigger, &key)?.ok_or(CommandError::Format)?;
-            let run = trigger_run_id(namespace, &trigger, &key).ok_or(CommandError::Format)?;
+            let key = &retained.key;
+            let binding = read_binding(tx, &trigger, key)?.ok_or(CommandError::Format)?;
+            let run = trigger_run_id(namespace, &trigger, key).ok_or(CommandError::Format)?;
             if binding.pending || binding.run_id.as_deref() != Some(&run) {
                 return Err(CommandError::Format);
             }
             let (root, placement) = catalog_root(&cut, &run)?;
             check_planned(tx, &root, &placement)?;
-            if !tx.query_row("SELECT scope_count = 0 AND named_only = 0 AND retry_delay_ms IS NULL AND epoch <= 1
-                 FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![root.id.run, root.id.revision, root.id.task], |r| r.get::<_, bool>(0))? {
-                return Err(CommandError::Format);
+            if reserved_capture {
+                scheduled_capture::validate_settled(
+                    tx,
+                    namespace,
+                    &root,
+                    &registration,
+                    &retained,
+                )?;
+            } else {
+                if !tx.query_row("SELECT scope_count = 0 AND named_only = 0 AND retry_delay_ms IS NULL AND epoch <= 1
+                     FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+                    params![root.id.run, root.id.revision, root.id.task], |r| r.get::<_, bool>(0))? {
+                    return Err(CommandError::Format);
+                }
+                prior_settled = settled(tx, &root)?;
             }
-            prior_settled = settled(tx, &root)?;
-            last = Some(key);
+            last = Some(retained.key);
         }
         if last != registration.latest {
             return Err(CommandError::Format);
         }
+    }
+    if has_capture
+        && tx.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM trigger_request_intent WHERE pending = 1
+                 UNION ALL SELECT 1 FROM invocation WHERE state IN ('claimed', 'held', 'cancel_held')
+                 UNION ALL SELECT 1 FROM write_reservation WHERE released = 0
+                 UNION ALL
+                 SELECT 1 FROM trigger_logical_run r
+                 WHERE NOT EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id)
+                    OR EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id
+                               AND i.state NOT IN ('accepted', 'cancelled'))
+             )",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(Rejection::Conflict.into());
     }
     Ok(())
 }

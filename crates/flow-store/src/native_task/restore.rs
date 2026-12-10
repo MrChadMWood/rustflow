@@ -25,6 +25,8 @@ impl SqliteTaskStore {
     /// Copy an already inactive database into a fresh path, validate the copied
     /// metadata, and publish without replacing an existing destination.
     /// The destination's parent must be trusted and already provisioned.
+    /// On Linux, settled stock scheduled captures retain their original
+    /// receipt fences and source history. The backup does not copy the CAS.
     /// Installed configured and dedicated materialization previews do not
     /// support restore, nor do ordinary object previews or private named graphs.
     pub fn restore_inactive(source: &Path, destination: &Path) -> Result<Self> {
@@ -361,10 +363,13 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
             return Err(CommandError::Format);
         }
     }
-    let mut captures = conn.prepare("SELECT c.source, c.revision, c.cursor, c.window, c.schema, a.succeeded,
-        a.digest, i.output_contract, c.batch_digest, i.capture_contract FROM source_capture c JOIN accepted a ON a.commit_id = c.commit_id
+    let mut captures = conn.prepare(
+        "SELECT c.source, c.revision, c.cursor, c.window, c.schema, a.succeeded,
+        a.digest, i.output_contract, c.batch_digest, i.capture_contract, i.run, i.revision, i.task
+        FROM source_capture c JOIN accepted a ON a.commit_id = c.commit_id
         JOIN invocation i ON (i.run, i.revision, i.task) = (a.run, a.revision, a.task)
-        ORDER BY c.source, c.revision")?;
+        ORDER BY c.source, c.revision",
+    )?;
     let mut rows = captures.query([])?;
     let mut previous = (String::new(), 0_i64);
     while let Some(row) = rows.next()? {
@@ -385,14 +390,34 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
         let contract: String = row.get(7)?;
         let batch: Option<String> = row.get(8)?;
         let pinned: Option<String> = row.get(9)?;
-        let (expected_digest, expected_contract) = match batch {
-            Some(batch) => (capture.batch_outcome_digest(&batch), pinned.as_deref()),
-            None => (capture.outcome_digest(), Some(contract.as_str())),
+        let (expected_digest, matches_contract) = match batch {
+            Some(batch) => (
+                capture.batch_outcome_digest(&batch),
+                capture.contract_digest().as_deref() == pinned.as_deref(),
+            ),
+            None => {
+                let matches = if super::checkpoint::scheduled_empty_contract(&contract) {
+                    // This marker stands in for the contract only on the exact
+                    // typed root already checked by validate_schedule_history.
+                    pinned.is_none()
+                        && trigger::has_capture_admission(
+                            conn,
+                            &InvocationId {
+                                run: row.get(10)?,
+                                revision: row.get(11)?,
+                                task: row.get(12)?,
+                            },
+                        )?
+                } else {
+                    capture.contract_digest().as_deref() == Some(contract.as_str())
+                };
+                (capture.outcome_digest(), matches)
+            }
         };
         if expected != Some(revision)
             || !row.get::<_, bool>(5)?
             || expected_digest.as_deref() != Some(outcome.as_str())
-            || capture.contract_digest().as_deref() != expected_contract
+            || !matches_contract
         {
             return Err(CommandError::Format);
         }

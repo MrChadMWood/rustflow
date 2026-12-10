@@ -817,6 +817,30 @@ bytes. Recovery does not copy or modify the CAS. Status and deactivation check
 metadata without requiring artifact availability. The generic native restore
 APIs retain their existing metadata-only contract.
 
+#### Settled scheduled captures (native Linux SQLite)
+
+A trusted owner can `deactivate` a scheduled source database, use
+`SqliteTaskStore::restore_inactive` with a fresh path in a trusted directory,
+then call `activate_restored` and reopen the destination. Each stock typed
+schedule must have one successfully accepted capture. Validation joins the
+retained occurrence and declaration to the receipt's original incarnation,
+the source checkpoint at that occurrence, and the exact batch bundle or
+empty outcome. Ordinary trigger history is copied with the same logical
+identities. The cut refuses unadmitted or unresolved typed work, pending
+trigger intents, unfinished trigger runs, active claims and recovery holds.
+Private batch fixtures and workspaces with ordered consumption remain
+outside this restore path.
+
+The restored database retains the namespace, original receipts, source
+history and artifact references. Reopening under the new incarnation
+permits passive backlog reads at the original cuts. Artifact bytes still
+require the separately retained workspace CAS; the backup neither copies
+nor verifies those bytes. Old handles and worker authority cannot start or
+accept new work. Keep the original database inactive; native authority is
+local to each file, and deactivation does not stop a process or fence an
+independent copy. The installed `flow recovery-*` commands still apply to
+the supported local preview, so this capture topology uses the native API.
+
 ### Write-once enforcement boundary
 
 SQLite and PostgreSQL provide trusted `submit_once` and `claim_once` to apply the

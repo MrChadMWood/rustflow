@@ -1,7 +1,7 @@
 //! A sealed capture declaration for the original scheduled occurrence.
 
 use super::*;
-use crate::native_task::{checkpoint, coverage, write_scope};
+use crate::native_task::{checkpoint, coverage, lookup, write_scope};
 use flow_model::native_task::{Checkpoint, EmptyCapture, InvocationId, valid_digest};
 
 const EMPTY_INPUTS: &str = "rustflow/scheduled-empty-capture-inputs/v1";
@@ -135,6 +135,80 @@ pub(super) fn check_empty_retained(
     check_root_shape(tx, task, 0)
 }
 
+/// Validate historical evidence using the accepting incarnation and the
+/// predecessor at the original source revision, never the current head.
+pub(super) fn validate_settled(
+    tx: &Connection,
+    namespace: &str,
+    task: &Invocation,
+    registration: &Registration,
+    admission: &RetainedAdmission,
+) -> Result<()> {
+    if admission.ordinal != 1 || registration.latest.as_ref() != Some(&admission.key) {
+        return Err(CommandError::Format);
+    }
+    let id = &task.id;
+    let commit: String = tx
+        .query_row(
+            "SELECT a.commit_id FROM accepted a JOIN source_capture c USING (commit_id)
+             WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) AND a.succeeded = 1",
+            params![id.run, id.revision, id.task],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(Rejection::Conflict)?;
+    let receipt = lookup(tx, namespace, &commit)?.ok_or(CommandError::Format)?;
+    let completion = receipt.completion;
+    let capture = checkpoint::lookup_capture(tx, &commit)?.ok_or(CommandError::Format)?;
+    let predecessor = Checkpoint {
+        revision: capture.expected_revision,
+        cursor: tx
+            .query_row(
+                "SELECT cursor FROM source_capture WHERE (source, revision) = (?1, ?2)",
+                params![capture.source, capture.expected_revision],
+                |row| row.get(0),
+            )
+            .optional()?,
+    };
+    let deployment = &completion.fence.deployment;
+    if !valid_key(&commit) || completion.fence.epoch != 1 {
+        return Err(CommandError::Format);
+    }
+    if task.definition == checkpoint::scheduled_batch_definition() {
+        let bundle =
+            SqliteTaskStore::read_bundle_at(tx, namespace, &commit)?.ok_or(CommandError::Format)?;
+        let outputs = coverage::read_contract(tx, id)?.ok_or(CommandError::Format)?;
+        let outputs = flow_model::result_bundle::MaterializedOutputContract::parse(&outputs)
+            .map_err(|_| CommandError::Format)?;
+        if capture
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .as_deref()
+            != Some(completion.outcome.as_str())
+        {
+            return Err(CommandError::Format);
+        }
+        super::scheduled_batch::Binding {
+            deployment,
+            predecessor: &predecessor,
+            capture: &capture,
+            outputs: &outputs,
+            bundle: &bundle,
+        }
+        .check(deployment, task)?
+        .check_retained(tx, task)
+    } else {
+        if capture.outcome_digest().as_deref() != Some(&completion.outcome) {
+            return Err(CommandError::Format);
+        }
+        ScheduledEmptyCapture {
+            predecessor: &predecessor,
+            capture: &capture,
+        }
+        .check(deployment, deployment, task)?;
+        check_empty_retained(tx, task, registration, admission)
+    }
+}
+
 pub(in crate::native_task) fn matches_capture_completion(
     tx: &Connection,
     task: &Invocation,
@@ -151,6 +225,13 @@ pub(in crate::native_task) fn matches_capture_completion(
     if task.inputs != input_pin(domain, deployment, &id.run, &id.task, predecessor, outcome)? {
         return Ok(false);
     }
+    has_capture_admission(tx, id)
+}
+
+pub(in crate::native_task) fn has_capture_admission(
+    tx: &Connection,
+    id: &InvocationId,
+) -> Result<bool> {
     // Quoting the reserved pin on an unrelated direct submission cannot
     // manufacture the matching native occurrence acknowledgement.
     Ok(tx.query_row(
