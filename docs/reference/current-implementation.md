@@ -1,8 +1,7 @@
 # Current implementation and target gaps
 
-The [installed preview guide](../runbooks/local-preview.md) and
-[package instructions](../development/local-preview-package.md) define the
-supported Alpha Preview interface. The initial beta remains unqualified.
+The [installed preview guide](../runbooks/local-preview.md) defines the supported
+Alpha Preview interface. The initial beta remains unqualified.
 
 | Entry point | Current boundary |
 | --- | --- |
