@@ -135,7 +135,7 @@ lanes start.
 
 Use `--list` for the exact inventory: format, workspace Clippy, focused native
 tests (including the live PostgreSQL and exact S3 acceptance/restore tests),
-63 installed journeys **per interpreter**, and the final all-target workspace
+installed journeys **per interpreter**, and the final all-target workspace
 regression. Each required native Cargo test command needs a successful result
 with at least one test passed in every selected harness. Zero matches,
 ignored-only selections, and missing results fail even if Cargo exits zero.

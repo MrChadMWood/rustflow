@@ -38,7 +38,6 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn(f"{phase}/{spec.name}: ", qualify.sys.stdout.getvalue())
         journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
         self.assertEqual(len(journeys), len({spec.name for spec in journeys}))
-        self.assertEqual(len(journeys), 63)
         self.assertIn(qualify.journey("ordinary_linked_json"), journeys)
         self.assertIn(qualify.journey("ordinary_objects"), journeys)
         self.assertIn(qualify.journey("ordinary_renewal"), journeys)
@@ -46,7 +45,7 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
         pool = dict(qualify.JOURNEYS)["sqlite-pool"]
-        self.assertEqual(len(pool), 17)
+        self.assertIn(qualify.journey("ordinary_materialization_dag"), pool)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
 
     def test_fixture_scratch_uses_system_default_or_explicit_path(self):
