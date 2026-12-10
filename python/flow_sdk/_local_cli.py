@@ -526,15 +526,18 @@ def main(argv=None):
     for verb, help_text in (
         ("provision-empty", "register one exact typed empty orders occurrence"),
         ("provision-batch", "register one exact typed nonempty orders occurrence"),
+        ("provision-task", "register one owner-approved ordinary Python root"),
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("resolve", "read exact results from the original handoff"),
+        ("launch-task", "claim and execute the exact admitted ordinary root once"),
+        ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
     ):
         operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
             "profile", metavar="PROFILE", help="absolute owner-private profile path"
         )
-        if verb == "inspect":
+        if verb in ("inspect", "launch-task", "resolve-task"):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("request_key", metavar="REQUEST_KEY")
     options = parser.parse_args(argv)
@@ -745,8 +748,10 @@ def main(argv=None):
                 inspect.error("specify exactly one retained name")
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
-            if options.operation == "inspect":
+            if options.operation in ("inspect", "launch-task", "resolve-task"):
                 args.extend((options.evaluation_id, options.request_key))
+            if options.operation in ("provision-task", "launch-task"):
+                args.extend(local._python_args())
             request = args, None
         elif options.command == "catalog":
             request = [

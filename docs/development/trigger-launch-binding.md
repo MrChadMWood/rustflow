@@ -1,11 +1,58 @@
-# Private daily root launch binding
+# Owner-provisioned daily Python root
 
 This Linux SQLite bridge connects one admitted daily occurrence to the
-ordinary Python task worker. The source fixture and the fixed private wheel
-fixture below use the same scalar bridge. The wheel fixture also has a separate
-fixed [completed-empty handoff](#matching-wheel-completed-empty-handoff).
-Neither adds public timer behavior, a store format, or dispatch permission to
-schedule inspection or resolution.
+ordinary Python task worker. It uses the regular `flow schedule` profile and
+the same Python environment as ordinary `flow run`. Schedule inspection and
+resolution remain read-only.
+
+## Operating one root
+
+Use an active SQLite workspace with a valid workspace namespace, an
+owner-private handoff directory, and a v1 schedule profile for one civil day
+(`first_day` equals `last_day`, and `wake.page_days` is `1`). The profile's
+`task` selects the owner-approved task; add this field to the existing
+[schedule profile](schedule-preparation.md):
+
+```json
+"ordinary_root": {
+  "plan": "/absolute/private/plan.json",
+  "retained_inputs": "/absolute/private/inputs.json"
+}
+```
+
+Both files must be owner-private regular files. The plan uses the ordinary
+version-1 Python plan format. For one callable with no inputs:
+
+```json
+{"version":1,"source":"from flow_sdk.local import task\n\n@task\ndef validate():\n    return False\n","tasks":[{"name":"validate","inputs":{}}]}
+```
+
+Use `{}` as the contents of `inputs.json` for that plan. For a callable with
+scalar keyword inputs, the canonical JSON map names the retained leaf tasks
+used by the ordinary plan's input bindings. The leaf tasks are declarations;
+the operation executes only the selected callable. Provisioning derives the
+definition, retained-input and output-contract pins; a profile may also
+state these pins explicitly to require equality.
+
+```sh
+flow schedule provision-task "$profile"
+flow schedule wake-once "$profile"
+flow schedule launch-task "$profile" "$evaluation_id" "$request_key"
+flow schedule resolve-task "$profile" "$evaluation_id" "$request_key"
+```
+
+Provision publishes and registers the exact cut atomically. Wake evaluates
+and admits through the existing handoff without starting Python task code.
+Use the evaluation and request from the original handoff (`schedule resolve`
+can recover them if the wake reply was lost). Launch uses the CLI's current
+ordinary Python interpreter; the profile cannot select an interpreter.
+The worker runs relative to the private native database directory.
+After launch, a missing reply is a reason to resolve the original identity.
+`resolve-task` reports `accepted` with the exact receipt and scalar (including
+`False`), `held` with the original attempt and epoch, or `inconclusive`.
+It grants no authority to retry or requeue. A different registered schedule
+with the same cut is a distinct run and does not substitute for a pinned
+predecessor unless the owner explicitly approved it as repair.
 
 ## Checked handoff
 
@@ -14,8 +61,8 @@ schedule inspection or resolution.
    its retained inputs. The `CatalogTaskCut` pins the ordinary plan digest
    (including the exact Python source and keyword bindings), the domain-tagged
    digest of the canonical retained scalar map, and the ordinary inline-scalar
-   output contract. A publisher may publish that cut before registration;
-   neither preparation nor publication supplies native claim authority.
+   output contract. Neither preparation nor registration supplies native
+   claim authority.
 2. The launch owner re-prepares those same bytes from trusted retention. It
    supplies the original deployment and `OccurrenceCommand` and the exact
    schedule. The bridge compares the full cut and expected root, then asks
@@ -34,25 +81,20 @@ schedule inspection or resolution.
    workspace, not the ordinary preview's reserved workspace. `False` is a
    successful value.
 
-The fixture supports one selected task with at most two scalar keyword inputs
+The route supports one selected task with at most two scalar keyword inputs
 from owner-retained, nonsecret values for leaf producer names, or no inputs.
 The values are synthetic provisioned data, not evidence of a prior accepted
 task or artifact. It refuses graph features such as control edges, retries,
 deadline overrides, placement changes, artifacts, assets, and repair source.
-It uses the ordinary child process and bounded local lease with a
-provisioner-owned interpreter and source SDK. This does not prove interpreter
-or SDK custody for an installed deployment, lease renewal, a distinct task UID,
-or shared-host launch.
+It uses the ordinary child process and bounded local lease. This subset
+does not exercise lease renewal, a distinct task UID, or shared-host launch.
 
 No call here creates a second logical run or requeues this root. An unknown
 claim or body exchange does not lead to fallback execution. The native
 hold-on-loss policy still applies; an unconfirmed completion is not authority
-to start the body again. A production connection still needs the approved
-launch owner and worker/interpreter custody, a trusted retained plan/input
-source, and original-commit reconciliation across a lost launch-owner reply.
-Deployment routing must keep workers without that binding from treating
-these ready IDs as independently launchable. The bridge does not discover
-clocks, register, or drive the schedule operator.
+to start the body again. The trusted owner controls the profile, retained
+files, workspace, and ordinary Python environment. This route does not
+discover clocks or run a background scheduler.
 
 ## Focused verification
 
@@ -73,38 +115,24 @@ the same logical run and receipt by looking up the prepared commit on
 read-only reopen. This is a bounded slice of R32-E, not timer or installed
 qualification.
 
-## Matching-wheel fixture with one private timer
+## Public route with one private timer
 
 `wheel_installed_timer_launches_original_daily_root_once` uses the existing
 one-shot Linux timer owner and the wheel's public `flow schedule wake-once`.
 The timer is still a source-side owner adapter. It never starts a worker.
 The test provisioner designates the original UTC tick, computes its expected
 evaluation independently of the wake reply, and pins the binding before the
-notification. A subsequent **separately invoked** native fixture takes the
-original private handoff and claims only its admitted root.
+notification. A separately invoked `flow schedule launch-task` claims only
+the admitted root in the original private handoff.
 
-The hidden native `__daily_root_wheel_fixture` has three scalar actions:
-`cut` on an owner-private retained scalar map, and `launch` / `resolve` on
-an owner-private v1 binding (`schedule_profile`, `retained_inputs`,
-`evaluation_id`, `request_key`). It supports only the compiled synthetic
-`work` body, the fixture namespace and `daily` tick `86400`. No binding
-can specify source, interpreter, module, task selection or an alternative
-dispatch route. Use a dedicated wheel venv created with `--copies`, no system
-site-packages, a trusted local base interpreter and standard library, and no
-additional packages except the bootstrap installer. Provision the venv and
-all fixture paths under trusted owner custody; the file-mode checks do not
-authenticate the same UID or defend against that owner modifying its venv.
-The sole user-body effect is exclusive creation of `scheduled-root.entered`
-inside the database's private directory. Never use a real workload database.
-
-`cut` cannot admit anything. Launch requires the schedule profile and retained
+Launch requires the schedule profile and retained
 occurrence command to resolve the same native admission under the active
 incarnation; the prepared code, canonical inputs and output contract must
 match the schedule cut before any worker registration or body entry. Missing
 admission, mismatched inputs, a crossed evaluation, stale incarnation and a
 different output contract refuse. Launch uses the ordinary worker and epoch-one
 fence, with native hold-on-loss and no submission, retry or recovery sweep.
-`resolve` reads acceptance by the original invocation, and returns the exact
+`resolve-task` reads acceptance by the original invocation, and returns the exact
 receipt and scalar from the accepted commit or `inconclusive`. It does not
 invoke a worker, claim, accept or treat a missing receipt as authority to
 retry. The check discards the timer reply and the accepted launch reply,
@@ -114,20 +142,11 @@ second launch and a spent or stale timer with the overlap slot free.
 From a clean checkout of the exact composition, use the source/tree,
 source archive, installed binary and wheel verification procedure in
 [schedule preparation](schedule-preparation.md#exact-wheel-checks-for-schedule-restart-manual-wakes-and-ordered-inboxes),
-with the following single-job build and copied interpreter:
+then use its console script and interpreter:
 
 ```sh
-SCRATCH=$(mktemp -d /tmp/opencode/rf-daily-wheel.XXXXXXXX)
-export TMPDIR="$SCRATCH" CARGO_TARGET_DIR="$SCRATCH/test-target"
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-umask 077
-python3.14 -B tools/build_local_preview.py --offline --jobs 1 --out-dir "$SCRATCH/wheel"
-python3.14 -m venv --copies "$SCRATCH/venv"
-"$SCRATCH/venv/bin/python" -I -m pip --isolated install --no-index --no-deps "$SCRATCH"/wheel/*.whl
-# Set FLOW_LOCAL to the installed native binary verified by that procedure.
-RF_M405_INSTALLED_FLOW="$SCRATCH/venv/bin/flow" \
-RF_M405_INSTALLED_FLOW_LOCAL="${FLOW_LOCAL:?set verified installed native binary}" \
-RF_M405_TIMER_PYTHON="$SCRATCH/venv/bin/python" \
+RF_M405_INSTALLED_FLOW="$venv/bin/flow" \
+RF_M405_TIMER_PYTHON="$venv/bin/python" \
   cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
     wheel_installed_timer_launches_original_daily_root_once -- --ignored --exact
 ```
@@ -140,8 +159,8 @@ restore, or the capture workflow.
 
 ## Matching-wheel completed-empty handoff
 
-The same hidden wheel fixture has separate `cut-empty`, `launch-empty` and
-`resolve-empty` actions for a fixed `sample-orders-v1` poll: the initial
+The legacy hidden `__daily_root_wheel_fixture` retains `cut-empty`, `launch-empty`
+and `resolve-empty` for the fixed `sample-orders-v1` poll: the initial
 source checkpoint and sealed interval `(0, 1]` for the same `daily` tick
 `86400` and fixture namespace. It does not execute the scalar worker, accept
 caller code or turn any Python return value into capture. The compiled native

@@ -21,7 +21,7 @@ const LIMITS: Limits = Limits {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Config {
+pub(crate) struct Config {
     version: u8,
     pub(super) native_db: PathBuf,
     pub(super) commands_dir: PathBuf,
@@ -35,13 +35,22 @@ pub(super) struct Config {
     tzif: Vec<u8>,
     horizon_start_utc: i64,
     horizon_end_utc: i64,
-    pub(super) task: String,
+    pub(crate) task: String,
+    #[serde(default)]
     pub(super) definition: String,
     inputs: Option<String>,
     output_contract: Option<String>,
     pub(super) wake: Option<Wake>,
     empty_orders: Option<Orders>,
     batch_orders: Option<Orders>,
+    pub(crate) ordinary_root: Option<OrdinaryRoot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OrdinaryRoot {
+    pub(crate) plan: PathBuf,
+    pub(crate) retained_inputs: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -106,7 +115,16 @@ impl Config {
             || !valid_key(&config.incarnation)
             || config.tzif.len() > LIMITS.bytes
             || config.inputs.is_some() != config.output_contract.is_some()
-            || (config.inputs.is_none() && config.request_key().is_none())
+            || (config.inputs.is_none()
+                && config.request_key().is_none()
+                && config.ordinary_root.is_none())
+            || config.ordinary_root.as_ref().is_some_and(|root| {
+                config.first_day != config.last_day
+                    || config.orders().is_some()
+                    || !root.plan.is_absolute()
+                    || !root.retained_inputs.is_absolute()
+                    || config.wake.as_ref().is_some_and(|wake| wake.page_days != 1)
+            })
             || (config.request_key().is_some() && config.first_day != config.last_day)
             || (config.empty_orders.is_some() && config.batch_orders.is_some())
             || config
@@ -138,7 +156,7 @@ impl Config {
         validate_private_database(&self.native_db, uid).map_err(|_| INVALID)
     }
 
-    pub(super) fn deployment(&self) -> Deployment {
+    pub(crate) fn deployment(&self) -> Deployment {
         Deployment {
             namespace: self.namespace.clone(),
             incarnation: self.incarnation.clone(),
@@ -165,7 +183,9 @@ impl Config {
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<DailyCivilSchedule<'a>, Error> {
         let target = if let Some(target) = derived {
-            if self.definition != target.definition
+            if self.task != target.task
+                || ((!self.definition.is_empty() || self.ordinary_root.is_none())
+                    && self.definition != target.definition)
                 || self
                     .inputs
                     .as_ref()

@@ -165,13 +165,6 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
     };
     let binding = provision("capture-binding.json", "poll", &poll);
     let alternative = provision("other-binding.json", "poll", &alternative);
-    let scalar = if installed_flow.is_some() && matches!(case, Case::Accepted) {
-        let input = fixture.scratch.0.join("retained-scalar.json");
-        write_private(&input, br#"{"prior":-47}"#);
-        Some(provision("scalar-binding.json", "retained_inputs", &input))
-    } else {
-        None
-    };
     let Fixture {
         db,
         store,
@@ -227,9 +220,8 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
     let prior = bytes();
     // The alternative poll plan cannot re-pin the original retained cut.
     assert_eq!(call("launch-empty", &alternative, false), BINDING);
-    if let Some(scalar) = scalar {
-        assert_eq!(call("launch", &scalar, false), BINDING);
-        assert!(!scratch.0.join("scheduled-root.entered").exists());
+    if let Some(flow) = installed_flow.filter(|_| matches!(case, Case::Accepted)) {
+        assert_ordinary_launch_refuses_capture(flow, &profile, &evaluation_id, KEY, &scratch.0);
     }
     assert_eq!(bytes(), prior);
 

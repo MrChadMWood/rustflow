@@ -1095,38 +1095,41 @@ fn wheel_scheduled_batch_requires_native_admission_binding() {
         writer.ready(None, 2).unwrap().ready,
         std::slice::from_ref(&expected.id)
     );
-    for (action, field, input) in [
-        ("launch", "retained_inputs", json!({"prior":-47})),
-        (
+    assert_ordinary_launch_refuses_capture(
+        &flow,
+        &profile,
+        admitted["evaluation_id"].as_str().unwrap(),
+        KEY,
+        &scratch.0,
+    );
+    let poll = scratch.0.join("launch-empty-input.json");
+    write_private(
+        &poll,
+        &serde_json::to_vec(&json!({
+            "version":1,"snapshot_digest":snapshot_pin
+        }))
+        .unwrap(),
+    );
+    let binding = scratch.0.join("launch-empty-binding.json");
+    write_private(
+        &binding,
+        &serde_json::to_vec(&json!({
+            "version":1,"schedule_profile":profile,"poll":poll,
+            "evaluation_id":admitted["evaluation_id"],"request_key":KEY
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        run(
+            &binary,
+            "__daily_root_wheel_fixture",
             "launch-empty",
-            "poll",
-            json!({"version":1,"snapshot_digest":snapshot_pin}),
-        ),
-    ] {
-        let input_path = scratch.0.join(format!("{action}-input.json"));
-        write_private(&input_path, &serde_json::to_vec(&input).unwrap());
-        let binding = scratch.0.join(format!("{action}-binding.json"));
-        write_private(
             &binding,
-            &serde_json::to_vec(&json!({
-                "version":1, "schedule_profile":profile, (field):input_path,
-                "evaluation_id":admitted["evaluation_id"], "request_key":KEY,
-            }))
-            .unwrap(),
-        );
-        assert_eq!(
-            run(
-                &binary,
-                "__daily_root_wheel_fixture",
-                action,
-                &binding,
-                &[],
-                false
-            ),
-            "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
-        );
-    }
-    assert!(!scratch.0.join("scheduled-root.entered").exists());
+            &[],
+            false
+        ),
+        "flow-local: DAILY_ROOT_FIXTURE_BINDING_MISMATCH"
+    );
     // The existing trusted batch planner cannot attach the contract to the
     // reserved trigger root. Do not submit another invocation or patch rows.
     assert!(matches!(

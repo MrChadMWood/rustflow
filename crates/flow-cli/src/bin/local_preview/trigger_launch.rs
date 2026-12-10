@@ -21,34 +21,29 @@ use std::{collections::BTreeMap, path::Path, time::Instant};
 pub(crate) const MAX_RETAINED_BYTES: usize = 1024;
 
 /// Checked producer owned by the deployment, not by the trigger payload. Keep
-/// the parsed code, resolved input values and interpreter together with the cut.
-pub(crate) struct PreparedRoot<'a> {
+/// the parsed code and resolved input values together with the cut.
+pub(crate) struct PreparedRoot {
     plan: Plan,
     task: usize,
     retained: BTreeMap<String, Scalar>,
     cut: CatalogTaskCut,
-    python: &'a Path,
 }
 
-impl<'a> PreparedRoot<'a> {
+impl PreparedRoot {
+    #[cfg(test)]
     pub(crate) fn prepare(
-        python: &'a Path,
+        python: &Path,
         ordinary_plan: &[u8],
         task: &str,
         retained_inputs: &[u8],
     ) -> Result<Self> {
-        let prepared = Self::parse(python, ordinary_plan, task, retained_inputs)?;
-        prepared.verify_declarations()?;
+        let prepared = Self::parse(ordinary_plan, task, retained_inputs)?;
+        prepared.verify_declarations(python)?;
         Ok(prepared)
     }
 
-    pub(crate) fn parse(
-        python: &'a Path,
-        ordinary_plan: &[u8],
-        task: &str,
-        retained_inputs: &[u8],
-    ) -> Result<Self> {
-        if !python.is_absolute() || retained_inputs.len() > MAX_RETAINED_BYTES {
+    pub(crate) fn parse(ordinary_plan: &[u8], task: &str, retained_inputs: &[u8]) -> Result<Self> {
+        if retained_inputs.len() > MAX_RETAINED_BYTES {
             return Err(Error::Contract);
         }
         let plan = Plan::read(ordinary_plan)?;
@@ -98,12 +93,14 @@ impl<'a> PreparedRoot<'a> {
             task,
             retained,
             cut,
-            python,
         })
     }
 
-    pub(crate) fn verify_declarations(&self) -> Result<()> {
-        child::verify_declarations(self.python, &self.plan)
+    pub(crate) fn verify_declarations(&self, python: &Path) -> Result<()> {
+        if !python.is_absolute() {
+            return Err(Error::Contract);
+        }
+        child::verify_declarations(python, &self.plan)
     }
 
     pub(crate) fn catalog_cut(&self) -> &CatalogTaskCut {
@@ -119,7 +116,7 @@ impl<'a> PreparedRoot<'a> {
         schedule: &DailyCivilSchedule<'_>,
         occurrence: &OccurrenceCommand,
         offered: &InvocationId,
-    ) -> Result<Option<ResolvedRoot<'p, 'a>>> {
+    ) -> Result<Option<ResolvedRoot<'p>>> {
         // Native namespaces can be valid task keys without being a valid
         // workspace for an ordinary ResultBundle. Refuse before claim.
         if store.deployment() != deployment
@@ -157,19 +154,20 @@ impl<'a> PreparedRoot<'a> {
 
 /// Resolution does not give dispatch authority; only the existing native
 /// claim against this exact deployment and invocation can open the body.
-pub(crate) struct ResolvedRoot<'p, 'a> {
-    prepared: &'p PreparedRoot<'a>,
+pub(crate) struct ResolvedRoot<'p> {
+    prepared: &'p PreparedRoot,
     deployment: Deployment,
     invocation: Invocation,
 }
 
-impl ResolvedRoot<'_, '_> {
+impl ResolvedRoot<'_> {
     pub(crate) fn prepare_attempt(
         &self,
         store: &mut SqliteTaskStore,
         worker: &str,
+        python: &Path,
     ) -> Result<Option<PreparedAcceptance>> {
-        if store.deployment() != &self.deployment {
+        if store.deployment() != &self.deployment || !python.is_absolute() {
             return Err(Error::Contract);
         }
         let started = Instant::now();
@@ -201,7 +199,7 @@ impl ResolvedRoot<'_, '_> {
         };
         let bundle = match execute(
             store,
-            child::Launch::Direct(self.prepared.python),
+            child::Launch::Direct(python),
             &entry,
             &claim,
             Preparation::Legacy(started),

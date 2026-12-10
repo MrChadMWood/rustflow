@@ -568,9 +568,10 @@ ordinary task definition, retained inputs and output contract, and must claim
 that same root through the native worker path. Do not submit a replacement
 logical run or interpret `inspect`, `resolve`, or the wake reply as a grant.
 The timer restart's fixture worker proves the shape of this seam. The
-[matching-wheel daily root fixture](trigger-launch-binding.md#matching-wheel-fixture-with-one-private-timer)
-exercises it separately with the installed ordinary worker for one fixed
-synthetic task, not as a general launcher or the capture inbox.
+[ordinary daily Python root route](trigger-launch-binding.md#operating-one-root)
+uses this binding for one owner-selected scalar task. The separate
+[public timer check](trigger-launch-binding.md#public-route-with-one-private-timer)
+uses the same installed schedule commands and ordinary worker.
 
 #### Exact-wheel checks for schedule restart, manual wakes, and ordered inboxes
 

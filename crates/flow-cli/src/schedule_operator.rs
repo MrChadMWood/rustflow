@@ -4,6 +4,7 @@ mod orders_capture;
 #[path = "schedule_profile.rs"]
 mod schedule_profile;
 use flow_core::schedule::{DailyCivilSchedule, ScheduleAdmission, ScheduleWake};
+use flow_model::native_trigger::CatalogTaskCut;
 use flow_model::{
     Error,
     native_task::{InvocationId, TaskCommands, valid_key},
@@ -16,7 +17,8 @@ use flow_store::{
     },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
-use schedule_profile::{Config, INVALID, Wake};
+pub(crate) use schedule_profile::Config;
+use schedule_profile::{INVALID, Wake};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
@@ -26,6 +28,7 @@ enum Operation<'a> {
     Provision {
         batch: bool,
     },
+    ProvisionRoot,
     Wake,
     Resolve(Option<Box<AdmissionReader<'a>>>),
     Inspect {
@@ -45,13 +48,25 @@ type AdmissionReader<'a> = dyn FnOnce(
 /// Internal consumer of the same read-only, original handoff resolution.
 #[allow(dead_code, reason = "used by flow-local, not the legacy flow binary")]
 pub(crate) fn with_retained_admission(
-    path: &Path,
+    config: Config,
+    ordinary_cut: Option<CatalogTaskCut>,
     read: Box<AdmissionReader<'_>>,
 ) -> Result<Value, Error> {
-    execute_operation(path, Operation::Resolve(Some(read)))
+    execute_operation(config, Operation::Resolve(Some(read)), ordinary_cut)
 }
 
+#[allow(
+    dead_code,
+    reason = "the legacy flow binary has no ordinary root loader"
+)]
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    execute_with_cut(args, |_| Ok(None))
+}
+
+pub(crate) fn execute_with_cut(
+    args: &[OsString],
+    ordinary_cut: impl FnOnce(&Config) -> Result<Option<CatalogTaskCut>, Error>,
+) -> Result<Value, Error> {
     let (operation, path) = match args {
         [mode, path] if mode == "provision-empty" => (Operation::Provision { batch: false }, path),
         [mode, path] if mode == "provision-batch" => (Operation::Provision { batch: true }, path),
@@ -76,17 +91,35 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         }
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
-    execute_operation(Path::new(path), operation)
+    let config = read_profile(Path::new(path))?;
+    let cut = ordinary_cut(&config)?;
+    execute_operation(config, operation, cut)
 }
 
-fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Error> {
+pub(crate) fn read_profile(path: &Path) -> Result<Config, Error> {
+    Config::read(path, rustix::process::geteuid().as_raw())
+}
+
+#[allow(dead_code, reason = "used only by the stock flow-local binary")]
+pub(crate) fn provision_root(config: Config, cut: CatalogTaskCut) -> Result<Value, Error> {
+    execute_operation(config, Operation::ProvisionRoot, Some(cut))
+}
+
+fn execute_operation(
+    config: Config,
+    operation: Operation<'_>,
+    ordinary_cut: Option<CatalogTaskCut>,
+) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake);
-    let provision = matches!(operation, Operation::Provision { .. });
+    let provision = matches!(
+        operation,
+        Operation::Provision { .. } | Operation::ProvisionRoot
+    );
     let uid = rustix::process::geteuid().as_raw();
-    let config = Config::read(path, uid)?;
     let request_key = config.request_key();
     if (wake && !config.wake.as_ref().is_some_and(Wake::is_valid))
-        || (provision && request_key.is_none())
+        || (matches!(operation, Operation::Provision { .. }) && request_key.is_none())
+        || config.ordinary_root.is_some() != ordinary_cut.is_some()
     {
         return Err(INVALID);
     }
@@ -103,7 +136,7 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
                 .cut(&config, &deployment, key)?,
         )
     } else {
-        None
+        ordinary_cut
     };
     let mut budget = 1_000_000usize;
     let mut meter = |n| {
@@ -166,6 +199,20 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
     if store.deployment() != &deployment {
         return Err(INVALID);
+    }
+    if matches!(operation, Operation::ProvisionRoot) {
+        store
+            .provision_daily_ordinary_schedule(&schedule)
+            .map_err(|_| Error("DAILY_OPERATOR_PROVISION_REFUSED"))?;
+        let target = schedule.target();
+        return Ok(json!({
+            "status": "provisioned",
+            "catalog_cut_digest": schedule.target_digest(),
+            "target": {
+                "task": target.task, "definition": target.definition,
+                "inputs": target.inputs, "output_contract": target.output_contract,
+            },
+        }));
     }
     if let Operation::Provision { batch } = operation {
         let request_key = request_key.ok_or(INVALID)?;

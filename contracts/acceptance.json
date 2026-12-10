@@ -1218,10 +1218,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --ordered-daily-policy \"$installed_flow_local\"",
-        "inputs": "Linux mapped roles, exact local_merge_binding test executable and separately built orders_merge_operator, and verified wheel-installed flow-local. See docs/development/scopes/store.md.",
-        "covers": "An owner-approved preceding civil day gates the second exact ordered load. Running or held evidence cannot advance the trigger or admit the load. A verified missed day skips, a settled failure fails before execution or waits for repair, and the exact preapproved same-day success permits the original load through the existing sparse ordering and reservation. Native resolution retains the exact before-execution evidence without a task execution or target effect.",
-        "limitations": "Local mapped SQLite, one-day schedule registrations and one preapproved repair on the same task cut. The distinct ordinary producer runs are driven by the fixture. Two-node wake and general backfill or repair discovery are outside this subset."
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --ordered-daily-policy \"$installed_flow_local\" \"$installed_python\"",
+        "inputs": "Linux mapped roles, exact local_merge_binding test executable and separately built orders_merge_operator, and verified wheel-installed flow-local and its Python interpreter. See docs/development/scopes/store.md.",
+        "covers": "A stock owner-provisioned scheduled Python root supplies the preceding civil-day outcome for the second exact ordered load. Running or held evidence cannot advance the trigger. A missed day skips, an accepted Python failure fails before execution or waits for repair, and only the preapproved same-day Python success permits the load through existing sparse ordering and reservation. Exact read-only resolution recovers native receipts, held attempts, and the before-execution decision.",
+        "limitations": "Local mapped SQLite, one-day ordinary scalar schedule registrations and one preapproved repair on the same task cut. Two-node wake and general backfill or repair discovery are outside this subset."
       }
     },
     {

@@ -33,6 +33,9 @@ mod runner;
 #[path = "../schedule_operator.rs"]
 mod schedule_operator;
 #[cfg(target_os = "linux")]
+#[path = "../schedule_task.rs"]
+mod schedule_task;
+#[cfg(target_os = "linux")]
 #[path = "local_preview/trigger_launch_wheel.rs"]
 mod trigger_launch_wheel;
 
@@ -44,7 +47,7 @@ fn main() -> std::process::ExitCode {
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
         #[cfg(not(test))]
         Some("__catalog_export_capture") => catalog_publication::catalog::export_capture,
-        Some("__daily_schedule_operator") => schedule_operator::execute,
+        Some("__daily_schedule_operator") => schedule_task::execute,
         Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,

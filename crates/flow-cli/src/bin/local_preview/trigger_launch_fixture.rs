@@ -293,7 +293,11 @@ def work(value):
         .unwrap()
         .unwrap();
     let other_worker = other.register_worker("fixture-worker").unwrap();
-    assert!(bound.prepare_attempt(&mut other, &other_worker).is_err());
+    assert!(
+        bound
+            .prepare_attempt(&mut other, &other_worker, &python)
+            .is_err()
+    );
     assert_eq!(
         other.ready(None, 8).unwrap().ready.as_slice(),
         std::slice::from_ref(&expected.id)
@@ -304,7 +308,10 @@ def work(value):
     );
     assert!(!marker.exists());
 
-    let envelope = bound.prepare_attempt(&mut store, &worker).unwrap().unwrap();
+    let envelope = bound
+        .prepare_attempt(&mut store, &worker, &python)
+        .unwrap()
+        .unwrap();
     assert!(marker.exists());
     assert!(envelope.accept(&mut other).is_err());
     assert!(store.lookup(&envelope.completion.commit).unwrap().is_none());
@@ -320,7 +327,7 @@ def work(value):
     assert_eq!(bundle.outcome_digest(), completion.outcome);
     assert!(
         bound
-            .prepare_attempt(&mut store, &worker)
+            .prepare_attempt(&mut store, &worker, &python)
             .unwrap()
             .is_none()
     );

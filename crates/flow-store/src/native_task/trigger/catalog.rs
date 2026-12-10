@@ -127,6 +127,16 @@ impl SqliteTaskStore {
         self.write_schedule_registration(schedule, None)
     }
 
+    /// Publish the exact ordinary root cut and its immutable schedule together.
+    pub fn provision_daily_ordinary_schedule(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+    ) -> Result<()> {
+        let target = schedule.target();
+        require(!reserved_capture_cut(target))?;
+        self.write_schedule_registration(schedule, Some(publication_digest(target)?))
+    }
+
     /// Publish and register a typed empty capture cut in one write. This
     /// provisions metadata only, and an existing registration must be exact.
     #[cfg(target_os = "linux")]

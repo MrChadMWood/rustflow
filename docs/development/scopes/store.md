@@ -1652,6 +1652,12 @@ independently of the source revision. The other policy fields are:
   optional `repair` uses the same fields to name a distinct registered
   trigger and exact evaluation for that same day, calendar, and task cut.
 
+Provision and launch the original and repair with the
+[ordinary Python schedule commands](../trigger-launch-binding.md#operating-one-root).
+Use their published cut digest and exact evaluation IDs in the owner policy.
+`resolve-task` returns the native accepted receipt or original hold selected
+by that handoff.
+
 The wake first checks the sparse destination predecessor as usual. It then
 checks the exact daily evaluation and ordinary task evidence in the native
 wake transaction. An unknown evaluation, pending or running task, or recovery
@@ -1673,14 +1679,14 @@ one. Skip and fail do not mark any capture input consumed.
 ```sh
 unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- \
   python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
-  --ordered-daily-policy "$installed_flow_local"
+  --ordered-daily-policy "$installed_flow_local" "$installed_python"
 ```
 
-This mapped control uses the installed source capture engine and the separately
-built sidecar. It covers a missed-day skip, a running then held prior day,
-settled failure, and a failed prior day repaired by its exact preapproved
-replacement. It uses one local SQLite workspace and does not exercise
-two-node scheduling or general backfills.
+This mapped control uses the installed package and its Python interpreter with
+the separately built sidecar. It covers a missed-day skip, a running then held
+Python producer, a settled Python failure, and a failed prior day repaired by
+its exact preapproved scheduled Python replacement. It uses one local SQLite
+workspace and does not exercise two-node scheduling or general backfills.
 
 ### Native trigger acceptance
 

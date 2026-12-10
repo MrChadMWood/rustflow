@@ -315,7 +315,8 @@ pub(super) fn execute(path: &Path, launch: bool) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     with_retained_admission(
-        &binding.schedule_profile,
+        crate::schedule_operator::read_profile(&binding.schedule_profile)?,
+        None,
         Box::new(|db, read, schedule, admitted| {
             let admitted = admitted.ok_or(Error("DAILY_ROOT_FIXTURE_NO_ADMISSION"))?;
             let root = private_db_directory(db)?;

@@ -257,6 +257,53 @@ fn write_private(path: &Path, bytes: &[u8]) {
         .unwrap();
 }
 
+fn assert_ordinary_launch_refuses_capture(
+    flow: &Path,
+    capture_profile: &Path,
+    evaluation: &str,
+    key: &str,
+    root: &Path,
+) {
+    let plan = root.join("crossed-ordinary-plan.json");
+    let source = r#"from flow_sdk.local import task
+
+@task
+def work():
+    from pathlib import Path
+    Path("scheduled-root.entered").touch()
+    return False
+"#;
+    write_private(
+        &plan,
+        &serde_json::to_vec(&json!({
+            "version":1,"source":source,"tasks":[{"name":"work","inputs":{}}]
+        }))
+        .unwrap(),
+    );
+    let inputs = root.join("crossed-ordinary-inputs.json");
+    write_private(&inputs, b"{}");
+    let mut crossed: Value = serde_json::from_slice(&fs::read(capture_profile).unwrap()).unwrap();
+    for field in ["definition", "inputs", "output_contract"] {
+        crossed.as_object_mut().unwrap().remove(field);
+    }
+    crossed["task"] = json!("work");
+    crossed["ordinary_root"] = json!({"plan":plan,"retained_inputs":inputs});
+    let profile = root.join("crossed-ordinary.json");
+    write_private(&profile, &serde_json::to_vec(&crossed).unwrap());
+    assert_eq!(
+        run(
+            flow,
+            "schedule",
+            "launch-task",
+            &profile,
+            &[evaluation, key],
+            false
+        ),
+        "flow-local: DAILY_WAKE_BINDING_MISMATCH"
+    );
+    assert!(!root.join("scheduled-root.entered").exists());
+}
+
 fn timer_shim(fixture: &Fixture) -> PathBuf {
     let flow = fixture.scratch.0.join("flow");
     // Test-only shim; equivalent schedule operands reach the real source-built
@@ -340,41 +387,79 @@ fn timer_refused(owner: &Path, cut: i64, mode: &str, error: &str) {
 }
 
 #[test]
-#[ignore = "requires the same verified wheel for RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL, plus RF_M405_TIMER_PYTHON"]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with the ordinary schedule commands and RF_M405_TIMER_PYTHON"]
 fn wheel_installed_timer_launches_original_daily_root_once() {
-    const FIXTURE: &str = "__daily_root_wheel_fixture";
     const KEY: &str = "schedule-tick-v1:86400";
-    let binary = installed_binary();
     let flow = installed_flow();
     let scratch = scratch();
+    let root = scratch.0.clone();
     let marker = scratch.0.join("scheduled-root.entered");
+    let plan = root.join("daily-plan.json");
+    let source = r#"from flow_sdk.local import task
+
+@task
+def prior():
+    raise AssertionError("retained inputs must not be recomputed")
+
+@task(inputs={"value": "prior"})
+def work(value):
+    from pathlib import Path
+    with Path("scheduled-root.entered").open("x") as marker:
+        marker.write(str(value))
+    assert value == -47
+    return False
+"#;
+    let plan_bytes = |source: &str| {
+        serde_json::to_vec(&json!({
+            "version":1, "source":source, "tasks":[
+                {"name":"prior","inputs":{}},
+                {"name":"work","inputs":{"value":"prior"}}
+            ]
+        }))
+        .unwrap()
+    };
+    write_private(&plan, &plan_bytes(source));
+    let wrong_plan = root.join("wrong-plan.json");
+    write_private(
+        &wrong_plan,
+        &plan_bytes(&source.replace("return False", "return True")),
+    );
     let retained = scratch.0.join("retained.json");
     let wrong_inputs = scratch.0.join("wrong-inputs.json");
     write_private(&retained, br#"{"prior":-47}"#);
     write_private(&wrong_inputs, br#"{"prior":47}"#);
-    let cut = run(&binary, FIXTURE, "cut", &retained, &[], true);
-    assert_eq!(cut["task"], "work");
-    assert_ne!(
-        run(&binary, FIXTURE, "cut", &wrong_inputs, &[], true)["inputs"],
-        cut["inputs"]
-    );
-    assert!(!marker.exists());
-    let text = |key: &str| cut[key].as_str().unwrap().to_owned();
-    let fixture = initialize_fixture(
+    let ordinary = json!({"plan":plan,"retained_inputs":retained});
+    let fixture = initialize_fixture_with_cut(
         scratch,
-        "workspace:r128:921aff948744423cb1710b8034272dee",
+        "workspace:r128:d269128d3f14aedfba3918389c27d79c",
         DailyCivilSpec {
             last_day: 1,
             ..SPEC
         },
         utc_tzif(),
-        CatalogTaskCut {
-            task: text("task"),
-            definition: text("definition"),
-            inputs: text("inputs"),
-            output_contract: text("output_contract"),
+        |deployment| {
+            let handoff = root.join("provision-handoff");
+            fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+            let profile = root.join("provision.json");
+            write_private(&profile, &serde_json::to_vec(&json!({
+                "version":1, "native_db":root.join("native.sqlite"), "commands_dir":handoff,
+                "namespace":deployment.namespace, "incarnation":deployment.incarnation,
+                "trigger":"daily","first_day":1,"last_day":1,"second_of_day":0,"max_lateness_seconds":0,
+                "tzif":utc_tzif(),"horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
+                "task":"work","ordinary_root":ordinary
+            })).unwrap());
+            let provisioned = run(&flow, "schedule", "provision-task", &profile, &[], true);
+            assert_eq!(provisioned["status"], "provisioned");
+            let text = |key: &str| provisioned["target"][key].as_str().unwrap().to_owned();
+            CatalogTaskCut {
+                task: text("task"),
+                definition: text("definition"),
+                inputs: text("inputs"),
+                output_contract: text("output_contract"),
+            }
         },
     );
+    assert!(!marker.exists());
     let mut charge = |_| Ok(());
     let schedule = DailyCivilSchedule::new(
         "daily",
@@ -396,64 +481,39 @@ fn wheel_installed_timer_launches_original_daily_root_once() {
         json!({"page_days":1,"after_revision":0,"evaluation_limit":2,"expected_cursor_revision":0});
     let (owner, handoff) = designate_timer(&fixture, &flow, "winner", DAY, wake.clone());
     let (stale_owner, stale_handoff) = designate_timer(&fixture, &flow, "stale", DAY, wake.clone());
+    for dir in [&owner, &stale_owner] {
+        let path = dir.join("designation.json");
+        let mut designation: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        designation["profile"]["ordinary_root"] = ordinary.clone();
+        fs::write(path, serde_json::to_vec(&designation).unwrap()).unwrap();
+    }
     let profile = owner.join("wake.json");
-    let provision = |name: &str, schedule_profile: &Path, inputs: &Path, evaluation_id: &str| {
-        let path = fixture.scratch.0.join(name);
-        write_private(
-            &path,
-            &serde_json::to_vec(&json!({
-                "version":1,"schedule_profile":schedule_profile,"retained_inputs":inputs,
-                "evaluation_id":evaluation_id,"request_key":KEY,
-            }))
-            .unwrap(),
-        );
+    let bound_profile = |name: &str, config: Value| {
+        let path = root.join(name);
+        write_private(&path, &serde_json::to_vec(&config).unwrap());
         path
     };
-    let early_profile = fixture.scratch.0.join("early-profile.json");
-    write_private(
-        &early_profile,
-        &serde_json::to_vec(&fixture.profile(&handoff, Value::Null)).unwrap(),
-    );
-    let early = provision("early.json", &early_profile, &retained, &page.evaluation.id);
+    let mut config = fixture.profile(&handoff, Value::Null);
+    config["ordinary_root"] = ordinary;
+    let early = bound_profile("early-profile.json", config.clone());
+    let keys = [page.evaluation.id.as_str(), KEY];
     assert_eq!(
-        run(&binary, FIXTURE, "launch", &early, &[], false),
-        "flow-local: DAILY_ROOT_FIXTURE_NO_ADMISSION"
+        run(&flow, "schedule", "launch-task", &early, &keys, false),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
     );
     assert!(fixture.store.ready(None, 8).unwrap().ready.is_empty());
-    let binding = provision("bound.json", &profile, &retained, &page.evaluation.id);
-    let wrong_input = provision(
-        "wrong-input.json",
-        &profile,
-        &wrong_inputs,
-        &page.evaluation.id,
-    );
-    let wrong_eval = provision("wrong-eval.json", &profile, &retained, "other-evaluation");
-    let mut stale_profile = fixture.profile(&handoff, Value::Null);
+    let mut wrong_input = config.clone();
+    wrong_input["ordinary_root"]["retained_inputs"] = json!(wrong_inputs);
+    let wrong_input = bound_profile("wrong-input.json", wrong_input);
+    let mut changed_source = config.clone();
+    changed_source["ordinary_root"]["plan"] = json!(wrong_plan);
+    let changed_source = bound_profile("changed-source.json", changed_source);
+    let mut stale_profile = config.clone();
     stale_profile["incarnation"] = json!("previous-incarnation");
-    let stale_profile_path = fixture.scratch.0.join("stale-profile.json");
-    write_private(
-        &stale_profile_path,
-        &serde_json::to_vec(&stale_profile).unwrap(),
-    );
-    let wrong_incarnation = provision(
-        "stale.json",
-        &stale_profile_path,
-        &retained,
-        &page.evaluation.id,
-    );
-    let mut wrong_output = fixture.profile(&handoff, Value::Null);
+    let wrong_incarnation = bound_profile("stale-profile.json", stale_profile);
+    let mut wrong_output = config;
     wrong_output["output_contract"] = json!(blob_digest(b"unrelated output"));
-    let wrong_output_path = fixture.scratch.0.join("wrong-output-profile.json");
-    write_private(
-        &wrong_output_path,
-        &serde_json::to_vec(&wrong_output).unwrap(),
-    );
-    let wrong_output = provision(
-        "wrong-output.json",
-        &wrong_output_path,
-        &retained,
-        &page.evaluation.id,
-    );
+    let wrong_output = bound_profile("wrong-output-profile.json", wrong_output);
 
     let Fixture {
         db, store, scratch, ..
@@ -495,43 +555,46 @@ fn wheel_installed_timer_launches_original_daily_root_once() {
     };
     let unchanged = db_files();
     for (path, error) in [
-        (&wrong_input, "DAILY_ROOT_FIXTURE_BINDING_MISMATCH"),
-        (&wrong_eval, "DAILY_ROOT_FIXTURE_BINDING_MISMATCH"),
+        (&wrong_input, "INVALID_DAILY_OPERATOR_CONFIG"),
+        (&changed_source, "INVALID_DAILY_OPERATOR_CONFIG"),
         (&wrong_incarnation, "INVALID_DAILY_OPERATOR_CONFIG"),
-        (&wrong_output, "DAILY_WAKE_BINDING_MISMATCH"),
+        (&wrong_output, "INVALID_DAILY_OPERATOR_CONFIG"),
     ] {
         assert_eq!(
-            run(&binary, FIXTURE, "launch", path, &[], false),
+            run(&flow, "schedule", "launch-task", path, &keys, false),
             format!("flow-local: {error}")
         );
     }
-    assert!(
-        !Command::new(&flow)
-            .args([FIXTURE, "launch"])
-            .arg(&binding)
-            .output()
-            .unwrap()
-            .status
-            .success()
+    assert_eq!(
+        run(
+            &flow,
+            "schedule",
+            "launch-task",
+            &profile,
+            &["other-evaluation", KEY],
+            false
+        ),
+        "flow-local: DAILY_TASK_BINDING_MISMATCH"
     );
     assert_eq!(
-        run(&binary, FIXTURE, "resolve", &binding, &[], true),
+        run(&flow, "schedule", "resolve-task", &profile, &keys, true),
         json!({"status":"inconclusive","invocation":id})
     );
     assert_eq!(db_files(), unchanged);
     assert!(!marker.exists());
 
     // Lose the launch reply at the caller boundary after it commits.
-    let launch = Command::new(&binary)
-        .args([FIXTURE, "launch"])
-        .arg(&binding)
+    let launch = Command::new(&flow)
+        .args(["schedule", "launch-task"])
+        .arg(&profile)
+        .args(keys)
         .env_clear()
         .stdout(Stdio::null())
         .output()
         .unwrap();
     assert!(launch.status.success(), "{launch:?}");
     assert_eq!(fs::read_to_string(&marker).unwrap(), "-47");
-    let resolved = run(&binary, FIXTURE, "resolve", &binding, &[], true);
+    let resolved = run(&flow, "schedule", "resolve-task", &profile, &keys, true);
     assert_eq!(resolved["status"], "accepted");
     assert_eq!(resolved["returned"], false);
     let receipt: Receipt = serde_json::from_value(resolved["receipt"].clone()).unwrap();
@@ -545,8 +608,8 @@ fn wheel_installed_timer_launches_original_daily_root_once() {
         format!("local:{}", fence.attempt)
     );
     assert_eq!(
-        run(&binary, FIXTURE, "launch", &binding, &[], false),
-        "flow-local: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE"
+        run(&flow, "schedule", "launch-task", &profile, &keys, false),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
     );
     timer_refused(&owner, DAY, "wake", "designation spent or interrupted");
     timer_refused(
@@ -561,7 +624,7 @@ fn wheel_installed_timer_launches_original_daily_root_once() {
         selection
     );
     assert_eq!(
-        run(&binary, FIXTURE, "resolve", &binding, &[], true),
+        run(&flow, "schedule", "resolve-task", &profile, &keys, true),
         resolved
     );
     assert_eq!(fs::read_to_string(marker).unwrap(), "-47");

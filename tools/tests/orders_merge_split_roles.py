@@ -80,7 +80,7 @@ def sealed_cross_run_members(catalog):
     return files
 
 
-def stage(root, source, name):
+def stage_dependencies(root, source, *, absolute_libraries=False):
     check(source.is_absolute() and source.is_file(), f"expected absolute local ELF: {source}")
     # These are the trusted, locally built test and sidecar, not supplied task
     # artifacts. Stage just their loader and shared libraries, not the host tree.
@@ -95,7 +95,10 @@ def stage(root, source, name):
             # The ELF interpreter needs its absolute path. DT_NEEDED
             # libraries may have come from the host's ld.so cache, which
             # is intentionally absent from the isolated root.
-            relative = f"fixture-libs/{parts[0].strip()}" if len(parts) == 2 else path.lstrip("/")
+            relative = (
+                f"fixture-libs/{parts[0].strip()}"
+                if len(parts) == 2 and not absolute_libraries else path.lstrip("/")
+            )
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists():
@@ -106,12 +109,50 @@ def stage(root, source, name):
             else:
                 shutil.copyfile(path, target)
                 target.chmod(0o555)
+
+
+def stage(root, source, name):
+    stage_dependencies(root, source)
     target = root / name
     shutil.copyfile(source, target)
     target.chmod(0o555)
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     check(hashlib.sha256(target.read_bytes()).hexdigest() == digest, f"stage mismatch: {source}")
     print(f"{name} sha256={digest}", flush=True)
+
+
+def stage_daily_python(root, python, engine):
+    check(python.is_absolute() and python.is_file(), "expected the installed venv Python")
+    executable, stdlib, version = json.loads(subprocess.check_output(
+        [python, "-I", "-S", "-c",
+         "import json, sys, sysconfig; "
+         "print(json.dumps([sys._base_executable, sysconfig.get_path('stdlib'), "
+         "f'python{sys.version_info.major}.{sys.version_info.minor}']))"],
+        text=True,
+    ))
+    executable, stdlib = Path(executable), Path(stdlib)
+    check(executable.is_absolute() and stdlib.is_absolute(), "expected absolute Python paths")
+    for binary in [executable, *sorted((stdlib / "lib-dynload").glob("*.so"))]:
+        stage_dependencies(root, binary, absolute_libraries=True)
+    installed = root / executable.relative_to("/")
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(executable, installed)
+    installed.chmod(0o555)
+    shutil.copytree(stdlib, root / stdlib.relative_to("/"),
+                    ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
+    venv = root / "daily-venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin/python").symlink_to(executable)
+    (venv / "pyvenv.cfg").write_text(
+        f"home = {executable.parent}\ninclude-system-site-packages = false\n"
+    )
+    sdk = venv / "lib" / version / "site-packages/flow_sdk"
+    (sdk / "_bin").mkdir(parents=True)
+    package = engine.parent.parent
+    check((package / "_local_cli.py").is_file(), "expected engine in the installed SDK")
+    for module in package.glob("*.py"):
+        shutil.copyfile(module, sdk / module.name)
+    (sdk / "_bin/flow-local").symlink_to("/flow-local")
 
 
 def main():
@@ -132,7 +173,7 @@ def run(detached):
     cross_run_sensor = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static"
     cross_run_static = cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
-    daily_policy = len(sys.argv) == 5 and sys.argv[3] == "--ordered-daily-policy"
+    daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
     ordered_sensor = daily_policy or (len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor")
     sparse = installed_capture or cross_run or ordered_sensor or (
         len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
@@ -141,7 +182,7 @@ def run(detached):
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
-        "| [--ordered-sensor | --ordered-daily-policy] FLOW_LOCAL "
+        "| --ordered-sensor FLOW_LOCAL | --ordered-daily-policy FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
@@ -214,6 +255,8 @@ def run(detached):
             stage(root, Path(sys.argv[2]), "sidecar")
         if installed_capture or cross_run or ordered_sensor:
             stage(root, Path(sys.argv[4] if cross_run or ordered_sensor else sys.argv[5]), "flow-local")
+        if daily_policy:
+            stage_daily_python(root, Path(sys.argv[5]), Path(sys.argv[4]))
         if static:
             stage(root, Path(sys.argv[4]), "reconciled-static-publisher")
             catalog = root / "reconciled-static/catalog"
@@ -279,6 +322,8 @@ def run(detached):
         }
         if installed_capture or cross_run or ordered_sensor:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
+        if daily_policy:
+            env["RUSTFLOW_TEST_DAILY_PYTHON"] = "/daily-venv/bin/python"
         if runtime:
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"
         if reconcile:
