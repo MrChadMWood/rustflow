@@ -14,8 +14,9 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope, WriteSet},
     release::AssetCoordinate,
 };
-use flow_runtime::protected_consumption::{
-    DestinationLookup, Dispatch, DispatchResult, ProtectedDestination, dispatch_ordered_sqlite,
+use flow_runtime::{
+    capture_inbox::dispatch_ordered_sqlite,
+    protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
 use std::os::unix::fs::MetadataExt;
 

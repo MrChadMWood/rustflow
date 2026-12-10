@@ -24,6 +24,26 @@ use flow_store::{
 };
 use std::{io, path::Path, time::Instant};
 
+/// Dispatch one exact, previously declared SQLite ordered consumption.
+/// The native reservation checks the retained predecessor and reserves the
+/// application and write scopes together. Only a fresh grant permits effects.
+pub fn dispatch_ordered_sqlite(
+    store: &mut SqliteTaskStore,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<DispatchResult, DispatchError<CommandError>> {
+    protected_consumption::dispatch_with_reservation(
+        store,
+        destination,
+        dispatch,
+        |_, selection| inputs_available(selection),
+        |store, d, declaration, intent| {
+            store.reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, declaration, intent)
+        },
+    )
+}
+
 /// Configuration comes from the deployment, not from the invocation, task
 /// body or recovered database fields. Provision the inbox before use and
 /// never replace it under the same destination incarnation.
@@ -203,12 +223,7 @@ impl<'a> InboxDelivery<'a> {
                 .is_ok()
         };
         if self.ordered {
-            protected_consumption::dispatch_ordered_sqlite(
-                store,
-                &mut destination,
-                dispatch,
-                available,
-            )
+            dispatch_ordered_sqlite(store, &mut destination, dispatch, available)
         } else {
             protected_consumption::dispatch_gated(store, &mut destination, dispatch, available)
         }

@@ -13,10 +13,11 @@ use flow_model::{
     result_bundle::NativeMaterialization,
 };
 use flow_runtime::{
+    capture_inbox::dispatch_ordered_sqlite,
     operator_recovery::unix_inbox::trusted_parents,
     protected_consumption::{
         DestinationLookup, DestinationReconciliation, Dispatch, DispatchResult,
-        ProtectedDestination, dispatch_gated, dispatch_ordered_sqlite, reconcile_held,
+        ProtectedDestination, dispatch_gated, reconcile_held,
     },
 };
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
