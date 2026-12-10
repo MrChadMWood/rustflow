@@ -190,7 +190,7 @@ fn check_native_wait(native: &Path, successor: &Singleton) {
     let mut store = SqliteTaskStore::open(native).unwrap();
     let worker = store.register_worker("test-ordered-merge").unwrap();
     let writes = WriteSet::new(
-        StableKey::new(NAMESPACE).unwrap(),
+        StableKey::new(&store.deployment().namespace).unwrap(),
         &[WriteScope::Resource(StableKey::new(TARGET).unwrap())],
     )
     .unwrap();
@@ -216,40 +216,57 @@ fn check_native_wait(native: &Path, successor: &Singleton) {
 
 fn installed_captures(
     engine: &Path,
+    workspace: &Path,
     native: &Path,
-    cas: &Path,
-    deployment: &Deployment,
     [first, empty, third]: [&EmptyCapture; 3],
 ) -> ([String; 2], Receipt) {
-    let private = native.parent().unwrap();
-    assign_tree(private, OPERATOR);
-    let path = private.join("capture.json");
-    let descriptor = |capture: &EmptyCapture, body: Option<&str>| {
-        let poll = if let Some(body) = body {
-            json!({"kind":"batch","artifact_root":cas,"utf8":body})
-        } else {
-            json!({"kind":"empty"})
+    let capture_command = || {
+        let mut command = command_as(engine, workspace.parent().unwrap(), Some(OPERATOR));
+        command.arg("capture");
+        command
+    };
+    let initialized = json_reply(
+        capture_command()
+            .arg("init")
+            .arg(workspace)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(initialized["status"], "initialized");
+    {
+        let store = SqliteTaskStore::open_read_only(native).unwrap();
+        let deployment = store.deployment();
+        assert_eq!(initialized["namespace"], deployment.namespace);
+        assert_eq!(initialized["incarnation"], deployment.incarnation);
+        assert_ne!(deployment.namespace, NAMESPACE);
+    }
+
+    let run = |capture: &EmptyCapture, body: Option<&str>| {
+        let mut command = capture_command();
+        command
+            .arg("record")
+            .arg(workspace)
+            .arg(&capture.source)
+            .arg(capture.expected_revision.to_string())
+            .args([&capture.next_cursor, &capture.window, &capture.schema]);
+        let Some(body) = body else {
+            return json_reply(command.arg("empty").stdin(Stdio::null()).output().unwrap());
         };
-        json!({
-            "version":1, "native_db":native, "namespace":deployment.namespace,
-            "incarnation":deployment.incarnation, "source":capture.source,
-            "expected_revision":capture.expected_revision, "next_cursor":capture.next_cursor,
-            "window":capture.window, "schema":capture.schema, "poll":poll,
-        })
+        let mut child = command
+            .arg("batch")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(body.as_bytes()).unwrap();
+        drop(input); // The native recorder reads until EOF.
+        json_reply(child.wait_with_output().unwrap())
     };
-    let run = |config: &Value| {
-        write_config(&path, config);
-        assign_role(&path, OPERATOR);
-        json_reply(
-            command_as(engine, private, Some(OPERATOR))
-                .args(["operator-inbox-delivery", "capture"])
-                .arg(&path)
-                .output()
-                .unwrap(),
-        )
-    };
-    let accept = |config: &Value, capture: &EmptyCapture, count: usize| {
-        let response = run(config);
+    let accept = |capture: &EmptyCapture, body: Option<&str>, count: usize| {
+        let response = run(capture, body);
         assert_eq!(response["status"], "accepted");
         assert_eq!(response["revision"], capture.revision().unwrap());
         assert_eq!(response["schema"], capture.schema);
@@ -270,11 +287,10 @@ fn installed_captures(
         );
         (receipt, response)
     };
-    let (p1, _) = accept(&descriptor(first, Some(BODY)), first, 1);
-    let empty_config = descriptor(empty, None);
-    let (gap, empty_response) = accept(&empty_config, empty, 0);
-    let (p3, _) = accept(&descriptor(third, Some(P3_BODY)), third, 1);
-    assert_eq!(run(&empty_config), empty_response);
+    let (p1, _) = accept(first, Some(BODY), 1);
+    let (gap, empty_response) = accept(empty, None, 0);
+    let (p3, _) = accept(third, Some(P3_BODY), 1);
+    assert_eq!(run(empty, None), empty_response);
     ([p1.completion.commit, p3.completion.commit], gap)
 }
 
@@ -298,14 +314,13 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         receipt_uid: READER,
         receipt_socket: &socket,
     };
-    let native = private.join("state.sqlite");
-    let cas = private.join("cas");
     let dest = target.join("orders.sqlite");
-    fs::DirBuilder::new().mode(0o700).create(&cas).unwrap();
-    let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
-    let mut store = SqliteTaskStore::initialize(&native, NAMESPACE).unwrap();
-    let deployment = store.deployment().clone();
-    fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).unwrap();
+    let workspace = private.join("capture");
+    let (native, cas) = if capture_engine.is_some() {
+        (workspace.join("native.sqlite"), workspace.join("cas"))
+    } else {
+        (private.join("state.sqlite"), private.join("cas"))
+    };
     let capture = |index: i64| EmptyCapture {
         source: "orders".into(),
         expected_revision: index - 1,
@@ -314,19 +329,26 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         schema: blob_digest(format!("schema-{index}").as_bytes()),
     };
     let [first, empty, third] = [1, 2, 3].map(capture);
-    let ([first_commit, third_commit], empty_receipt, native_slots) =
+    let ([first_commit, third_commit], empty_receipt, native_capture) =
         if let Some(engine) = capture_engine {
-            drop(store);
+            assign_role(&private, OPERATOR);
             let (commits, gap) =
-                installed_captures(engine, &native, &cas, &deployment, [&first, &empty, &third]);
+                installed_captures(engine, &workspace, &native, [&first, &empty, &third]);
             (commits, gap, None)
         } else {
+            fs::DirBuilder::new().mode(0o700).create(&cas).unwrap();
+            let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
+            let mut store = SqliteTaskStore::initialize(&native, NAMESPACE).unwrap();
+            fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).unwrap();
             let [slot1, slot3] = ["P1", "P3"].map(sparse_slot);
             let extract = capture_slot(&mut store, &artifacts, P1, BODY, &first, slot1.clone());
             let gap = finish_empty(&mut store, extract, &empty);
             capture_slot(&mut store, &artifacts, P3, P3_BODY, &third, slot3.clone());
-            drop(store);
-            ([P1.to_owned(), P3.to_owned()], gap, Some([slot1, slot3]))
+            (
+                [P1.to_owned(), P3.to_owned()],
+                gap,
+                Some((artifacts, [slot1, slot3])),
+            )
         };
 
     let readers = [
@@ -349,6 +371,8 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         exact_inputs: None,
     };
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
+    let deployment = store.deployment().clone();
+    let namespace = deployment.namespace.as_str();
     let source_checkpoint = store.checkpoint("orders").unwrap();
     assert_eq!(source_checkpoint.revision, 3);
     assert_eq!(
@@ -391,7 +415,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         let [item] = selected.batch.materializations.as_slice() else {
             panic!("singleton")
         };
-        if let Some(slots) = &native_slots {
+        if let Some((artifacts, slots)) = &native_capture {
             assert_eq!(item.coordinate, slots[index].coordinate);
             assert_eq!(item.binding, slots[index].binding);
             assert_eq!(
@@ -409,7 +433,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         // operator can verify CAS bytes after installed capture.
         assert_eq!(
             item.artifact,
-            ArtifactRef::local(NAMESPACE, &blob_digest(body.as_bytes()), body.len() as u64)
+            ArtifactRef::local(namespace, &blob_digest(body.as_bytes()), body.len() as u64)
                 .unwrap()
         );
     }
@@ -423,7 +447,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     let [original, successor] =
         [b1, b3].map(|batch| Singleton::new(&store, &backlog, batch, &roles, &deployment));
     let scope = ConsumptionScope::new(
-        NAMESPACE,
+        namespace,
         backlog.consumer,
         TARGET,
         backlog.target_incarnation,
@@ -435,7 +459,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     assert_ne!(original.intent.operation(), successor.intent.operation());
     assert_ne!(original.manifest, successor.manifest);
     let order = AuthorizedOrder {
-        namespace: NAMESPACE,
+        namespace,
         scope: &scope,
         source: "orders",
         cut: 3,
@@ -576,7 +600,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         ).unwrap()
         };
     let (operation, raw, applications, body) = saved();
-    let confirmation = ConsumptionConfirmation::parse_retained(&raw, NAMESPACE).unwrap();
+    let confirmation = ConsumptionConfirmation::parse_retained(&raw, namespace).unwrap();
     assert_eq!(operation, original.intent.operation());
     assert!(original.intent.matches_confirmation(&confirmation));
     assert_eq!(confirmation.applied(), original.intent.inputs());
@@ -740,7 +764,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
                 |r| r.get(0),
             )
             .unwrap();
-        let exact3 = ConsumptionConfirmation::parse_retained(&raw3, NAMESPACE).unwrap();
+        let exact3 = ConsumptionConfirmation::parse_retained(&raw3, namespace).unwrap();
         assert!(successor.intent.matches_confirmation(&exact3));
         assert_eq!(exact3.changed_rows(), 1);
         let native3 = store.lookup(commit3).unwrap().unwrap();
