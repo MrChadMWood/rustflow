@@ -112,7 +112,9 @@ RetrySafe replacement checkpoint.
 From the clean integrated checkout, run each supported CPython wheel lane
 with the applicable provisioned interpreter (`py` below). Use a fresh scratch
 directory and the regular offline wheel builder. Do not use the source-built
-venv for installed evidence.
+venv for installed evidence. The maintained preview qualification matrix runs
+the same lifecycle through `tests/installed/ordinary_deferral.py`, which
+installs the supplied stock development or versioned wheel in its own venv.
 
 ```sh
 repo="$(pwd -P)"

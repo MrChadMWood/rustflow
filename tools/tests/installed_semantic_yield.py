@@ -138,7 +138,7 @@ def main():
     prefix = Path(sys.prefix)
     assert sys.flags.isolated and sys.prefix != sys.base_prefix and Path.cwd() != site
     assert Path(local.__file__) == site / "flow_sdk/local.py" and site.is_relative_to(prefix)
-    for module in ("_local_worker", "_local_repair"):
+    for module in ("_local_worker", "_local_repair", "_local_deferral_worker"):
         assert importlib.util.find_spec(f"flow_sdk.{module}").origin == str(site / f"flow_sdk/{module}.py")
     assert (dist.read_text("INSTALLER") or "").strip() == "pip"
     assert dist.version == f"0.1.0.dev0+g{options.commit}" + (".semantic.yield" if private else "")
@@ -146,7 +146,8 @@ def main():
     assert provenance["commit"] == options.commit
     assert provenance["profile"] == "release"
     assert provenance["native_sha256"] == sha256((site / STOCK).read_bytes())
-    assert not list((site / "flow_sdk").glob("*deferral*"))
+    assert not (site / "flow_sdk/_bin/flow-local-deferral").exists()
+    assert importlib.util.find_spec("flow_sdk._local_deferral_package") is None
     if private:
         assert provenance["kind"] == "private-semantic-yield-wheel"
         assert provenance["features"] == {STOCK: [], SIDECAR: ["sqlite-semantic-yield-candidate"]}

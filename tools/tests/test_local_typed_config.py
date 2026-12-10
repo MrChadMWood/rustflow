@@ -114,16 +114,15 @@ class TypedConfig(unittest.TestCase):
             self.source, self.db, 1, command="resume", config=None,
         ))
 
-    def test_public_refusals_before_native_or_sidecar(self):
+    def test_public_refusals_before_native(self):
         self.source.unlink()  # Route refusals must precede reading source.
         cases = (
             ({"artifact_root": None}, "unconfigured Python SQLite"),
             ({"db": None, "postgres": True}, "unconfigured Python SQLite"),
             ({"yaml": self.cwd / "dag.yaml"}, "unconfigured Python SQLite"),
             ({"placement": {}}, "unconfigured Python SQLite"),
-            ({"deferral": True}, "cannot be combined with deferral"),
         )
-        with patch.object(local, "_native") as native, patch.object(local, "_run_deferral") as sidecar:
+        with patch.object(local, "_native") as native:
             for method in (local.run, local.resume):
                 for fields, reason in cases:
                     with self.subTest(method=method.__name__, fields=fields):
@@ -131,7 +130,6 @@ class TypedConfig(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, reason):
                             method(self.source, config=self.snapshot, **kwargs)
             native.assert_not_called()
-            sidecar.assert_not_called()
 
     def test_lowered_source_refusals_before_native(self):
         cases = (
@@ -143,6 +141,9 @@ class TypedConfig(unittest.TestCase):
              self.snapshot, "output_codec cannot share a plan"),
             (SOURCE + '\n@task(after=["consume"], trigger_rule="all_done")\n'
              "def later():\n    return None\n", self.snapshot, "output_codec cannot share a plan"),
+            (SOURCE + '\n@task(deferral="checkpoint_v1")\n'
+             "def poll(*, checkpoint):\n    return 1\n",
+             self.snapshot, "deferral requires unconfigured scalar Python"),
         )
         with patch.object(local, "_native") as native:
             for source, snapshot, reason in cases:

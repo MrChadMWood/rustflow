@@ -218,6 +218,10 @@ NATIVE = (
                 "-p flow-store --lib native_task::preview_retry::tests",
             ),
             cargo_test(
+                "ordinary-deferral-native",
+                "-p flow-store --test ordinary_deferral --test ordinary_deferral_boundary",
+            ),
+            cargo_test(
                 "absolute-deadline",
                 "-p flow-cli --bin flow-local absolute_deadline",
             ),
@@ -248,6 +252,7 @@ JOURNEYS = (
             postgres("ordinary_yaml"),
             journey("ordinary_explain"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
+            journey("ordinary_deferral"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             journey("ordinary_environment"),
             journey("ordinary_objects"),

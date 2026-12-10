@@ -7,6 +7,7 @@ from importlib.metadata import distribution
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import subprocess
@@ -495,16 +496,27 @@ def verify_installed_wheel(wheel):
     dist = distribution("rustflow-local-preview")
     provenance = dist.read_text("local-preview-source.json")
     prov = json.loads(provenance)
-    version = f"0.1.0.dev0+g{prov['commit']}"
+    commit = prov["commit"]
+    version = f"0.1.0.dev0+g{commit}"
+    expected_archive = f"rustflow-source-{commit}.tar.gz"
+    release = re.fullmatch(
+        r"rustflow-source-(\d+\.\d+\.\d+)-alpha\.(\d+)\.tar\.gz",
+        prov["source_archive"],
+    )
+    if release:
+        version = f"{release[1]}a{release[2]}"
+        expected_archive = release[0]
     tag = f"cp3{sys.version_info.minor}-none-linux_x86_64"
     info = f"rustflow_local_preview-{version}.dist-info"
     direct = json.loads(dist.read_text("direct_url.json"))
     expected_hash = direct["archive_info"]["hashes"]["sha256"]
     if (not wheel.is_absolute() or sha256(wheel) != expected_hash
-             or prov["profile"] != "release"
+             or not re.fullmatch(r"[0-9a-f]{40}", commit)
+             or prov["profile"] != "release" or "kind" in prov
+             or prov["source_archive"] != expected_archive
              or prov["wheel_tag"] != tag or dist.version != version
              or wheel.name != f"rustflow_local_preview-{version}-{tag}.whl"):
-        raise AssertionError("expected an exact pip-installed stock development wheel")
+        raise AssertionError("expected an exact pip-installed stock wheel")
     with zipfile.ZipFile(wheel) as archive:
         if (archive.read(f"{info}/local-preview-source.json") != provenance.encode()
                 or f"Tag: {tag}\n" not in archive.read(f"{info}/WHEEL").decode()):

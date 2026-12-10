@@ -358,7 +358,7 @@ class LocalPreviewPackage(unittest.TestCase):
                         data = archive.read(name)
                         expected = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
                         self.assertEqual((checksum, size), (f"sha256={expected}", str(len(data))))
-                if mode == "dev" and tag == install_tag:
+                if tag == install_tag:
                     # Install controlled bytes only. Exercise the exact same
                     # verification as the later installed lifecycle, not the ELF.
                     venv = out / "venv"
@@ -377,7 +377,7 @@ class LocalPreviewPackage(unittest.TestCase):
                         stream.write(b"fixture tamper")
                     refused = subprocess.run(verify, cwd=out, env=env, capture_output=True)
                     self.assertNotEqual(refused.returncode, 0)
-                    self.assertIn(b"expected an exact pip-installed stock development wheel", refused.stderr)
+                    self.assertIn(b"expected an exact pip-installed stock wheel", refused.stderr)
 
 
 if __name__ == "__main__":
