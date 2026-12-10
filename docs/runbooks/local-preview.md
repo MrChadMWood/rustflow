@@ -873,8 +873,11 @@ native artifact verification/sync is **not renewed concurrently**: it has at
 most 30 seconds and reserves five seconds of the last acknowledged lease for
 the SQL handoff. Slow final verification can still fail despite successful
 staging. The native transaction rechecks the fence. If renewal or completion
-cannot be confirmed, inspect retained state. An unresolved dispatch stays held
-after its last lease expires; the runner does not cancel a possibly newer
+cannot be confirmed, inspect retained state. For renewable SQLite execution,
+the runner can recover a missing completion reply by reading the original
+commit and comparing its fence, outcome, and exact result bundle. That result
+can unblock dependent tasks without any second acceptance call. An unresolved
+dispatch stays held after its last lease expires; the runner does not cancel a possibly newer
 attempt, resubmit the completion, or rerun the body based on a missing reply.
 An unconfirmed completion with no visible receipt is not proof of rollback;
 this runner does not durably spool the unconfirmed completion for replay.

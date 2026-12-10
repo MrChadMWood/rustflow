@@ -386,16 +386,12 @@ where
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
     timing.check()?;
-    let receipt = if let Some(bundle) = &bundle {
-        store.accept_completed_empty(&completion, bundle)?
+    let response = if let Some(bundle) = &bundle {
+        store.accept_completed_empty(&completion, bundle)
     } else {
-        store
-            .complete(&completion)
-            .map_err(|error| timing.unconfirmed(error))?
+        store.complete(&completion).map_err(Error::from)
     };
-    if receipt.completion != completion {
-        return Err(Error::Materialization);
-    }
+    timing.confirm(&store, &completion, bundle.as_ref(), response)?;
     Ok(completion)
 }
 
@@ -766,7 +762,10 @@ macro_rules! materialization_store {
                     MAX_ARTIFACT_BYTES,
                     deadline,
                 )
-                .map_err(|_| Error::Materialization)
+                .map_err(|error| match Error::from(error) {
+                    Error::CompletionStale => Error::CompletionStale,
+                    _ => Error::Materialization,
+                })
             }
         }
     };
@@ -891,17 +890,14 @@ where
             .as_ref()
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
-    let receipt = match &bundle {
+    let response = match &bundle {
         Some(bundle) if publication.mixed_empty_asset().is_some() => {
             store.accept_mixed(&completion, bundle, cas, deadline)
         }
         Some(bundle) => store.accept_local(&completion, bundle, cas, deadline),
         None => store.complete(&completion).map_err(Error::from),
-    }
-    .map_err(|error| timing.unconfirmed(error))?;
-    if receipt.completion != completion {
-        return Err(Error::Materialization);
-    }
+    };
+    timing.confirm(store, &completion, bundle.as_ref(), response)?;
     Ok(Some(completion))
 }
 

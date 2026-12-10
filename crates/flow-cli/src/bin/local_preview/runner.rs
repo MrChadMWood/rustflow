@@ -2913,6 +2913,29 @@ impl Publication {
             (Self::Fenced(_), _) => Error::CompletionUnknown,
         }
     }
+
+    fn confirm(
+        self,
+        store: &impl PreviewStore,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        response: Result<flow_model::native_task::Receipt>,
+    ) -> Result<()> {
+        let error = match response {
+            Ok(receipt) if receipt.completion == *completion => return Ok(()),
+            Ok(_) => Error::Native,
+            Err(error) => error,
+        };
+        let error = self.unconfirmed(error);
+        if matches!(error, Error::CompletionUnknown)
+            && store.retains_exact_completion(completion, bundle)
+        {
+            return Ok(());
+        }
+        // Absence, mismatch, or an unreadable store never proves that the
+        // original transaction cannot commit. Do not retry or cancel here.
+        Err(error)
+    }
 }
 
 fn finish<S: PreviewStore>(
@@ -2958,11 +2981,11 @@ where
         ),
     };
     timing.check()?;
-    let receipt = match bundle {
+    let response = match bundle.as_ref() {
         Some(bundle) if artifact.is_some() => {
             match store.complete_artifact(
                 &completion,
-                &bundle,
+                bundle,
                 cas.ok_or(Error::Artifact)?,
                 object_limit,
                 timing.verification_deadline(),
@@ -2980,19 +3003,13 @@ where
                         timing,
                     );
                 }
-                result => result.map_err(|error| timing.unconfirmed(error))?,
+                result => result,
             }
         }
-        Some(bundle) => store
-            .complete_bundle(&completion, &bundle)
-            .map_err(|error| timing.unconfirmed(error))?,
-        None => store
-            .complete(&completion)
-            .map_err(|error| timing.unconfirmed(error))?,
+        Some(bundle) => store.complete_bundle(&completion, bundle),
+        None => store.complete(&completion).map_err(Error::from),
     };
-    if receipt.completion != completion {
-        return Err(timing.unconfirmed(Error::Native));
-    }
+    timing.confirm(store, &completion, bundle.as_ref(), response)?;
     Ok(artifact)
 }
 

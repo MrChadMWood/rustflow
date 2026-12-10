@@ -34,6 +34,14 @@ use std::{
 pub(super) trait PreviewStore: TaskCommands {
     const ORDINARY_RENEWAL: bool;
 
+    fn retains_exact_completion(
+        &self,
+        _completion: &Completion,
+        _bundle: Option<&ResultBundle>,
+    ) -> bool {
+        false
+    }
+
     #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
     fn deferral_store(&self) -> Result<&SqliteTaskStore> {
         Err(Error::Contract)
@@ -173,16 +181,7 @@ macro_rules! impl_preview_store {
                     object_limit.unwrap_or(MAX_ARTIFACT_BYTES),
                     deadline,
                 )
-                .map_err(|error| {
-                    if object_limit.is_some() {
-                        $object_error(error)
-                    } else {
-                        match error.into() {
-                            Error::CompletionStale => Error::CompletionStale,
-                            _ => Error::Artifact,
-                        }
-                    }
-                })
+                .map_err($object_error)
             }
 
             fn snapshot(&self) -> Result<Vec<TaskSnapshot>> {
@@ -267,6 +266,16 @@ impl_preview_store!(
     verify_sqlite,
     true,
     Error::from,
+    fn retains_exact_completion(
+        &self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+    ) -> bool {
+        // Accepted rows and bundles are immutable. Read back the original
+        // command including its attempt fence, rather than a task snapshot.
+        matches!(self.lookup(&completion.commit), Ok(Some(receipt)) if receipt.completion == *completion)
+            && matches!(self.lookup_bundle(&completion.commit), Ok(retained) if retained.as_ref() == bundle)
+    },
     #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
     fn deferral_store(&self) -> Result<&SqliteTaskStore> {
         Ok(self)

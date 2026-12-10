@@ -205,7 +205,7 @@ fn supervise_with<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::store::open_sqlite_worker;
+    use crate::runner::{Publication, store::open_sqlite_worker};
     use flow_model::{
         identity::blob_digest,
         native_task::{
@@ -326,6 +326,53 @@ mod tests {
             work.lookup(&completion.commit).unwrap().unwrap().completion,
             completion
         );
+    }
+
+    #[test]
+    fn uncertain_completion_requires_the_exact_original_immutable_result() {
+        let db = TestDb::new("completion-readback");
+        let (mut work, reader, claim, worker, _) = db.dispatch();
+        let now = Instant::now();
+        let publication = Publication::Fenced(Window::new(
+            now,
+            claim.lease_until_ms,
+            now + SUPERVISION_LIMIT,
+        ));
+        let (completion, bundle) = prepared(&claim);
+        let confirm = |completion: &Completion, bundle: Option<&ResultBundle>, error| {
+            publication.confirm(&reader, completion, bundle, Err(error))
+        };
+        // An absent receipt gives no acceptance or authority to try again.
+        assert!(matches!(
+            confirm(&completion, Some(&bundle), Error::Native),
+            Err(Error::CompletionUnknown)
+        ));
+        assert!(
+            work.claim(&claim.fence.invocation, &worker, LEASE_MS)
+                .unwrap()
+                .is_none()
+        );
+
+        // Native acceptance commits; discard the response before the runner
+        // sees it. The original result can be confirmed by a different handle.
+        let receipt = work.complete_bundle(&completion, &bundle).unwrap();
+        assert!(confirm(&completion, Some(&bundle), Error::Native).is_ok());
+        let mut other = completion.clone();
+        other.fence.attempt = "other-attempt".into();
+        assert!(matches!(
+            confirm(&other, Some(&bundle), Error::Native),
+            Err(Error::CompletionUnknown)
+        ));
+        assert!(matches!(
+            confirm(&completion, None, Error::Native),
+            Err(Error::CompletionUnknown)
+        ));
+        assert!(matches!(
+            confirm(&completion, Some(&bundle), Error::CompletionStale),
+            Err(Error::CompletionStale)
+        ));
+        assert_eq!(work.lookup(&completion.commit).unwrap(), Some(receipt));
+        assert_eq!(work.pending_outcomes(2).unwrap().len(), 1);
     }
 
     #[test]
