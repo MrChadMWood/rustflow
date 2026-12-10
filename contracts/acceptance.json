@@ -2029,7 +2029,12 @@
         "R32-M5-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set the disposable PostgreSQL outbox DSN}\" cargo test --offline --locked -p flow-store-postgres --test outbox_postgres outbox_commit_order_and_rollback -- --ignored --exact",
+        "covers": "One acceptance inserts a lower-sorting event inside an uncommitted transaction. A separate writer commits a higher-sorting event, which the exporter reserves, publishes and acknowledges. After releasing the earlier transaction, a fresh exporter discovers its event in a separate batch. A rolled-back acceptance does not become discoverable.",
+        "limitations": "Native PostgreSQL 16.4 on a dedicated local fixture with a local Parquet archive. No shared-host archive, power loss, or installed exporter qualification.",
+        "inputs": "Linux, cached locked Cargo inputs, local archive scratch and a fresh disposable PostgreSQL database per docs/development/native-task-postgres-outbox.md."
+      }
     },
     {
       "acceptance_id": "R32-P18",
