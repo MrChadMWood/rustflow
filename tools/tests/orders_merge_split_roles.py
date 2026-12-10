@@ -59,11 +59,16 @@ def run(detached):
     fresh = reconcile or (len(sys.argv) == 4 and sys.argv[2] == "--sensor-fresh-writer")
     checked = len(sys.argv) == 5 and sys.argv[2] == "--sensor-pass-runtime"
     runtime = checked or (len(sys.argv) == 5 and sys.argv[2] == "--sensor-runtime")
-    sparse = len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
+    installed_capture = len(sys.argv) == 6 and sys.argv[3:5] == [
+        "--sparse-associated", "--installed-capture",
+    ]
+    sparse = installed_capture or (
+        len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
+    )
     check(
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
-        "[--sparse | --sparse-associated], "
+        "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL]], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
         "or the built flow_store unit test and "
@@ -124,6 +129,8 @@ def run(detached):
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
+        if installed_capture:
+            stage(root, Path(sys.argv[5]), "flow-local")
         if static:
             stage(root, Path(sys.argv[4]), "reconciled-static-publisher")
             catalog = root / "reconciled-static/catalog"
@@ -153,6 +160,8 @@ def run(detached):
                     else "sensor_pinned_load_checks_owner_role_association"
                 )
             )
+        elif installed_capture:
+            test = "installed_capture_feeds_exact_ordered_owner_pair"
         elif sparse and sys.argv[3] == "--sparse-associated":
             test = "sparse_same_target_exact_owner_association"
         elif sparse:
@@ -171,6 +180,8 @@ def run(detached):
             "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
             "LD_LIBRARY_PATH": "/fixture-libs",
         }
+        if installed_capture:
+            env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
         if runtime:
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"
         if reconcile:

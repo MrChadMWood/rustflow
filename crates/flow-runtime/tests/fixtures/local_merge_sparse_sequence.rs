@@ -6,6 +6,7 @@ use flow_core::capture_order::{
 };
 use flow_model::{
     Limits,
+    artifact_ref::ArtifactRef,
     asset::{AssetKey, AssetPayload, DeploymentScope, PartitionCoordinate, PartitionSpace},
     native_consumption::ConsumptionScope,
     native_selection::CaptureSelection,
@@ -212,7 +213,71 @@ fn check_native_wait(native: &Path, successor: &Singleton) {
     ));
 }
 
-pub(super) fn check(associated: bool) {
+fn installed_captures(
+    engine: &Path,
+    native: &Path,
+    cas: &Path,
+    deployment: &Deployment,
+    [first, empty, third]: [&EmptyCapture; 3],
+) -> ([String; 2], Receipt) {
+    let private = native.parent().unwrap();
+    assign_tree(private, OPERATOR);
+    let path = private.join("capture.json");
+    let descriptor = |capture: &EmptyCapture, body: Option<&str>| {
+        let poll = if let Some(body) = body {
+            json!({"kind":"batch","artifact_root":cas,"utf8":body})
+        } else {
+            json!({"kind":"empty"})
+        };
+        json!({
+            "version":1, "native_db":native, "namespace":deployment.namespace,
+            "incarnation":deployment.incarnation, "source":capture.source,
+            "expected_revision":capture.expected_revision, "next_cursor":capture.next_cursor,
+            "window":capture.window, "schema":capture.schema, "poll":poll,
+        })
+    };
+    let run = |config: &Value| {
+        write_config(&path, config);
+        assign_role(&path, OPERATOR);
+        json_reply(
+            command_as(engine, private, Some(OPERATOR))
+                .args(["operator-inbox-delivery", "capture"])
+                .arg(&path)
+                .output()
+                .unwrap(),
+        )
+    };
+    let accept = |config: &Value, capture: &EmptyCapture, count: usize| {
+        let response = run(config);
+        assert_eq!(response["status"], "accepted");
+        assert_eq!(response["revision"], capture.revision().unwrap());
+        assert_eq!(response["schema"], capture.schema);
+        let store = SqliteTaskStore::open_read_only(native).unwrap();
+        let commit = response["commit"].as_str().unwrap();
+        let receipt = store.lookup(commit).unwrap().unwrap();
+        let inputs = store.materializations(commit).unwrap();
+        assert_eq!(inputs.len(), count);
+        assert_eq!(
+            response["materializations"],
+            json!(inputs.iter().map(|input| &input.id).collect::<Vec<_>>())
+        );
+        let checkpoint = store.checkpoint(&capture.source).unwrap();
+        assert_eq!(checkpoint.revision, capture.revision().unwrap());
+        assert_eq!(
+            checkpoint.cursor.as_deref(),
+            Some(capture.next_cursor.as_str())
+        );
+        (receipt, response)
+    };
+    let (p1, _) = accept(&descriptor(first, Some(BODY)), first, 1);
+    let empty_config = descriptor(empty, None);
+    let (gap, empty_response) = accept(&empty_config, empty, 0);
+    let (p3, _) = accept(&descriptor(third, Some(P3_BODY)), third, 1);
+    assert_eq!(run(&empty_config), empty_response);
+    ([p1.completion.commit, p3.completion.commit], gap)
+}
+
+pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
     let root = Scratch(std::env::temp_dir().join(format!("rf-sparse-{}", std::process::id())));
@@ -239,6 +304,7 @@ pub(super) fn check(associated: bool) {
     let artifacts = LocalArtifacts::initialize(&cas, NAMESPACE).unwrap();
     let mut store = SqliteTaskStore::initialize(&native, NAMESPACE).unwrap();
     let deployment = store.deployment().clone();
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).unwrap();
     let capture = |index: i64| EmptyCapture {
         source: "orders".into(),
         expected_revision: index - 1,
@@ -247,13 +313,20 @@ pub(super) fn check(associated: bool) {
         schema: blob_digest(format!("schema-{index}").as_bytes()),
     };
     let [first, empty, third] = [1, 2, 3].map(capture);
-    let [slot1, slot3] = ["P1", "P3"].map(sparse_slot);
-    let extract = capture_slot(&mut store, &artifacts, P1, BODY, &first, slot1.clone());
-    let empty_receipt = finish_empty(&mut store, extract, &empty);
-    capture_slot(&mut store, &artifacts, P3, P3_BODY, &third, slot3.clone());
-    assert_eq!(store.checkpoint("orders").unwrap().revision, 3);
-    drop(store);
-    fs::set_permissions(&native, fs::Permissions::from_mode(0o600)).unwrap();
+    let ([first_commit, third_commit], empty_receipt, native_slots) =
+        if let Some(engine) = capture_engine {
+            drop(store);
+            let (commits, gap) =
+                installed_captures(engine, &native, &cas, &deployment, [&first, &empty, &third]);
+            (commits, gap, None)
+        } else {
+            let [slot1, slot3] = ["P1", "P3"].map(sparse_slot);
+            let extract = capture_slot(&mut store, &artifacts, P1, BODY, &first, slot1.clone());
+            let gap = finish_empty(&mut store, extract, &empty);
+            capture_slot(&mut store, &artifacts, P3, P3_BODY, &third, slot3.clone());
+            drop(store);
+            ([P1.to_owned(), P3.to_owned()], gap, Some([slot1, slot3]))
+        };
 
     let readers = [
         (first.schema.clone(), blob_digest(b"P1 reader")),
@@ -275,6 +348,12 @@ pub(super) fn check(associated: bool) {
         exact_inputs: None,
     };
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
+    let source_checkpoint = store.checkpoint("orders").unwrap();
+    assert_eq!(source_checkpoint.revision, 3);
+    assert_eq!(
+        source_checkpoint.cursor.as_deref(),
+        Some(third.next_cursor.as_str())
+    );
     let empty_pin = InitialBoundary {
         revision: 2,
         commit: &empty_receipt.completion.commit,
@@ -285,9 +364,11 @@ pub(super) fn check(associated: bool) {
             .unwrap(),
         Some(empty_receipt.clone())
     );
+    assert!(store.lookup_bundle(empty_pin.commit).unwrap().is_none());
+    assert!(store.materializations(empty_pin.commit).unwrap().is_empty());
     let pending = store.plan_pending_capture_inputs(&backlog).unwrap();
     let [p1, p3] = pending.batches() else {
-        panic!("only the two nonempty partitions may be pending at cut 3");
+        panic!("only the two nonempty source batches may be pending at cut 3");
     };
     assert_eq!(
         store
@@ -296,30 +377,47 @@ pub(super) fn check(associated: bool) {
             .batches(),
         std::slice::from_ref(p1)
     );
-    for (selected, capture, slot, commit, body) in [
-        (p1, &first, &slot1, P1, BODY),
-        (p3, &third, &slot3, P3, P3_BODY),
-    ] {
-        assert_eq!(selected.batch.commit, commit);
+    for (index, (selected, capture, commit, body)) in [
+        (p1, &first, &first_commit, BODY),
+        (p3, &third, &third_commit, P3_BODY),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(&selected.batch.commit, commit);
         assert_eq!(&selected.batch.capture, capture);
         assert_eq!(selected.reader, readers[&capture.schema]);
         let [item] = selected.batch.materializations.as_slice() else {
             panic!("singleton")
         };
-        assert_eq!(item.coordinate, slot.coordinate);
-        assert_eq!(item.binding, slot.binding);
+        if let Some(slots) = &native_slots {
+            assert_eq!(item.coordinate, slots[index].coordinate);
+            assert_eq!(item.binding, slots[index].binding);
+            assert_eq!(
+                artifacts
+                    .read_verified(
+                        &item.artifact,
+                        1024,
+                        Instant::now() + Duration::from_secs(5)
+                    )
+                    .unwrap(),
+                body.as_bytes()
+            );
+        }
+        // The supervisor checks metadata in both modes. Only the mapped
+        // operator can verify CAS bytes after installed capture.
         assert_eq!(
-            artifacts
-                .read_verified(
-                    &item.artifact,
-                    1024,
-                    Instant::now() + Duration::from_secs(5)
-                )
-                .unwrap(),
-            body.as_bytes()
+            item.artifact,
+            ArtifactRef::local(NAMESPACE, &blob_digest(body.as_bytes()), body.len() as u64)
+                .unwrap()
         );
     }
-    assert_ne!(slot1.coordinate, slot3.coordinate);
+    let [input1, input3] = [p1, p3].map(|selected| &selected.batch.materializations[0]);
+    assert_ne!(input1.id, input3.id);
+    assert_eq!(
+        input1.coordinate == input3.coordinate,
+        capture_engine.is_some()
+    );
     let [b1, b3] = [&p1.batch, &p3.batch];
     let [original, successor] =
         [b1, b3].map(|batch| Singleton::new(&store, &backlog, batch, &roles, &deployment));
@@ -343,7 +441,7 @@ pub(super) fn check(associated: bool) {
         policy: &policy,
         initial: Some(InitialBoundary {
             revision: 1,
-            commit: P1,
+            commit: &first_commit,
         }),
         acceptance: AcceptancePolicy::StrictPerBatch,
         on_unsatisfied: UnsatisfiedAction::WaitForRepair,
@@ -365,7 +463,9 @@ pub(super) fn check(associated: bool) {
     );
     check_successor(&store, &order, &successor, b1, b3, None);
     drop(store);
-    assign_tree(&private, OPERATOR);
+    if capture_engine.is_none() {
+        assign_tree(&private, OPERATOR);
+    }
 
     let invoke = |action: &str, config: &Value| {
         let path = private.join("operator.json");
@@ -395,9 +495,10 @@ pub(super) fn check(associated: bool) {
         if associated {
             cfg["target_manifest"] = json!(pair_path);
             cfg["order"] = if load.id == original.id {
-                json!({"first":{"revision":1,"commit":P1}})
+                json!({"first":{"revision":1,"commit":first_commit}})
             } else {
-                json!({"first":{"revision":3,"commit":P3},"prior":{"revision":1,"commit":P1}})
+                json!({"first":{"revision":3,"commit":third_commit},
+                       "prior":{"revision":1,"commit":first_commit}})
             };
         }
         cfg
@@ -453,6 +554,7 @@ pub(super) fn check(associated: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(held.intent, original.intent);
+    assert_eq!(store.checkpoint("orders").unwrap(), source_checkpoint);
     assert_eq!(
         store.plan_pending_capture_inputs(&backlog).unwrap(),
         pending
@@ -666,6 +768,14 @@ pub(super) fn check(associated: bool) {
                 .batches()
                 .is_empty()
         );
+        assert_eq!(store.checkpoint("orders").unwrap(), source_checkpoint);
+        let independent = store
+            .plan_pending_capture_inputs(&CaptureSelectionRequest {
+                consumer: "independent-merge-consumer",
+                ..backlog
+            })
+            .unwrap();
+        assert_eq!(independent.batches(), pending.batches());
         assert_eq!(
             store
                 .lookup_consumption_reconciliation(&original.id)
@@ -704,7 +814,8 @@ pub(super) fn check(associated: bool) {
         );
         assert_eq!(fs::read(&dest).unwrap(), final_db);
         eprintln!(
-            "sparse_owner_pair cut=3 empty_revision=2 p1={} p1_native_commit={commit} p1_changed=0 p3={} p3_native_commit={commit3} p3_changed=1 receipts=2 apply_calls=2",
+            "sparse_owner_pair installed_capture={} cut=3 empty_revision=2 p1_capture={first_commit} p1={} p1_native_commit={commit} p1_changed=0 p3_capture={third_commit} p3={} p3_native_commit={commit3} p3_changed=1 receipts=2 apply_calls=2",
+            capture_engine.is_some(),
             original.intent.inputs()[0],
             successor.intent.inputs()[0],
         );

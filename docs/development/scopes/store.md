@@ -1420,6 +1420,40 @@ applies, two destination receipts and no repeat of either operation.
 This qualifies only the disposable local split-role pair, not the full
 W05 or R32-J installed lifecycle.
 
+##### Wheel-installed capture feeding the ordered owner pair
+
+Run the same split-role launcher with an explicit second artifact:
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --sparse-associated --installed-capture "$installed_flow_local"
+```
+
+`installed_flow_local` is the absolute path to `flow_sdk/_bin/flow-local` from a
+verified wheel installation. Record the wheel's source and digest separately
+from the fixture and sidecar source; the launcher hashes all three staged
+executables. The mapped non-root operator accepts three completed polls into
+the same native DB and CAS that the sidecar uses. The supervisor checks
+the producer's returned materialization IDs against read-only native metadata.
+The sidecar uses those exact IDs, verifies their CAS bytes, and applies the same
+ordered owner-pair and independent receipt checks.
+
+At cut 2 only revision 1 is pending; cut 3 adds the second accepted input with
+its own schema and reader pin. Revision 2 has the original, replayable
+completed-empty receipt and no bundle or materialization. The held zero-row
+application leaves both inputs pending; after reconciliation and the first
+successor attempt, both are consumed in the ordered scope. The source checkpoint
+and an independent consumer's backlog remain unchanged by those applications.
+
+The installed capture command emits distinct materializations on **one** source
+landing coordinate. P1/P3 in this mode denote sparse accepted source revisions;
+the native `--sparse-associated` control still proves distinct logical partition
+coordinates. This composition uses a wheel-installed private capture command
+and a separately installed private merge sidecar; it provides no public
+dispatch, source querying, or trigger execution.
+
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
 preflight, not this executable or its receipt authority.

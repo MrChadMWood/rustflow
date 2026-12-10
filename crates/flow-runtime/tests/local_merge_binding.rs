@@ -214,14 +214,23 @@ fn distinct_uid_reader_recovers_the_original_hold() {
 #[ignore = "run with the isolated orders_merge_split_roles fixture launcher --sparse"]
 fn sparse_same_target_successor_requires_destination_authority() {
     require_split_roles();
-    sparse_sequence::check(false);
+    sparse_sequence::check(false, None);
 }
 
 #[test]
 #[ignore = "run with the isolated orders_merge_split_roles fixture launcher --sparse-associated"]
 fn sparse_same_target_exact_owner_association() {
     require_split_roles();
-    sparse_sequence::check(true);
+    sparse_sequence::check(true, None);
+}
+
+#[test]
+#[ignore = "run with the split-role launcher --sparse-associated --installed-capture"]
+fn installed_capture_feeds_exact_ordered_owner_pair() {
+    require_split_roles();
+    let capture = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE").unwrap());
+    assert!(capture.is_absolute() && fs::symlink_metadata(&capture).unwrap().is_file());
+    sparse_sequence::check(true, Some(&capture));
 }
 
 fn require_split_roles() {
