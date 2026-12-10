@@ -512,6 +512,11 @@ drains the backlog. If a later handoff admits the same evaluation/request
 pair, resolving the original pair can then find that admission. This is
 native identity evidence, not evidence that the original caller did the write.
 
+The [stock ordinary catch-up profile](trigger-launch-binding.md#catch-up-and-drain-queued-days)
+uses this procedure for up to 16 consecutive days. SQLite refuses a later
+ordinary occurrence while an earlier request remains pending, even if an
+explicit discovery seek started at a newer page.
+
 **Focused development checks.** Use a private target and scratch space and
 provide the absolute path of CPython 3.13+ on Linux:
 

@@ -119,11 +119,10 @@ impl Config {
                 && config.request_key().is_none()
                 && config.ordinary_root.is_none())
             || config.ordinary_root.as_ref().is_some_and(|root| {
-                config.first_day != config.last_day
-                    || config.orders().is_some()
+                config.orders().is_some()
                     || !root.plan.is_absolute()
                     || !root.retained_inputs.is_absolute()
-                    || config.wake.as_ref().is_some_and(|wake| wake.page_days != 1)
+                    || !config.ordinary_discovery_covers_range()
             })
             || (config.request_key().is_some() && config.first_day != config.last_day)
             || (config.empty_orders.is_some() && config.batch_orders.is_some())
@@ -142,6 +141,17 @@ impl Config {
             return Err(INVALID);
         }
         Ok(config)
+    }
+
+    fn ordinary_discovery_covers_range(&self) -> bool {
+        let days = i128::from(self.last_day) - i128::from(self.first_day) + 1;
+        (1..=i128::from(MAX_SCHEDULE_DISCOVERY_EVALUATIONS)).contains(&days)
+            && self.wake.as_ref().is_none_or(|wake| {
+                // Each accepted page covers at least one day. The full
+                // bounded scan must see the oldest pending page, even if
+                // earlier wakes each settled only one day.
+                wake.after_revision == 0 && i128::from(wake.evaluation_limit) >= days
+            })
     }
 
     pub(super) fn request_key(&self) -> Option<&str> {

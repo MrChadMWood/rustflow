@@ -8,8 +8,8 @@ resolution remain read-only.
 ## Operating one root
 
 Use an active SQLite workspace with a valid workspace namespace, an
-owner-private handoff directory, and a v1 schedule profile for one civil day
-(`first_day` equals `last_day`, and `wake.page_days` is `1`). The profile's
+owner-private handoff directory, and a v1 schedule profile for up to 16
+consecutive civil days (inclusive `first_day` and `last_day`). The profile's
 `task` selects the owner-approved task; add this field to the existing
 [schedule profile](schedule-preparation.md):
 
@@ -53,6 +53,63 @@ After launch, a missing reply is a reason to resolve the original identity.
 It grants no authority to retry or requeue. A different registered schedule
 with the same cut is a distinct run and does not substitute for a pinned
 predecessor unless the owner explicitly approved it as repair.
+
+## Catch up and drain queued days
+
+Provision the schedule once with its full civil range. Each `wake-once` step
+uses a fresh owner-private profile and an empty mode-0700 `commands_dir`.
+Keep the deployment, trigger, calendar, range, and ordinary plan and input
+pins the same. Specify an observation cut in `wake.observed_utc` and the
+number of civil days to examine in `wake.page_days` (1–64). Use
+`wake.after_revision: 0` and an `evaluation_limit` at least as large as the
+registered range, up to 16. This bounded scan sees the oldest pending
+request even when earlier wakes recorded just one day per page. Each step
+accepts at most one page and admits at most one root.
+
+For a five-day schedule, this per-step fragment examines up to two days at
+the supplied cut:
+
+```json
+{
+  "commands_dir": "/absolute/private/handoffs/step-03",
+  "wake": {
+    "observed_utc": 432000,
+    "page_days": 2,
+    "after_revision": 0,
+    "evaluation_limit": 5
+  }
+}
+```
+
+Create the directory with `mkdir -m 700` before the step. Save each profile
+under its own name; do not repoint an earlier profile to a later directory.
+
+- A wake can record an explicit missed deadline or civil gap and can queue
+  several eligible days. An accepted request stays queued even after its
+  original deadline. Use
+  `flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` to
+  read one verified decision from that exact retained page. An occurrence
+  includes its request key and a nullable admitted invocation; a missing
+  evaluation is `inconclusive`.
+- A queued, running, or held root keeps the overlap slot closed. Once a
+  root has an accepted outcome or is definitively cancelled before
+  dispatch, a fresh wake may admit the oldest queued occurrence; it cannot
+  pass an earlier request. Different registered triggers have independent
+  slots. `False` and `None` are successful ordinary returns.
+- If no new day is due, use a fresh manual step with
+  `expected_cursor_revision` omitted and an observation cut at or after the
+  last accepted cut. It can drain already-accepted requests without
+  creating a new evaluation. A pinned wake with no page cannot admit.
+- After a missing reply, keep the original profile and its handoff files.
+  Use `schedule resolve` to recover the exact evaluation and admission,
+  then `launch-task` or `resolve-task` with its original evaluation/request
+  pair. Resolution does not create an admission on an inconclusive lookup,
+  even if the overlap slot has since opened. A later expressly authorized
+  step uses a fresh handoff. Replaying a used handoff does not enqueue a
+  substitute or rerun a body.
+
+This is explicit local daily catch-up. Generic backfill membership,
+cross-host scheduling, and automatic release of held tasks are outside this route.
 
 ## Checked handoff
 
@@ -156,6 +213,21 @@ durable commits, not an injected storage/commit failure. It does not qualify a
 crash between dispatch and commit, process termination or worker handoff,
 production clock/identity provisioning, deployed scheduling, PostgreSQL,
 restore, or the capture workflow.
+
+The multi-day command check uses the same verified console script:
+
+```sh
+RF_M405_INSTALLED_FLOW="$venv/bin/flow" \
+  cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
+    ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds \
+    -- --ignored --exact
+```
+
+It opens fresh processes for the wake, launch, and exact resolution calls.
+The check preserves the original handoffs through a missed day, waiting
+roots, and an exhausted schedule; drains queued days in order after the
+slot opens; and proves an independent stock root can finish while another
+trigger is held.
 
 ## Matching-wheel completed-empty handoff
 

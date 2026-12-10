@@ -255,10 +255,11 @@ impl SqliteTaskStore {
             schedule
                 .verify_occurrence_content(&evaluation, request_key, charge)
                 .map_err(CommandError::Schedule)?;
-            let request = evaluation
+            let (request_ordinal, request) = evaluation
                 .requests
                 .iter()
-                .find(|r| r.key == request_key)
+                .enumerate()
+                .find(|(_, request)| request.key == request_key)
                 .ok_or(CommandError::Format)?;
             let reserved_capture = reserved_capture_cut(schedule.target());
             match root {
@@ -324,6 +325,26 @@ impl SqliteTaskStore {
             }
             if !binding.pending {
                 return Err(CommandError::Format);
+            }
+            if matches!(root, OccurrenceRoot::Ordinary(_)) {
+                let revision = evaluation.validated_next_revision().ok_or(CommandError::Format)?;
+                let ordinal = i64::try_from(request_ordinal).map_err(|_| CommandError::Format)?;
+                // The discovery seek is advisory. It cannot grant a later
+                // request permission to pass an earlier pending occurrence.
+                let earlier_pending: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM trigger_evaluation e
+                        JOIN trigger_evaluation_request l USING (trigger_key, evaluation_id)
+                        JOIN trigger_request_intent i USING (trigger_key, request_key)
+                        WHERE e.trigger_key = ?1 AND e.revision <= ?2 AND i.pending = 1
+                          AND (e.revision < ?2 OR l.ordinal < ?3)
+                     )",
+                    params![trigger, revision, ordinal],
+                    |row| row.get(0),
+                )?;
+                if earlier_pending {
+                    return Ok(ScheduleAdmission::Waiting);
+                }
             }
             if let Some(retained) = &last {
                 // A capture cut commits to one original run, not a reusable

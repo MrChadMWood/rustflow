@@ -1,0 +1,424 @@
+//! Stock multi-day Python catch-up, with a separate immutable handoff per step.
+use super::*;
+use std::time::{Duration, Instant};
+
+const OBSERVED: i64 = 4 * DAY;
+const TRIGGER: &str = "daily-catchup";
+const DAY_TWO: &str = "schedule-tick-v1:172800";
+const DAY_THREE: &str = "schedule-tick-v1:259200";
+const DAY_FOUR: &str = "schedule-tick-v1:345600";
+const DAY_FIVE: &str = "schedule-tick-v1:432000";
+const FINAL_CUT: i64 = 5 * DAY;
+
+struct Operator {
+    flow: PathBuf,
+    scratch: Scratch,
+    db: PathBuf,
+    base: Value,
+}
+
+impl Operator {
+    fn new() -> Self {
+        let scratch = scratch();
+        let db = scratch.0.join("native.sqlite");
+        let store =
+            SqliteTaskStore::initialize(&db, "workspace:r128:f408e4db11eeed42cbbef7db64882fba")
+                .unwrap();
+        let deployment = store.deployment();
+        let source = r#"from flow_sdk.local import task
+
+@task
+def work():
+    from pathlib import Path
+    from time import sleep
+    with Path("entered").open("a") as log:
+        log.write("entry\n")
+    if Path("block").exists():
+        Path("blocked").touch()
+        for _ in range(1000):
+            if Path("release").exists():
+                break
+            sleep(0.01)
+        else:
+            raise RuntimeError("fixture did not release the body")
+    return False
+"#;
+        let plan = scratch.0.join("plan.json");
+        let inputs = scratch.0.join("inputs.json");
+        write_private(
+            &plan,
+            &serde_json::to_vec(&json!({
+                "version":1, "source":source, "tasks":[{"name":"work","inputs":{}}]
+            }))
+            .unwrap(),
+        );
+        write_private(&inputs, b"{}");
+        let base = json!({
+            "version":1, "native_db":db, "namespace":deployment.namespace,
+            "incarnation":deployment.incarnation, "trigger":TRIGGER,
+            "tzif":utc_tzif(), "horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
+            "first_day":1, "last_day":5, "second_of_day":0, "max_lateness_seconds":2*DAY,
+            "task":"work", "ordinary_root":{"plan":plan,"retained_inputs":inputs},
+        });
+        Self {
+            flow: installed_flow(),
+            scratch,
+            db,
+            base,
+        }
+    }
+
+    fn step(&self, name: &str, observed: i64, revision: Option<i64>) -> PathBuf {
+        let mut profile = self.base.clone();
+        profile["wake"] = json!({
+            "observed_utc":observed, "page_days":2, "after_revision":0,
+            "evaluation_limit":5, "expected_cursor_revision":revision,
+        });
+        self.profile(name, profile)
+    }
+
+    fn profile(&self, name: &str, mut profile: Value) -> PathBuf {
+        let handoff = self.scratch.0.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        profile["commands_dir"] = json!(handoff);
+        let path = self.scratch.0.join(format!("{name}.json"));
+        write_private(&path, &serde_json::to_vec(&profile).unwrap());
+        path
+    }
+
+    fn call(&self, mode: &str, profile: &Path, args: &[&str]) -> Value {
+        run(&self.flow, "schedule", mode, profile, args, true)
+    }
+
+    fn command(&self, mode: &str, profile: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.flow);
+        command
+            .args(["schedule", mode])
+            .arg(profile)
+            .args(args)
+            .env_clear();
+        command
+    }
+
+    fn discard_reply(&self, mode: &str, profile: &Path, args: &[&str]) {
+        let output = self
+            .command(mode, profile, args)
+            .stdout(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+
+    fn admission(&self, profile: &Path) -> Value {
+        self.call("resolve", profile, &[])["admission"].clone()
+    }
+
+    fn inspect(&self, profile: &Path, evaluation: &str, day: &str) -> Value {
+        self.call("inspect-day", profile, &[evaluation, day])["result"]["decision"].clone()
+    }
+
+    fn read(&self) -> SqliteTaskStore {
+        SqliteTaskStore::open_read_only(&self.db).unwrap()
+    }
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with the stock ordinary catch-up profile"]
+fn wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds() {
+    let owner = Operator::new();
+    let first = owner.step("page-one", OBSERVED, Some(0));
+    let provision = owner.call("provision-task", &first, &[]);
+    let target = &provision["target"];
+    let text = |key: &str| target[key].as_str().unwrap().to_owned();
+    let cut = CatalogTaskCut {
+        task: text("task"),
+        definition: text("definition"),
+        inputs: text("inputs"),
+        output_contract: text("output_contract"),
+    };
+    let untouched = owner.step("not-due", 0, Some(0));
+    assert_eq!(
+        owner.call("wake-once", &untouched, &[])["status"],
+        "no_candidate"
+    );
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap().revision, 0);
+    assert_eq!(
+        owner.call("inspect-day", &first, &["unknown-evaluation", "1"]),
+        json!({"status":"inconclusive","result":null})
+    );
+    let mut partial = owner.base.clone();
+    partial["wake"] = json!({
+        "observed_utc":OBSERVED, "page_days":2, "after_revision":1, "evaluation_limit":5
+    });
+    let skipped_scan = owner.profile("skipped-scan", partial);
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "wake-once",
+            &skipped_scan,
+            &[],
+            false
+        ),
+        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+    );
+
+    // No stdout from the process which commits the first evaluation/admission.
+    owner.discard_reply("wake-once", &first, &[]);
+    let recovered = owner.call("resolve", &first, &[]);
+    let eval_one = recovered["acceptance"]["result"]["id"].as_str().unwrap();
+    let admitted_two = &recovered["admission"]["result"];
+    assert_eq!(admitted_two["evaluation_id"], eval_one);
+    assert_eq!(admitted_two["request_key"], DAY_TWO);
+    assert_eq!(
+        owner.inspect(&first, eval_one, "1"),
+        json!({"kind":"missed_deadline","due_utc":DAY})
+    );
+    assert_eq!(
+        owner.inspect(&first, eval_one, "2")["invocation"],
+        admitted_two["invocation"]
+    );
+
+    // A second accepted page expands membership while day two is still ready.
+    let second = owner.step("page-two", OBSERVED, Some(1));
+    let waiting = owner.call("wake-once", &second, &[]);
+    assert_eq!(waiting["status"], "waiting");
+    let eval_two = waiting["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(waiting["selected"]["evaluation_id"], eval_two);
+    assert_eq!(waiting["selected"]["request_key"], DAY_THREE);
+    for (day, key) in [("3", DAY_THREE), ("4", DAY_FOUR)] {
+        let queued = owner.inspect(&second, eval_two, day);
+        assert_eq!(queued["kind"], "occurrence");
+        assert_eq!(queued["request_key"], key);
+        assert!(queued["invocation"].is_null());
+    }
+    let third = owner.step("page-three", FINAL_CUT, Some(2));
+    let waiting_later = owner.call("wake-once", &third, &[]);
+    let eval_three = waiting_later["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(waiting_later["status"], "waiting");
+    assert_eq!(waiting_later["selected"]["evaluation_id"], eval_two);
+    assert_eq!(waiting_later["selected"]["request_key"], DAY_THREE);
+    assert_eq!(
+        owner.inspect(&third, eval_three, "5")["request_key"],
+        DAY_FIVE
+    );
+    let originals = [&first, &second, &third].map(|path| {
+        let handoff = path.with_extension("");
+        ["wake.command", "occurrence.command"].map(|slot| fs::read(handoff.join(slot)).unwrap())
+    });
+    let read = owner.read();
+    let head = read.trigger_cursor(TRIGGER).unwrap();
+    assert_eq!(head.revision, 3);
+    let initial_history = [eval_one, eval_two, eval_three].map(|id| {
+        read.lookup_trigger_evaluation(TRIGGER, id)
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(
+        initial_history[0]
+            .requests
+            .iter()
+            .map(|r| r.key.as_str())
+            .collect::<Vec<_>>(),
+        [DAY_TWO]
+    );
+    assert_eq!(
+        initial_history[1]
+            .requests
+            .iter()
+            .map(|r| r.key.as_str())
+            .collect::<Vec<_>>(),
+        [DAY_THREE, DAY_FOUR]
+    );
+    drop(read);
+
+    owner.discard_reply("launch-task", &first, &[eval_one, DAY_TWO]);
+    let receipt_two = owner.call("resolve-task", &first, &[eval_one, DAY_TWO]);
+    assert_eq!(receipt_two["status"], "accepted");
+    assert_eq!(receipt_two["returned"], false);
+    assert_eq!(
+        receipt_two["receipt"]["completion"]["fence"]["invocation"],
+        admitted_two["invocation"]
+    );
+    assert_eq!(owner.admission(&second)["status"], "inconclusive");
+    let pinned_exhausted = owner.step("exhausted-pinned", FINAL_CUT, Some(3));
+    assert_eq!(
+        owner.call("wake-once", &pinned_exhausted, &[])["status"],
+        "no_candidate"
+    );
+    assert_eq!(owner.admission(&second)["status"], "inconclusive");
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap(), head);
+
+    // Even a trusted direct admission cannot pass an earlier pending request
+    // in either the same or an earlier evaluation. The slot is already open.
+    let mut meter = |_| Ok(());
+    let calendar =
+        PinnedCalendar::from_tzif(&utc_tzif(), -DAY, 9 * DAY, LIMITS, &mut meter).unwrap();
+    let schedule = DailyCivilSchedule::new(
+        TRIGGER,
+        DailyCivilSpec {
+            first_day: 1,
+            last_day: 5,
+            second_of_day: 0,
+            max_lateness_seconds: (2 * DAY) as u32,
+        },
+        &calendar,
+        &cut,
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    let mut writer = SqliteTaskStore::open(&owner.db).unwrap();
+    for (evaluation, key) in [(eval_two, DAY_FOUR), (eval_three, DAY_FIVE)] {
+        assert_eq!(
+            writer
+                .admit_daily_schedule_occurrence(&schedule, evaluation, key, &mut meter)
+                .unwrap(),
+            flow_core::schedule::ScheduleAdmission::Waiting
+        );
+        assert!(writer.lookup_trigger_run(TRIGGER, key).unwrap().is_none());
+    }
+    drop(writer);
+
+    for (name, evaluation, key) in [
+        ("drain-three", eval_two, DAY_THREE),
+        ("drain-four", eval_two, DAY_FOUR),
+        ("drain-five", eval_three, DAY_FIVE),
+    ] {
+        let step = owner.step(name, FINAL_CUT, None);
+        owner.discard_reply("wake-once", &step, &[]);
+        let report = owner.call("resolve", &step, &[]);
+        assert_eq!(report["acceptance"]["status"], "inconclusive"); // No new page.
+        assert_eq!(report["admission"]["result"]["evaluation_id"], evaluation);
+        assert_eq!(report["admission"]["result"]["request_key"], key);
+        if key == DAY_THREE {
+            assert_eq!(owner.admission(&second), report["admission"]);
+        }
+        let completed = owner.call("launch-task", &step, &[evaluation, key]);
+        assert_eq!(completed["status"], "accepted");
+        assert_eq!(completed["returned"], false);
+        assert_eq!(
+            owner.call("resolve-task", &step, &[evaluation, key]),
+            completed
+        );
+        assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap(), head);
+    }
+    let exhausted = owner.step("drained", FINAL_CUT, None);
+    assert_eq!(
+        owner.call("wake-once", &exhausted, &[])["status"],
+        "no_candidate"
+    );
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap(), head);
+    for (index, path) in [&first, &second, &third].into_iter().enumerate() {
+        let handoff = path.with_extension("");
+        assert_eq!(
+            originals[index],
+            ["wake.command", "occurrence.command"]
+                .map(|slot| fs::read(handoff.join(slot)).unwrap())
+        );
+        assert_eq!(
+            owner
+                .read()
+                .lookup_trigger_evaluation(TRIGGER, &initial_history[index].id)
+                .unwrap()
+                .unwrap(),
+            initial_history[index]
+        );
+    }
+    assert_eq!(
+        owner.call("resolve-task", &first, &[eval_one, DAY_TWO]),
+        receipt_two
+    );
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "launch-task",
+            &first,
+            &[eval_one, DAY_TWO],
+            false
+        ),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(4)
+    );
+    held_does_not_block_another_trigger(&owner);
+}
+
+fn held_does_not_block_another_trigger(owner: &Operator) {
+    let mut spec = owner.base.clone();
+    spec["trigger"] = json!("daily-held");
+    spec["first_day"] = json!(3);
+    spec["last_day"] = json!(4);
+    spec["wake"] =
+        json!({"observed_utc":OBSERVED,"page_days":2,"after_revision":0,"evaluation_limit":2});
+    let first = owner.profile("held-head", spec.clone());
+    owner.call("provision-task", &first, &[]);
+    let wake = owner.call("wake-once", &first, &[]);
+    assert_eq!(wake["status"], "admitted");
+    let evaluation = wake["selected"]["evaluation_id"].as_str().unwrap();
+    let id: InvocationId = serde_json::from_value(wake["selected"]["invocation"].clone()).unwrap();
+    let blocked = owner.scratch.0.join("blocked");
+    let block = owner.scratch.0.join("block");
+    fs::write(&block, []).unwrap();
+    let mut child = owner
+        .command("launch-task", &first, &[evaluation, DAY_THREE])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !blocked.exists() {
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let waiting = owner.profile("while-running", spec.clone());
+    let result = owner.call("wake-once", &waiting, &[]);
+    assert_eq!(result["status"], "waiting");
+    assert_eq!(result["selected"]["request_key"], DAY_FOUR);
+    let mut writer = SqliteTaskStore::open(&owner.db).unwrap();
+    assert_eq!(writer.cancel(&id).unwrap(), Cancellation::HeldForRecovery);
+    fs::write(owner.scratch.0.join("release"), []).unwrap();
+    assert!(!child.wait_with_output().unwrap().status.success());
+    fs::remove_file(block).unwrap();
+    let held = owner.call("resolve-task", &first, &[evaluation, DAY_THREE]);
+    assert_eq!(held["status"], "held");
+    assert_eq!(held["hold"]["epoch"], 1);
+    assert_eq!(owner.admission(&waiting)["status"], "inconclusive");
+
+    let while_held = owner.profile("while-held", spec.clone());
+    assert_eq!(
+        owner.call("wake-once", &while_held, &[])["status"],
+        "waiting"
+    );
+    spec["trigger"] = json!("daily-independent");
+    spec["first_day"] = json!(4);
+    let independent = owner.profile("independent", spec);
+    owner.call("provision-task", &independent, &[]);
+    let wake = owner.call("wake-once", &independent, &[]);
+    assert_eq!(wake["status"], "admitted");
+    let other_eval = wake["selected"]["evaluation_id"].as_str().unwrap();
+    assert_eq!(
+        owner.call("launch-task", &independent, &[other_eval, DAY_FOUR])["returned"],
+        false
+    );
+    assert_eq!(
+        owner.call("resolve-task", &first, &[evaluation, DAY_THREE]),
+        held
+    );
+    assert_eq!(owner.admission(&while_held)["status"], "inconclusive");
+    let read = owner.read();
+    assert!(
+        read.lookup_trigger_run("daily-held", DAY_FOUR)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(read.trigger_cursor("daily-held").unwrap().revision, 1);
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(6)
+    );
+}

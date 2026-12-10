@@ -3,7 +3,9 @@
 mod orders_capture;
 #[path = "schedule_profile.rs"]
 mod schedule_profile;
-use flow_core::schedule::{DailyCivilSchedule, ScheduleAdmission, ScheduleWake};
+use flow_core::schedule::{
+    DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission, ScheduleWake, TickDecision,
+};
 use flow_model::native_trigger::CatalogTaskCut;
 use flow_model::{
     Error,
@@ -13,7 +15,8 @@ use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
     native_task::SqliteTaskStore,
     schedule_wake::{
-        CallerCommandFiles, RetainedWakeAdmission, WakeError, WakeInput, WakeProgress, prepare_wake,
+        CallerCommandFiles, DailyWakeStore, RetainedWakeAdmission, WakeError, WakeInput,
+        WakeProgress, prepare_wake,
     },
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
@@ -34,6 +37,10 @@ enum Operation<'a> {
     Inspect {
         evaluation_id: &'a str,
         request_key: &'a str,
+    },
+    InspectDay {
+        evaluation_id: &'a str,
+        day: i64,
     },
 }
 
@@ -72,6 +79,17 @@ pub(crate) fn execute_with_cut(
         [mode, path] if mode == "provision-batch" => (Operation::Provision { batch: true }, path),
         [mode, path] if mode == "wake-once" => (Operation::Wake, path),
         [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
+        [mode, path, evaluation_id, day] if mode == "inspect-day" => {
+            let evaluation_id = evaluation_id
+                .to_str()
+                .filter(|key| valid_key(key))
+                .ok_or(Error("INVALID_ARGUMENTS"))?;
+            let day = day
+                .to_str()
+                .and_then(|day| day.parse().ok())
+                .ok_or(Error("INVALID_ARGUMENTS"))?;
+            (Operation::InspectDay { evaluation_id, day }, path)
+        }
         [mode, path, evaluation_id, request_key] if mode == "inspect" => {
             let evaluation_id = evaluation_id
                 .to_str()
@@ -146,16 +164,28 @@ fn execute_operation(
     let calendar = config.calendar(&mut meter)?;
     let schedule = config.schedule(&calendar, derived, &mut meter)?;
     config.validate_database(uid)?;
-    if let Operation::Inspect {
-        evaluation_id,
-        request_key,
-    } = operation
-    {
+    if matches!(
+        operation,
+        Operation::Inspect { .. } | Operation::InspectDay { .. }
+    ) {
         let store = SqliteTaskStore::open_read_only(&config.native_db)
             .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
         if store.deployment() != &deployment {
             return Err(INVALID);
         }
+        if let Operation::InspectDay { evaluation_id, day } = operation {
+            if config.ordinary_root.is_none() {
+                return Err(INVALID);
+            }
+            return inspect_day(&store, &schedule, evaluation_id, day, &mut meter);
+        }
+        let Operation::Inspect {
+            evaluation_id,
+            request_key,
+        } = operation
+        else {
+            unreachable!("inspection operation");
+        };
         let (target, observed_utc) = store
             .inspect_daily_schedule_occurrence(&schedule, evaluation_id, request_key, &mut meter)
             .map_err(|_| INSPECTION_FAILED)?;
@@ -351,6 +381,44 @@ fn execute_operation(
         data["capture_receipt"] = json!(capture_receipt);
     }
     Ok(data)
+}
+
+fn inspect_day(
+    store: &SqliteTaskStore,
+    schedule: &DailyCivilSchedule<'_>,
+    evaluation_id: &str,
+    day: i64,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Value, Error> {
+    let Some(evaluation) = store
+        .lookup_daily_evaluation(schedule, evaluation_id)
+        .map_err(|_| INSPECTION_FAILED)?
+    else {
+        return Ok(resolution(None));
+    };
+    let decision = match schedule.verify_day(&evaluation, day, charge)? {
+        TickDecision::CivilGap { settled_utc } => {
+            json!({"kind":"civil_gap", "settled_utc":settled_utc})
+        }
+        TickDecision::MissedDeadline { due_utc } => {
+            json!({"kind":"missed_deadline", "due_utc":due_utc})
+        }
+        TickDecision::Request { due_utc } => {
+            let request = schedule.occurrence_request(&schedule.day_request_key(day)?, charge)?;
+            let occurrence = PendingScheduleOccurrence {
+                evaluation_id: evaluation_id.into(),
+                request,
+            };
+            let admission = store
+                .lookup_daily_admission(schedule, &occurrence)
+                .map_err(|_| INSPECTION_FAILED)?;
+            json!({"kind":"occurrence", "due_utc":due_utc, "request_key":occurrence.request.key,
+                "invocation":admission})
+        }
+    };
+    Ok(resolution(Some(
+        json!({"evaluation_id":evaluation_id, "day":day, "decision":decision}),
+    )))
 }
 
 fn evaluation(id: &str, observed_utc: i64) -> Value {
