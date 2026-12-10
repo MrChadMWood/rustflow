@@ -1,6 +1,6 @@
 use super::*;
 use crate::native_task::{
-    FORMAT_VERSION, Fence,
+    Fence, NativeSchema,
     trigger::sensor_fixture::selection::{
         EvaluatorSelection, ObservationWindow, SelectedEvaluator, SelectionInput, authority,
     },
@@ -66,7 +66,7 @@ fn offer(
 
 #[test]
 fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intents() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-selected");
@@ -374,7 +374,7 @@ fn checked_selection_accepts_only_original_bounded_evaluator_and_recovers_intent
 
 #[test]
 fn revoked_sensor_binding_cannot_accept_but_original_receipt_replays() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-authority");

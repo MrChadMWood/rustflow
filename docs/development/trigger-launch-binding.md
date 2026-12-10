@@ -210,7 +210,7 @@ only in the existing fixture namespace, on `daily-empty-after-batch` at
 tick `172800`, using a separate registered cut and caller handoff. The test
 wakes the first occurrence through the timer and its separately built typed
 batch provisioner; it wakes the second explicitly through `schedule wake-once`.
-Both occurrences use the same newly provisioned format-70 SQLite database.
+Both occurrences use the same newly provisioned stock SQLite database.
 
 The successor cut pins the original batch commit, predecessor cursor and
 sealed `(1, 2]` window. The fixed successor snapshot includes the previously
@@ -495,7 +495,7 @@ RF_M405_PRIVATE_BATCH_PROVISIONER="$SCRATCH/flow-scheduled-batch-provisioner" \
 
 ### Read-only handoff to exact sensor selection
 
-The Linux installed composition can read the original format-70 capture into
+The Linux installed composition can read the original stock capture into
 the private sensor selector without importing any native history. After the
 wheel timer and separately installed provisioner accept the batch above, the
 probe opens **that same database path** read-only. It checks the original
@@ -512,10 +512,10 @@ checks that durable SQLite bytes and timer caller slots are unchanged.
 
 This does **not** accept a sensor evaluation, publish its load cut, create a
 load root, claim, reserve, or advance consumption. The format-77 fixture
-opener rejects the installed format-70 database. The separate Linux
+opener rejects the installed stock database. The separate Linux
 format-77 retained sensor preflight test uses its own native fixture capture
 (including an empty poll and a same-byte correction); it does not consume an
-installed format-70 receipt. On that fixture, the native accepted intent and
+installed stock receipt. On that fixture, the native accepted intent and
 original owner-retained recipe can be checked before any load claim.
 
 The smallest coherent installed same-root extension needs a reviewed, explicitly
@@ -526,7 +526,7 @@ provisioner must agree on the exact format, deployment and owner-selected
 profile for both writes and resolution. Sensor evaluation/recipe issuance
 still needs independent, authenticated owner authority bound to that same
 deployment and exact source cut; schedule ownership and a selection digest
-do not grant it. Keep stock format 70 and its refusal unchanged. Do not
+do not grant it. Keep format 77 and stock attachment separately checked. Do not
 copy accepted rows, relabel a database, or attach a legacy receipt to the
 fresh store; prove a new capture through the installed producer in the same
 store the sensor will read. Destination authority is separate.
@@ -551,7 +551,7 @@ cargo test --locked --offline -j1 -p flow-store --lib \
 The follow-on fixture initializes one new format-77 SQLite file with the
 existing unit-test initializer. It feeds a retained native daily occurrence
 through typed batch admission and accepts the resulting capture on that root's
-fence. No format-70 store is used as input. After reopen, typed admission
+fence. No stock store is used as input. After reopen, typed admission
 lookup and the original accepted task receipt identify the same root,
 checkpoint and materialization. The fixture owner binds the timer occurrence,
 receipt and source checkpoint to a single bounded exact selection at cut 1,
@@ -585,7 +585,7 @@ Retain the exact source revision, the executable's SHA-256 and the transcript
 with one passing test and the `FRESH_FORMAT77_CAPTURE_SENSOR` line. The test
 creates its own private source, CAS and SQLite file; do not put those files in
 any package. This is native evidence only, not a rerun of the installed
-format-70 producer. Format 77 has no installed writer or initializer; its
+stock producer. Format 77 has no installed writer or initializer; its
 existing opt-in passive reader does not supply either. The fixture's owner is
 in-process, not an installed authentication path. Any installed same-store
 successor still needs a reviewed common provisioning and authority boundary
@@ -657,7 +657,7 @@ linked regular `0600` file in an effective-owner `0700` directory; untrusted
 ancestors, unsafe SQLite sidecars and nonempty WAL/journal are refused. This is
 for a stopped, private local fixture (the owner must not race changes).
 SQLite may use empty WAL/shared-memory coordination files. Stock reads
-still refuse format 77; this entry refuses stock format 70. The distinct
+still refuse format 77; this entry refuses stock format 78. The distinct
 `sqlite-sensor-held-reader-fixture` still verifies a live hold, not settled
 inspection.
 

@@ -314,8 +314,8 @@ can retain an inline scalar or definitive failure through the existing
 acceptance transaction. Exact replay checks only retained metadata. Ordinary
 completion cannot use this fence.
 
-Restore and activation refuse origin-bound state. Use a fresh native SQLite
-format 70 database. The [private named executable graph](../named-executable-origin.md)
+Restore and activation refuse origin-bound state. Use a fresh stock native SQLite
+database. The [private named executable graph](../named-executable-origin.md)
 now retains both executable selections; format 69 and earlier are refused at
 open. The scalar origin encoding and lifecycle are unchanged.
 PostgreSQL has no producer, reader or dispatch route for this pin. The
@@ -1840,9 +1840,9 @@ proposal, not authorization to dispatch or to select arbitrary catalog cuts.
 The stock fixture separately calls existing trigger acceptance.
 
 Linux unit tests also exercise the same checked input and consumer in **fresh
-SQLite format 77**. Stock format 70 has no attachment or format selector;
-formats 71–76 cannot attach format 77, and restore/activation of the fixture
-is refused. The test writer verifies durable CAS content and decodes an
+SQLite format 77**. The stock format 78 and the other native formats cannot
+attach format 77; restore/activation of the fixture is refused.
+The test writer verifies durable CAS content and decodes an
 independently verified read outside SQL. The prepared result is tied to the
 exact canonical bundle and fenced command. Under the existing
 `bundle::complete_with` transaction it verifies the active deployment, live

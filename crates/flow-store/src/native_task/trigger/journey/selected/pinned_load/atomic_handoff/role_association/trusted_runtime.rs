@@ -1,6 +1,7 @@
 //! Black-box integration of the separately built private example on this
 //! fixture's original native hold, not a test-only reimplementation of it.
 use super::*;
+use crate::native_task::FORMAT_VERSION;
 use flow_model::native_consumption::{ConsumptionConfirmation, ProtectedConsumptionIntent};
 use serde_json::{Value, json};
 use std::process::Output;
@@ -250,13 +251,14 @@ pub(super) fn check(
     DirBuilder::new().mode(0o700).create(&missing).unwrap();
     refuse(db, &missing, approved, OPERATOR_UID);
     // Same exact operands, independently invalid native deployments/schemas.
+    let stock_version = format!("PRAGMA user_version={FORMAT_VERSION}");
     for (name, change) in [
         ("inactive", "UPDATE deployment SET active=0"),
         (
             "crossed",
             "UPDATE deployment SET incarnation='other-incarnation'",
         ),
-        ("stock-version", "PRAGMA user_version=70"),
+        ("stock-version", &stock_version),
         ("missing-schema", "DROP TRIGGER sensor_acceptance_no_update"),
     ] {
         let wrong = changed_copy(db, slot, name, change);

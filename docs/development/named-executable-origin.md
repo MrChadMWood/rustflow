@@ -120,8 +120,8 @@ to the asset planner or invent an acceptance cut for it.
    the canonical link on the consumer attempt in the same transaction as the
    first claim. The link reuses the existing input provenance fields, with
    the consumer fence rather than a nonexistent terminal completion.
-   Native SQLite format 70 retains `attempt.named_input`, the claim-time
-   provenance field introduced in format 69. Earlier formats and altered
+   Stock native SQLite retains `attempt.named_input`, the claim-time
+   provenance field introduced in format 69. Unsupported markers and altered
    schemas are refused. No migration is supported.
 
    The execution fixture reuses that live verification around staging the
@@ -149,7 +149,7 @@ to the asset planner or invent an acceptance cut for it.
    bundle and links against the retained metadata. It can only return an
    already committed receipt; a missing receipt cannot be published by replay.
    Passive reopen reads the accepted scalar without source, interpreter or
-   CAS access. Both links use the existing format-70 fields.
+   CAS access. Both links reuse the native provenance fields.
 
 Public dispatch, historical reuse, asset publication, PostgreSQL and restore
 remain outside this fixture.
@@ -170,7 +170,7 @@ hashes its canonical `ObjectCodec` under
 row retains the input digest and the native required-success predecessor.
 
 `submit_sdk_named_origin` retains the same pin on both rows in one SQLite
-transaction using the existing format 70 origin fields. The SDK pin is a
+transaction using the native origin fields. The SDK pin is a
 distinct encoding. The existing scalar and import-free named claim paths
 still require their own exact pins. Ordinary and unbound private discovery
 and claims do not admit the pair, and installed preview graph loading still

@@ -798,7 +798,8 @@ fn check_sensor_selection(
 
     // Pass only trusted harness metadata. The selector must reopen the same
     // path and verify the pins against native history, not import that history.
-    const CASE: &str = "native_task::trigger::journey::selected::installed_capture::read_original_format70_capture";
+    const CASE: &str =
+        "native_task::trigger::journey::selected::installed_capture::read_original_stock_capture";
     let output = Command::new(probe)
         .args(["--exact", CASE, "--ignored", "--nocapture"])
         .env("RUSTFLOW_TEST_INSTALLED_CAPTURE_DB", db)
@@ -821,7 +822,7 @@ fn check_sensor_selection(
         String::from_utf8_lossy(&output.stderr)
     );
     let report = format!(
-        "ORIGINAL_FORMAT70_SELECTION occurrence={} commit={} cut={} materialization={} schema={} reader={} selection={} same_store=FORMAT_REFUSED",
+        "ORIGINAL_STOCK_SELECTION occurrence={} commit={} cut={} materialization={} schema={} reader={} selection={} same_store=FORMAT_REFUSED",
         occurrence,
         batch.commit,
         cut,

@@ -4,7 +4,7 @@
 use super::*;
 use crate::native_task::{
     CatalogCaptureWindowCheckSelection, CatalogCaptureWindowSelection, CatalogConsumptionSelection,
-    CatalogExactCheckSelection, FORMAT_VERSION, Fence, InvocationId, LossPolicy, read_invocation,
+    CatalogExactCheckSelection, Fence, InvocationId, LossPolicy, read_invocation,
     settled_sensor_fixture::{self, CompletedEmptyEvidence, ExactEvidenceMiss},
     trigger::{
         journey::selected::pinned_load::atomic_handoff::{exact_version, fresh_writer},
@@ -162,7 +162,6 @@ fn publish_for_detached_browser(path: &Path, pins: &settled_sensor_fixture::Sele
 }
 
 fn exercise(reconcile: bool) {
-    assert_eq!(FORMAT_VERSION, 70);
     let scratch = Scratch::new("fresh-capture-sensor");
     let path = scratch.path().join("native.sqlite");
     let mut store = SqliteTaskStore::initialize_sensor_fixture(&path, NS).unwrap();

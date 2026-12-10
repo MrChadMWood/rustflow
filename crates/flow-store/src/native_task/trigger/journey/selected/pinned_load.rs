@@ -415,9 +415,6 @@ fn exercise_sensor_load(exercise: Exercise, merge_sidecar: Option<&Path>) {
             exercise,
             Exercise::AtomicGated | Exercise::VersionCheck | Exercise::FreshWriter
         );
-    // Unlike the older format-specific cases, a skipped run must not be
-    // mistaken for positive evidence here.
-    assert_eq!(FORMAT_VERSION, 70);
     let scratch = Scratch::new("sensor-pinned-load");
     let path = scratch.path().join("sensor.sqlite");
     let owner_scratch = Scratch::new("sensor-request-owner");

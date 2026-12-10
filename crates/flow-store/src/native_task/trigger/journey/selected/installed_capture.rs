@@ -87,9 +87,8 @@ fn preflight(
 }
 
 #[test]
-#[ignore = "called with the original format-70 database and pins by the installed timer fixture"]
-fn read_original_format70_capture() {
-    assert_eq!(FORMAT_VERSION, 70);
+#[ignore = "called with the original stock database and pins by the installed timer fixture"]
+fn read_original_stock_capture() {
     let path = std::env::var_os("RUSTFLOW_TEST_INSTALLED_CAPTURE_DB").unwrap();
     let path = Path::new(&path);
     let pins = std::env::var("RUSTFLOW_TEST_INSTALLED_CAPTURE_PINS").unwrap();
@@ -234,7 +233,7 @@ fn read_original_format70_capture() {
         Err(CommandError::Format)
     ));
     println!(
-        "ORIGINAL_FORMAT70_SELECTION occurrence={} commit={} cut={} materialization={} schema={} reader={} selection={} same_store=FORMAT_REFUSED",
+        "ORIGINAL_STOCK_SELECTION occurrence={} commit={} cut={} materialization={} schema={} reader={} selection={} same_store=FORMAT_REFUSED",
         occurrence,
         input.batch.commit,
         request.cut,

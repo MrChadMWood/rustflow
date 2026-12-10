@@ -67,7 +67,7 @@ Stock direct launch continues to clear the environment and select the ordinary
 worker. The test-only variant consumes the exact owner-retained config frame:
 the offered bytes must match, and the closed request and reference records are
 checked before admission. A domain-separated digest of **those exact bytes**
-is the ordinary format-70 invocation revision and definition. The store
+is the ordinary native invocation revision and definition. The store
 submits one scalar task with no predecessors, no retry and `Hold` on loss.
 Before launch, the adapter compares the native admission's invocation, fence
 invocation and empty predecessor set to the bound plan; it sends the retained

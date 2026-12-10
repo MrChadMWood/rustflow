@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_task::FORMAT_VERSION;
+use crate::native_task::{FORMAT_VERSION, NativeSchema};
 use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec};
 use flow_model::{Limits, calendar::PinnedCalendar};
 use std::path::PathBuf;
@@ -135,7 +135,7 @@ fn assert_no_trigger_progress(path: &Path) {
 
 #[test]
 fn atomic_sensor_acceptance_recovers_both_requests_after_wal_commit_loss() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-atomic-wal");
@@ -331,7 +331,7 @@ pub(super) fn check_metadata_replay(
 
 #[test]
 fn atomic_sensor_cannot_adopt_identical_unbound_occurrence() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-atomic-unbound");
@@ -371,7 +371,7 @@ fn atomic_sensor_cannot_adopt_identical_unbound_occurrence() {
 
 #[test]
 fn atomic_sensor_requires_full_original_cursor() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-atomic-cursor");
@@ -414,7 +414,7 @@ fn atomic_sensor_requires_full_original_cursor() {
 
 #[test]
 fn atomic_sensor_requires_published_cuts_and_an_unregistered_trigger() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-atomic-policy");
@@ -457,7 +457,7 @@ fn atomic_sensor_requires_published_cuts_and_an_unregistered_trigger() {
 
 #[test]
 fn atomic_sensor_concurrent_occurrences_have_one_cursor_winner() {
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         return;
     }
     let scratch = Scratch::new("sensor-atomic-race");
@@ -548,7 +548,7 @@ fn sensor_fixture_format_isolated_from_stock_and_freshness() {
         SqliteTaskStore::open_sensor_fixture(&stock, true),
         Err(CommandError::Format)
     ));
-    if FORMAT_VERSION != 70 {
+    if NativeSchema::SensorFixture.version().is_err() {
         assert!(matches!(
             SqliteTaskStore::initialize_sensor_fixture(&sensor, RESTART_WORKSPACE),
             Err(CommandError::Format)
@@ -577,7 +577,7 @@ fn sensor_fixture_format_isolated_from_stock_and_freshness() {
             Err(CommandError::Format)
         ));
     }
-    for marker in 70..=77 {
+    for marker in (70..=76).chain([FORMAT_VERSION, 77]) {
         candidate
             .conn
             .pragma_update(None, "user_version", marker)

@@ -88,7 +88,7 @@ accepted successful outcome. Run-wide intent and physical cancellation are separ
 The Linux `flow-runtime` example `outcome_hook` is a source-built, one-shot
 operator for one independently configured ordinary producer invocation and one
 no-input notification. It is not a general classifier for arbitrary accepted
-tasks. Use it on a private format-70 native SQLite deployment. The trusted
+tasks. Use it on a fresh, private stock native SQLite deployment. The trusted
 deployment owner selects the ordinary producer and owns the trigger slot; the
 trusted catalog owner publishes the cut separately using
 `SqliteTaskStore::publish_catalog_task_cut`. Submit the producer separately;
@@ -160,7 +160,7 @@ RUSTFLOW_TEST_OUTCOME_HOOK_EXAMPLE="$operator" \
   -- --include-ignored --test-threads=1
 ```
 
-The tests share the operator's checked adapter. They cover real format-70
+The tests share the operator's checked adapter. They cover real native SQLite
 acceptance (including a `false` return), read-before-commit, held and failed
 producer refusal, and concurrent record replay. The process tests force output
 failure after record and delivery, then reopen in new processes. They verify
