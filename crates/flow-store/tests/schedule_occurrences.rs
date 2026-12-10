@@ -936,7 +936,8 @@ fn typed_empty_caller_files_retain_exact_occurrence_and_resolve_read_only() {
         predecessor: &head,
         capture: &empty,
     };
-    let key = format!("{SCHEDULE_TICK_KEY_PREFIX}{DAY}");
+    // The key names the civil tick; the +01:00 offset makes it due at DAY UTC.
+    let key = format!("{SCHEDULE_TICK_KEY_PREFIX}{}", DAY + 3600);
     let cut = capture
         .cut(&deployment, "daily", &key, "poll", &blob_digest(b"reader"))
         .unwrap();
