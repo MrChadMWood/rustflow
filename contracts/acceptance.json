@@ -845,10 +845,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
-        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs the wheel offline into a fresh isolated environment.",
-        "covers": "Public flow capture records a binary batch, then an explicit empty poll. After reopening, pending returns the same exact backlog at the original and newer cuts with the pinned reader and schema. Separate scopes, missing-reader refusal, exact byte retrieval, and read-only discovery are exercised.",
-        "limitations": "Local SQLite and bounded file-backed polls. Pending selection does not confirm consumption. No autonomous source/sensor execution, destination dispatch, shared deployment or stopped-browser claim."
+        "command": "RF_M405_INSTALLED_FLOW=\"${RF_M405_INSTALLED_FLOW:?set the matching wheel-installed flow}\" cargo test --offline --locked -j1 -p flow-cli --test schedule_operator -- --ignored --exact installed_public_batch_capture::wheel_installed_public_schedule_batch_then_empty",
+        "inputs": "Linux, cached locked Cargo inputs, private absolute Cargo target and scratch, and the verified matching local preview wheel installed outside the checkout.",
+        "covers": "A newly initialized capture workspace accepts an exactly provisioned scheduled batch, then a later explicitly empty occurrence. Native history preserves the same earlier materialization at both cuts; installed pending returns it at the later cut with its pinned schema and reader. The original batch receipt resolves without the source or CAS.",
+        "limitations": "Local SQLite, sealed orders snapshots and explicit wake for each provisioned occurrence. No autonomous sensor, destination dispatch, shared deployment or stopped-browser claim."
       }
     },
     {
