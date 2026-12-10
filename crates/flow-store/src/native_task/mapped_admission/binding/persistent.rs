@@ -27,7 +27,6 @@ pub(in crate::native_task) fn validate_attachment(conn: &Connection) -> Result<(
         .ok_or(CommandError::Format)?;
     // Examine both sides of the join. External modification may have disabled
     // foreign keys; even an exact DDL catalog must not admit a half-join.
-    let allowed_acceptance = cfg!(feature = "sqlite-mapped-result-candidate");
     let bad: bool = conn.query_row(
         "SELECT EXISTS (
             SELECT 1 FROM invocation i WHERE i.run GLOB 'mapped-run-v1:*'
@@ -41,10 +40,10 @@ pub(in crate::native_task) fn validate_attachment(conn: &Connection) -> Result<(
             UNION ALL SELECT 1 FROM write_reservation r WHERE r.run GLOB 'mapped-run-v1:*'
             AND NOT EXISTS (SELECT 1 FROM mapped_admission m WHERE m.run = r.run)
             UNION ALL SELECT 1 FROM accepted a WHERE a.run GLOB 'mapped-run-v1:*'
-            AND (NOT ?1 OR NOT EXISTS (SELECT 1 FROM mapped_admission m
-                     WHERE (m.run,m.revision,m.task) = (a.run,a.revision,a.task)))
+            AND NOT EXISTS (SELECT 1 FROM mapped_admission m
+                     WHERE (m.run,m.revision,m.task) = (a.run,a.revision,a.task))
         )",
-        [allowed_acceptance],
+        [],
         |r| r.get(0),
     )?;
     if bad {
@@ -96,7 +95,7 @@ pub(super) fn validate_join(
     let pins: bool = conn.query_row(
         &format!(
             "SELECT ({}) IS TRUE FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
-            super::super::claim_row()
+            super::super::CLAIM_ROW
         ),
         params![id.run, id.revision, id.task],
         |r| r.get(0),
@@ -120,7 +119,7 @@ pub(super) fn validate_join(
          WHERE (i.run,i.revision,i.task) = (?1,?2,?3)",
     )?;
     let held = stored.state == "held";
-    let accepted = cfg!(feature = "sqlite-mapped-result-candidate") && stored.state == "accepted";
+    let accepted = stored.state == "accepted";
     let mut rows = stmt.query(params![
         id.run,
         id.revision,
@@ -160,7 +159,6 @@ pub(super) fn validate_join(
     if rows.next()?.is_some() {
         return Err(CommandError::Format);
     }
-    #[cfg(feature = "sqlite-mapped-result-candidate")]
     if let Some(history) = &history {
         super::result::terminal(conn, deployment, id, history)?;
     } else if conn.query_row(

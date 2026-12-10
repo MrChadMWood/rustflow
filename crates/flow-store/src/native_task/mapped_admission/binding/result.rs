@@ -8,6 +8,16 @@ pub(super) fn projected_value(digest: &str) -> Option<i64> {
         .flatten()
 }
 
+pub(super) fn selected_value(exact: &[u8], value: &[u8]) -> Result<i64> {
+    flow_model::json::validate_canonical(value, LIMITS).map_err(|_| Rejection::Invalid)?;
+    let decoded: Value = serde_json::from_slice(value).map_err(|_| Rejection::Invalid)?;
+    require(decoded["tag"] == "text" && decoded["value"].is_string())?;
+    let digest = blob_digest(value);
+    let origin: Value = serde_json::from_slice(exact).map_err(|_| Rejection::Invalid)?;
+    require(origin["binding"]["accepted_input"]["value_digest"].as_str() == Some(&digest))?;
+    projected_value(&digest).ok_or_else(|| Rejection::Invalid.into())
+}
+
 pub(super) fn bundle(namespace: &str, value: i64) -> Result<ResultBundle> {
     ResultBundle::new(
         namespace,

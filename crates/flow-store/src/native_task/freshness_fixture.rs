@@ -298,7 +298,7 @@ fn freshness_fixture_schema_isolated_from_configured_native_formats() {
         Err(CommandError::Format)
     ));
     assert!(!unused.exists());
-    for marker in [70, 71, 72, 73, 74, 75, 77, 78] {
+    for marker in [70, 71, 72, 73, 74, 75, 77, 78, FORMAT_VERSION] {
         candidate
             .conn
             .pragma_update(None, "user_version", marker)

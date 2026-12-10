@@ -43,15 +43,8 @@ pub(super) enum ClaimRoute<'a> {
     Regular,
     #[cfg(test)]
     DailyFixture(&'a super::daily_predecessor_fixture::Reservation),
-    #[cfg(all(
-        test,
-        target_os = "linux",
-        any(
-            feature = "sqlite-mapped-admission-candidate",
-            feature = "sqlite-mapped-claim-candidate"
-        )
-    ))]
-    MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
+    #[cfg(target_os = "linux")]
+    Mapped(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
     DeferredOrdinary(&'a mut Option<Vec<u8>>),
     #[cfg(target_os = "linux")]
@@ -87,15 +80,8 @@ pub(super) enum ClaimRoute<'a> {
 
 enum AttemptOrigin<'a> {
     Scalar(&'a ExecutableOriginPin),
-    #[cfg(all(
-        test,
-        target_os = "linux",
-        any(
-            feature = "sqlite-mapped-admission-candidate",
-            feature = "sqlite-mapped-claim-candidate"
-        )
-    ))]
-    MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
+    #[cfg(target_os = "linux")]
+    Mapped(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
     #[cfg(target_os = "linux")]
     Named(super::executable_origin::NamedProducerOrigin<'a>),
     #[cfg(target_os = "linux")]
@@ -250,8 +236,8 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             let ordinary = ordinary || deferred.is_some();
             let origin = match &route {
-                #[cfg(all(test, target_os = "linux", any(feature = "sqlite-mapped-admission-candidate", feature = "sqlite-mapped-claim-candidate")))]
-                ClaimRoute::MappedFixture(binding) => Some(AttemptOrigin::MappedFixture(binding)),
+                #[cfg(target_os = "linux")]
+                ClaimRoute::Mapped(binding) => Some(AttemptOrigin::Mapped(binding)),
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalExecutable(pin) => Some(AttemptOrigin::Scalar(pin)),
                 #[cfg(target_os = "linux")]
@@ -607,15 +593,8 @@ fn begin_attempt_until(
 ) -> Result<(Fence, i64)> {
     // All attempt inserts, including recovery replacements, use this seam.
     match origin {
-        #[cfg(all(
-            test,
-            target_os = "linux",
-            any(
-                feature = "sqlite-mapped-admission-candidate",
-                feature = "sqlite-mapped-claim-candidate"
-            )
-        ))]
-        Some(AttemptOrigin::MappedFixture(binding)) => {
+        #[cfg(target_os = "linux")]
+        Some(AttemptOrigin::Mapped(binding)) => {
             if epoch != 1 || private_admitted || gate.is_some() || placement_revision.is_some() {
                 return Err(Rejection::Conflict.into());
             }

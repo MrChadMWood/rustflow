@@ -29,20 +29,8 @@ BEGIN
     SELECT RAISE(ABORT, 'mapped admission is immutable');
 END;
 
-CREATE TRIGGER mapped_invocation_no_update BEFORE UPDATE ON invocation
-WHEN OLD.run GLOB 'mapped-run-v1:*' OR NEW.run GLOB 'mapped-run-v1:*'
-BEGIN
-    SELECT RAISE(ABORT, 'mapped invocation is immutable');
-END;
-
 CREATE TRIGGER mapped_invocation_no_replace BEFORE INSERT ON invocation
 WHEN NEW.run GLOB 'mapped-run-v1:*' AND EXISTS (SELECT 1 FROM invocation WHERE run = NEW.run)
 BEGIN
     SELECT RAISE(ABORT, 'mapped invocation is immutable');
-END;
-
-CREATE TRIGGER mapped_attempt_refused BEFORE INSERT ON attempt
-WHEN NEW.run GLOB 'mapped-run-v1:*'
-BEGIN
-    SELECT RAISE(ABORT, 'mapped admission does not permit dispatch');
 END;

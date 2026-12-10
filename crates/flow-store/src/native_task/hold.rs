@@ -215,7 +215,7 @@ fn match_release(
     request: &StoppedAndAssessed,
 ) -> Result<Option<HoldReleaseReceipt>> {
     let wanted = &request.hold;
-    #[cfg(all(target_os = "linux", feature = "sqlite-mapped-claim-candidate"))]
+    #[cfg(target_os = "linux")]
     if wanted
         .summary
         .invocation

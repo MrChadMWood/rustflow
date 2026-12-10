@@ -107,66 +107,17 @@ RF_EXACT_UPSTREAM_DEFAULT_FLOW="$CARGO_TARGET_DIR/flow-default" \
 ```
 
 [SQLite ordinary cooperative deferral](../ordinary-sqlite-deferral.md) uses the
-stock format 78 with a fenced producer and continuation on the existing claim
+stock format 79 with a fenced producer and continuation on the existing claim
 path. Explicit classified retry and RetrySafe replacement checkpoints retain
 their separate contracts.
 
-### Private SQLite mapped admission (format 73)
+### Stock SQLite mapped lifecycle (format 79)
 
-Linux `flow-store/sqlite-mapped-admission-candidate` selects format 73 for
-isolated native verification. Formats 73–75 use their own schema compositions
-and are separate from stock format 78. Attachment checks both the version and
-exact schema; there is no migration.
-
-Inside the existing immediate, active-deployment-fenced write transaction,
-the crate-private writer matches an indexed stable operation key and compares
-the full deployment (namespace and incarnation), derived invocation and every
-byte of the authenticated [mapped fixture handoff](core.md#private-mapped-loader-and-sqlite-storage-check-s11s15-handoff).
-The separate immutable record has a 16,384-byte canonical payload cap and
-retains the exact checked loader, input binding, pins, invocation and
-destination. The checked fixture is about 9.9 KB. A digest derives the
-stable run identity, not authorization or replay equivalence: changed input
-cannot create another binding for the same operation. Exact replay returns
-the original invocation before any new overlap decision.
-
-New admission uses the common scoped submission and checks both the existing
-unreleased reservations (including recovery holds) and overlapping queued
-declarations before committing. This serializes competing mapped admissions
-without a new queue, reservation, scheduler or attempt. The new invocation
-is origin-guarded at epoch zero, and its run prefix is reserved from native
-ordinary submission. Existing discovery/claim guards and a schema attempt
-refusal keep it non-dispatchable. Cancellation of the mapped row and restore
-or activation of stores containing it are refused. The declaration is not a
-lease and does not prevent later ordinary work from taking its own reservation;
-the mapped row cannot execute and is not a fence for external writers.
-
-The focused fixture checks queued, active and held exclusion, two concurrent
-writers with one winner, disjoint admission, final-insert rollback and reopen,
-and ordinary submission/discovery/claim refusal. The only caller is the
-private test. No PostgreSQL, runner, public or installed path selects it.
-
-### Private SQLite mapped claim and hold (format 74)
-
-Linux `flow-store/sqlite-mapped-claim-candidate` selects the
-[private persistent claim and hold fixture](../mapped-claim-contract.md).
-On a fresh file, a test-only proof rechecked against the exact saved binding
-can obtain one epoch-one native attempt and write reservation together. Reopen
-validates the complete join; readback is provenance only. Lease expiry retains
-the ordinary unresolved hold and its unreleased reservation. Mapped restore,
-activation, runtime dispatch, completion and generic hold release remain
-refused. Format 73 remains admission-only; neither format has a production
-authority mint or a runner/CLI/SDK selector.
-
-### Private SQLite mapped fixed result (format 75)
-
-Linux `flow-store/sqlite-mapped-result-candidate` selects a distinct, fresh
-format for the [private fixed managed result fixture](../mapped-claim-contract.md#private-fixed-managed-result-format-75).
-A test-only child computes one integer from exact selected bytes, and the
-original live claim can accept that bundle through the shared native
-transaction. The receipt, result, event, terminal lifecycle and release of the
-original reservation commit together. Reopen observes the original receipt
-without granting authority. Formats 70, 72, 73 and 74 do not attach format 75;
-no default, installed, public, restore or generic mapped completion route changes.
+The [bounded native mapped lifecycle](../mapped-claim-contract.md) binds an
+owner-approved checked handoff to one operation, one native attempt and its
+fixed managed scalar result. Exact replay is passive; an unresolved hold
+retains the original exclusion. The native API exposes no ordinary discovery
+or claim path for mapped work. Historical formats 73–75 are refused.
 
 ### SQLite shared resource admission (R32-S24)
 
@@ -1873,7 +1824,7 @@ proposal, not authorization to dispatch or to select arbitrary catalog cuts.
 The stock fixture separately calls existing trigger acceptance.
 
 Linux unit tests also exercise the same checked input and consumer in **fresh
-SQLite format 77**. The stock format 78 and the other native formats cannot
+SQLite format 77**. The stock format 79 and the other native formats cannot
 attach format 77; restore/activation of the fixture is refused.
 The test writer verifies durable CAS content and decodes an
 independently verified read outside SQL. The prepared result is tied to the

@@ -983,10 +983,8 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
   native_task::history_scope::tests:: -- --test-threads=1
 ```
 
-Run the same selector in a separate build with
-`--features sqlite-mapped-admission-candidate` to check that sidecar selection
-does not change or stand in for the native format. The handoff input is an
-ordinary test store, not admitted deferral or mapped work.
+The stock format includes deferral and mapped support. This handoff input is
+an ordinary test store without admitted deferral or mapped work.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib --bins -- \

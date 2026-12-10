@@ -6,8 +6,6 @@ use std::sync::Barrier;
 
 #[path = "launch_fixture.rs"]
 mod launch_fixture;
-#[cfg(feature = "sqlite-mapped-result-candidate")]
-pub(in crate::native_task) use launch_fixture::PreparedMappedResult;
 
 struct LiveMappedClaim(Admission);
 
@@ -21,15 +19,7 @@ impl VerifiedMappedBinding<'_> {
         store: &mut SqliteTaskStore,
         lease_ms: u32,
     ) -> Result<Option<LiveMappedClaim>> {
-        store
-            .claim_inner(
-                &self.invocation.id,
-                self.worker,
-                lease_ms,
-                None,
-                None,
-                protected::ClaimRoute::MappedFixture(self),
-            )
+        self.claim_native(store, lease_ms)
             .map(|result| result.map(LiveMappedClaim))
     }
 
@@ -87,16 +77,16 @@ fn admit(store: &mut SqliteTaskStore, exact: &[u8]) -> InvocationId {
 }
 
 #[test]
-#[ignore = "persists disposable format 74 before the independent loader recheck"]
-fn mapped_claim_persist_format_74() {
+#[ignore = "persists a disposable stock admission before the independent loader recheck"]
+fn mapped_claim_persist_stock() {
     let mut store = SqliteTaskStore::initialize(&native_path(), local_preview::NAMESPACE).unwrap();
     let id = admit(&mut store, &origin());
     empty_attempt(&store, &id);
 }
 
 #[test]
-#[ignore = "requires persisted format 74 and independently revalidated loader handoff"]
-fn mapped_format_74_claim_rollback_ack_loss_and_hold() {
+#[ignore = "requires persisted stock admission and independently revalidated loader handoff"]
+fn mapped_stock_claim_rollback_ack_loss_and_hold() {
     let path = native_path();
     let exact = origin();
     let fresh = revalidated();
@@ -146,7 +136,7 @@ fn mapped_format_74_claim_rollback_ack_loss_and_hold() {
             60_000,
             None,
             None,
-            protected::ClaimRoute::MappedFixture(&binding)
+            protected::ClaimRoute::Mapped(&binding)
         ),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
@@ -340,7 +330,7 @@ fn mapped_format_74_claim_rollback_ack_loss_and_hold() {
 
 #[test]
 #[ignore = "requires checked producer and independent loader handoff"]
-fn mapped_format_74_two_writers_get_one_first_fence() {
+fn mapped_stock_two_writers_get_one_first_fence() {
     let (_scratch, path, mut store) = tests::fixture("mapped-claim-race");
     let id = admit(&mut store, &origin());
     let deployment = store.deployment().clone();
@@ -393,7 +383,7 @@ fn mapped_format_74_two_writers_get_one_first_fence() {
 
 #[test]
 #[ignore = "requires checked producer and independent loader handoff"]
-fn mapped_format_74_attachment_rejects_invalid_join_on_exact_schema() {
+fn mapped_stock_attachment_rejects_invalid_join_on_exact_schema() {
     let exact = origin();
     let fresh = revalidated();
     let verifier = verifier(&fresh, SINK);
@@ -450,7 +440,7 @@ fn mapped_format_74_attachment_rejects_invalid_join_on_exact_schema() {
 
 #[test]
 #[ignore = "requires checked producer and independent loader handoff"]
-fn mapped_format_74_reuses_placement_and_unreleased_overlap_checks() {
+fn mapped_stock_reuses_placement_and_unreleased_overlap_checks() {
     let exact = origin();
     let fresh = revalidated();
     let verifier = verifier(&fresh, SINK);

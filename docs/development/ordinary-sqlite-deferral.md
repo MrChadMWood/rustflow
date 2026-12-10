@@ -36,14 +36,11 @@ runner exit is ordinary resume, not restore or authority activation.
 
 ## Native boundary
 
-Stock Linux SQLite starts at format 78. Its schema composes the shared native
-base DDL with the existing deferral delta. Creation and exact schema validation
-use the same composition. Old format 70 and private format 72 are refused;
-mapped formats 73–75 retain their distinct schemas and native semantics.
-Private freshness 76 and sensor 77 install the unchanged base with their own
-deltas. Mapped admission/claim/result can compose with stock by applying their
-delta to the common schema in a future format with a coordinated marker and
-joint readiness, claim, and restore validation.
+Stock Linux SQLite format 79 composes the shared native base DDL with ordinary
+deferral and [mapped admission, claim and result](mapped-claim-contract.md).
+Creation and exact schema validation use the same composition. Stock rejects
+historical schemas without migration. Private freshness 76 and sensor 77
+install the unchanged base with their own deltas.
 
 - A clean worker response and process exit can propose a cooperative end. The
   native writer transaction verifies live deployment, fence, lease and cutoff.

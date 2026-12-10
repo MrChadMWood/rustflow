@@ -1,14 +1,7 @@
-//! The only producer of completion authority is the one-shot fixed child.
+//! One-shot child delivery and failure controls for the shared result authority.
 use super::*;
 use crate::native_task::local_named_attempt::Authority;
 use flow_model::result_bundle::ResultBundle;
-
-pub(in crate::native_task) struct PreparedMappedResult<'a> {
-    binding: VerifiedMappedBinding<'a>,
-    generation: i64,
-    command: Completion,
-    bundle: ResultBundle,
-}
 
 impl<'a> Launch<'a, '_> {
     fn deliver_value(
@@ -16,7 +9,7 @@ impl<'a> Launch<'a, '_> {
         selected: &[u8],
     ) -> std::result::Result<PreparedMappedResult<'a>, LaunchError> {
         let exact = self.binding.verifier.fresh.exact;
-        let expected = selected_value(exact, selected).map_err(LaunchError::Refused)?;
+        let expected = result::selected_value(exact, selected).map_err(LaunchError::Refused)?;
         let mut frame = Vec::with_capacity(exact.len() + 1 + selected.len());
         frame.extend(exact);
         frame.push(b'\n');
@@ -30,87 +23,8 @@ impl<'a> Launch<'a, '_> {
             .and_then(|text| text.strip_prefix("mapped-value/v1:")?.strip_suffix('\n'))
             .and_then(|scalar| scalar.parse().ok())
             .ok_or(LaunchError::Unconfirmed(DeliveryLoss::Reply))?;
-        let bundle =
-            result::bundle(&binding.deployment.namespace, value).map_err(LaunchError::Refused)?;
-        let command = result::command(admission.fence, generation, exact, &bundle)
-            .map_err(LaunchError::Refused)?;
-        Ok(PreparedMappedResult {
-            binding,
-            generation,
-            command,
-            bundle,
-        })
-    }
-}
-
-impl PreparedMappedResult<'_> {
-    pub(in crate::native_task) fn check(
-        &self,
-        tx: &Connection,
-        command: &Completion,
-        bundle: Option<&ResultBundle>,
-    ) -> Result<()> {
-        if command != &self.command || bundle != Some(&self.bundle) {
-            return Err(Rejection::Conflict.into());
-        }
-        let fence = &command.fence;
-        let deployment = &fence.deployment;
-        self.binding.check_exact_binding(
-            tx,
-            deployment,
-            &fence.invocation,
-            &fence.worker_incarnation,
-        )?;
-        let history = self
-            .matching_history(tx, deployment)?
-            .ok_or(Rejection::Stale)?;
-        if history.held || history.accepted {
-            return Err(Rejection::Stale.into());
-        }
-        let slot = placement::registered_slot(tx, deployment, self.binding.worker)?;
-        placement::check_claim(
-            tx,
-            &self.binding.invocation,
-            None,
-            self.binding.worker,
-            &slot,
-        )?;
-        // The shared acceptance path performs the actual live deadline check.
-        Ok(())
-    }
-
-    fn matching_history(
-        &self,
-        conn: &Connection,
-        deployment: &Deployment,
-    ) -> Result<Option<persistent::ClaimHistory>> {
-        let binding = &self.binding;
-        let history = persistent::validate_join(
-            conn,
-            deployment,
-            &binding.invocation,
-            &binding.verifier.configured_writes,
-        )?;
-        if history.as_ref().is_some_and(|h| {
-            h.attempt != self.command.fence.attempt
-                || h.worker != self.command.fence.worker_incarnation
-                || h.generation != self.generation
-        }) {
-            return Err(Rejection::Conflict.into());
-        }
-        Ok(history)
-    }
-
-    fn accept(self, store: &mut SqliteTaskStore) -> Result<Receipt> {
-        store.complete_with(
-            &self.command,
-            Some(&self.bundle),
-            None,
-            None,
-            false,
-            None,
-            Some(Authority::MappedResult(&self)),
-        )
+        PreparedMappedResult::new(binding, admission.fence, generation, value)
+            .map_err(LaunchError::Refused)
     }
 }
 
@@ -119,37 +33,20 @@ fn resolve(
     loader: &FixtureVerifier<'_>,
     operation: &StableKey,
 ) -> Result<Option<(Receipt, ResultBundle)>> {
-    // Passive operation-key read; it cannot make a new PreparedMappedResult.
-    let tx = store.conn.unchecked_transaction()?;
-    let deployment = store.deployment();
-    let id = loader.fresh.invocation(deployment, operation);
-    let saved: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT checked_input FROM mapped_admission WHERE operation = ?1
-                AND (namespace,incarnation,run,revision,task) = (?2,?3,?4,?5,?6)",
-            params![
-                operation.as_str(),
-                deployment.namespace,
-                deployment.incarnation,
-                id.id.run,
-                id.id.revision,
-                id.id.task
-            ],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if saved.as_deref() != Some(loader.fresh.exact)
-        || loader.configured_writes != loader.fresh.writes
-    {
-        return Err(Rejection::Conflict.into());
-    }
-    let history = persistent::validate_join(&tx, deployment, &id, &loader.configured_writes)?;
-    let terminal = match history {
-        Some(h) if h.accepted => result::terminal(&tx, deployment, &id.id, &h)?,
-        _ => None,
+    let input = OwnerMappedInput::new(
+        store.deployment(),
+        operation,
+        loader.configured_writes.clone(),
+        &blob_digest(loader.fresh.exact),
+        loader.fresh.exact,
+    )?;
+    let MappedState::Accepted(receipt) = input.inspect(store)? else {
+        return Ok(None);
     };
-    tx.commit()?;
-    Ok(terminal)
+    let bundle = store
+        .lookup_bundle(&receipt.completion.commit)?
+        .ok_or(CommandError::Format)?;
+    Ok(Some((receipt, bundle)))
 }
 
 fn selected_bytes() -> Vec<u8> {
@@ -165,7 +62,62 @@ fn selected_bytes() -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "requires checked producer and independent loader handoff; saves terminal format 75"]
+#[ignore = "requires checked producer and independent loader handoff"]
+fn mapped_stock_owner_projects_only_the_pinned_selection() {
+    let (_scratch, path, mut store) = tests::fixture("mapped-stock-owner");
+    let exact = origin();
+    let fresh = revalidated();
+    let approval = blob_digest(&fresh);
+    let scope = verifier(&fresh, SINK).configured_writes;
+    let deployment = store.deployment().clone();
+    let operation = key(OPERATION);
+    assert!(matches!(
+        OwnerMappedInput::new(
+            &deployment,
+            &operation,
+            scope.clone(),
+            &blob_digest(b"other"),
+            &exact
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let input = OwnerMappedInput::new(&deployment, &operation, scope, &approval, &exact).unwrap();
+    let id = input.admit(&mut store).unwrap();
+    assert_eq!(input.inspect(&store).unwrap(), MappedState::Ready);
+    let ordinary = store.register_worker("ordinary").unwrap();
+    assert!(store.claim(&id, &ordinary, 5_000).unwrap().is_none());
+    assert!(
+        input
+            .project(&mut store, br#"{"tag":"text","value":"substitute"}"#)
+            .is_err()
+    );
+    empty_attempt(&store, &id);
+    let selected = selected_bytes();
+    let accepted = input.project(&mut store, &selected).unwrap();
+    assert!(matches!(accepted, MappedState::Accepted(_)));
+    drop(store);
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(input.admit(&mut store).unwrap(), id);
+    assert_eq!(input.inspect(&store).unwrap(), accepted);
+    assert_eq!(input.project(&mut store, &selected).unwrap(), accepted);
+    let other = key("other-operation");
+    let input = OwnerMappedInput::new(
+        &deployment,
+        &other,
+        verifier(&fresh, SINK).configured_writes,
+        &approval,
+        &exact,
+    )
+    .unwrap();
+    assert!(matches!(
+        input.inspect(&store),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+}
+
+#[test]
+#[ignore = "requires checked producer and independent loader handoff; saves terminal stock database"]
 fn mapped_result_accept_once_and_resolve_after_commit_ack_loss() {
     let path = std::path::PathBuf::from(std::env::var_os("RF_MAPPED_RESULT_DATABASE").unwrap());
     let exact = origin();

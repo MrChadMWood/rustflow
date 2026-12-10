@@ -1,6 +1,4 @@
--- Fresh format 75 only. This is durable structure, not launcher authentication.
-DROP TRIGGER mapped_acceptance_refused;
-DROP TRIGGER mapped_reservation_no_update;
+-- Exact fixed result and scope release. SQL constrains durable structure.
 
 CREATE TRIGGER mapped_acceptance_insert BEFORE INSERT ON accepted
 WHEN (NEW.run GLOB 'mapped-run-v1:*' AND NOT (

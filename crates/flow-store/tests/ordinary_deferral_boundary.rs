@@ -1,11 +1,5 @@
 //! Distinguish cooperative deferral from retry and replacement checkpoints.
-#![cfg(all(
-    target_os = "linux",
-    not(any(
-        feature = "sqlite-mapped-admission-candidate",
-        feature = "sqlite-mapped-claim-candidate"
-    )),
-))]
+#![cfg(target_os = "linux")]
 
 use flow_model::{
     identity::blob_digest,
@@ -116,7 +110,7 @@ fn ordinary_retry_and_replacement_checkpoint_cannot_acknowledge_a_cooperative_en
     let format: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(format, 78);
+    assert_eq!(format, 79);
     let cas_path = scratch.0.join("cas");
     fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
     let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();

@@ -67,10 +67,6 @@ pub(super) fn single_binding(
 
 // The ordinary and mapped schema builders share the base SQL. Apply this
 // delta only where the exact reviewed base constraints are still present.
-#[cfg(not(any(
-    feature = "sqlite-mapped-admission-candidate",
-    feature = "sqlite-mapped-claim-candidate"
-)))]
 pub(super) fn schema(mut schema: String) -> Result<String> {
     for (old, new) in [
         ("AND epoch <= retry_max + 1", "AND epoch <= retry_max + 2"),

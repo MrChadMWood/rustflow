@@ -410,9 +410,9 @@ impl SqliteTaskStore {
             let managed_named_consumer = false;
             #[cfg(not(target_os = "linux"))]
             let consumer_origin = false;
-            #[cfg(all(test, target_os = "linux", feature = "sqlite-mapped-result-candidate"))]
+            #[cfg(target_os = "linux")]
             let mapped = matches!(private, Some(PrivateAuthority::MappedResult(_)));
-            #[cfg(not(all(test, target_os = "linux", feature = "sqlite-mapped-result-candidate")))]
+            #[cfg(not(target_os = "linux"))]
             let mapped = false;
             let origin = scalar_origin || named_origin || consumer_origin || mapped;
             if private_task != (private.is_some() && !scalar_origin && !mapped)

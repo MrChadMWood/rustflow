@@ -97,14 +97,9 @@ fn mapped_format_requires_exact_version_and_schema() {
         .pragma_update(None, "user_version", FORMAT_VERSION)
         .unwrap();
     assert!(SqliteTaskStore::open_read_only(&path).is_ok());
-    let trigger = if cfg!(feature = "sqlite-mapped-claim-candidate") {
-        "mapped_attempt_first"
-    } else {
-        "mapped_attempt_refused"
-    };
     store
         .conn
-        .execute_batch(&format!("DROP TRIGGER {trigger}"))
+        .execute_batch("DROP TRIGGER mapped_attempt_first")
         .unwrap();
     assert!(matches!(
         SqliteTaskStore::open(&path),
@@ -167,13 +162,7 @@ fn mapped_exact_replay_is_guarded_across_reopen_and_existing_overlap() {
         Err(CommandError::Rejected(Rejection::Invalid))
     ));
     assert_eq!(peer.recover_expired(id).unwrap(), Recovery::NotExpired);
-    // Format 73 refuses even the first insert. The successor's SQL checks
-    // structure only; at the common claim seam the exact typed proof is required.
-    let refused_epoch = if cfg!(feature = "sqlite-mapped-claim-candidate") {
-        2
-    } else {
-        1
-    };
+    // SQL constrains durable structure; the common claim seam requires the exact proof.
     let attempt = peer.conn.execute(
         "INSERT INTO attempt (id, run, revision, task, epoch, deployment, worker, deadline, state)
          VALUES ('forbidden', ?1, ?2, ?3, ?7, ?4, ?5, ?6, 'dispatch')",
@@ -184,7 +173,7 @@ fn mapped_exact_replay_is_guarded_across_reopen_and_existing_overlap() {
             deployment.incarnation,
             worker,
             now(&peer.conn).unwrap() + 60_000,
-            refused_epoch
+            2
         ],
     );
     assert_eq!(

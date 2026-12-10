@@ -5,20 +5,21 @@ use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::path::PathBuf;
 
 #[test]
-#[cfg(any(
-    not(feature = "sqlite-mapped-claim-candidate"),
-    feature = "sqlite-mapped-result-candidate"
-))]
-#[ignore = "requires an actual persisted format-74 fixture"]
-fn other_formats_refuse_actual_format_74() {
-    refuses("RF_MAPPED_ORIGIN_CLAIM_DATABASE", 74);
+#[ignore = "requires an actual persisted format-73 fixture"]
+fn stock_refuses_actual_format_73() {
+    refuses("RF_MAPPED_FORMAT_73_DATABASE", 73);
 }
 
 #[test]
-#[cfg(not(feature = "sqlite-mapped-result-candidate"))]
+#[ignore = "requires an actual persisted format-74 fixture"]
+fn stock_refuses_actual_format_74() {
+    refuses("RF_MAPPED_FORMAT_74_DATABASE", 74);
+}
+
+#[test]
 #[ignore = "requires an actual persisted terminal format-75 fixture"]
-fn earlier_formats_refuse_actual_format_75() {
-    refuses("RF_MAPPED_RESULT_DATABASE", 75);
+fn stock_refuses_actual_format_75() {
+    refuses("RF_MAPPED_FORMAT_75_DATABASE", 75);
 }
 
 fn refuses(path_var: &str, expected: i32) {

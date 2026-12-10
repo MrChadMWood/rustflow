@@ -1,18 +1,5 @@
 //! SQLite implementation of the native task command contract. No workspace owner.
 
-#[cfg(all(
-    feature = "sqlite-mapped-claim-candidate",
-    feature = "sqlite-mapped-admission-candidate"
-))]
-compile_error!("SQLite mapped claim and mapped admission formats are mutually exclusive");
-#[cfg(all(
-    not(target_os = "linux"),
-    feature = "sqlite-mapped-admission-candidate"
-))]
-compile_error!("SQLite format 73 is a Linux-only candidate");
-#[cfg(all(not(target_os = "linux"), feature = "sqlite-mapped-claim-candidate"))]
-compile_error!("SQLite format 74 is a Linux-only candidate");
-
 use flow_model::native_task::{
     Admission, Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
     MAX_DISCOVERY_PAGE, MAX_LEASE_MS, OutcomeStatus, PredecessorEvidence, ReadyPage, Receipt,
@@ -129,14 +116,8 @@ mod reconciliation;
 mod repeat;
 mod retention_gap;
 pub use retention_gap::{PendingCapturePage, RetentionDecision, RetentionGap};
-#[cfg(all(
-    target_os = "linux",
-    any(
-        feature = "sqlite-mapped-admission-candidate",
-        feature = "sqlite-mapped-claim-candidate"
-    )
-))]
-mod mapped_admission;
+#[cfg(target_os = "linux")]
+pub mod mapped_admission;
 #[cfg(target_os = "linux")]
 mod restore;
 #[cfg(all(
@@ -174,28 +155,9 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 78;
-#[cfg(all(
-    target_os = "linux",
-    not(any(
-        feature = "sqlite-mapped-admission-candidate",
-        feature = "sqlite-mapped-claim-candidate"
-    ))
-))]
+const ORDINARY_FORMAT_VERSION: i32 = 79;
+#[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
-#[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
-const FORMAT_VERSION: i32 = 73;
-#[cfg(all(
-    target_os = "linux",
-    feature = "sqlite-mapped-claim-candidate",
-    not(any(
-        feature = "sqlite-mapped-admission-candidate",
-        feature = "sqlite-mapped-result-candidate"
-    ))
-))]
-const FORMAT_VERSION: i32 = 74;
-#[cfg(all(target_os = "linux", feature = "sqlite-mapped-result-candidate"))]
-const FORMAT_VERSION: i32 = 75;
 const SCHEMA: &str = include_str!("native_task.sql");
 
 #[derive(Clone, Copy)]
@@ -270,22 +232,8 @@ impl NativeSchema {
 }
 
 fn install_schema(conn: &Connection) -> Result<()> {
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            feature = "sqlite-mapped-admission-candidate",
-            feature = "sqlite-mapped-claim-candidate"
-        )
-    ))]
-    conn.execute_batch(&mapped_admission::schema()?)?;
-    #[cfg(all(
-        target_os = "linux",
-        not(any(
-            feature = "sqlite-mapped-admission-candidate",
-            feature = "sqlite-mapped-claim-candidate"
-        ))
-    ))]
-    conn.execute_batch(&ordinary_deferral::schema(SCHEMA.to_owned())?)?;
+    #[cfg(target_os = "linux")]
+    conn.execute_batch(&mapped_admission::schema(ordinary_deferral::schema(SCHEMA.to_owned())?)?)?;
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
     Ok(())
@@ -414,8 +362,10 @@ impl SqliteTaskStore {
         check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
         let tx = conn.unchecked_transaction()?;
         restore::validate_schema_for(&tx, schema)?;
-        #[cfg(all(target_os = "linux", feature = "sqlite-mapped-claim-candidate"))]
-        mapped_admission::validate_attachment(&tx)?;
+        #[cfg(target_os = "linux")]
+        if matches!(schema, NativeSchema::Configured) {
+            mapped_admission::validate_attachment(&tx)?;
+        }
         tx.commit()?;
         Self::load(conn, schema)
     }
@@ -904,13 +854,7 @@ fn cancel_in_transaction(
     _deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Cancellation> {
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            feature = "sqlite-mapped-admission-candidate",
-            feature = "sqlite-mapped-claim-candidate"
-        )
-    ))]
+    #[cfg(target_os = "linux")]
     if id.run.starts_with(mapped_admission::RUN_PREFIX) {
         return Err(Rejection::Conflict.into());
     }

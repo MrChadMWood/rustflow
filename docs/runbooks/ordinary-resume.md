@@ -75,7 +75,7 @@ and cross-host continuation are out of scope.
 
 ## Resume an authored SQLite checkpoint
 
-With stock Linux SQLite format 78, one scalar Python root can return a durable
+With stock Linux SQLite format 79, one scalar Python root can return a durable
 checkpoint and release its worker slot. Save this trusted example as `poll.py`:
 
 ```python

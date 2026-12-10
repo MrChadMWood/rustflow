@@ -655,10 +655,10 @@ digest-only `invocation.inputs` cannot replace the exact bytes or the guard.
 The format-70 probe distinguishes the queued-scope gap from the storage failure:
 the existing claim exclusion check sees an overlapping active reservation and
 the same writer's recovery hold, but does not see its queued declaration.
-The [opt-in format-73 binding](store.md#private-sqlite-mapped-admission-format-73)
-adds the queued declaration check at mapped admission, alongside the common
-reservation check, and records the request and guarded invocation atomically.
-It is still not a runtime input decoder, dispatch path, or S11/S15 completion.
+The [stock format-79 binding](../mapped-claim-contract.md) checks queued
+declarations alongside common reservation exclusion, and records the operation
+and guarded invocation atomically. This loader remains a fixture that produces
+independently checked handoff bytes for the bounded native projection.
 
 Focused example (from the checkout; set `RF_MAPPED_ORIGIN_PYTHON` and
 `RF_MAPPED_ORIGIN_WRONG_PYTHON` to different absolute CPython paths, e.g.
@@ -677,7 +677,7 @@ cargo test --offline --locked -j1 -p flow-cli --bin flow-local \
 cargo test --offline --locked -j1 -p flow-store --lib \
   mapped_native_storage_checks_guard_and_request_run_rollback -- --ignored
 cargo test --offline --locked -j1 -p flow-store \
-  --features sqlite-mapped-admission-candidate --lib mapped_admission::binding::tests -- --include-ignored
+  --lib mapped_admission::binding::tests -- --include-ignored
 ```
 
 ### Private bounded backfill selection (R32-E / R32-J)

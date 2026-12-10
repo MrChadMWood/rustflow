@@ -1,11 +1,5 @@
 //! Stock native claim, deferral and continuation on one disposable SQLite WAL.
-#![cfg(all(
-    target_os = "linux",
-    not(any(
-        feature = "sqlite-mapped-admission-candidate",
-        feature = "sqlite-mapped-claim-candidate"
-    ))
-))]
+#![cfg(target_os = "linux")]
 
 use flow_model::{
     identity::blob_digest,
@@ -158,7 +152,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 78);
+    assert_eq!(version, 79);
     let first = first_store
         .claim(&source.id, &worker, MAX_LEASE_MS)
         .unwrap()

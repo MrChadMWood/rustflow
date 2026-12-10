@@ -1,10 +1,9 @@
-//! Private storage for the checked sparse fixture. No mapped dispatch authority.
+//! Owner-authorized exact mapped admission and fixed scalar projection.
 
 use super::*;
 
 pub(super) const RUN_PREFIX: &str = "mapped-run-v1:";
 
-#[cfg(feature = "sqlite-mapped-claim-candidate")]
 const CLAIM_ROW: &str = "origin_required = 1 AND executable_origin IS NULL
     AND scope_count = 1 AND retry_safe = 0 AND predecessors = '[]'
     AND placement IS NULL AND deadline_at_ms IS NULL
@@ -14,80 +13,33 @@ const CLAIM_ROW: &str = "origin_required = 1 AND executable_origin IS NULL
     AND protected_binding IS NULL AND protected_consumption IS NULL
     AND NOT gated_dispatch AND gated_recipe IS NULL AND NOT once_only
     AND combined_plan IS NULL AND NOT named_only AND named_returns IS NULL
-    AND ((epoch = 0 AND state = 'ready') OR (epoch = 1 AND state IN ('claimed','held')))";
+    AND ((epoch = 0 AND state = 'ready') OR (epoch = 1 AND state IN ('claimed','held','accepted')))";
 
-#[cfg(feature = "sqlite-mapped-claim-candidate")]
-fn claim_row() -> std::borrow::Cow<'static, str> {
-    if cfg!(feature = "sqlite-mapped-result-candidate") {
-        CLAIM_ROW
-            .replace("'claimed','held'", "'claimed','held','accepted'")
-            .into()
-    } else {
-        CLAIM_ROW.into()
-    }
-}
-
-#[cfg(all(test, feature = "sqlite-mapped-result-candidate"))]
-pub(super) use binding::claim_fixture::PreparedMappedResult;
-#[cfg(test)]
-pub(super) use binding::claim_fixture::VerifiedMappedBinding;
-#[cfg(feature = "sqlite-mapped-claim-candidate")]
+pub use binding::authority::{MappedState, OwnerMappedInput};
+pub(super) use binding::authority::{PreparedMappedResult, VerifiedMappedBinding};
 pub(super) use binding::validate_attachment;
 
-pub(super) fn schema() -> Result<String> {
-    // Keep format 70's schema unchanged. Use the existing origin guard bit
-    // without interpreting format 73's separate binding as a preview pin.
+pub(super) fn schema(mut schema: String) -> Result<String> {
+    // Extend the shared DDL without treating a mapped binding as a preview pin.
     const OLD: &str = "CHECK (origin_required = (executable_origin IS NOT NULL) AND
         (origin_required = 0 OR (length(executable_origin) BETWEEN 1 AND 8192
         AND run = 'local-preview-v1' AND definition = revision AND epoch <= 1)))";
-    if SCHEMA.matches(OLD).count() != 1 {
+    if schema.matches(OLD).count() != 1 {
         return Err(CommandError::Format);
     }
     let original = &OLD["CHECK (".len()..OLD.len() - 1];
-    #[cfg(not(feature = "sqlite-mapped-claim-candidate"))]
-    let mapped = "origin_required = 1 AND executable_origin IS NULL
-        AND epoch = 0 AND state = 'ready' AND scope_count > 0";
-    #[cfg(feature = "sqlite-mapped-claim-candidate")]
-    let mapped = claim_row();
     let check = format!(
         "CHECK (CASE WHEN run GLOB '{RUN_PREFIX}*' THEN
-        {mapped}
+        {CLAIM_ROW}
         ELSE {original} END)"
     );
-    let mut schema = SCHEMA.replacen(OLD, &check, 1);
+    schema = schema.replacen(OLD, &check, 1);
     schema.push_str(include_str!("mapped_admission.sql"));
-    #[cfg(feature = "sqlite-mapped-claim-candidate")]
     schema.push_str(include_str!("mapped_claim.sql"));
-    #[cfg(feature = "sqlite-mapped-result-candidate")]
-    {
-        for (before, after) in [
-            ("AND NEW.state = 'held' AND a.state = 'held'))",
-             "AND ((NEW.state = 'held' AND a.state = 'held') OR
-                   (NEW.state = 'accepted' AND a.state = 'accepted'))))"),
-            ("(NEW.state = 'held' AND NEW.deadline IS OLD.deadline))",
-             "(NEW.state = 'held' AND NEW.deadline IS OLD.deadline) OR
-              (NEW.state = 'accepted' AND NEW.deadline IS OLD.deadline AND EXISTS (
-                  SELECT 1 FROM accepted b JOIN write_reservation r USING (run,revision,task,epoch)
-                  WHERE (b.run,b.revision,b.task,b.epoch) = (OLD.run,OLD.revision,OLD.task,OLD.epoch)
-                  AND b.succeeded = 1 AND r.released = 1)))"),
-        ] {
-            if schema.matches(before).count() != 1 {
-                return Err(CommandError::Format);
-            }
-            schema = schema.replacen(before, after, 1);
-        }
-        schema.push_str(include_str!("mapped_result.sql"));
-    }
+    schema.push_str(include_str!("mapped_result.sql"));
     Ok(schema)
 }
 
-// No other crate can mint the private handoff or call the writer. The
-// candidate has no non-test caller until separately reviewed authentication
-// can hand it the checked input in process.
-#[allow(
-    dead_code,
-    reason = "private candidate exercised by the checked fixture only"
-)]
 mod binding {
     use super::*;
     use flow_model::{
@@ -98,11 +50,9 @@ mod binding {
     use serde::Deserialize;
     use serde_json::Value;
 
-    #[cfg(feature = "sqlite-mapped-claim-candidate")]
+    pub(super) mod authority;
     mod persistent;
-    #[cfg(feature = "sqlite-mapped-claim-candidate")]
     pub(in crate::native_task) use persistent::validate_attachment;
-    #[cfg(feature = "sqlite-mapped-result-candidate")]
     mod result;
 
     pub(super) const LIMITS: Limits = Limits {
@@ -131,7 +81,7 @@ mod binding {
         destination: Destination,
     }
 
-    /// Construct only from the authenticated fixture loader's exact readback.
+    /// Construct only from the independently approved loader's exact readback.
     /// These storage checks do not authenticate an untrusted JSON document.
     pub(crate) struct CheckedMappedInput<'a> {
         exact: &'a [u8],
@@ -169,6 +119,9 @@ mod binding {
                         == domain_digest("rustflow/private-mapped-loader/v1", &loader)?
                     && invocation.inputs
                         == domain_digest("rustflow/private-mapped-inputs/v1", &binding)?
+                    && binding["accepted_input"]["value_digest"]
+                        .as_str()
+                        .is_some_and(valid_digest)
                     && binding["pins_digest"]
                         == blob_digest(&canonical(&pins, LIMITS).map_err(|_| Rejection::Invalid)?),
             )?;
@@ -233,19 +186,17 @@ mod binding {
                     {
                         return Err(Rejection::Conflict.into());
                     }
-                    #[cfg(feature = "sqlite-mapped-claim-candidate")]
                     persistent::validate_join(tx, deployment, &invocation, &checked.writes)?;
-                    #[cfg(not(feature = "sqlite-mapped-claim-candidate"))]
-                    {
-                    let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
-                    if stored.invocation != invocation || stored.epoch != 0 || stored.state != "ready"
-                        || !executable_origin::guarded(tx, id)?
-                        || !write_scope::matches_declaration(tx, id, Some(&checked.writes))?
-                    {
-                        return Err(CommandError::Format);
-                    }
-                    }
                     return Ok(bound_id);
+                }
+                // The local preview API owns a single ordinary DAG database.
+                // Preserve its whole-graph verification rather than hiding foreign invocations.
+                if tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1)",
+                    [local_preview::RUN],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Rejection::Conflict.into());
                 }
 
                 Self::prepare_bound_submission(

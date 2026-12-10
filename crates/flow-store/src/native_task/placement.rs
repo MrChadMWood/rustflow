@@ -7,14 +7,7 @@ pub(super) enum CompletionPin<'a> {
     NamedConsumer,
     NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            feature = "sqlite-mapped-admission-candidate",
-            feature = "sqlite-mapped-claim-candidate"
-        )
-    ))]
-    #[allow(dead_code, reason = "only the private fixture submits mapped work")]
+    #[cfg(target_os = "linux")]
     MappedAdmission,
     #[cfg(target_os = "linux")]
     PreviewRetry(RetryPolicy),
@@ -252,21 +245,9 @@ impl SqliteTaskStore {
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
                     == sensor_root,
         )?;
-        #[cfg(not(all(
-            target_os = "linux",
-            any(
-                feature = "sqlite-mapped-admission-candidate",
-                feature = "sqlite-mapped-claim-candidate"
-            )
-        )))]
+        #[cfg(not(target_os = "linux"))]
         let origin_required = false;
-        #[cfg(all(
-            target_os = "linux",
-            any(
-                feature = "sqlite-mapped-admission-candidate",
-                feature = "sqlite-mapped-claim-candidate"
-            )
-        ))]
+        #[cfg(target_os = "linux")]
         let origin_required = {
             let mapped = matches!(pin, Some(CompletionPin::MappedAdmission));
             require(
@@ -378,13 +359,7 @@ impl SqliteTaskStore {
                 gated_recipe,
             ),
             Some(CompletionPin::Once { gated }) => (None, None, None, None, gated, None),
-            #[cfg(all(
-                target_os = "linux",
-                any(
-                    feature = "sqlite-mapped-admission-candidate",
-                    feature = "sqlite-mapped-claim-candidate"
-                )
-            ))]
+            #[cfg(target_os = "linux")]
             Some(CompletionPin::MappedAdmission) => (None, None, None, None, false, None),
             #[cfg(target_os = "linux")]
             Some(

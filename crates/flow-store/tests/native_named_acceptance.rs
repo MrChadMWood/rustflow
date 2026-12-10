@@ -349,17 +349,8 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
     let version: i32 = sql
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    let expected = if cfg!(feature = "sqlite-mapped-result-candidate") {
-        75
-    } else if cfg!(feature = "sqlite-mapped-claim-candidate") {
-        74
-    } else if cfg!(feature = "sqlite-mapped-admission-candidate") {
-        73
-    } else {
-        78
-    };
-    assert_eq!(version, expected);
-    for parent in [60, 64, 65, 66, 67, 68, 69, 70, 72, 76, 77] {
+    assert_eq!(version, 79);
+    for parent in [60, 64, 65, 66, 67, 68, 69, 70, 72, 73, 74, 75, 76, 77, 78] {
         sql.pragma_update(None, "user_version", parent).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&db),

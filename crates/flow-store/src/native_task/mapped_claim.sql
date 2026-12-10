@@ -1,6 +1,4 @@
--- Format 74 installation only. No existing store runs this DDL.
-DROP TRIGGER mapped_invocation_no_update;
-DROP TRIGGER mapped_attempt_refused;
+-- First attempt and scope reservation. Existing stores never run this DDL.
 
 CREATE TRIGGER mapped_invocation_insert BEFORE INSERT ON invocation
 WHEN NEW.run GLOB 'mapped-run-v1:*' AND (NEW.state != 'ready' OR NEW.epoch != 0)
@@ -26,7 +24,8 @@ WHEN (OLD.run GLOB 'mapped-run-v1:*' OR NEW.run GLOB 'mapped-run-v1:*') AND NOT 
         AND ((OLD.epoch = 0 AND OLD.state = 'ready' AND NEW.epoch = 1
               AND NEW.state = 'claimed' AND a.state = 'dispatch')
           OR (OLD.epoch = 1 AND OLD.state = 'claimed' AND NEW.epoch = 1
-              AND NEW.state = 'held' AND a.state = 'held'))
+              AND ((NEW.state = 'held' AND a.state = 'held') OR
+                   (NEW.state = 'accepted' AND a.state = 'accepted'))))
     )
 )
 BEGIN SELECT RAISE(ABORT, 'invalid mapped invocation transition'); END;
@@ -79,7 +78,12 @@ AND NOT (
     AND NEW.placement_revision IS OLD.placement_revision AND NEW.dispatch_gate IS OLD.dispatch_gate
     AND NEW.named_input IS OLD.named_input
     AND OLD.state = 'dispatch'
-    AND (NEW.state = 'dispatch' OR (NEW.state = 'held' AND NEW.deadline IS OLD.deadline))
+    AND (NEW.state = 'dispatch'
+        OR (NEW.state = 'held' AND NEW.deadline IS OLD.deadline)
+        OR (NEW.state = 'accepted' AND NEW.deadline IS OLD.deadline AND EXISTS (
+            SELECT 1 FROM accepted b JOIN write_reservation r USING (run,revision,task,epoch)
+            WHERE (b.run,b.revision,b.task,b.epoch) = (OLD.run,OLD.revision,OLD.task,OLD.epoch)
+                AND b.succeeded = 1 AND r.released = 1)))
 )
 BEGIN SELECT RAISE(ABORT, 'invalid mapped attempt transition'); END;
 
@@ -99,16 +103,6 @@ WHEN (NEW.run GLOB 'mapped-run-v1:*' AND (
               WHERE r.generation = NEW.generation AND r.run GLOB 'mapped-run-v1:*')
 BEGIN SELECT RAISE(ABORT, 'invalid mapped reservation'); END;
 
-CREATE TRIGGER mapped_reservation_no_update BEFORE UPDATE ON write_reservation
-WHEN OLD.run GLOB 'mapped-run-v1:*' OR NEW.run GLOB 'mapped-run-v1:*'
-    OR EXISTS (SELECT 1 FROM write_reservation r
-               WHERE r.generation = NEW.generation AND r.run GLOB 'mapped-run-v1:*')
-BEGIN SELECT RAISE(ABORT, 'mapped reservation cannot be changed or released'); END;
-
 CREATE TRIGGER mapped_reservation_no_delete BEFORE DELETE ON write_reservation
 WHEN OLD.run GLOB 'mapped-run-v1:*'
 BEGIN SELECT RAISE(ABORT, 'mapped reservation is immutable'); END;
-
-CREATE TRIGGER mapped_acceptance_refused BEFORE INSERT ON accepted
-WHEN NEW.run GLOB 'mapped-run-v1:*'
-BEGIN SELECT RAISE(ABORT, 'mapped attempt has no acceptance authority'); END;
