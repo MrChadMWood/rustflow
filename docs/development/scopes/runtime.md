@@ -691,6 +691,14 @@ or independent source/landing/target schema evidence.
 
 #### Read-only schema and normalization evidence for one observed batch
 
+The [joined stock stopped catalog](../../../web/catalog/README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold)
+can verify the initial scheduled v1 source and accepted landing projection
+in the existing capture-and-delivery export. It uses the confirmed consumer's
+retained ordered recipe and Definition to identify that consumption, while
+the target observation and declared transform remain Unknown. Those would
+require an independently retained historical target version/schema and
+an authenticated declaration bound to this exact consumer Definition.
+
 The [schema-lineage fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/schema_lineage.rs)
 reuses the observed source journey. Before the empty poll and correction it
 pins the cut-1 request and producing receipt in a native catalog read. After

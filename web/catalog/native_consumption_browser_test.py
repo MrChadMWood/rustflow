@@ -184,6 +184,24 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                     for key in ("producer_run", "empty_run", "held_producer_run", "held_producer_commit"):
                         expect(cross).to_contain_text(joined[key])
                     expect(hold).to_contain_text(joined["held_invocation"]["run"])
+                if lineage := joined.get("lineage"):
+                    region = page.get_by_role("region", name="Verified source-to-landing lineage")
+                    for label, value in (
+                        ("Source snapshot digest", lineage["source"]["snapshot_digest"]),
+                        ("Observed source schema", lineage["source"]["schema"]),
+                        ("Source columns", "seq: uint64; order: string; quantity: uint32"),
+                        ("Accepted landing materialization", lineage["landing"]["materialization"]),
+                        ("Verified landing content digest", lineage["landing"]["artifact_digest"]),
+                        ("Observed landing schema", lineage["landing"]["schema"]),
+                        ("Landing JSON fields", "order: string; quantity: integer; seq: integer"),
+                        ("Producer Definition", lineage["producer"]["definition"]),
+                        ("Confirmed consumer Definition", lineage["consumer"]["definition"]),
+                        ("Confirmation commit", receipt["commit"]),
+                        ("Target version", "Unknown"), ("Target schema", "Unknown"),
+                        ("Declared target transform", "Unknown"),
+                    ):
+                        expect(region.locator(f"dt:text-is('{label}') + dd")).to_have_text(value)
+                    expect(region).not_to_contain_text(joined["held_input"])
 
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
         assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
@@ -209,6 +227,45 @@ def native_trigger_run(namespace, trigger, request):
 def ordered_sensor_request(scope, materialization):
     encoded = f"rustflow/consumption-application/v1\0{scope}\0{materialization}".encode("ascii")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def check_capture_lineage(detail, point):
+    lineage = detail["capture_lineage"]
+    assert lineage["format"] == "rustflow.catalog-orders-capture-lineage/1"
+    window = detail["capture_window"]
+    original = window["original"]["batch"]
+    source = lineage["source"]
+    landing = lineage["landing"]
+    source_columns = [["seq", "uint64"], ["order", "string"], ["quantity", "uint32"]]
+    landing_columns = [["order", "string"], ["quantity", "integer"], ["seq", "integer"]]
+
+    def digest(value):
+        return "sha256:" + hashlib.sha256(value).hexdigest()
+
+    def json_digest(value):
+        return digest(json.dumps(value, separators=(",", ":")).encode())
+
+    assert source["columns"] == source_columns
+    assert source["commit"] == original["commit"] == point["producer_commit"]
+    assert source["revision"] == original["revision"] == "1"
+    assert source["window"] == original["window"] == json_digest([
+        "fixture-order-snapshot-range-v1", window["source"], 0, 1, source["snapshot_digest"],
+    ])
+    assert source["schema"] == original["source_schema"] == json_digest(["fixture-order-columns-v1", source_columns])
+    assert source["schema"] != window["completed_empty"]["source_schema"]
+    assert landing == {
+        "materialization": point["materialization"],
+        "artifact_digest": digest(b'[{"seq":1,"order":"A-17","quantity":2}]'),
+        "schema": json_digest(["json-row-shape-v1", landing_columns]),
+        "columns": landing_columns,
+    }
+    assert len({source["snapshot_digest"], source["schema"], landing["artifact_digest"], landing["schema"]}) == 4
+    assert lineage["producer"]["invocation"]["run"] == detail["cross_run_delivery"]["producer_run"]
+    assert lineage["producer"]["definition"] == digest(b"rustflow/scheduled-orders-batch-reader/v1")
+    assert lineage["consumer"]["invocation"] == point["consumer_invocation"]
+    assert lineage["consumer"]["confirmation_commit"] == point["retained_confirmation"]["commit"]
+    assert lineage["target"] == {"version": None, "schema": None, "declared_transform": None}
+    return lineage
 
 
 def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
@@ -266,10 +323,23 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
     if scheduled:
         joined.update({key: cross[key] for key in (*producer_runs, "held_producer_commit")})
         joined["held_invocation"] = held["invocation"]
+    if sensor:
+        joined["lineage"] = check_capture_lineage(detail, point)
     with sync_playwright() as pw, server(directory.parent) as url:
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
             browse(browser, url, detail["id"], root, point, paths, joined=joined, cross_run=scheduled)
+            if sensor:
+                with tempfile.TemporaryDirectory(prefix="rf-crossed-landing-") as temp:
+                    forged = Path(temp) / "catalog"
+                    shutil.copytree(directory, forged)
+
+                    def wrong_landing(run_detail):
+                        run_detail["capture_lineage"]["landing"]["materialization"] = held_input
+
+                    bad_root, _, bad_paths = reseal_run_detail(forged, wrong_landing, publisher_lock=False)
+                    with server(forged.parent) as bad_url:
+                        browse(browser, bad_url, detail["id"], bad_root, point, bad_paths, mixed=True)
         finally:
             browser.close()
     route = "Sensor-launched cross-run merge" if sensor else (
@@ -337,7 +407,7 @@ def main():
           " GET-only HTTP; sealed cut digests verified and bad selections left publication unchanged.")
 
 
-def reseal_run_detail(directory, mutate):
+def reseal_run_detail(directory, mutate, *, publisher_lock=True):
     root_file = directory / "catalog-v1.json"
     root = json.loads(root_file.read_bytes())
 
@@ -356,7 +426,7 @@ def reseal_run_detail(directory, mutate):
     encoded = json.dumps(root, separators=(",", ":")).encode()
     root_file.write_bytes(encoded)
     (directory / "generations" / root["generation"] / "root.json").write_bytes(encoded)
-    return read_generation(directory, publisher_lock=True)
+    return read_generation(directory, publisher_lock=publisher_lock)
 
 
 def browse_cross_run(directory, pins):

@@ -1842,7 +1842,7 @@ fn check_pair_with_policy(
                         "producer_commit": producer_commit, "recipe": load.exact.canonical_json(),
                     })
                 };
-                let pins = json!({
+                let mut pins = json!({
                     "format": "rustflow.catalog-cross-run-capture-window-delivery-pins/1",
                     "workspace": namespace, "incarnation": deployment.incarnation,
                     "run": original.id.run, "source": source, "source_revision_cut": cut,
@@ -1873,6 +1873,19 @@ fn check_pair_with_policy(
                         .output()
                         .unwrap()
                 };
+                let source_observation = |name: &str, bytes: &[u8], through| {
+                    // The capture handoffs already resolved without their
+                    // source files. The exporter verifies these copies.
+                    let path = private.join(name);
+                    fs::write(&path, bytes).unwrap();
+                    assign_role(&path, OPERATOR);
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+                    json!({"snapshot":path,"snapshot_sha256":blob_digest(bytes),"through":through})
+                };
+                if sensor {
+                    pins["source_observation"] =
+                        source_observation("lineage-original.json", ORIGINAL, 1);
+                }
                 let publication = json_reply(export(&pins));
                 assert!(publication["generation"].is_string(), "{publication}");
                 let active = catalog.join("catalog-v1.json");
@@ -1880,8 +1893,36 @@ fn check_pair_with_policy(
                 let mut wrong = pins.clone();
                 wrong["delivery"]["held_producer_run"] = json!(distinct_runs[1]);
                 refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                if sensor {
+                    // The genuine later snapshot contains the original row
+                    // too, but its whole sealed window is different.
+                    let mut corrected = pins.clone();
+                    corrected["source_observation"] =
+                        source_observation("lineage-correction.json", CORRECTION, 3);
+                    refused(export(&corrected), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    // Equal columns and projected rows cannot substitute
+                    // for the exact snapshot bytes in the accepted window.
+                    corrected["source_observation"] = source_observation(
+                        "lineage-other-bytes.json",
+                        &[ORIGINAL, b"\n"].concat(),
+                        1,
+                    );
+                    refused(export(&corrected), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    assert_eq!(
+                        fs::read_dir(catalog.join("generations")).unwrap().count(),
+                        1
+                    );
+                }
                 assert_eq!(fs::read(&active).unwrap(), seal);
-                verify_cross_run_projection(&catalog, &seal, &pins, &scope.digest(), p1, p3);
+                verify_cross_run_projection(
+                    &catalog,
+                    &seal,
+                    &pins,
+                    &scope.digest(),
+                    p1,
+                    p3,
+                    sensor.then_some(original.manifest.as_str()),
+                );
             }
             eprintln!(
                 "cross_run_hold sensor={sensor} cut={cut} p1_producer={} p2_empty_producer={} p3_producer={} p4_empty_producer={} confirmed_run={} held_run={} p1_capture={first_commit} p3_capture={third_commit} p4_capture={later_commit} confirmation_commit={commit} p1_materialization={} p3_materialization={} held_attempt={} hold_generation={} scope={} policy={policy}",
@@ -2140,6 +2181,7 @@ fn verify_cross_run_projection(
     scope: &str,
     first: &flow_model::native_selection::SelectedCapture,
     held_input: &flow_model::native_selection::SelectedCapture,
+    consumer_definition: Option<&str>,
 ) {
     let read = |reference: &Value| -> Value {
         let path = reference["path"].as_str().unwrap();
@@ -2155,6 +2197,50 @@ fn verify_cross_run_projection(
     };
     let page = read(&row["detail"]);
     let detail = &page["data"];
+    if let Some(definition) = consumer_definition {
+        let lineage = &detail["capture_lineage"];
+        let landing_columns = [
+            ["order", "string"],
+            ["quantity", "integer"],
+            ["seq", "integer"],
+        ];
+        assert_eq!(
+            lineage["source"],
+            json!({
+                "revision":"1", "commit":first.batch.commit, "window":first.batch.capture.window,
+                "snapshot_digest":blob_digest(ORIGINAL), "schema":schema(&V1),
+                "columns":V1,
+            })
+        );
+        assert_eq!(
+            lineage["landing"],
+            json!({
+                "materialization":first.batch.materializations[0].id,
+                "artifact_digest":blob_digest(ORIGINAL_ROWS.as_bytes()),
+                "schema":blob_digest(&serde_json::to_vec(&("json-row-shape-v1", landing_columns)).unwrap()),
+                "columns":landing_columns,
+            })
+        );
+        assert_eq!(
+            lineage["producer"]["invocation"]["run"],
+            pins["delivery"]["producer_run"]
+        );
+        assert_eq!(
+            lineage["producer"]["definition"],
+            blob_digest(b"rustflow/scheduled-orders-batch-reader/v1")
+        );
+        assert_eq!(lineage["consumer"]["definition"], definition);
+        assert_eq!(
+            lineage["consumer"]["invocation"],
+            detail["consumption_evidence"]["consumer_invocation"]
+        );
+        assert_eq!(
+            lineage["target"],
+            json!({"version":null,"schema":null,"declared_transform":null})
+        );
+    } else {
+        assert!(detail.get("capture_lineage").is_none());
+    }
     assert_eq!(detail["id"], pins["run"]);
     let point = &detail["consumption_evidence"];
     assert_eq!(point["source_revision_cut"], "3");

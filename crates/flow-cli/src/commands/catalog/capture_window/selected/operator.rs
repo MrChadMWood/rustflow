@@ -48,6 +48,8 @@ struct Pins {
     evaluation_commit: Option<String>,
     #[serde(default, deserialize_with = "present")]
     delivery: Option<Delivery>,
+    #[serde(default, deserialize_with = "present")]
+    source_observation: Option<super::lineage::SourceObservation>,
 }
 
 // Distinguish an omitted field from a present null, which neither variant
@@ -198,6 +200,7 @@ fn export(
         _ => return Err(INVALID),
     };
     if pins.run != run
+        || (pins.source_observation.is_some() && format != CROSS_RUN_DELIVERY_FORMAT)
         || pins.source_revision_cut <= 0
         || ![
             &pins.workspace,
@@ -294,13 +297,14 @@ fn export(
             hold_generation: delivery.hold_generation,
         };
         let selection = match cross_run {
-            Some((empty_run, held_producer_run)) => {
-                super::DeliverySelection::CrossRun(super::CatalogCrossRunCaptureDeliverySelection {
+            Some((empty_run, held_producer_run)) => super::DeliverySelection::CrossRun {
+                pins: super::CatalogCrossRunCaptureDeliverySelection {
                     delivery,
                     empty_run,
                     held_producer_run,
-                })
-            }
+                },
+                source_observation: pins.source_observation.as_ref(),
+            },
             None => super::DeliverySelection::SameRun(delivery),
         };
         return super::publish_delivery(

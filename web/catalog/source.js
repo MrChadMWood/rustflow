@@ -246,6 +246,32 @@ function crossRunDelivery(v, run, root, confirmation, window) {
         && window.pending.batches.some(b => b.commit === v.held_producer_commit);
 }
 
+async function captureLineage(v, confirmation, window, delivery) {
+    if (!shape(v, "format", "source", "landing", "producer", "consumer", "target")
+        || v.format !== "rustflow.catalog-orders-capture-lineage/1") return false;
+    const {source: s, landing: l, producer: p, consumer: c, target: t} = v;
+    const original = window.original.batch;
+    const invocation = i => shape(i, "run", "revision", "task") && Object.values(i).every(nativeKey);
+    const columns = (value, expected) => list(value, 3, column => list(column, 2, nativeKey) && column.length === 2)
+        && JSON.stringify(value) === expected;
+    if (!(shape(s, "revision", "commit", "window", "snapshot_digest", "schema", "columns")
+        && s.revision === "1" && s.revision === original.revision && s.commit === original.commit
+        && s.window === original.window && s.schema === original.source_schema && digest(s.snapshot_digest)
+        && columns(s.columns, '[["seq","uint64"],["order","string"],["quantity","uint32"]]')
+        && shape(l, "materialization", "artifact_digest", "schema", "columns")
+        && l.materialization === confirmation.materialization && digest(l.artifact_digest) && digest(l.schema)
+        && columns(l.columns, '[["order","string"],["quantity","integer"],["seq","integer"]]')
+        && shape(p, "invocation", "definition") && invocation(p.invocation)
+        && p.invocation.run === delivery.producer_run && digest(p.definition)
+        && shape(c, "invocation", "definition", "confirmation_commit") && invocation(c.invocation)
+        && Object.keys(c.invocation).every(key => c.invocation[key] === confirmation.consumer_invocation[key])
+        && c.confirmation_commit === confirmation.retained_confirmation.commit && digest(c.definition)
+        && shape(t, "version", "schema", "declared_transform") && Object.values(t).every(value => value === null))) return false;
+    const schema = async (domain, columns) => `sha256:${await sha256(new TextEncoder().encode(JSON.stringify([domain, columns])))}`;
+    return s.schema === await schema("fixture-order-columns-v1", s.columns)
+        && l.schema === await schema("json-row-shape-v1", l.columns);
+}
+
 // This version hashes the whole run detail using sorted object keys (the
 // publisher's serde_json Value ordering). Only bounded ASCII identifiers
 // and exact JSON integers are admitted by this projection's schema.
@@ -348,12 +374,14 @@ export async function openCatalog() {
             const hasConsumptionEvidence = runField("consumption_evidence");
             const hasCaptureWindow = runField("capture_window");
             const hasCrossRunDelivery = runField("cross_run_delivery");
+            const hasCaptureLineage = runField("capture_lineage");
             const hasReconciledSensor = runField("reconciled_sensor");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
             if (hasCaptureWindow) fields.push("capture_window");
             if (hasCrossRunDelivery) fields.push("cross_run_delivery");
+            if (hasCaptureLineage) fields.push("capture_lineage");
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
@@ -366,6 +394,8 @@ export async function openCatalog() {
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
             if (hasCrossRunDelivery) check(hasCaptureWindow && hasConsumptionEvidence && !hasInvocationEvidence
                 && crossRunDelivery(v.cross_run_delivery, id, root, v.consumption_evidence, v.capture_window));
+            if (hasCaptureLineage) check(hasCrossRunDelivery
+                && await captureLineage(v.capture_lineage, v.consumption_evidence, v.capture_window, v.cross_run_delivery));
             if (hasReconciledSensor) check(!hasInvocationEvidence && !hasConsumptionEvidence && !hasCaptureWindow
                 && !hasCrossRunDelivery && await reconciledSensor(v, id, root), "Invalid reconciled sensor detail");
             return v;

@@ -25,6 +25,9 @@ pub struct CatalogCaptureWindowSelection<'a> {
 pub struct CatalogCaptureWindow {
     pub original: CaptureSelection,
     pub producer_receipt: Receipt,
+    /// Available only for a confirmed initial ordered load of a stock
+    /// scheduled orders batch in the cross-run join.
+    pub initial_orders_definitions: Option<(String, String)>,
     pub completed_empty: EmptyCapture,
     pub empty_receipt: Receipt,
     /// Bounds and policy of this page, not independent projector inputs.
@@ -181,7 +184,7 @@ impl SqliteTaskStore {
         }
         let (read, _, (window, confirmation, point)) =
             self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
-                let window = self.read_catalog_capture_window_at(tx, pins, pending)?;
+                let mut window = self.read_catalog_capture_window_at(tx, pins, pending)?;
                 let (confirmation, _) = self.read_catalog_consumption_plan_at(tx, confirmed)?;
                 let (held_point, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
                 let hold = consumption::read_held(tx, held_id, &self.deployment.namespace)?
@@ -236,6 +239,21 @@ impl SqliteTaskStore {
                         .any(|task| &task.receipt.completion.fence.invocation == held_id)
                 {
                     return Err(CommandError::Format);
+                }
+                if held_id.run != run && original.batch.capture.expected_revision == 0 {
+                    let producer =
+                        read_invocation(tx, &window.producer_receipt.completion.fence.invocation)?
+                            .ok_or(CommandError::Format)?;
+                    let definition = producer.invocation.definition;
+                    if definition == checkpoint::scheduled_batch_definition()
+                        && let Some(consumer) = ordered_consumption::initial_catalog_definition(
+                            tx,
+                            &confirmed.consumer_invocation,
+                            &confirmed.capture,
+                        )?
+                    {
+                        window.initial_orders_definitions = Some((definition, consumer));
+                    }
                 }
                 Ok((window, confirmation, point))
             })?;
@@ -338,6 +356,7 @@ impl SqliteTaskStore {
         Ok(CatalogCaptureWindow {
             original,
             producer_receipt,
+            initial_orders_definitions: None,
             completed_empty,
             empty_receipt,
             pending_after: pending.after,

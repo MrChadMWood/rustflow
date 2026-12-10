@@ -233,6 +233,29 @@ function showCaptureWindow(parent, point) {
     add(section, "p", "This bounded native page does not establish destination finality, whether other inputs have been consumed, or permission to retry.");
 }
 
+function showCaptureLineage(parent, point) {
+    const section = add(parent, "section", "");
+    const title = "Verified source-to-landing lineage";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    const dl = add(section, "dl", "");
+    field(dl, "Source snapshot digest", point.source.snapshot_digest);
+    field(dl, "Observed source schema", point.source.schema);
+    const columns = shape => shape.map(([name, type]) => `${name}: ${type}`).join("; ");
+    field(dl, "Source columns", columns(point.source.columns));
+    field(dl, "Accepted landing materialization", point.landing.materialization);
+    field(dl, "Verified landing content digest", point.landing.artifact_digest);
+    field(dl, "Observed landing schema", point.landing.schema);
+    field(dl, "Landing JSON fields", columns(point.landing.columns));
+    field(dl, "Producer Definition", point.producer.definition);
+    field(dl, "Confirmed consumer Definition", point.consumer.definition);
+    field(dl, "Confirmation commit", point.consumer.confirmation_commit);
+    field(dl, "Target version", point.target.version);
+    field(dl, "Target schema", point.target.schema);
+    field(dl, "Declared target transform", point.target.declared_transform);
+    add(section, "p", "The accepted source snapshot projects to the verified landing bytes. The retained confirmation identifies their consumer; it supplies no target schema or transform declaration.");
+}
+
 let busy = false;
 async function action(fn) {
     if (busy) return;
@@ -325,6 +348,7 @@ async function start() {
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 showCaptureWindow(detail, v.capture_window);
                 showCrossRunDelivery(detail, v.cross_run_delivery);
+                if (v.capture_lineage) showCaptureLineage(detail, v.capture_lineage);
             }
         }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");

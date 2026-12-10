@@ -231,6 +231,38 @@ in its own evidence section, together with the producer run pins. The
 capture window, confirmed receipt, and hold all come from the same SQLite
 transaction.
 
+For an initial confirmed `sample-orders-v1` scheduled batch with v1 columns,
+the cross-run profile can also include:
+
+```json
+"source_observation": {
+  "snapshot": "/absolute/private/retained-orders.json",
+  "snapshot_sha256": "sha256:<digest of the original sealed snapshot bytes>",
+  "through": 1
+}
+```
+
+The snapshot and `through` locate the initial source window for verification;
+they do not supply its schema, lineage, or authority. The publisher checks
+the bounded snapshot against the original native capture window, then checks
+its projected rows byte-for-byte against the retained landing artifact under
+the workspace's existing `cas` directory. The joined native read supplies
+the producer Definition and the confirmed consumer's exact initial ordered
+recipe binding and Definition. The sealed run detail reports a verified
+source-to-landing projection, including distinct source schema, landing
+schema, artifact and materialization identities. The landing JSON reports
+integer values without copying the source's declared widths. Target version, target
+schema and declared target transform display **Unknown**. Neither the
+consumer Definition digest nor the held successor authenticates a target
+observation or a transform declaration.
+
+Omit `source_observation` for the delivery-only view. A requested proof is
+refused rather than published if required evidence is unavailable or
+contradictory. The mapped sensor check substitutes both the real later
+correction snapshot and alternate bytes that produce identical original rows;
+both leave the active seal unchanged. The browser also refuses a resealed
+detail that substitutes the held input as the verified landing.
+
 The scheduled orders fixture exercises that profile against the owner-provisioned
 ordered merge, launching both consumers through the bounded sensor wake.
 Use the exact `local_merge_binding` test executable (`$fixture`),
@@ -255,7 +287,8 @@ explicit empty window at cut 4. The catalog joins that window, cut-3
 confirmation of the original input, and the distinct held successor. The
 launcher transfers only verified static files after native scratch and processes
 are gone; Chromium verifies the exact scheduled-producer and sensor-trigger
-consumer identities over GET-only HTTP.
+consumer identities and the original source-to-landing projection over
+GET-only HTTP.
 
 The non-sensor cross-run control remains available with `--cross-run-static`
 and `--published-scheduled-merge`. The separate `--ordered-sensor` run

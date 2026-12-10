@@ -115,6 +115,23 @@ struct Recipe {
 
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
+/// A catalog reader may identify the exact initial ordered declaration
+/// without interpreting the Definition digest as transform authority.
+pub(super) fn initial_catalog_definition(
+    conn: &Connection,
+    id: &InvocationId,
+    exact: &ExactCaptureRequest,
+) -> Result<Option<String>> {
+    let expected = Recipe::new(exact, OrderedCaptureBoundary::Initial).encode()?;
+    if consumption::read_gated_recipe(conn, id)?.as_deref() != Some(expected.as_str())
+        || !protected::gated_route(conn, id)?
+    {
+        return Ok(None);
+    }
+    let row = read_invocation(conn, id)?.ok_or(CommandError::Format)?;
+    Ok(Some(row.invocation.definition))
+}
+
 impl Recipe {
     fn new(exact: &ExactCaptureRequest, boundary: OrderedCaptureBoundary<'_>) -> Self {
         Self {

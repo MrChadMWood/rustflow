@@ -19,6 +19,8 @@ use std::path::Path;
 const UNAVAILABLE: Error = Error("CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
 const MAX_PENDING_MATERIALIZATIONS: usize = 64;
 
+mod lineage;
+
 fn batch(input: &SelectedCapture) -> Result<Batch, Error> {
     let batch = &input.batch;
     Ok(Batch {
@@ -181,7 +183,10 @@ fn project(
 
 enum DeliverySelection<'a> {
     SameRun(CatalogCaptureWindowDeliverySelection<'a>),
-    CrossRun(CatalogCrossRunCaptureDeliverySelection<'a>),
+    CrossRun {
+        pins: CatalogCrossRunCaptureDeliverySelection<'a>,
+        source_observation: Option<&'a lineage::SourceObservation>,
+    },
 }
 
 fn publish_delivery(
@@ -194,20 +199,29 @@ fn publish_delivery(
     delivery: DeliverySelection<'_>,
 ) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
-    let (read, window, confirmed, held) = match &delivery {
-        DeliverySelection::SameRun(p) => {
-            store.read_catalog_export_with_capture_delivery(run, pins, pending, p)
-        }
-        DeliverySelection::CrossRun(p) => {
-            store.read_catalog_export_with_cross_run_capture_delivery(run, pins, pending, p)
-        }
-    }
-    .map_err(|_| UNAVAILABLE)?;
+    let (result, source_observation) = match &delivery {
+        DeliverySelection::SameRun(p) => (
+            store.read_catalog_export_with_capture_delivery(run, pins, pending, p),
+            None,
+        ),
+        DeliverySelection::CrossRun {
+            pins: p,
+            source_observation,
+        } => (
+            store.read_catalog_export_with_cross_run_capture_delivery(run, pins, pending, p),
+            *source_observation,
+        ),
+    };
+    let (read, window, confirmed, held) = result.map_err(|_| UNAVAILABLE)?;
     drop(store);
+    let capture_lineage = source_observation
+        .map(|source| lineage::project(db, &window, &confirmed, source))
+        .transpose()?;
     let invocation = invocation_detail::project_point(&held.invocation, Some(&held));
     let mut details = Details {
         capture_window: Some(project(&read, window, pending, expected)?),
         consumption: Some(exact_consumption::project(&confirmed)?),
+        capture_lineage,
         ..Details::default()
     };
     match delivery {
@@ -216,7 +230,7 @@ fn publish_delivery(
                 "format": "rustflow.catalog-invocation-evidence/1", "points": [invocation],
             }))
         }
-        DeliverySelection::CrossRun(p) => {
+        DeliverySelection::CrossRun { pins: p, .. } => {
             details.cross_run_delivery = Some(json!({
                 "format": "rustflow.catalog-cross-run-delivery-evidence/1",
                 "producer_run": p.delivery.producer_run,

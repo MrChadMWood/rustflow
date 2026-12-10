@@ -236,6 +236,7 @@ struct Details {
     #[cfg(target_os = "linux")]
     capture_window: Option<capture_window::Projection>,
     cross_run_delivery: Option<Value>,
+    capture_lineage: Option<Value>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -402,6 +403,9 @@ fn project_with_invocations(
             "Retained accepted tasks and one exact cross-run delivery hold; overall run state not evaluated"
         );
         run_detail["cross_run_delivery"] = point;
+    }
+    if let Some(point) = details.capture_lineage {
+        run_detail["capture_lineage"] = point;
     }
     let exact_capture_window = run_detail.get("capture_window").is_some();
     // Hash the exact detail we will seal, including selected misses, holds,
