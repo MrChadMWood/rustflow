@@ -47,6 +47,7 @@ fn arity(flag: &OsStr) -> usize {
             | "--max-requests"
             | "--coordinate"
             | "--exact-consumption"
+            | "--exact-capture-window-delivery"
             | "--input",
         ) => 1,
         _ => 0,
@@ -168,23 +169,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_consumption_owns_its_literal_file_path() {
-        let input = [
-            "catalog",
-            "export-sqlite",
-            "db",
-            "snapshot",
-            "run",
-            "--exact-consumption",
-            "--json",
-            "--json",
-        ];
-        let globals = extract(input.map(OsString::from).into());
-        assert_eq!(globals.json, 1);
-        assert_eq!(
-            globals.args,
-            input[..7].iter().map(OsString::from).collect::<Vec<_>>()
-        );
+    fn catalog_delivery_selectors_own_their_literal_file_paths() {
+        for selector in ["--exact-consumption", "--exact-capture-window-delivery"] {
+            let input = [
+                "catalog",
+                "export-sqlite",
+                "db",
+                "snapshot",
+                "run",
+                selector,
+                "--json",
+                "--json",
+            ];
+            let globals = extract(input.map(OsString::from).into());
+            assert_eq!(globals.json, 1);
+            assert_eq!(
+                globals.args,
+                input[..7].iter().map(OsString::from).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

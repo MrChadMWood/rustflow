@@ -184,6 +184,47 @@ SQLite consumption view. This is not a redistributable native/operator
 package, an ABI or platform matrix, a stock-wheel catalog command, approval to
 publish, or support for live or mutating endpoints.
 
+### Export a capture window with a confirmed delivery and a recovery hold
+
+The separate native Linux `flow` can join three existing run-detail sections
+in one read-only SQLite snapshot:
+
+```sh
+"$OPERATOR_INSTALL/bin/flow" catalog export-sqlite run.sqlite snapshot CONSUMER_RUN \
+  --exact-capture-window-delivery /absolute/private/delivery.json --json
+```
+
+Use an owner-private selection file outside the served tree (48 KiB maximum).
+Start with the [capture-window pins](capture-point-fixture.md), set `format` to
+`rustflow.catalog-capture-window-delivery-pins/1`, and set `run` to the native
+consumer run. Keep the capture-window operands at the completed-empty source
+revision. Add the `delivery` object:
+
+| Field | Exact operand |
+| --- | --- |
+| `producer_run` | Native run of the selected capture receipts, including the empty poll. |
+| `confirmation_commit` | Retained native acceptance commit for the confirmed delivery. |
+| `confirmed`, `held` | Objects with `revision`, `task`, `operation`, `producer_commit` and `recipe`. Both invocations are in `CONSUMER_RUN`. Each `recipe` is the retained `ExactCaptureRequest::canonical_json()` **string**, including its own source cut and reader map. |
+| `held_attempt`, `hold_generation` | Original unresolved native attempt and its positive integer reservation generation. |
+
+The confirmed delivery must link to the window's original materialization.
+The held delivery must be for a distinct pending input in the same
+consumption scope, present in the selected page. The export verifies both
+reconstructed selection identities against retained native evidence. It does
+not compare the full serialized writer recipe or its ordering boundary. A
+completed-empty window at revision 5 can appear next to confirmation at
+revision 4; replacing the delivery recipe's cut with 5 fails even if the input
+bytes did not change.
+Check, archive, observation, and separate invocation selectors cannot be
+combined with this mode. Bad or crossed pins refuse before switching the root.
+
+The browser shows the window and pending page, the exact native confirmation,
+and the held invocation with no accepted receipt. The hold describes native
+exclusion; the export does not contact the destination, evaluate a predecessor
+decision, or establish whether the held delivery took effect. The stock
+wheel's `flow` remains an execution entry point; use the separate native
+exporter for inspection.
+
 ### Read checks for one exact native version
 
 For retained SQLite native materializations with known acceptance identities,
@@ -831,14 +872,16 @@ M5 task.
   a private test-only owner handoff, not a CLI selector. It projects original
   capture, cross-run PASS, scoped no-op audit, independent pending scope and
   correction Unknown together, without selecting completed-empty evidence.
-- For the exact native consumption selector, build the CLI and Linux fixture
+- For the exact consumption and joined delivery selectors, build the CLI and Linux fixture
   helper in a private target with `cargo build --offline --locked -j1 -p flow-cli
   --bin flow` and `cargo test --offline --locked -j1 -p flow-cli --bin flow --no-run`.
   Run `python3 -B web/catalog/native_consumption_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`
   with prepared Playwright and Chromium. The fixture passes its original plan
-  pins through the real CLI. The test recomputes three native cut digests
+  pins through the real CLI. The test recomputes four native cut digests
   and checks **Confirmed**, **Unknown** before acceptance and **Unknown** for a
-  same-byte sibling after acceptance. A valid earlier source cut containing
+  same-byte sibling after acceptance. The joined view pairs a completed-empty
+  window at revision 3 with confirmed consumption at revision 2 and a
+  separate scoped hold for the pending sibling. A valid earlier source cut containing
   the original input is rejected before and after confirmation. Incorrect
   scope bindings and malformed files leave both an empty and a published
   directory unchanged. The browser uses only pinned GETs after writer, CLI

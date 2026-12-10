@@ -7,11 +7,12 @@ use flow_model::{
     native_task::{Deployment, InvocationId, valid_digest, valid_key},
 };
 use flow_store::native_task::{
-    CatalogConsumptionEvidence, CatalogConsumptionSelection, SqliteTaskStore,
+    CatalogConsumptionEvidence, CatalogConsumptionPoint, CatalogConsumptionSelection,
+    SqliteTaskStore,
 };
 use rustix::fs::{Mode, OFlags, open};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -143,7 +144,7 @@ pub(super) fn execute(
     if point.input_selection_digest != pins.input_selection_digest {
         return Err(UNAVAILABLE);
     }
-    let materialization = point.materialization;
+    let materialization = &point.materialization;
     // Narrow run detail: the exact producing receipt must belong to the
     // selected run alongside the exact output binding and coordinate.
     if materialization.binding != pins.binding
@@ -155,37 +156,7 @@ pub(super) fn execute(
     {
         return Err(BINDING);
     }
-    let request = point.requested.capture.as_request();
-    let scope = ConsumptionScope::new(
-        &read.deployment.namespace,
-        request.consumer,
-        request.target,
-        request.target_incarnation,
-        request.generation,
-    )?;
-    let retained = match point.evidence {
-        CatalogConsumptionEvidence::Unknown => None,
-        CatalogConsumptionEvidence::Confirmed(confirmed) => Some(json!({
-            "commit": confirmed.consumer_receipt.completion.commit,
-            "outcome_digest": confirmed.consumer_receipt.completion.outcome,
-        })),
-    };
-    // Allowlist metadata. Do not serialize the native receipt, confirmation,
-    // request configuration, artifact locator, or destination evidence.
-    let evidence = json!({
-        "format": "rustflow.catalog-consumption-evidence/1",
-        "source": request.source,
-        "source_revision_cut": request.cut.to_string(),
-        "scope_digest": scope.digest(),
-        "input_selection_digest": point.input_selection_digest,
-        "producer_commit": point.producer_receipt.completion.commit,
-        "materialization": materialization.id,
-        "binding": materialization.binding,
-        "coordinate": materialization.coordinate,
-        "consumer_invocation": point.requested.consumer_invocation,
-        "operation": point.requested.operation,
-        "retained_confirmation": retained,
-    });
+    let evidence = project(&point)?;
     export_selected_with_invocations(
         NativeBackend::Sqlite,
         destination,
@@ -198,6 +169,41 @@ pub(super) fn execute(
             ..Details::default()
         },
     )
+}
+
+pub(super) fn project(point: &CatalogConsumptionPoint) -> Result<Value, Error> {
+    let request = point.requested.capture.as_request();
+    let materialization = &point.materialization;
+    let scope = ConsumptionScope::new(
+        &point.requested.deployment.namespace,
+        request.consumer,
+        request.target,
+        request.target_incarnation,
+        request.generation,
+    )?;
+    let retained = match &point.evidence {
+        CatalogConsumptionEvidence::Unknown => None,
+        CatalogConsumptionEvidence::Confirmed(confirmed) => Some(json!({
+            "commit": confirmed.consumer_receipt.completion.commit,
+            "outcome_digest": confirmed.consumer_receipt.completion.outcome,
+        })),
+    };
+    // Allowlist metadata. Do not serialize the native receipt, confirmation,
+    // request configuration, artifact locator, or destination evidence.
+    Ok(json!({
+        "format": "rustflow.catalog-consumption-evidence/1",
+        "source": request.source,
+        "source_revision_cut": request.cut.to_string(),
+        "scope_digest": scope.digest(),
+        "input_selection_digest": point.input_selection_digest,
+        "producer_commit": point.producer_receipt.completion.commit,
+        "materialization": materialization.id,
+        "binding": materialization.binding,
+        "coordinate": materialization.coordinate,
+        "consumer_invocation": point.requested.consumer_invocation,
+        "operation": point.requested.operation,
+        "retained_confirmation": retained,
+    }))
 }
 
 #[cfg(test)]

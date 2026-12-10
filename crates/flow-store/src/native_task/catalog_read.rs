@@ -9,7 +9,8 @@ use flow_model::{
 mod capture_window;
 pub use capture_window::{
     CatalogCaptureWindow, CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
-    CatalogCaptureWindowSelection,
+    CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
+    CatalogExportCaptureDelivery,
 };
 mod exact_check;
 pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};

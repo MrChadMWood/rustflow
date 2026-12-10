@@ -1,7 +1,10 @@
 use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Scope};
 use crate::commands::{
     Success,
-    catalog::{Details, NativeBackend, exact_check, export_selected_with_invocations},
+    catalog::{
+        Details, NativeBackend, exact_check, exact_consumption, export_selected_with_invocations,
+        invocation_detail,
+    },
 };
 use flow_model::{
     Error,
@@ -10,8 +13,10 @@ use flow_model::{
 };
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindow, CatalogCaptureWindowCheckSelection,
-    CatalogCaptureWindowSelection, CatalogExactCheckSelection, SqliteTaskStore,
+    CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
+    CatalogExactCheckSelection, SqliteTaskStore,
 };
+use serde_json::json;
 use std::path::Path;
 
 const UNAVAILABLE: Error = Error("CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
@@ -175,6 +180,40 @@ fn project(
                 .collect(),
         },
     })
+}
+
+fn export_delivery(
+    db: &Path,
+    destination: &Path,
+    run: &str,
+    pins: &CatalogCaptureWindowSelection<'_>,
+    pending: &CaptureSelectionRequest<'_>,
+    expected: Expected<'_>,
+    delivery: &CatalogCaptureWindowDeliverySelection<'_>,
+) -> Result<Success, Error> {
+    let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    let (read, window, confirmed, held) = store
+        .read_catalog_export_with_capture_delivery(run, pins, pending, delivery)
+        .map_err(|_| UNAVAILABLE)?;
+    drop(store);
+    let invocation = invocation_detail::project_point(&held.invocation, Some(&held));
+    let details = Details {
+        capture_window: Some(project(&read, window, pending, expected)?),
+        consumption: Some(exact_consumption::project(&confirmed)?),
+        invocations: Some(json!({
+            "format": "rustflow.catalog-invocation-evidence/1", "points": [invocation],
+        })),
+        ..Details::default()
+    };
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        destination,
+        run,
+        read,
+        None,
+        None,
+        details,
+    )
 }
 
 struct CheckPins {

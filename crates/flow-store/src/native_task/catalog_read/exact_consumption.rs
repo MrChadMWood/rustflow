@@ -96,7 +96,7 @@ impl SqliteTaskStore {
             .map(|(point, _)| point)
     }
 
-    fn read_catalog_consumption_plan_at(
+    pub(super) fn read_catalog_consumption_plan_at(
         &self,
         tx: &rusqlite::Transaction<'_>,
         selection: &CatalogConsumptionSelection,

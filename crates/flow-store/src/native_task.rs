@@ -58,9 +58,10 @@ pub mod history_scope;
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogCaptureWindow, CatalogCaptureWindowCheck,
-    CatalogCaptureWindowCheckSelection, CatalogCaptureWindowSelection, CatalogConfirmedConsumption,
-    CatalogConsumptionEvidence, CatalogConsumptionPoint, CatalogConsumptionSelection,
-    CatalogExactCheckSelection, CatalogExportConsumption, CatalogExportExactCheck,
+    CatalogCaptureWindowCheckSelection, CatalogCaptureWindowDeliverySelection,
+    CatalogCaptureWindowSelection, CatalogConfirmedConsumption, CatalogConsumptionEvidence,
+    CatalogConsumptionPoint, CatalogConsumptionSelection, CatalogExactCheckSelection,
+    CatalogExportCaptureDelivery, CatalogExportConsumption, CatalogExportExactCheck,
     CatalogInvocationEvidence, CatalogRecoveryHold, CatalogVersionCheckEvidence,
     MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS,
 };

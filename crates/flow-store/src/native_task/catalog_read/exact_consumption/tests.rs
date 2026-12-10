@@ -1,10 +1,14 @@
 use super::*;
 use crate::{destination_inbox::Inbox, native_artifacts::LocalArtifacts, test_scratch::Scratch};
+use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     identity::blob_digest,
-    native_consumption::{DestinationEvidence, ProtectedConsumptionIntent, contract_digest},
+    native_consumption::{
+        DestinationEvidence, ProtectedConsumptionCommands, ProtectedConsumptionIntent,
+        contract_digest,
+    },
     native_selection::CaptureSelectionRequest,
-    native_task::EmptyCapture,
+    native_task::{Cancellation, EmptyCapture},
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
         Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
@@ -240,9 +244,163 @@ fn exact_consumption_uses_the_catalog_snapshot_not_a_later_confirmation() {
             exact_inputs: Some(&sibling_inputs),
             ..request
         }),
-        producer_commit: sibling.completion.commit,
+        producer_commit: sibling.completion.commit.clone(),
         ..selection.clone()
     };
+    // The parent regression established that a competing native confirmation
+    // cannot cross the catalog transaction. Now retain the exact delivery cut
+    // while composing it with a later completed-empty source window.
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
+    let empty = EmptyCapture {
+        source: request.source.into(),
+        expected_revision: request.cut,
+        next_cursor: blob_digest(b"empty cursor"),
+        schema: blob_digest(b"schema with no landing reader"),
+        window: blob_digest(b"empty window"),
+    };
+    let empty_task = invocation(
+        "capture-empty",
+        EmptyCapture::contract_for(&empty.source, empty.expected_revision).unwrap(),
+    );
+    writer.submit(&empty_task).unwrap();
+    let fence = writer
+        .claim(&empty_task.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    let empty_receipt = writer
+        .complete_empty_capture(
+            &Completion {
+                fence,
+                commit: "capture-empty".into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: empty.outcome_digest().unwrap(),
+            },
+            &empty,
+        )
+        .unwrap();
+    let hold_request = sibling_selection.capture.as_request();
+    let hold_plan = writer.plan_capture_inputs(&hold_request).unwrap();
+    let hold_operation = "write-sibling";
+    let mut held_task = invocation("held", contract_digest(&hold_plan, hold_operation).unwrap());
+    held_task.inputs = hold_plan.digest().into();
+    let held_admission = writer
+        .submit_protected_consumption(&held_task, &hold_request, hold_operation, &writes)
+        .unwrap();
+    let held_intent =
+        ProtectedConsumptionIntent::for_selection(&hold_plan, hold_operation).unwrap();
+    writer
+        .claim_consumption(
+            &held_task.id,
+            &worker,
+            60_000,
+            &held_admission,
+            &held_intent,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        writer.cancel(&held_task.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let original_hold = writer.inspect_hold(&held_task.id).unwrap().unwrap();
+    drop(writer);
+
+    let window_request = CaptureSelectionRequest {
+        cut: request.cut + 1,
+        ..request
+    };
+    let window_recipe = ExactCaptureRequest::from_request(&window_request).unwrap();
+    let window_pins = CatalogCaptureWindowSelection {
+        deployment: &deployment,
+        original: &window_recipe,
+        producer_commit: &selection.producer_commit,
+        empty: InitialBoundary {
+            commit: &empty_receipt.completion.commit,
+            revision: window_request.cut,
+        },
+        empty_window: &empty.window,
+    };
+    let pending = CaptureSelectionRequest {
+        exact_inputs: None,
+        ..window_request
+    };
+    let held = CatalogConsumptionSelection {
+        consumer_invocation: held_task.id,
+        operation: hold_operation.into(),
+        ..sibling_selection.clone()
+    };
+    let delivery = CatalogCaptureWindowDeliverySelection {
+        producer_run: RUN,
+        confirmed: &selection,
+        confirmation_commit: "load-confirmed",
+        held: &held,
+        held_attempt: &original_hold.summary.attempt,
+        hold_generation: original_hold.summary.generation,
+    };
+    let export_joined = |delivery: &CatalogCaptureWindowDeliverySelection<'_>| {
+        reader.read_catalog_export_with_capture_delivery(RUN, &window_pins, &pending, delivery)
+    };
+    let native_before = std::fs::read(&db).unwrap();
+    let (_, window, confirmed, held_point) = export_joined(&delivery).unwrap();
+    assert_eq!(window.empty_receipt, empty_receipt);
+    assert_eq!(window.completed_empty, empty);
+    assert_eq!(confirmed, new_point);
+    assert_eq!(confirmed.requested.capture.as_request().cut, 2);
+    assert_eq!(window.pending.selection.batches(), hold_plan.batches());
+    assert_eq!(
+        held_point.recovery_hold,
+        Some(CatalogRecoveryHold::Scoped(original_hold.clone())),
+    );
+    let later_confirmation = CatalogConsumptionSelection {
+        capture: window_recipe.clone(),
+        ..selection.clone()
+    };
+    let crossed_hold = CatalogConsumptionSelection {
+        operation: "different-operation".into(),
+        ..held.clone()
+    };
+    for crossed in [
+        CatalogCaptureWindowDeliverySelection {
+            confirmed: &later_confirmation,
+            ..delivery
+        },
+        CatalogCaptureWindowDeliverySelection {
+            held: &crossed_hold,
+            ..delivery
+        },
+        CatalogCaptureWindowDeliverySelection {
+            held_attempt: "different-attempt",
+            ..delivery
+        },
+        CatalogCaptureWindowDeliverySelection {
+            confirmation_commit: "different-confirmation",
+            ..delivery
+        },
+        CatalogCaptureWindowDeliverySelection {
+            producer_run: "other-run",
+            ..delivery
+        },
+    ] {
+        assert!(matches!(
+            export_joined(&crossed),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    let other_scope = CaptureSelectionRequest {
+        consumer: "independent",
+        ..pending
+    };
+    assert!(matches!(
+        reader.read_catalog_export_with_capture_delivery(
+            RUN,
+            &window_pins,
+            &other_scope,
+            &delivery
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(std::fs::read(&db).unwrap(), native_before);
     assert_eq!(
         export(&sibling_selection).unwrap().2.evidence,
         CatalogConsumptionEvidence::Unknown

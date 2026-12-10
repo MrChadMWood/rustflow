@@ -3,6 +3,7 @@ use super::*;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     asset::content_ref,
+    native_consumption::ProtectedConsumptionIntent,
     native_selection::{CaptureSelection, CaptureSelectionRequest, ExactCaptureRequest},
     native_task::EmptyCapture,
 };
@@ -56,6 +57,27 @@ pub struct CatalogCaptureWindowCheck {
     pub check: CatalogVersionCheckEvidence,
 }
 
+/// Select a confirmed delivery and a distinct held delivery in the same
+/// consumer run and scope. Their original source cuts need not be the
+/// completed-empty revision.
+#[doc(hidden)]
+pub struct CatalogCaptureWindowDeliverySelection<'a> {
+    pub producer_run: &'a str,
+    pub confirmed: &'a CatalogConsumptionSelection,
+    pub confirmation_commit: &'a str,
+    pub held: &'a CatalogConsumptionSelection,
+    pub held_attempt: &'a str,
+    pub hold_generation: i64,
+}
+
+#[doc(hidden)]
+pub type CatalogExportCaptureDelivery = (
+    CatalogAcceptedRun,
+    CatalogCaptureWindow,
+    CatalogConsumptionPoint,
+    CatalogInvocationEvidence,
+);
+
 impl SqliteTaskStore {
     /// Read one capture window under the existing deployment-checked catalog
     /// transaction. Scope, reader and policy come from the independent pending
@@ -75,6 +97,108 @@ impl SqliteTaskStore {
         })?;
         require_run_receipt(&read, &point.producer_receipt)?;
         Ok((read, point))
+    }
+
+    /// Join exact capture, confirmation and native hold metadata in one
+    /// read-only snapshot. Never contact a destination or use absence of a
+    /// confirmation as evidence that a delivery did not happen.
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_capture_delivery(
+        &self,
+        run: &str,
+        pins: &CatalogCaptureWindowSelection<'_>,
+        pending: &CaptureSelectionRequest<'_>,
+        delivery: &CatalogCaptureWindowDeliverySelection<'_>,
+    ) -> Result<CatalogExportCaptureDelivery> {
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
+        validate_window(pins, pending)?;
+        let (confirmed, held) = (delivery.confirmed, delivery.held);
+        require(
+            valid_key(delivery.producer_run)
+                && valid_key(delivery.confirmation_commit)
+                && valid_key(delivery.held_attempt)
+                && delivery.hold_generation > 0
+                && confirmed.consumer_invocation.run == run
+                && held.consumer_invocation.run == run
+                && confirmed.consumer_invocation != held.consumer_invocation,
+        )?;
+        for selection in [confirmed, held] {
+            let request = selection.capture.as_request();
+            if selection.deployment != *pins.deployment
+                || request.source != pending.source
+                || request.cut > pending.cut
+            {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        let (read, points, (window, confirmation, hold)) = self.read_catalog_run_selection(
+            run,
+            &[],
+            &[],
+            std::slice::from_ref(&held.consumer_invocation),
+            |tx| {
+                let window = self.read_catalog_capture_window_at(tx, pins, pending)?;
+                let (confirmation, _) = self.read_catalog_consumption_plan_at(tx, confirmed)?;
+                let (held_point, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
+                let hold = consumption::read_held(
+                    tx,
+                    &held.consumer_invocation,
+                    &self.deployment.namespace,
+                )?
+                .ok_or(Rejection::Conflict)?;
+                let expected_intent =
+                    ProtectedConsumptionIntent::for_selection(&held_plan, &held.operation)
+                        .map_err(CommandError::Selection)?;
+                let CatalogConsumptionEvidence::Confirmed(accepted) = &confirmation.evidence else {
+                    return Err(Rejection::Conflict.into());
+                };
+                let [original] = window.original.batches() else {
+                    return Err(CommandError::Format);
+                };
+                if [
+                    &window.producer_receipt,
+                    &window.empty_receipt,
+                    &held_point.producer_receipt,
+                ]
+                .iter()
+                .any(|receipt| receipt.completion.fence.invocation.run != delivery.producer_run)
+                    || accepted.consumer_receipt.completion.commit != delivery.confirmation_commit
+                    || confirmation.producer_receipt != window.producer_receipt
+                    || original.batch.materializations.as_slice()
+                        != std::slice::from_ref(&confirmation.materialization)
+                    || held_point.materialization.id == confirmation.materialization.id
+                    || held_point.evidence != CatalogConsumptionEvidence::Unknown
+                    || hold.intent != expected_intent
+                    || hold.intent.scope() != accepted.confirmation.scope()
+                    || hold.intent.scope() != window.pending.selection.scope()
+                    || hold.hold.summary.attempt != delivery.held_attempt
+                    || hold.hold.summary.generation != delivery.hold_generation
+                    || !window.pending.selection.batches().iter().any(|batch| {
+                        batch.batch.commit == held.producer_commit
+                            && batch
+                                .batch
+                                .materializations
+                                .contains(&held_point.materialization)
+                    })
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                Ok((window, confirmation, hold.hold))
+            },
+        )?;
+        let [Some(point)] = <[_; 1]>::try_from(points).map_err(|_| CommandError::Format)? else {
+            return Err(CommandError::Format);
+        };
+        let CatalogConsumptionEvidence::Confirmed(accepted) = &confirmation.evidence else {
+            return Err(CommandError::Format);
+        };
+        require_run_receipt(&read, &accepted.consumer_receipt)?;
+        if point.accepted.is_some()
+            || point.recovery_hold != Some(CatalogRecoveryHold::Scoped(hold))
+        {
+            return Err(CommandError::Format);
+        }
+        Ok((read, window, confirmation, point))
     }
 
     /// Join the exact original capture and its selected evaluator on one

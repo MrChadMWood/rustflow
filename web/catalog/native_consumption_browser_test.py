@@ -43,7 +43,9 @@ def check_generation(directory, pins, case):
     [shard] = root["indexes"]["run"]
     [run] = member(shard["ref"], "index")
     detail = member(run["detail"], "detail")
-    assert shard["first"] == shard["last"] == run["id"] == detail["id"] == pins["run"]
+    joined = pins["joined"] if case == "joined" else None
+    expected_run = joined["run"] if joined else pins["run"]
+    assert shard["first"] == shard["last"] == run["id"] == detail["id"] == expected_run
     assert detail["source_url"] is None and detail["lineage"] is None
     paths = [shard["ref"]["path"], run["detail"]["path"]]
     assert {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()} == (
@@ -53,7 +55,9 @@ def check_generation(directory, pins, case):
 
     original, sibling, accepted = pins["receipts"]
     different = case == "sibling"
-    consumer_receipt = dict(commit=accepted[2], outcome_digest=accepted[3]) if case == "confirmed" else None
+    consumer_receipt = (
+        dict(commit=accepted[2], outcome_digest=accepted[3]) if case in ("confirmed", "joined") else None
+    )
     point = dict(
         format="rustflow.catalog-consumption-evidence/1",
         source=pins["source"], source_revision_cut=pins["cut"], scope_digest=pins["scope_digest"],
@@ -64,7 +68,22 @@ def check_generation(directory, pins, case):
         operation=pins["operation"], retained_confirmation=consumer_receipt,
     )
     assert detail["consumption_evidence"] == point
-    receipts = pins["receipts"][:2] if case == "before" else pins["receipts"]
+    receipts = [accepted] if joined else [original, sibling]
+    if joined:
+        window = detail["capture_window"]
+        assert window["source_revision_cut"] == joined["window_cut"]
+        assert window["completed_empty"]["commit"] == joined["empty_commit"]
+        assert window["completed_empty"]["source_schema"] == joined["empty_schema"]
+        assert window["completed_empty"]["landing_materialization"] is None
+        assert window["original"]["batch"]["materializations"] == [pins["original"]]
+        [pending] = window["pending"]["batches"]
+        assert pending["materializations"] == [joined["held_input"]]
+        assert window["pending"]["scope"]["digest"] == point["scope_digest"]
+        [held] = detail["invocation_evidence"]["points"]
+        assert held["invocation"] == joined["held_invocation"]
+        assert held["accepted"] is None
+        assert held["recovery_hold"]["attempt"] == joined["held_attempt"]
+        assert held["recovery_hold"]["reservation_generation"] == joined["hold_generation"]
     selection = ["rustflow.sqlite-accepted-catalog/1", pins["deployment"], detail, receipts, [], []]
     encoded = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
     assert root["native"] == dict(
@@ -74,7 +93,7 @@ def check_generation(directory, pins, case):
     return root, point, paths
 
 
-def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True):
+def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True, joined=None):
     page = browser.new_page()
     reads = []
     allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
@@ -131,6 +150,14 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                 expect(field("Accepted consumer commit")).to_have_count(0)
                 expect(field("Accepted outcome digest")).to_have_count(0)
                 expect(evidence).to_contain_text("This does not prove non-consumption or permission to retry.")
+            if joined:
+                capture = page.get_by_role("region", name="Exact source capture window")
+                for shown in ("Completed-empty", joined["empty_schema"], joined["held_input"]):
+                    expect(capture).to_contain_text(shown)
+                hold = page.locator("details").filter(has_text="Hold: scoped recovery hold")
+                hold.locator("summary").click()
+                expect(hold).to_contain_text(joined["held_attempt"])
+                expect(hold).to_contain_text("No accepted receipt visible at capture.")
 
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
         assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
@@ -162,7 +189,7 @@ def main():
         host = work / "http"
         exports = {
             case: check_generation(host / case / "catalog", pins, case)
-            for case in ("before", "confirmed", "sibling")
+            for case in ("before", "confirmed", "sibling", "joined")
         }
         assert pins["original"] != pins["sibling"]
         assert pins["selection_digest"] != pins["sibling_selection_digest"]
@@ -180,12 +207,14 @@ def main():
             try:
                 base = url.removesuffix("catalog/")
                 for case, (root, point, paths) in exports.items():
-                    browse(browser, f"{base}{case}/catalog/", pins["run"], root, point, paths)
+                    joined = pins["joined"] if case == "joined" else None
+                    browse(browser, f"{base}{case}/catalog/", joined["run"] if joined else pins["run"],
+                           root, point, paths, joined=joined)
                 browse(browser, f"{base}mixed/catalog/", pins["run"], *exports["before"], mixed=True)
             finally:
                 browser.close()
-    print("SQLite static consumption: exact native confirmation and two Unknowns over stopped GET-only HTTP;"
-          " sealed cut digests verified and bad cuts/bindings refused with unchanged publication.")
+    print("SQLite static consumption: joined capture/confirmation/hold and standalone controls over stopped"
+          " GET-only HTTP; sealed cut digests verified and bad selections left publication unchanged.")
 
 
 if __name__ == "__main__":

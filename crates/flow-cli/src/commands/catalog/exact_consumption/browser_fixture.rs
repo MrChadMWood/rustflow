@@ -1,10 +1,14 @@
 use super::{BINDING, FORMAT, INVALID, MAX_BYTES, SqliteTaskStore, UNAVAILABLE};
 use flow_model::{
     identity::blob_digest,
-    native_consumption::{DestinationEvidence, ProtectedConsumptionIntent, contract_digest},
-    native_selection::CaptureSelectionRequest,
+    native_consumption::{
+        DestinationEvidence, ProtectedConsumptionCommands, ProtectedConsumptionIntent,
+        contract_digest,
+    },
+    native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
     native_task::{
-        Completion, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands,
+        Cancellation, Completion, EmptyCapture, Invocation, InvocationId, LossPolicy,
+        OutcomeStatus, TaskCommands,
     },
     protected_admission::{StableKey, WriteScope, WriteSet},
     result_bundle::{
@@ -19,7 +23,7 @@ use std::{
     collections::BTreeMap,
     fs,
     num::NonZeroU64,
-    os::unix::fs::{DirBuilderExt, symlink},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -27,6 +31,7 @@ use std::{
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const RUN: &str = "static-consumption-run";
+const CONSUMER_RUN: &str = "static-delivery-run";
 const SOURCE: &str = "orders";
 
 fn invocation(task: &str, output_contract: String) -> Invocation {
@@ -167,6 +172,7 @@ fn exact_consumption_static_browser_fixture() {
     let plan = writer.plan_capture_inputs(&request).unwrap();
     let intent = ProtectedConsumptionIntent::for_selection(&plan, operation).unwrap();
     let mut load = invocation("load", contract_digest(&plan, operation).unwrap());
+    load.id.run = CONSUMER_RUN.into();
     load.inputs = plan.digest().into();
     let pins = |request: &CaptureSelectionRequest<'_>, digest: &str, producer, materialization| {
         assert_eq!(request.readers.len(), 1);
@@ -378,6 +384,19 @@ fn exact_consumption_static_browser_fixture() {
         assert_eq!(tree(destination), saved);
     }
     assert_eq!(fs::read(&db).unwrap(), before);
+    let joined = publish_joined(
+        &view("joined"),
+        &db,
+        &flow,
+        &worker,
+        &writes,
+        &load,
+        &accepted,
+        &sibling_request,
+        &request,
+        &selection,
+        &sibling.completion.commit,
+    );
     fs::remove_dir_all(source).unwrap();
     // Independent acceptance pins for the browser's check of published bytes.
     let receipts = [original, sibling, accepted].map(|receipt| {
@@ -395,6 +414,179 @@ fn exact_consumption_static_browser_fixture() {
             "original": inputs[0], "sibling": sibling_inputs[0],
             "operation": operation, "consumer": load.id,
             "receipts": receipts,
+            "joined": joined,
         })
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_joined(
+    output: &Path,
+    db: &Path,
+    flow: &std::ffi::OsStr,
+    worker: &str,
+    writes: &WriteSet,
+    load: &Invocation,
+    accepted: &flow_model::native_task::Receipt,
+    sibling: &CaptureSelectionRequest<'_>,
+    request: &CaptureSelectionRequest<'_>,
+    original_pins: &Value,
+    sibling_commit: &str,
+) -> Value {
+    let mut writer = SqliteTaskStore::open(db).unwrap();
+    let deployment = writer.deployment().clone();
+    let empty = EmptyCapture {
+        source: SOURCE.into(),
+        expected_revision: request.cut,
+        next_cursor: blob_digest(b"empty cursor"),
+        window: blob_digest(b"empty window"),
+        schema: blob_digest(b"empty schema without a landing reader"),
+    };
+    let empty_task = invocation(
+        "empty",
+        EmptyCapture::contract_for(SOURCE, empty.expected_revision).unwrap(),
+    );
+    writer.submit(&empty_task).unwrap();
+    let fence = writer
+        .claim(&empty_task.id, worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    writer
+        .complete_empty_capture(
+            &Completion {
+                fence,
+                commit: "empty".into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: empty.outcome_digest().unwrap(),
+            },
+            &empty,
+        )
+        .unwrap();
+    let held_operation = "apply-capture-sibling";
+    let held_plan = writer.plan_capture_inputs(sibling).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&held_plan, held_operation).unwrap();
+    let mut held = invocation("held", contract_digest(&held_plan, held_operation).unwrap());
+    held.id.run = load.id.run.clone();
+    held.inputs = held_plan.digest().into();
+    let admission = writer
+        .submit_protected_consumption(&held, sibling, held_operation, writes)
+        .unwrap();
+    writer
+        .claim_consumption(&held.id, worker, 60_000, &admission, &intent)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        writer.cancel(&held.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let hold = writer.inspect_hold(&held.id).unwrap().unwrap();
+    let later = CaptureSelectionRequest {
+        cut: request.cut + 1,
+        ..*request
+    };
+    let pending = CaptureSelectionRequest {
+        exact_inputs: None,
+        ..later
+    };
+    let select = |digest: &str| {
+        json!({
+            "consumer": request.consumer, "target": request.target, "target_incarnation": request.target_incarnation,
+            "generation": request.generation, "policy_digest": request.policy,
+            "after": request.after, "limit": request.limit, "readers": request.readers.iter().collect::<Vec<_>>(),
+            "selection_digest": digest,
+        })
+    };
+    let pins = json!({
+        "format": "rustflow.catalog-capture-window-delivery-pins/1",
+        "workspace": deployment.namespace, "incarnation": deployment.incarnation,
+        "run": CONSUMER_RUN, "source": SOURCE, "source_revision_cut": later.cut,
+        "producer_commit": original_pins["producer_commit"], "materialization": original_pins["materialization"],
+        "empty_commit": "empty", "empty_window": empty.window,
+        "original": select(writer.plan_capture_inputs(&later).unwrap().digest()),
+        "pending": select(writer.pending_capture_page(&pending).unwrap().selection.digest()),
+        "delivery": {
+            "producer_run": RUN, "confirmation_commit": accepted.completion.commit,
+            "confirmed": {
+                "revision": load.id.revision, "task": load.id.task, "operation": original_pins["operation"],
+                "producer_commit": original_pins["producer_commit"],
+                "recipe": ExactCaptureRequest::from_request(request).unwrap().canonical_json(),
+            },
+            "held": {
+                "revision": held.id.revision, "task": held.id.task, "operation": held_operation,
+                "producer_commit": sibling_commit,
+                "recipe": ExactCaptureRequest::from_request(sibling).unwrap().canonical_json(),
+            },
+            "held_attempt": hold.summary.attempt, "hold_generation": hold.summary.generation,
+        },
+    });
+    drop(writer);
+    let file = db.with_file_name("joined.json");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    let run = |pins: &Value, extra: &[&str]| {
+        fs::write(&file, serde_json::to_vec(pins).unwrap()).unwrap();
+        let output = Command::new(flow)
+            .args(["catalog", "export-sqlite"])
+            .arg(db)
+            .arg(output)
+            .args([CONSUMER_RUN, "--exact-capture-window-delivery"])
+            .arg(&file)
+            .args(extra)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if output.status.success() {
+            assert!(frame["data"]["generation"].is_string());
+            None
+        } else {
+            Some(frame["error"]["code"].as_str().unwrap().to_owned())
+        }
+    };
+    let durable = fs::read(db).unwrap();
+    assert_eq!(run(&pins, &[]), None);
+    let sealed = tree(output);
+    for (pointer, substitute) in [
+        (
+            "/delivery/confirmed/recipe",
+            json!(
+                ExactCaptureRequest::from_request(&later)
+                    .unwrap()
+                    .canonical_json()
+            ),
+        ),
+        ("/delivery/held_attempt", json!("another-attempt")),
+        ("/delivery/producer_run", json!(CONSUMER_RUN)),
+    ] {
+        let mut wrong = pins.clone();
+        *wrong.pointer_mut(pointer).unwrap() = substitute;
+        assert_eq!(
+            run(&wrong, &[]).as_deref(),
+            Some("CATALOG_CAPTURE_WINDOW_UNAVAILABLE")
+        );
+        assert_eq!(tree(output), sealed);
+    }
+    assert_eq!(
+        run(&pins, &["--exact-consumption", "selection.json"]).as_deref(),
+        Some("INVALID_ARGUMENTS")
+    );
+    assert_eq!(tree(output), sealed);
+    assert_eq!(fs::read(db).unwrap(), durable);
+    let wal = db.with_extension("sqlite-wal");
+    assert!(
+        fs::metadata(wal)
+            .map(|m| m.len() == 0)
+            .unwrap_or_else(|e| e.kind() == std::io::ErrorKind::NotFound)
+    );
+    json!({
+        "run": CONSUMER_RUN, "empty_commit": "empty", "empty_schema": empty.schema, "window_cut": later.cut.to_string(),
+        "held_attempt": hold.summary.attempt, "hold_generation": hold.summary.generation.to_string(),
+        "held_invocation": held.id, "held_input": sibling.exact_inputs.unwrap()[0],
+    })
 }

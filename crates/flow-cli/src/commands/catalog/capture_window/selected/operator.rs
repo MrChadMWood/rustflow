@@ -9,8 +9,9 @@ use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     asset::content_ref,
     native_selection::ExactCaptureRequest,
-    native_task::{Deployment, valid_digest, valid_key},
+    native_task::{Deployment, InvocationId, valid_digest, valid_key},
 };
+use flow_store::native_task::{CatalogCaptureWindowDeliverySelection, CatalogConsumptionSelection};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::BTreeMap,
@@ -22,6 +23,7 @@ use std::{
 const INVALID: Error = Error("INVALID_CATALOG_CAPTURE_WINDOW_PINS");
 const FORMAT: &str = "rustflow.catalog-capture-window-pins/1";
 const CHECK_FORMAT: &str = "rustflow.catalog-capture-window-check-pins/1";
+const DELIVERY_FORMAT: &str = "rustflow.catalog-capture-window-delivery-pins/1";
 const MAX_BYTES: u64 = 48 * 1024;
 
 #[derive(Deserialize)]
@@ -39,16 +41,66 @@ struct Pins {
     empty_window: String,
     original: Selection,
     pending: Selection,
-    #[serde(default, deserialize_with = "present_string")]
+    #[serde(default, deserialize_with = "present")]
     result_id: Option<String>,
-    #[serde(default, deserialize_with = "present_string")]
+    #[serde(default, deserialize_with = "present")]
     evaluation_commit: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    delivery: Option<Delivery>,
 }
 
 // Distinguish an omitted field from a present null, which neither variant
 // accepts. The flag and format below determine the exact required field set.
-fn present_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    producer_run: String,
+    confirmation_commit: String,
+    confirmed: Consumer,
+    held: Consumer,
+    held_attempt: String,
+    hold_generation: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consumer {
+    revision: String,
+    task: String,
+    operation: String,
+    producer_commit: String,
+    recipe: String,
+}
+
+impl Consumer {
+    fn selection(
+        &self,
+        deployment: &Deployment,
+        run: &str,
+    ) -> Result<CatalogConsumptionSelection, Error> {
+        let consumer_invocation = InvocationId {
+            run: run.into(),
+            revision: self.revision.clone(),
+            task: self.task.clone(),
+        };
+        if !consumer_invocation.is_valid()
+            || !valid_key(&self.operation)
+            || !valid_key(&self.producer_commit)
+        {
+            return Err(INVALID);
+        }
+        Ok(CatalogConsumptionSelection {
+            deployment: deployment.clone(),
+            capture: ExactCaptureRequest::parse_retained(&self.recipe).map_err(|_| INVALID)?,
+            producer_commit: self.producer_commit.clone(),
+            consumer_invocation,
+            operation: self.operation.clone(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,6 +160,7 @@ pub(in crate::commands::catalog) fn execute(
     let format = match flag.to_str() {
         Some("--exact-capture-window") => FORMAT,
         Some("--exact-capture-window-check") => CHECK_FORMAT,
+        Some("--exact-capture-window-delivery") => DELIVERY_FORMAT,
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
     let run = run.to_str().filter(|s| valid_key(s)).ok_or(INVALID)?;
@@ -128,9 +181,14 @@ pub(in crate::commands::catalog) fn execute(
     {
         return Err(INVALID);
     }
-    let check = match (format, pins.result_id, pins.evaluation_commit) {
-        (FORMAT, None, None) => None,
-        (CHECK_FORMAT, Some(result_id), Some(evaluation_commit))
+    let check = match (
+        format,
+        pins.result_id,
+        pins.evaluation_commit,
+        &pins.delivery,
+    ) {
+        (FORMAT, None, None, None) | (DELIVERY_FORMAT, None, None, Some(_)) => None,
+        (CHECK_FORMAT, Some(result_id), Some(evaluation_commit), None)
             if content_ref(&result_id, "result").is_ok() && valid_key(&evaluation_commit) =>
         {
             Some(CheckPins {
@@ -158,28 +216,43 @@ pub(in crate::commands::catalog) fn execute(
     if !pending.is_valid() {
         return Err(INVALID);
     }
-    super::export(
-        db,
-        destination,
-        run,
-        &CatalogCaptureWindowSelection {
-            deployment: &Deployment {
-                namespace: pins.workspace,
-                incarnation: pins.incarnation,
-            },
-            original: &original,
-            producer_commit: &pins.producer_commit,
-            empty: InitialBoundary {
-                commit: &pins.empty_commit,
-                revision: cut,
-            },
-            empty_window: &pins.empty_window,
+    let deployment = Deployment {
+        namespace: pins.workspace,
+        incarnation: pins.incarnation,
+    };
+    let window = CatalogCaptureWindowSelection {
+        deployment: &deployment,
+        original: &original,
+        producer_commit: &pins.producer_commit,
+        empty: InitialBoundary {
+            commit: &pins.empty_commit,
+            revision: cut,
         },
-        &pending,
-        Expected {
-            original: &pins.original.selection_digest,
-            pending: &pins.pending.selection_digest,
-        },
-        check,
-    )
+        empty_window: &pins.empty_window,
+    };
+    let expected = Expected {
+        original: &pins.original.selection_digest,
+        pending: &pins.pending.selection_digest,
+    };
+    if let Some(delivery) = pins.delivery {
+        let confirmed = delivery.confirmed.selection(&deployment, run)?;
+        let held = delivery.held.selection(&deployment, run)?;
+        return super::export_delivery(
+            db,
+            destination,
+            run,
+            &window,
+            &pending,
+            expected,
+            &CatalogCaptureWindowDeliverySelection {
+                producer_run: &delivery.producer_run,
+                confirmed: &confirmed,
+                confirmation_commit: &delivery.confirmation_commit,
+                held: &held,
+                held_attempt: &delivery.held_attempt,
+                hold_generation: delivery.hold_generation,
+            },
+        );
+    }
+    super::export(db, destination, run, &window, &pending, expected, check)
 }

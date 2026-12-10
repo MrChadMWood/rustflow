@@ -106,7 +106,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Success, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-capture-window-check") {
+    if verb == "export-sqlite"
+        && rest.iter().any(|arg| {
+            arg == "--exact-capture-window-check" || arg == "--exact-capture-window-delivery"
+        })
+    {
         #[cfg(target_os = "linux")]
         return capture_window::execute(Path::new(db), Path::new(destination), run, rest);
         #[cfg(not(target_os = "linux"))]
