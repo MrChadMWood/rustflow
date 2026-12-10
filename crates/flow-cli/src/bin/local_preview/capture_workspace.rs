@@ -11,10 +11,11 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs::{self, File},
-    io::Read,
+    io::{self, Read, Write},
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 pub(in crate::runner) fn execute(
@@ -67,6 +68,36 @@ pub(in crate::runner) fn execute(
             write_response(&json!({
                 "version": 1, "source": source, "revision": head.revision, "cursor": head.cursor
             }))?;
+            Ok(0)
+        }
+        (Some("fetch"), [source, revision, commit, materialization]) => {
+            let revision: i64 = revision.parse().map_err(|_| Error::InboxConfig)?;
+            let after = revision.checked_sub(1).ok_or(Error::InboxConfig)?;
+            let page = reader.capture_batches(source, revision, after, 1)?;
+            let [batch] = page.batches.as_slice() else {
+                return Err(Error::InboxConfig);
+            };
+            if &batch.commit != commit || batch.capture.revision() != Some(revision) {
+                return Err(Error::InboxConfig);
+            }
+            let input = batch
+                .materializations
+                .iter()
+                .find(|input| &input.id == materialization)
+                .ok_or(Error::InboxConfig)?;
+            let cas = LocalArtifacts::open(&artifacts, NAMESPACE).map_err(|_| Error::Artifact)?;
+            // Verify the complete immutable value before emitting any bytes.
+            let bytes = cas
+                .read_verified(
+                    &input.artifact,
+                    capture::MAX_BATCH_BYTES as u64,
+                    Instant::now() + Duration::from_secs(5),
+                )
+                .map_err(|_| Error::Artifact)?;
+            io::stdout()
+                .lock()
+                .write_all(&bytes)
+                .map_err(|_| Error::Output)?;
             Ok(0)
         }
         (Some("record"), [source, revision, cursor, window, schema, kind]) => {

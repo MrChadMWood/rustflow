@@ -125,6 +125,7 @@ pub(crate) enum Error {
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
+    CaptureConfig,
 }
 
 impl Error {
@@ -178,6 +179,7 @@ impl Error {
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
+            Self::CaptureConfig => "invalid local capture workspace or pins; capture init requires a fresh directory",
         }.into()
     }
 }
@@ -875,7 +877,12 @@ fn command() -> Result<u8> {
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("capture") => {
             args.next();
-            return inbox_delivery::workspace::execute(args, io::stdin().lock());
+            return inbox_delivery::workspace::execute(args, io::stdin().lock()).map_err(|error| {
+                match error {
+                    Error::InboxConfig | Error::DatabasePath => Error::CaptureConfig,
+                    error => error,
+                }
+            });
         }
         #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
         Some("__sqlite_deferral_candidate") => {

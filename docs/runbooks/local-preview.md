@@ -637,6 +637,16 @@ incarnation identify separate progress. This command does not execute a
 source query or apply a destination effect; selecting a batch does not
 confirm consumption.
 
+To read an accepted input, pass its exact revision, commit and materialization
+from the pending page. The command verifies the retained bytes before writing
+them to stdout; it fails on a crossed pin, missing object or damaged bytes.
+Fetching never advances either checkpoint or consumption.
+
+```sh
+flow capture fetch ./orders-capture orders --revision "$revision" \
+  --commit "$commit" --materialization "$materialization" > retained.batch
+```
+
 The Linux preview creates a new owner-private directory with `native.sqlite`
 and `cas/` under a trusted parent on persistent local storage. Keep the
 directory and SQLite sidecars together across processes. Use a fresh path

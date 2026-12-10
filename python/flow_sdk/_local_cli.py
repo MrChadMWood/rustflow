@@ -173,6 +173,7 @@ def main(argv=None):
         ("record", "accept a completed batch or explicit empty poll"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
+        ("fetch", "write one exact accepted batch to stdout after byte verification"),
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
@@ -194,6 +195,10 @@ def main(argv=None):
             operation.add_argument(
                 "--reader", metavar="SCHEMA_SHA256=READER_SHA256", action="append", default=[]
             )
+        elif verb == "fetch":
+            operation.add_argument("--revision", type=int, required=True)
+            operation.add_argument("--commit", required=True)
+            operation.add_argument("--materialization", required=True)
     environment = commands.add_parser(
         "environment", help="show local environment diagnostics as JSON", allow_abbrev=False
     )
@@ -772,6 +777,8 @@ def main(argv=None):
                     options.consumer, options.target, options.target_incarnation,
                     options.policy, *options.reader,
                 ))
+            elif options.operation == "fetch":
+                args.extend((str(options.revision), options.commit, options.materialization))
             request = args, frame
         else:  # cancel
             request = local._cancel_request(
