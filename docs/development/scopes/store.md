@@ -1435,8 +1435,8 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
 verified wheel installation. Record the wheel's source and digest separately
 from the fixture and sidecar source; the launcher hashes all three staged
 executables. The mapped non-root operator initializes a fresh workspace through
-the installed capture engine and records three completed polls into the same
-native DB and CAS that the sidecar uses. The supervisor checks
+the installed capture engine and polls three sealed orders snapshots into the
+same native DB and CAS that the sidecar uses. The supervisor checks
 the producer's returned materialization IDs against read-only native metadata.
 The sidecar uses those exact IDs, verifies their CAS bytes, and applies the same
 ordered owner-pair and independent receipt checks.
@@ -1451,8 +1451,8 @@ and an independent consumer's backlog remain unchanged by those applications.
 The installed capture command emits distinct materializations on **one** source
 landing coordinate. P1/P3 in this mode denote sparse accepted source revisions;
 the native `--sparse-associated` control still proves distinct logical partition
-coordinates. The producer uses the native entry behind public `flow capture`;
-the split-role harness invokes the engine directly inside its isolated root.
+coordinates. The producer uses the native entry behind public `flow capture
+poll`; the split-role harness invokes the engine directly inside its isolated root.
 The merge sidecar and receipt authority still use private fixture provisioning.
 This composition does not exercise public dispatch, source querying, or trigger
 execution.
