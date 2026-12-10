@@ -164,7 +164,10 @@ def render(state):
         if key in reconciliation:
             lines.append(f"**{label}:** {reconciliation[key]}")
     if state.get("historical_context"):
-        lines += ["", f"[Prior work and worker inventory]({Path(state['historical_context']).name}). "
+        history = PurePosixPath(state["historical_context"])
+        link = (history.relative_to(".todo") if history.is_relative_to(".todo")
+                else PurePosixPath("..") / history)
+        lines += ["", f"[Prior work and worker inventory]({link.as_posix()}). "
                   "Retained job and validation records are indexed in [the ledger](state.json)."]
     for name in ("blockers", "holds"):
         if state[name]:
