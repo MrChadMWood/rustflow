@@ -246,7 +246,35 @@ function crossRunDelivery(v, run, root, confirmation, window) {
         && window.pending.batches.some(b => b.commit === v.held_producer_commit);
 }
 
-async function captureLineage(v, confirmation, window, delivery) {
+const jsonDigest = async value => `sha256:${await sha256(new TextEncoder().encode(JSON.stringify(value)))}`;
+
+async function historicalOrdersTarget(target, definition, confirmation, scope, root) {
+    if (!shape(target, "version", "schema", "declared_transform", "observation")
+        || target.declared_transform !== null) return false;
+    const observed = target.observation;
+    if (observed === null) return target.version === null && target.schema === null;
+    if (!(shape(observed, "identity", "receipt_digest", "changed_rows")
+        && digest(observed.identity) && digest(observed.receipt_digest) && digest(target.version)
+        && [0, 1].includes(observed.changed_rows))) return false;
+    const ddl = "CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT";
+    if (target.schema !== `sha256:${await sha256(new TextEncoder().encode(ddl))}`) return false;
+    if (observed.receipt_digest !== await jsonDigest(["rustflow/orders-target-receipt/v1", definition,
+        confirmation.operation, confirmation.input_selection_digest, observed.changed_rows,
+        observed.identity, target.schema, target.version])) return false;
+    // Match Rust's Confirmation serialization, retaining a u64 generation
+    // as its validated decimal token rather than rounding through a JS number.
+    const scopeFields = JSON.stringify({
+        namespace: root.native.workspace, consumer: scope.consumer,
+        target: scope.target, target_incarnation: scope.target_incarnation,
+    });
+    const nativeScope = `${scopeFields.slice(0, -1)},"generation":${scope.generation}}`;
+    const fields = JSON.stringify([confirmation.operation, confirmation.input_selection_digest,
+        observed.receipt_digest, [confirmation.materialization], observed.changed_rows]);
+    const outcome = `["rustflow/consumption-confirmation/v1",${nativeScope},${fields.slice(1)}`;
+    return confirmation.retained_confirmation.outcome_digest === `sha256:${await sha256(new TextEncoder().encode(outcome))}`;
+}
+
+async function captureLineage(v, confirmation, window, delivery, root) {
     if (!shape(v, "format", "source", "landing", "producer", "consumer", "target")
         || v.format !== "rustflow.catalog-orders-capture-lineage/1") return false;
     const {source: s, landing: l, producer: p, consumer: c, target: t} = v;
@@ -265,11 +293,10 @@ async function captureLineage(v, confirmation, window, delivery) {
         && p.invocation.run === delivery.producer_run && digest(p.definition)
         && shape(c, "invocation", "definition", "confirmation_commit") && invocation(c.invocation)
         && Object.keys(c.invocation).every(key => c.invocation[key] === confirmation.consumer_invocation[key])
-        && c.confirmation_commit === confirmation.retained_confirmation.commit && digest(c.definition)
-        && shape(t, "version", "schema", "declared_transform") && Object.values(t).every(value => value === null))) return false;
-    const schema = async (domain, columns) => `sha256:${await sha256(new TextEncoder().encode(JSON.stringify([domain, columns])))}`;
-    return s.schema === await schema("fixture-order-columns-v1", s.columns)
-        && l.schema === await schema("json-row-shape-v1", l.columns);
+        && c.confirmation_commit === confirmation.retained_confirmation.commit && digest(c.definition))) return false;
+    return s.schema === await jsonDigest(["fixture-order-columns-v1", s.columns])
+        && l.schema === await jsonDigest(["json-row-shape-v1", l.columns])
+        && await historicalOrdersTarget(t, c.definition, confirmation, window.pending.scope, root);
 }
 
 // This version hashes the whole run detail using sorted object keys (the
@@ -395,7 +422,7 @@ export async function openCatalog() {
             if (hasCrossRunDelivery) check(hasCaptureWindow && hasConsumptionEvidence && !hasInvocationEvidence
                 && crossRunDelivery(v.cross_run_delivery, id, root, v.consumption_evidence, v.capture_window));
             if (hasCaptureLineage) check(hasCrossRunDelivery
-                && await captureLineage(v.capture_lineage, v.consumption_evidence, v.capture_window, v.cross_run_delivery));
+                && await captureLineage(v.capture_lineage, v.consumption_evidence, v.capture_window, v.cross_run_delivery, root));
             if (hasReconciledSensor) check(!hasInvocationEvidence && !hasConsumptionEvidence && !hasCaptureWindow
                 && !hasCrossRunDelivery && await reconciledSensor(v, id, root), "Invalid reconciled sensor detail");
             return v;

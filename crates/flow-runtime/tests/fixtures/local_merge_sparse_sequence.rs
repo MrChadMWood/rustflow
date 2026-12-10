@@ -1882,10 +1882,62 @@ fn check_pair_with_policy(
                     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
                     json!({"snapshot":path,"snapshot_sha256":blob_digest(bytes),"through":through})
                 };
-                if sensor {
+                let expected_lineage = if sensor {
                     pins["source_observation"] =
                         source_observation("lineage-original.json", ORIGINAL, 1);
-                }
+                    pins["target_observation_db"] = json!(dest);
+                    let db = Connection::open_with_flags(&dest, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                        .unwrap();
+                    let (ddl, historical, live, target): (String, Vec<u8>, Vec<u8>, String) = db
+                        .query_row(
+                            "SELECT h.ddl, h.body, o.body, h.target
+                             FROM initial_orders_observation h, orders o
+                             WHERE h.operation = ?1 AND o.id = 1
+                               AND h.ddl = (SELECT sql FROM sqlite_schema WHERE name = 'orders')",
+                            [original.intent.operation()],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        )
+                        .unwrap();
+                    assert_eq!(historical, first_body.as_bytes());
+                    assert_eq!(live, third_body.as_bytes());
+                    assert_ne!(historical, live);
+                    let hash = |bytes: Vec<u8>| blob_digest(&bytes);
+                    let schema = blob_digest(ddl.as_bytes());
+                    let version = hash(
+                        serde_json::to_vec(&(
+                            "rustflow/orders-target-row/v1",
+                            &schema,
+                            1,
+                            blob_digest(&historical),
+                        ))
+                        .unwrap(),
+                    );
+                    assert_eq!(
+                        target,
+                        hash(
+                            serde_json::to_vec(&(
+                                "rustflow/orders-owner-target/v1",
+                                &dest,
+                                pair["device"].as_u64().unwrap(),
+                                pair["inode"].as_u64().unwrap(),
+                                &original.manifest,
+                            ))
+                            .unwrap()
+                        )
+                    );
+                    Some((
+                        original.manifest.as_str(),
+                        json!({
+                            "version": version, "schema": schema, "declared_transform": null,
+                            "observation": {
+                                "identity": target, "receipt_digest": confirmation.receipt_digest(),
+                                "changed_rows": confirmation.changed_rows(),
+                            },
+                        }),
+                    ))
+                } else {
+                    None
+                };
                 let publication = json_reply(export(&pins));
                 assert!(publication["generation"].is_string(), "{publication}");
                 let active = catalog.join("catalog-v1.json");
@@ -1900,6 +1952,34 @@ fn check_pair_with_policy(
                     corrected["source_observation"] =
                         source_observation("lineage-correction.json", CORRECTION, 3);
                     refused(export(&corrected), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    // The real later row has the same target schema. Keep
+                    // the initial keys and receipt; replace just its bytes.
+                    let alternate = private.join("alternate-orders.sqlite");
+                    fs::copy(&dest, &alternate).unwrap();
+                    assign_role(&alternate, OPERATOR);
+                    fs::set_permissions(&alternate, fs::Permissions::from_mode(0o640)).unwrap();
+                    // Establish that this locator is eligible before injecting
+                    // the substitution; path or permission alone cannot refuse it.
+                    flow_runtime::orders_target::verify(
+                        &alternate,
+                        OPERATOR,
+                        &original.manifest,
+                        &confirmation,
+                    )
+                    .unwrap();
+                    let clone = Connection::open(&alternate).unwrap();
+                    assert_eq!(
+                        clone.execute(
+                            "UPDATE initial_orders_observation SET body = (SELECT body FROM orders WHERE id = 1)",
+                            [],
+                        ).unwrap(),
+                        1
+                    );
+                    drop(clone);
+                    let mut substituted = pins.clone();
+                    substituted["target_observation_db"] = json!(alternate);
+                    refused(export(&substituted), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    assert_eq!(fs::read(&dest).unwrap(), target_bytes);
                     // Equal columns and projected rows cannot substitute
                     // for the exact snapshot bytes in the accepted window.
                     corrected["source_observation"] = source_observation(
@@ -1921,7 +2001,7 @@ fn check_pair_with_policy(
                     &scope.digest(),
                     p1,
                     p3,
-                    sensor.then_some(original.manifest.as_str()),
+                    expected_lineage,
                 );
             }
             eprintln!(
@@ -2181,7 +2261,7 @@ fn verify_cross_run_projection(
     scope: &str,
     first: &flow_model::native_selection::SelectedCapture,
     held_input: &flow_model::native_selection::SelectedCapture,
-    consumer_definition: Option<&str>,
+    expected_lineage: Option<(&str, Value)>,
 ) {
     let read = |reference: &Value| -> Value {
         let path = reference["path"].as_str().unwrap();
@@ -2197,7 +2277,7 @@ fn verify_cross_run_projection(
     };
     let page = read(&row["detail"]);
     let detail = &page["data"];
-    if let Some(definition) = consumer_definition {
+    if let Some((definition, target)) = expected_lineage {
         let lineage = &detail["capture_lineage"];
         let landing_columns = [
             ["order", "string"],
@@ -2234,10 +2314,7 @@ fn verify_cross_run_projection(
             lineage["consumer"]["invocation"],
             detail["consumption_evidence"]["consumer_invocation"]
         );
-        assert_eq!(
-            lineage["target"],
-            json!({"version":null,"schema":null,"declared_transform":null})
-        );
+        assert_eq!(lineage["target"], target);
     } else {
         assert!(detail.get("capture_lineage").is_none());
     }

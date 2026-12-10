@@ -1180,7 +1180,7 @@ The three owner-controlled config shapes are concrete in
   the configured operator UID. Both use Linux `SO_PEERCRED`. Group membership
   is access, not authority. The one-shot request
   identifies only the configured binding; the service verifies and returns
-  only its original receipt. The protocol supplies no path, actor, proof,
+  only its original receipt. The request supplies no path, actor, proof,
   arbitrary query or apply mode, and cannot use the inbox.
 - `reconcile` takes `binding`, `native_db`, an exact held
   attempt and generation, and deployment-owned `actor` and `reason`. It
@@ -1560,6 +1560,18 @@ Repeating the same wake retains its original request and invocation. An
 unresolved effect remains held; recovery still uses `reconcile` and the
 independent receipt account. This path has no background timer, arbitrary
 sensor body, general dispatch service, or automatic sweep.
+
+For the initial member of a newly provisioned sensor pair, the same FULL
+SQLite transaction retains the observed one-row `orders` bytes and table DDL
+alongside the effect and receipt. The receipt digest commits to that content
+version, schema, owner-associated target identity, exact operation and
+selection, and consumer Definition. The read-only receipt service verifies
+the retained bytes and returns the receipt with its bounded observation
+commitment fields; neither the successor nor the private non-sensor route
+produces this observation. The joined static publisher can verify it against
+the native confirmation without reading the current `orders` table. See the
+[static catalog profile](../../../web/catalog/README.md) for the optional
+historical locator and the limits of the observation.
 
 Exercise the installed scheduled producer and mapped sensor sidecar with:
 

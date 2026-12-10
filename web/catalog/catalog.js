@@ -252,8 +252,15 @@ function showCaptureLineage(parent, point) {
     field(dl, "Confirmation commit", point.consumer.confirmation_commit);
     field(dl, "Target version", point.target.version);
     field(dl, "Target schema", point.target.schema);
+    if (point.target.observation) {
+        field(dl, "Observed target identity", point.target.observation.identity);
+        field(dl, "Destination receipt digest", point.target.observation.receipt_digest);
+    }
     field(dl, "Declared target transform", point.target.declared_transform);
-    add(section, "p", "The accepted source snapshot projects to the verified landing bytes. The retained confirmation identifies their consumer; it supplies no target schema or transform declaration.");
+    add(section, "p", "The accepted source snapshot projects to the verified landing bytes. The retained confirmation identifies their consumer.");
+    if (point.target.observation) {
+        add(section, "p", "The initial destination transaction retained this orders table observation. It does not establish current target state, a transform declaration, or destination finality.");
+    }
 }
 
 let busy = false;

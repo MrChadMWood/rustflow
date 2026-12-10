@@ -186,6 +186,7 @@ enum DeliverySelection<'a> {
     CrossRun {
         pins: CatalogCrossRunCaptureDeliverySelection<'a>,
         source_observation: Option<&'a lineage::SourceObservation>,
+        target_observation_db: Option<&'a Path>,
     },
 }
 
@@ -199,23 +200,26 @@ fn publish_delivery(
     delivery: DeliverySelection<'_>,
 ) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
-    let (result, source_observation) = match &delivery {
+    let (result, source_observation, target_observation_db) = match &delivery {
         DeliverySelection::SameRun(p) => (
             store.read_catalog_export_with_capture_delivery(run, pins, pending, p),
+            None,
             None,
         ),
         DeliverySelection::CrossRun {
             pins: p,
             source_observation,
+            target_observation_db,
         } => (
             store.read_catalog_export_with_cross_run_capture_delivery(run, pins, pending, p),
             *source_observation,
+            *target_observation_db,
         ),
     };
     let (read, window, confirmed, held) = result.map_err(|_| UNAVAILABLE)?;
     drop(store);
     let capture_lineage = source_observation
-        .map(|source| lineage::project(db, &window, &confirmed, source))
+        .map(|source| lineage::project(db, &window, &confirmed, source, target_observation_db))
         .transpose()?;
     let invocation = invocation_detail::project_point(&held.invocation, Some(&held));
     let mut details = Details {

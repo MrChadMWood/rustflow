@@ -173,6 +173,23 @@ impl Association {
         &self.original
     }
 
+    pub(super) fn initial_observation_target(
+        &self,
+        binding: &Binding,
+    ) -> Result<Option<String>, Error> {
+        if self.sensor().is_none() || binding.identity != self.original.identity {
+            return Ok(None);
+        }
+        super::digest(&(
+            "rustflow/orders-owner-target/v1",
+            &self.merge_db,
+            self.device,
+            self.inode,
+            &self.original.identity,
+        ))
+        .map(Some)
+    }
+
     pub(super) fn check_publication(&self, profile: &str, report: &[u8]) -> Result<(), Error> {
         if self
             .publication

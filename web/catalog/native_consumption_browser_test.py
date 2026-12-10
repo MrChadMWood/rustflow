@@ -186,6 +186,7 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                     expect(hold).to_contain_text(joined["held_invocation"]["run"])
                 if lineage := joined.get("lineage"):
                     region = page.get_by_role("region", name="Verified source-to-landing lineage")
+                    target = lineage["target"]
                     for label, value in (
                         ("Source snapshot digest", lineage["source"]["snapshot_digest"]),
                         ("Observed source schema", lineage["source"]["schema"]),
@@ -197,7 +198,10 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                         ("Producer Definition", lineage["producer"]["definition"]),
                         ("Confirmed consumer Definition", lineage["consumer"]["definition"]),
                         ("Confirmation commit", receipt["commit"]),
-                        ("Target version", "Unknown"), ("Target schema", "Unknown"),
+                        ("Target version", target["version"]),
+                        ("Target schema", target["schema"]),
+                        ("Observed target identity", target["observation"]["identity"]),
+                        ("Destination receipt digest", target["observation"]["receipt_digest"]),
                         ("Declared target transform", "Unknown"),
                     ):
                         expect(region.locator(f"dt:text-is('{label}') + dd")).to_have_text(value)
@@ -229,6 +233,10 @@ def ordered_sensor_request(scope, materialization):
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def json_digest(value):
+    return "sha256:" + hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
+
+
 def check_capture_lineage(detail, point):
     lineage = detail["capture_lineage"]
     assert lineage["format"] == "rustflow.catalog-orders-capture-lineage/1"
@@ -241,9 +249,6 @@ def check_capture_lineage(detail, point):
 
     def digest(value):
         return "sha256:" + hashlib.sha256(value).hexdigest()
-
-    def json_digest(value):
-        return digest(json.dumps(value, separators=(",", ":")).encode())
 
     assert source["columns"] == source_columns
     assert source["commit"] == original["commit"] == point["producer_commit"]
@@ -264,7 +269,22 @@ def check_capture_lineage(detail, point):
     assert lineage["producer"]["definition"] == digest(b"rustflow/scheduled-orders-batch-reader/v1")
     assert lineage["consumer"]["invocation"] == point["consumer_invocation"]
     assert lineage["consumer"]["confirmation_commit"] == point["retained_confirmation"]["commit"]
-    assert lineage["target"] == {"version": None, "schema": None, "declared_transform": None}
+    target = lineage["target"]
+    ddl = b"CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT"
+    assert target["schema"] == digest(ddl)
+    assert target["version"] == json_digest([
+        "rustflow/orders-target-row/v1", target["schema"], 1, landing["artifact_digest"],
+    ])
+    assert target["declared_transform"] is None
+    observed = target["observation"]
+    assert observed["changed_rows"] == 1
+    assert observed["receipt_digest"] == json_digest([
+        "rustflow/orders-target-receipt/v1", lineage["consumer"]["definition"],
+        point["operation"], point["input_selection_digest"], observed["changed_rows"],
+        observed["identity"], target["schema"], target["version"],
+    ])
+    assert len({target["schema"], target["version"], observed["receipt_digest"],
+                observed["identity"], landing["artifact_digest"], landing["schema"]}) == 6
     return lineage
 
 
@@ -330,16 +350,31 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
         try:
             browse(browser, url, detail["id"], root, point, paths, joined=joined, cross_run=scheduled)
             if sensor:
-                with tempfile.TemporaryDirectory(prefix="rf-crossed-landing-") as temp:
-                    forged = Path(temp) / "catalog"
-                    shutil.copytree(directory, forged)
+                def wrong_landing(run_detail):
+                    run_detail["capture_lineage"]["landing"]["materialization"] = held_input
 
-                    def wrong_landing(run_detail):
-                        run_detail["capture_lineage"]["landing"]["materialization"] = held_input
+                def wrong_target(run_detail):
+                    lineage = run_detail["capture_lineage"]
+                    target = lineage["target"]
+                    observed = target["observation"]
+                    # Same schema, alternate row bytes. Recompute the claimed
+                    # receipt too; it still cannot match the native outcome.
+                    correction = b'[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]'
+                    body = "sha256:" + hashlib.sha256(correction).hexdigest()
+                    target["version"] = json_digest(["rustflow/orders-target-row/v1", target["schema"], 1, body])
+                    observed["receipt_digest"] = json_digest([
+                        "rustflow/orders-target-receipt/v1", lineage["consumer"]["definition"],
+                        point["operation"], point["input_selection_digest"], observed["changed_rows"],
+                        observed["identity"], target["schema"], target["version"],
+                    ])
 
-                    bad_root, _, bad_paths = reseal_run_detail(forged, wrong_landing, publisher_lock=False)
-                    with server(forged.parent) as bad_url:
-                        browse(browser, bad_url, detail["id"], bad_root, point, bad_paths, mixed=True)
+                for substitute in (wrong_landing, wrong_target):
+                    with tempfile.TemporaryDirectory(prefix="rf-crossed-evidence-") as temp:
+                        forged = Path(temp) / "catalog"
+                        shutil.copytree(directory, forged)
+                        bad_root, _, bad_paths = reseal_run_detail(forged, substitute, publisher_lock=False)
+                        with server(forged.parent) as bad_url:
+                            browse(browser, bad_url, detail["id"], bad_root, point, bad_paths, mixed=True)
         finally:
             browser.close()
     route = "Sensor-launched cross-run merge" if sensor else (

@@ -19,6 +19,9 @@ pub mod operator_recovery;
 #[cfg(target_os = "linux")]
 pub mod orders_snapshot;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod orders_target;
+#[cfg(target_os = "linux")]
 pub mod output;
 pub mod partitioned_once;
 pub mod protected_consumption;

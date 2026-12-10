@@ -2,7 +2,7 @@
 //! not an operation, database path or arbitrary receipt query.
 use super::{Binding, CONFIG, UNCONFIRMED, destination};
 use flow_model::{Error, native_consumption::ConsumptionConfirmation};
-use flow_runtime::operator_recovery::unix_inbox::endpoint_mode;
+use flow_runtime::{operator_recovery::unix_inbox::endpoint_mode, orders_target::Observation};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::net::{
     AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
@@ -106,8 +106,13 @@ fn serve_connection(
 ) -> Result<(), Error> {
     authenticate(&stream, binding.roles.operator_uid)?;
     check_request(&mut stream, &binding.identity)?;
-    let receipt = reader.read(binding)?.canonical_json();
-    write(&mut stream, receipt.as_bytes())
+    let (receipt, observation) = reader.read(binding)?;
+    let mut reply = receipt.canonical_json();
+    if let Some(observation) = observation {
+        reply.push('\n');
+        reply.push_str(&serde_json::to_string(&observation).map_err(|_| UNCONFIRMED)?);
+    }
+    write(&mut stream, reply.as_bytes())
 }
 
 fn read_reply(
@@ -116,7 +121,12 @@ fn read_reply(
 ) -> Result<ConsumptionConfirmation, Error> {
     let mut reply = [0; MAX_RECEIPT + 1];
     let raw = std::str::from_utf8(frame(stream, &mut reply)?).map_err(|_| UNCONFIRMED)?;
-    destination::parse_confirmation(binding, raw)
+    if let Some((receipt, proof)) = raw.split_once('\n') {
+        let observation: Observation = serde_json::from_str(proof).map_err(|_| UNCONFIRMED)?;
+        destination::parse_confirmation(binding, receipt, Some(&observation))
+    } else {
+        destination::parse_confirmation(binding, raw, None)
+    }
 }
 
 pub(crate) fn authenticate(fd: impl std::os::fd::AsFd, expected_uid: u32) -> Result<(), Error> {
@@ -264,7 +274,8 @@ mod tests {
         assert!(reader.read(&binding).is_err());
         writer.apply(&binding, b"order", || true).unwrap();
         drop(writer);
-        let exact = reader.read(&binding).unwrap();
+        let (exact, observation) = reader.read(&binding).unwrap();
+        assert!(observation.is_none());
         assert_eq!(exact.changed_rows(), 0);
         assert!(intent.matches_confirmation(&exact));
         let unchanged = fs::read(&db).unwrap();

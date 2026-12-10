@@ -128,7 +128,7 @@ fn admission(
     }
     private_artifacts(&dispatch.artifact_root, uid)?;
     let prior = if let Some(original) = pair.predecessor(&binding) {
-        let Some(prior) = confirmed_predecessor(&store, &dispatch.native_db, original, true)?
+        let Some(prior) = confirmed_predecessor(&store, &dispatch.native_db, original, &pair)?
         else {
             return Ok(None);
         };

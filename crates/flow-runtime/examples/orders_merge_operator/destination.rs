@@ -2,7 +2,10 @@
 //! not a connection or an API. Only the owner route provisions a database.
 use super::{Binding, CONFIG, UNCONFIRMED, target_manifest::Association};
 use flow_model::{Error, identity::blob_digest, native_consumption::ConsumptionConfirmation};
-use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
+use flow_runtime::{
+    operator_recovery::unix_inbox::trusted_parents,
+    orders_target::{self, ORDERED_PAIR, ORDERS_SCHEMA, Observation},
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     fs,
@@ -14,13 +17,13 @@ use std::{
 pub(super) const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const READ_RECEIPT: &str = "SELECT confirmation FROM receipts WHERE operation = ?1";
 const READ_IDENTITY: &str = "SELECT identity FROM merge_binding WHERE singleton = 1";
-const ORDERED_PAIR: u32 = 0x52464d50; // RFMP
 
 struct Authorized {
     conn: Connection,
     anchor: String,
     exact: String,
     ordered_pair: bool,
+    initial_observation_target: Option<String>,
 }
 
 pub(super) struct PriorReceipt {
@@ -48,11 +51,14 @@ pub(super) fn initialize(path: &Path, anchor: &str) -> Result<(), Error> {
     let tx = conn.transaction().map_err(|_| CONFIG)?;
     tx.pragma_update(None, "application_id", ORDERED_PAIR)
         .map_err(|_| CONFIG)?;
-    tx.execute_batch(
+    tx.execute_batch(&format!(
         "CREATE TABLE merge_binding (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), identity TEXT NOT NULL) STRICT;
-         CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT;
-         CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL) STRICT;",
-    )
+         {ORDERS_SCHEMA};
+         CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL) STRICT;
+         CREATE TABLE initial_orders_observation (
+             operation TEXT PRIMARY KEY, target TEXT NOT NULL, ddl TEXT NOT NULL, body BLOB NOT NULL
+         ) STRICT;",
+    ))
     .map_err(|_| CONFIG)?;
     tx.execute("INSERT INTO merge_binding VALUES (1, ?1)", [anchor])
         .map_err(|_| CONFIG)?;
@@ -117,6 +123,10 @@ fn open(
         anchor: anchor.into(),
         exact: binding.identity.clone(),
         ordered_pair,
+        initial_observation_target: association
+            .map(|pair| pair.initial_observation_target(binding))
+            .transpose()?
+            .flatten(),
     })
 }
 
@@ -211,8 +221,29 @@ impl Writer {
              WHERE orders.body IS NOT excluded.body",
             [payload],
         )?;
-        let saved =
-            confirmation(binding, changed as u64).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let observation = if let Some(target) = &self.0.initial_observation_target {
+            // Read back the actual bounded table in the effect transaction.
+            // There is exactly one row in this adapter's observed table.
+            let (ddl, body): (String, Vec<u8>) = tx.query_row(
+                "SELECT s.sql, o.body FROM sqlite_schema s, orders o
+                 WHERE s.type = 'table' AND s.name = 'orders' AND s.sql = ?1
+                   AND o.id = 1 AND NOT EXISTS (SELECT 1 FROM orders WHERE id <> 1)
+                   AND length(o.body) <= ?2",
+                params![ORDERS_SCHEMA, super::INPUT_LIMIT as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let observation = Observation::from_row(target.clone(), &ddl, &body)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            tx.execute(
+                "INSERT INTO initial_orders_observation VALUES (?1, ?2, ?3, ?4)",
+                params![operation, target, ddl, body],
+            )?;
+            Some(observation)
+        } else {
+            None
+        };
+        let saved = confirmation(binding, changed as u64, observation.as_ref())
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
         tx.execute(
             "INSERT INTO receipts VALUES (?1, ?2)",
             params![operation, saved.canonical_json()],
@@ -230,9 +261,27 @@ impl OriginalReader {
         open(path, binding, association, OpenFlags::SQLITE_OPEN_READ_ONLY).map(Self)
     }
 
-    pub(super) fn read(&self, binding: &Binding) -> Result<ConsumptionConfirmation, Error> {
+    pub(super) fn read(
+        &self,
+        binding: &Binding,
+    ) -> Result<(ConsumptionConfirmation, Option<Observation>), Error> {
         if binding.identity != self.0.exact {
             return Err(UNCONFIRMED);
+        }
+        if let Some(target) = &self.0.initial_observation_target {
+            let (raw, observation) = orders_target::read_retained(
+                &self.0.conn,
+                &binding.identity,
+                binding.intent.operation(),
+            )
+            .map_err(|_| UNCONFIRMED)?;
+            if &observation.identity != target {
+                return Err(UNCONFIRMED);
+            }
+            return Ok((
+                parse_confirmation(binding, &raw, Some(&observation))?,
+                Some(observation),
+            ));
         }
         // Bound the read even if a provisioned DB has a bad receipt.
         let raw: String = self
@@ -250,23 +299,39 @@ impl OriginalReader {
                 |row| row.get(0),
             )
             .map_err(|_| UNCONFIRMED)?;
-        parse_confirmation(binding, &raw)
+        Ok((parse_confirmation(binding, &raw, None)?, None))
     }
 }
 
-fn confirmation(binding: &Binding, count: u64) -> Result<ConsumptionConfirmation, Error> {
-    let digest =
-        blob_digest(format!("{ADAPTER}\0{}\0{count}", binding.intent.canonical_json()).as_bytes());
+fn confirmation(
+    binding: &Binding,
+    count: u64,
+    observation: Option<&Observation>,
+) -> Result<ConsumptionConfirmation, Error> {
+    let digest = if let Some(observation) = observation {
+        observation.receipt_digest(
+            &binding.identity,
+            binding.intent.operation(),
+            binding.intent.selection_digest(),
+            count,
+        )?
+    } else {
+        blob_digest(format!("{ADAPTER}\0{}\0{count}", binding.intent.canonical_json()).as_bytes())
+    };
     ConsumptionConfirmation::for_intent(&binding.intent, &digest, count)
 }
 
 pub(super) fn parse_confirmation(
     binding: &Binding,
     raw: &str,
+    observation: Option<&Observation>,
 ) -> Result<ConsumptionConfirmation, Error> {
     let saved = ConsumptionConfirmation::parse_retained(raw, &binding.deployment.namespace)
         .map_err(|_| UNCONFIRMED)?;
-    if saved.changed_rows() > 1 || saved != confirmation(binding, saved.changed_rows())? {
+    if saved.changed_rows() > 1
+        || saved
+            != confirmation(binding, saved.changed_rows(), observation).map_err(|_| UNCONFIRMED)?
+    {
         return Err(UNCONFIRMED);
     }
     Ok(saved)

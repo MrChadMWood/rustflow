@@ -1,7 +1,9 @@
 //! One verified stock orders projection, anchored to the joined native read.
 use super::{CatalogCaptureWindow, Error, UNAVAILABLE};
 use flow_model::{identity::blob_digest, native_task::Checkpoint};
-use flow_runtime::{operator_recovery::unix_inbox::trusted_parents, orders_snapshot};
+use flow_runtime::{
+    operator_recovery::unix_inbox::trusted_parents, orders_snapshot, orders_target,
+};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CatalogConsumptionEvidence, CatalogConsumptionPoint},
@@ -35,6 +37,7 @@ pub(super) fn project(
     window: &CatalogCaptureWindow,
     confirmed: &CatalogConsumptionPoint,
     source: &SourceObservation,
+    target_db: Option<&Path>,
 ) -> Result<Value, Error> {
     let [batch] = window.original.batches() else {
         return Err(UNAVAILABLE);
@@ -95,6 +98,23 @@ pub(super) fn project(
     let landing_schema = blob_digest(
         &serde_json::to_vec(&("json-row-shape-v1", LANDING_SHAPE)).map_err(|_| UNAVAILABLE)?,
     );
+    let target = if let Some(path) = target_db {
+        let confirmation = &delivery.confirmation;
+        let observed = orders_target::verify(path, uid, consumer_definition, confirmation)
+            .map_err(|_| UNAVAILABLE)?;
+        json!({
+            "version": observed.version,
+            "schema": observed.schema,
+            "declared_transform": null,
+            "observation": {
+                "identity": observed.identity,
+                "receipt_digest": confirmation.receipt_digest(),
+                "changed_rows": confirmation.changed_rows(),
+            },
+        })
+    } else {
+        json!({"version": null, "schema": null, "declared_transform": null, "observation": null})
+    };
     Ok(json!({
         "format": "rustflow.catalog-orders-capture-lineage/1",
         "source": {
@@ -120,6 +140,6 @@ pub(super) fn project(
             "definition": consumer_definition,
             "confirmation_commit": delivery.consumer_receipt.completion.commit,
         },
-        "target": {"version": null, "schema": null, "declared_transform": null},
+        "target": target,
     }))
 }

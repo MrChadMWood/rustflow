@@ -347,9 +347,7 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str, sensor_launch: bool) -> Result
         .and_then(|pair| pair.predecessor(&binding).map(|original| (pair, original)))
     {
         Some((pair, original)) => {
-            let Some(prior) =
-                confirmed_predecessor(&store, &cfg.native_db, original, pair.is_provisioned())?
-            else {
+            let Some(prior) = confirmed_predecessor(&store, &cfg.native_db, original, pair)? else {
                 return Ok(json!({"version":1,"status":"not_admitted"}));
             };
             Some(prior)
@@ -425,7 +423,7 @@ fn confirmed_predecessor(
     store: &SqliteTaskStore,
     native_db: &Path,
     original: &Binding,
-    provisioned: bool,
+    pair: &target_manifest::Association,
 ) -> Result<Option<destination::PriorReceipt>, Error> {
     let audit = store
         .lookup_consumption_reconciliation(&original.id)
@@ -439,7 +437,7 @@ fn confirmed_predecessor(
             return Err(CONFIG);
         }
         record.confirmation
-    } else if provisioned {
+    } else if pair.is_provisioned() {
         let [input] = original.intent.inputs() else {
             return Err(CONFIG);
         };
@@ -461,11 +459,16 @@ fn confirmed_predecessor(
         return Ok(None);
     };
     check_native_binding(native_db, original)?;
-    if !original.intent.matches_confirmation(&confirmation) {
+    if !original.intent.matches_confirmation(&confirmation) || confirmation.changed_rows() > 1 {
         return Err(CONFIG);
     }
     let confirmation = confirmation.canonical_json();
-    destination::parse_confirmation(original, &confirmation).map_err(|_| CONFIG)?;
+    // The sensor's receipt commits historical evidence. Its exact native
+    // bytes still have to match the destination receipt under the write lock.
+    // Successor admission does not depend on access to the historical bytes.
+    if pair.sensor().is_none() {
+        destination::parse_confirmation(original, &confirmation, None).map_err(|_| CONFIG)?;
+    }
     Ok(Some(destination::PriorReceipt {
         operation: original.intent.operation().into(),
         confirmation,

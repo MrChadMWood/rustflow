@@ -239,7 +239,8 @@ the cross-run profile can also include:
   "snapshot": "/absolute/private/retained-orders.json",
   "snapshot_sha256": "sha256:<digest of the original sealed snapshot bytes>",
   "through": 1
-}
+},
+"target_observation_db": "/absolute/private/owner-pair/target/orders.sqlite"
 ```
 
 The snapshot and `through` locate the initial source window for verification;
@@ -251,17 +252,33 @@ the producer Definition and the confirmed consumer's exact initial ordered
 recipe binding and Definition. The sealed run detail reports a verified
 source-to-landing projection, including distinct source schema, landing
 schema, artifact and materialization identities. The landing JSON reports
-integer values without copying the source's declared widths. Target version, target
-schema and declared target transform display **Unknown**. Neither the
-consumer Definition digest nor the held successor authenticates a target
-observation or a transform declaration.
+integer values without copying the source's declared widths.
 
-Omit `source_observation` for the delivery-only view. A requested proof is
-refused rather than published if required evidence is unavailable or
-contradictory. The mapped sensor check substitutes both the real later
-correction snapshot and alternate bytes that produce identical original rows;
-both leave the active seal unchanged. The browser also refuses a resealed
-detail that substitutes the held input as the verified landing.
+The optional `target_observation_db` is a read-only locator for retained
+evidence. The owner-provisioned sensor's initial merge stores the observed
+one-row orders table bytes and table DDL in the same SQLite transaction as
+the order effect and receipt. The independently opened receipt service
+checks the owner-associated target and verifies that the receipt commits to
+the observation, the exact operation and selection, and the consumer
+Definition. Publication compares the original destination receipt byte for
+byte with the native confirmation and recomputes its observation commitment.
+It reads the retained row rather than the current orders table. The detached
+detail contains the target identity, table DDL digest, content version and
+destination receipt digest; it does not carry the row bytes or database path.
+This is an observation of that transaction's orders table. The transform
+declaration stays **Unknown**, and the observation supplies no application
+authority or evidence of destination finality.
+
+Omit `target_observation_db` to leave target version and schema **Unknown**.
+Omit both locators for the delivery-only view. A receipt written without the
+observation commitment cannot authenticate an earlier target version. A
+requested proof is refused if evidence is unavailable or contradictory. The
+mapped sensor test refuses the real later source snapshot, alternate source
+bytes with identical landing rows, and the genuine correction's target row
+under the initial receipt and equal target schema. Those refusals leave the
+active seal unchanged.
+The detached browser verifies the observation against the native outcome digest
+and refuses resealed substitutions of the held landing input or target version.
 
 The scheduled orders fixture exercises that profile against the owner-provisioned
 ordered merge, launching both consumers through the bounded sensor wake.

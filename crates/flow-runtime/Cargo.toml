@@ -14,6 +14,9 @@ serde.workspace = true
 flow-store = { path = "../flow-store" }
 rustix = { workspace = true, features = ["net"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rusqlite.workspace = true
+
 [features]
 operator-observation-reader = ["rustix/time"]
 # Explicit offline trusted_builder proof only; no operator or installed feature enables it.
