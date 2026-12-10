@@ -94,6 +94,30 @@ class QualificationTests(unittest.TestCase):
                     )],
                 )
 
+    def test_postgres_scalar_renewal_has_one_serial_journey_with_fixture_image(self):
+        spec = qualify.journey("postgres_preview", "--renewal", name="postgres-scalar-renewal")
+        self.assertEqual(
+            [group for group, checks in qualify.JOURNEYS for check in checks
+             if check == spec],
+            ["serial-regressions"],
+        )
+        lane = self.root / "postgres-scalar"
+        wheel = lane / "preview.whl"
+        with patch.object(self.gate, "command") as command:
+            self.assertTrue(self.gate.installed("/mock/python3.14", lane, wheel))
+        self.assertEqual(
+            [call.args for call in command.call_args_list
+             if call.args[0][4].name == spec.args[0] and "--renewal" in call.args[0]],
+            [(
+                (
+                    "/mock/python3.14", "-E", "-s", "-B",
+                    qualify.INSTALLED / spec.args[0], wheel,
+                    "--renewal", "--image", self.gate.args.pg_image,
+                ),
+                lane / f"{spec.name}.log",
+            )],
+        )
+
     def test_postgres_object_harness_provisions_distinct_databases(self):
         (spec,) = [
             spec

@@ -342,6 +342,7 @@ JOURNEYS = (
                     "postgres_preview",
                 ),
             ),
+            journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             *map(
                 postgres,
                 (
