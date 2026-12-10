@@ -14,6 +14,7 @@ use flow_model::{
     native_task::{Completion, Fence, InvocationId, LossPolicy, OutcomeStatus, Receipt, valid_key},
     protected_admission::{ProtectedAdmission, WriteSet},
 };
+use flow_store::native_task::{CommandError, SqliteTaskStore};
 use std::fmt;
 
 /// Trusted, read-only lookup and verification for the exact retained intent
@@ -209,6 +210,26 @@ pub fn dispatch_gated<S: GatedConsumptionCommands>(
         |_, selection| inputs_available(selection),
         |store, d, declaration, intent| {
             store.reserve_gated_consumption(d.id, d.worker, d.lease_ms, declaration, intent)
+        },
+    )
+}
+
+/// Dispatch one exact, previously declared SQLite ordered consumption.
+/// The native reservation checks the retained predecessor and reserves the
+/// application and write scopes together. Only a fresh grant permits effects.
+pub fn dispatch_ordered_sqlite(
+    store: &mut SqliteTaskStore,
+    destination: &mut impl ProtectedDestination,
+    dispatch: Dispatch<'_, '_>,
+    inputs_available: impl FnOnce(&CaptureSelection) -> bool,
+) -> Result<DispatchResult, DispatchError<CommandError>> {
+    dispatch_with_reservation(
+        store,
+        destination,
+        dispatch,
+        |_, selection| inputs_available(selection),
+        |store, d, declaration, intent| {
+            store.reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, declaration, intent)
         },
     )
 }

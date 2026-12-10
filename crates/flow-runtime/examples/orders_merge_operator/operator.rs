@@ -16,7 +16,7 @@ use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
     protected_consumption::{
         DestinationLookup, DestinationReconciliation, Dispatch, DispatchResult,
-        ProtectedDestination, dispatch_gated, reconcile_held,
+        ProtectedDestination, dispatch_gated, dispatch_ordered_sqlite, reconcile_held,
     },
 };
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
@@ -42,6 +42,8 @@ pub(crate) mod endpoint;
     reason = "the stock example never routes to the fixture entry"
 )]
 pub(crate) mod fresh_fixture;
+#[path = "order.rs"]
+mod order;
 #[path = "target_manifest.rs"]
 mod target_manifest;
 
@@ -179,6 +181,7 @@ struct DispatchConfig {
     target_manifest: Option<PathBuf>,
     artifact_root: PathBuf,
     exact_selection: String,
+    order: Option<order::Order>,
 }
 
 #[derive(Deserialize)]
@@ -207,7 +210,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     let config = Path::new(config);
     match mode.to_str() {
-        Some("submit" | "run") => run(load(config, uid)?, uid, mode == "submit"),
+        Some(mode @ ("bind-order" | "submit" | "run")) => run(load(config, uid)?, uid, mode),
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
             serve_receipt(cfg, uid)?;
@@ -228,7 +231,7 @@ fn serve_receipt(cfg: ReceiptConfig, uid: u32) -> Result<(), Error> {
     endpoint::serve(&binding, &receipt)
 }
 
-fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
+fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
     let binding = cfg.binding.bind()?;
     if uid != binding.roles.operator_uid {
         return Err(CONFIG);
@@ -239,11 +242,61 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
         return Err(CONFIG);
     }
     let mut store = native_store(&cfg.native_db, uid, &binding)?;
-    if !submit {
+    let selected = store.plan_capture_inputs(&request).map_err(|_| CONFIG)?;
+    let input = binding.selected_input(&selected).ok_or(CONFIG)?;
+    let association = association(cfg.target_manifest.as_deref(), &binding)?;
+    if let Some(order) = &cfg.order {
+        let pair = association.as_ref().ok_or(CONFIG)?;
+        order.check_pair(&store, &binding, pair, &exact, &selected)?;
+        if mode == "bind-order" || mode == "submit" {
+            destination::OriginalReader::open(&cfg.merge_db, &binding, Some(pair))?;
+            if mode == "bind-order" {
+                if pair.predecessor(&binding).is_some() {
+                    return Err(CONFIG);
+                }
+                store
+                    .bind_ordered_capture_scope(
+                        &binding.deployment,
+                        binding.intent.scope(),
+                        request.source,
+                        request.policy,
+                        order.first(),
+                    )
+                    .map_err(|_| CONFIG)?;
+                return Ok(json!({"version":1,"status":"bound"}));
+            }
+            store
+                .submit_ordered_gated_consumption(
+                    binding.id.clone(),
+                    binding.identity.clone(),
+                    binding.intent.scope(),
+                    &exact,
+                    order.boundary(),
+                    &binding.writes,
+                )
+                .map_err(|_| CONFIG)?;
+            return Ok(json!({"version":1,"status":"submitted"}));
+        }
+        if !store
+            .matches_ordered_gated_consumption(
+                &binding.deployment,
+                &binding.id,
+                &binding.identity,
+                binding.intent.scope(),
+                &exact,
+                order.boundary(),
+                order.first(),
+                &binding.writes,
+            )
+            .map_err(|_| CONFIG)?
+        {
+            return Err(CONFIG);
+        }
+    } else if mode == "bind-order" {
+        return Err(CONFIG);
+    } else if mode == "run" {
         check_native_binding(&cfg.native_db, &binding)?;
-    }
-    if !submit
-        && store
+        if store
             .recover_planned_gated_consumption(
                 &binding.id,
                 binding.intent.operation(),
@@ -253,12 +306,10 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
             .map_err(|_| CONFIG)?
             .as_ref()
             != Some(&exact)
-    {
-        return Err(CONFIG);
+        {
+            return Err(CONFIG);
+        }
     }
-    let selected = store.plan_capture_inputs(&request).map_err(|_| CONFIG)?;
-    let input = binding.selected_input(&selected).ok_or(CONFIG)?;
-    let association = association(cfg.target_manifest.as_deref(), &binding)?;
     let prior = match association.as_ref().and_then(|a| a.predecessor(&binding)) {
         Some(original) => {
             let Some(prior) = confirmed_predecessor(&store, &cfg.native_db, original)? else {
@@ -269,7 +320,7 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
         None => None,
     };
     let writer = destination::Writer::open(&cfg.merge_db, &binding, association.as_ref(), prior)?;
-    if submit {
+    if mode == "submit" {
         store
             .submit_planned_gated_consumption(
                 binding.id.clone(),
@@ -300,19 +351,21 @@ fn run(cfg: DispatchConfig, uid: u32, submit: bool) -> Result<Value, Error> {
     let worker = store
         .register_worker("private-orders-merge")
         .map_err(|_| CONFIG)?;
-    match dispatch_gated(
-        &mut store,
-        &mut adapter,
-        Dispatch {
-            id: &binding.id,
-            worker: &worker,
-            lease_ms: 60_000,
-            request: &request,
-            operation: binding.intent.operation(),
-            writes: &binding.writes,
-        },
-        |candidate| *candidate == selected,
-    ) {
+    let dispatch = Dispatch {
+        id: &binding.id,
+        worker: &worker,
+        lease_ms: 60_000,
+        request: &request,
+        operation: binding.intent.operation(),
+        writes: &binding.writes,
+    };
+    let available = |candidate: &CaptureSelection| *candidate == selected;
+    let result = if cfg.order.is_some() {
+        dispatch_ordered_sqlite(&mut store, &mut adapter, dispatch, available)
+    } else {
+        dispatch_gated(&mut store, &mut adapter, dispatch, available)
+    };
+    match result {
         Ok(DispatchResult::Accepted(receipt)) => Ok(accepted(&receipt)),
         Ok(DispatchResult::NotAdmitted) => Ok(json!({"version":1,"status":"not_admitted"})),
         Ok(DispatchResult::Uncertain) | Err(_) => Err(UNCONFIRMED),

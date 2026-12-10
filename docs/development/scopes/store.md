@@ -1382,23 +1382,38 @@ reuse its incarnation for a different authority. The two service configs
 and the synchronous writer keep the existing private deployment trust
 requirements; this does not protect a SQLite file against its own owner.
 
-The second binding may get a native invocation only after the declared
-original has exact immutable audited reconciliation in the active native
-deployment. A destination receipt, unresolved hold, or passive predecessor
-plan alone does not meet that condition. The writer also compares the
-original receipt bytes to that audit before submission and again in its
-destination write transaction, and leaves the original receipt untouched.
-The ordinary native exact gated reservation and one-shot grant still apply.
-This is a fixed, owner-pinned **reconciled predecessor** contract, not a
-general installed ordered planner or a route for normally completed
-predecessors, groups, or alternate targets.
+For native ordered admission, the deployment operator adds
+`"order":{"first":{"revision":1,"commit":"P1-COMMIT"}}` to the original
+dispatch config and runs `bind-order CONFIG` before any consumption
+declaration in the native file. The successor config adds `prior` with
+that exact revision and commit, and its `first` pins the successor itself.
+Each config retains its own exact singleton selection at the fixed cut.
+The sidecar verifies that the retained source edge names the same original
+input as the owner pair. Ordered `submit` can queue the successor while it
+waits. Ordered `run` checks the exact retained declaration and uses native
+ordered reservation, which checks scoped predecessor consumption in the same
+transaction as the application and write reservations. A separate fresh grant
+still precedes the apply.
 
-The case keeps P3 pending through an empty poll and P1's committed but
-unconfirmed zero-row application. A genuine reader configured for P3
+The pair also requires the declared original's exact immutable audited
+reconciliation in the active native deployment before the successor can
+run. A destination receipt, unresolved hold, or passive predecessor plan
+alone does not satisfy it. The writer compares the original receipt bytes
+to that audit when opening the target and again in the destination write
+transaction, and leaves the original receipt untouched. The original
+unordered pair contract remains available when `order` is omitted; it
+checks that audit before allowing successor submission as well. This is
+a fixed, owner-pinned **reconciled predecessor** contract, with no route
+for normally completed predecessors, groups, or alternate targets.
+
+The case queues P3 first and verifies that native ordered reservation
+refuses it before P1 starts, when there is no conflicting P1 write hold.
+P3 stays pending through the empty poll and P1's committed but unconfirmed
+zero-row application. A genuine reader configured for P3
 cannot settle P1; the correctly bound independent read-only UID reconciles
 the original attempt. It rejects substituted manifests, binding/role
-pins and database copies before P3 submission, then confirms the exact
-one-row P3 operation with a new one-shot receipt service on the same
+pins and database copies, then confirms the first P3 attempt's exact
+one-row operation with a new one-shot receipt service on the same
 target. Reopen checks both consumed input identities and native receipts,
 the unchanged original reconciliation and singleton anchor, two physical
 applies, two destination receipts and no repeat of either operation.

@@ -8,8 +8,13 @@ use flow_model::{
     Limits,
     asset::{AssetKey, AssetPayload, DeploymentScope, PartitionCoordinate, PartitionSpace},
     native_consumption::ConsumptionScope,
+    native_selection::CaptureSelection,
     native_task::{AcceptedCaptureBatch, Deployment},
+    protected_admission::{StableKey, WriteScope, WriteSet},
     release::AssetCoordinate,
+};
+use flow_runtime::protected_consumption::{
+    DestinationLookup, Dispatch, DispatchResult, ProtectedDestination, dispatch_ordered_sqlite,
 };
 use std::os::unix::fs::MetadataExt;
 
@@ -147,6 +152,64 @@ fn check_successor(
             Decision::Wait
         }
     );
+}
+
+fn check_native_wait(native: &Path, successor: &Singleton) {
+    struct NoDestination;
+
+    impl DestinationLookup for NoDestination {
+        fn lookup_original(
+            &mut self,
+            _: &ProtectedConsumptionIntent,
+            _: &WriteSet,
+        ) -> Option<ConsumptionConfirmation> {
+            panic!("a waiting successor must not look up a receipt");
+        }
+
+        fn verify_confirmation(
+            &mut self,
+            _: &ConsumptionConfirmation,
+        ) -> Result<(), flow_model::Error> {
+            panic!("a waiting successor must not verify a receipt");
+        }
+    }
+
+    impl ProtectedDestination for NoDestination {
+        fn apply_once(
+            &mut self,
+            _: &ProtectedConsumptionIntent,
+            _: &CaptureSelection,
+            _: &WriteSet,
+        ) -> Option<ConsumptionConfirmation> {
+            panic!("a waiting successor must not apply");
+        }
+    }
+
+    let mut store = SqliteTaskStore::open(native).unwrap();
+    let worker = store.register_worker("test-ordered-merge").unwrap();
+    let writes = WriteSet::new(
+        StableKey::new(NAMESPACE).unwrap(),
+        &[WriteScope::Resource(StableKey::new(TARGET).unwrap())],
+    )
+    .unwrap();
+    let request = successor.exact.as_request();
+    assert!(matches!(
+        dispatch_ordered_sqlite(
+            &mut store,
+            &mut NoDestination,
+            Dispatch {
+                id: &successor.id,
+                worker: &worker,
+                lease_ms: 60_000,
+                request: &request,
+                operation: successor.intent.operation(),
+                writes: &writes,
+            },
+            |selection| successor.intent.selection_digest() == selection.digest(),
+        )
+        .unwrap(),
+        DispatchResult::NotAdmitted
+    ));
 }
 
 pub(super) fn check(associated: bool) {
@@ -331,20 +394,46 @@ pub(super) fn check(associated: bool) {
         let mut cfg = load.dispatch(&native, &dest, &cas);
         if associated {
             cfg["target_manifest"] = json!(pair_path);
+            cfg["order"] = if load.id == original.id {
+                json!({"first":{"revision":1,"commit":P1}})
+            } else {
+                json!({"first":{"revision":3,"commit":P3},"prior":{"revision":1,"commit":P1}})
+            };
         }
         cfg
     };
+    let dispatch = dispatch_for(&original);
     let next_dispatch = dispatch_for(&successor);
     if associated {
         write_pair(&pair_path, &pair, 0);
         let before = fs::read(&dest).unwrap();
+        refused(
+            invoke("bind-order", &next_dispatch),
+            "MERGE_BINDING_REFUSED",
+        );
+        assert_eq!(
+            json_reply(invoke("bind-order", &dispatch))["status"],
+            "bound"
+        );
+        let mut wrong = next_dispatch.clone();
+        wrong["order"]["prior"] = json!({"revision":2,"commit":empty_pin.commit});
+        refused(invoke("submit", &wrong), "MERGE_BINDING_REFUSED");
         assert_eq!(
             json_reply(invoke("submit", &next_dispatch))["status"],
+            "submitted"
+        );
+        // No P1 attempt or write hold yet: this exercises native predecessor
+        // reservation independently of the sidecar's receipt and target checks.
+        check_native_wait(&native, &successor);
+        assert_eq!(
+            json_reply(invoke("run", &next_dispatch))["status"],
             "not_admitted"
         );
+        let mut unordered = next_dispatch.clone();
+        unordered.as_object_mut().unwrap().remove("order");
+        refused(invoke("run", &unordered), "MERGE_BINDING_REFUSED");
         assert_eq!(fs::read(&dest).unwrap(), before);
     }
-    let dispatch = dispatch_for(&original);
     assert_eq!(
         json_reply(invoke("submit", &dispatch))["status"],
         "submitted"
@@ -392,18 +481,13 @@ pub(super) fn check(associated: bool) {
     assert_eq!(applications, 1);
     assert_eq!(body, BODY.as_bytes());
     if associated {
-        // An original destination receipt is not native reconciliation. Do
-        // not submit a P3 invocation, let alone reserve or apply it.
+        // An original destination receipt is not native reconciliation. The
+        // queued P3 cannot reserve or apply.
         assert_eq!(
-            json_reply(invoke("submit", &next_dispatch))["status"],
+            json_reply(invoke("run", &next_dispatch))["status"],
             "not_admitted"
         );
-        assert!(
-            store
-                .read_catalog_invocation(&successor.id)
-                .unwrap()
-                .is_none()
-        );
+        check_native_wait(&native, &successor);
         assert_eq!(
             saved(),
             (operation.clone(), raw.clone(), applications, body.clone())
@@ -531,12 +615,6 @@ pub(super) fn check(associated: bool) {
             "MERGE_BINDING_REFUSED",
         );
         assert!(!socket.exists());
-        assert!(
-            store
-                .read_catalog_invocation(&successor.id)
-                .unwrap()
-                .is_none()
-        );
         assert_eq!(
             store
                 .plan_pending_capture_inputs(&backlog)
@@ -545,10 +623,6 @@ pub(super) fn check(associated: bool) {
             std::slice::from_ref(p3)
         );
         assert_eq!(fs::read(&dest).unwrap(), before);
-        assert_eq!(
-            json_reply(invoke("submit", &next_dispatch))["status"],
-            "submitted"
-        );
         reader_config(&successor);
         let server = ReceiptService::start(&merge, &root.0, &reader_path);
         let response = json_reply(invoke("run", &next_dispatch));
@@ -568,6 +642,7 @@ pub(super) fn check(associated: bool) {
         assert_eq!(exact3.changed_rows(), 1);
         let native3 = store.lookup(commit3).unwrap().unwrap();
         assert_eq!(native3.completion.fence.invocation, successor.id);
+        assert_eq!(native3.completion.fence.epoch, 1);
         assert_eq!(native3.completion.outcome, exact3.outcome_digest());
         assert!(store.materializations(commit3).unwrap().is_empty());
         assert_eq!(
