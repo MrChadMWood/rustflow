@@ -28,7 +28,7 @@ const TASK: &str = "poll-orders";
 const SOURCE: &str = "scheduled-batch-orders";
 const SAMPLE: &[u8] = br#"{"sealed_through":1,"rows":[{"order":"A-17","quantity":2,"seq":1}]}"#;
 const ROWS: &[u8] = br#"[{"order":"A-17","quantity":2,"seq":1}]"#;
-const LIMITS: Limits = Limits {
+pub(in crate::native_task::trigger::catalog) const LIMITS: Limits = Limits {
     bytes: 1024,
     depth: 16,
     nodes: 1024,
@@ -37,7 +37,7 @@ const LIMITS: Limits = Limits {
 
 mod sensor_handoff;
 
-fn calendar() -> PinnedCalendar {
+pub(in crate::native_task::trigger::catalog) fn calendar() -> PinnedCalendar {
     let mut tzif = b"TZif\0".to_vec();
     tzif.extend_from_slice(&[0; 15]);
     for n in [0u32, 0, 0, 0, 1, 4] {

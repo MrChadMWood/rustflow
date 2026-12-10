@@ -116,7 +116,7 @@ pub(super) fn capture_batches(
     Ok(CaptureBatchPage::from_rows(cut, limit, batches))
 }
 
-fn read_checkpoint(tx: &Connection, source: &str) -> Result<Checkpoint> {
+pub(super) fn read_checkpoint(tx: &Connection, source: &str) -> Result<Checkpoint> {
     let row: Option<(i64, String)> = tx
         .query_row(
             "SELECT revision, cursor FROM source_capture
@@ -156,6 +156,17 @@ pub(super) fn read_contract(tx: &Connection, id: &InvocationId) -> Result<Option
     )?)
 }
 
+pub(super) fn scheduled_empty_output_pin() -> &'static str {
+    static PIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| {
+        flow_model::identity::blob_digest(b"rustflow/scheduled-empty-capture-output/v1")
+    })
+}
+
+pub(super) fn scheduled_empty_contract(output_contract: &str) -> bool {
+    output_contract == scheduled_empty_output_pin()
+}
+
 pub(super) fn validate_advance(
     tx: &Connection,
     completion: &Completion,
@@ -163,29 +174,55 @@ pub(super) fn validate_advance(
     batch: Option<&str>,
 ) -> Result<()> {
     let id = &completion.fence.invocation;
-    let pinned = read_contract(tx, id)?;
+    let (output, pinned): (String, Option<String>) = tx.query_row(
+        "SELECT output_contract, capture_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+        params![id.run, id.revision, id.task],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let scheduled_empty = scheduled_empty_contract(&output);
     let Some(capture) = capture else {
-        if pinned.is_some() && completion.status == OutcomeStatus::Succeeded {
+        if scheduled_empty || (pinned.is_some() && completion.status == OutcomeStatus::Succeeded) {
             return Err(Rejection::Conflict.into());
         }
         return Ok(());
     };
-    // Legacy empty capture uses an opaque digest rather than a declared
-    // capture contract. Do not turn a pinned ordinary worker into a capture.
+    // A worker continuation checkpoint is not a source capture contract.
     if super::worker_checkpoint::has_pin(tx, id)? {
         return Err(Rejection::Conflict.into());
     }
-    let current = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     let expected = capture.contract_digest().ok_or(Rejection::Invalid)?;
-    if if batch.is_some() {
-        pinned.as_deref() != Some(&expected)
-    } else {
-        pinned.is_some() || current.invocation.output_contract != expected
-    } {
+    let matches_route = match (scheduled_empty, pinned.as_deref(), batch) {
+        (true, None, None) => {
+            completion.status == OutcomeStatus::Succeeded
+                && capture.outcome_digest().as_deref() == Some(completion.outcome.as_str())
+        }
+        (false, Some(pin), Some(_)) => pin == expected,
+        (false, None, None) => output == expected,
+        _ => false,
+    };
+    if !matches_route {
         return Err(Rejection::Conflict.into());
     }
-    if read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision {
+    let head = read_checkpoint(tx, &capture.source)?;
+    if head.revision != capture.expected_revision {
         return Err(Rejection::Stale.into());
+    }
+    if scheduled_empty {
+        #[cfg(target_os = "linux")]
+        {
+            let task = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
+            if !super::trigger::matches_empty_completion(
+                tx,
+                &task.invocation,
+                &completion.fence.deployment,
+                &head,
+                &completion.outcome,
+            )? {
+                return Err(Rejection::Conflict.into());
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err(Rejection::Conflict.into());
     }
     Ok(())
 }

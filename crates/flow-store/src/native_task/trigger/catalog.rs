@@ -21,9 +21,20 @@ fn private_batch_cut(cut: &CatalogTaskCut) -> bool {
     cut.definition == blob_digest(PRIVATE_BATCH_DEFINITION)
 }
 
+fn reserved_capture_cut(cut: &CatalogTaskCut) -> bool {
+    private_batch_cut(cut)
+        || super::super::checkpoint::scheduled_empty_contract(&cut.output_contract)
+}
+
 #[derive(Clone, Copy)]
 enum OccurrenceRoot<'a> {
     Ordinary(Option<&'a TriggerRequest>),
+    #[cfg(target_os = "linux")]
+    Empty {
+        deployment: &'a Deployment,
+        request: &'a TriggerRequest,
+        capture: &'a scheduled_capture::ScheduledEmptyCapture<'a>,
+    },
     #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
     Batch {
         binding: &'a scheduled_batch::Binding<'a>,
@@ -33,6 +44,8 @@ enum OccurrenceRoot<'a> {
 
 #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
 mod scheduled_batch;
+#[cfg(target_os = "linux")]
+pub(super) mod scheduled_capture;
 
 impl SqliteTaskStore {
     /// Discover pending occurrences in a bounded revision seek on this
@@ -174,15 +187,21 @@ impl SqliteTaskStore {
                 .iter()
                 .find(|r| r.key == request_key)
                 .ok_or(CommandError::Format)?;
-            let private_batch = private_batch_cut(schedule.target());
+            let reserved_capture = reserved_capture_cut(schedule.target());
             match root {
                 OccurrenceRoot::Ordinary(expected) => {
-                    if private_batch || expected.is_some_and(|expected| expected != request) {
+                    if reserved_capture || expected.is_some_and(|expected| expected != request) {
                         return Err(Rejection::Conflict.into());
                     }
                 }
+                #[cfg(target_os = "linux")]
+                OccurrenceRoot::Empty { request: expected, .. } if expected != request => {
+                    return Err(Rejection::Conflict.into());
+                }
+                #[cfg(target_os = "linux")]
+                OccurrenceRoot::Empty { .. } => (),
                 #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
-                OccurrenceRoot::Batch { .. } => require(private_batch)?,
+                OccurrenceRoot::Batch { .. } => require(private_batch_cut(schedule.target()))?,
             }
             let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
             let id = trigger_run_id(&deployment.namespace, trigger, request_key)
@@ -191,8 +210,12 @@ impl SqliteTaskStore {
             #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
             let batch = match root {
                 OccurrenceRoot::Batch { binding, .. } => Some(binding.check(deployment, &task)?),
-                OccurrenceRoot::Ordinary(_) => None,
+                _ => None,
             };
+            #[cfg(target_os = "linux")]
+            if let OccurrenceRoot::Empty { deployment: expected, capture, .. } = root {
+                capture.check(expected, deployment, &task)?;
+            }
             let last = tx.query_row("SELECT ordinal, request_key, evaluation_id, evidence FROM daily_schedule_admission
                 WHERE trigger_key = ?1 ORDER BY ordinal DESC LIMIT 1", [trigger], RetainedAdmission::from_row).optional()?;
             if last.as_ref().map(|row| &row.key) != registration.latest.as_ref() {
@@ -212,6 +235,12 @@ impl SqliteTaskStore {
                 if let Some(batch) = &batch {
                     batch.check_retained(tx, &task)?;
                 }
+                #[cfg(target_os = "linux")]
+                if matches!(root, OccurrenceRoot::Empty { .. }) {
+                    scheduled_capture::check_empty_retained(tx, &task, &registration, &retained)?;
+                    // An acknowledged replay never grants permission to launch.
+                    return Err(Rejection::Conflict.into());
+                }
                 #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
                 if matches!(root, OccurrenceRoot::Batch { allow_replay: false, .. }) {
                     // Installed provisioning may claim only on a fresh
@@ -224,9 +253,9 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
             if let Some(retained) = &last {
-                // The private cut commits to one original run, not a reusable
+                // A capture cut commits to one original run, not a reusable
                 // template for a subsequent tick.
-                if private_batch {
+                if reserved_capture {
                     return Err(Rejection::Conflict.into());
                 }
                 retained.check_retained(tx, &deployment.namespace, trigger, &registration)?;
@@ -242,12 +271,16 @@ impl SqliteTaskStore {
                     return Ok(ScheduleAdmission::Waiting);
                 }
             }
+            #[cfg(target_os = "linux")]
+            if let OccurrenceRoot::Empty { capture, .. } = root {
+                capture.check_predecessor(tx)?;
+            }
             insert_run(tx, &id, trigger, request_key)?;
             match root {
-                OccurrenceRoot::Ordinary(_) => insert_task(tx, &task, &placement)?,
                 #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
                 OccurrenceRoot::Batch { .. } => batch.as_ref().ok_or(CommandError::Format)?
                     .insert(tx, &task, &placement)?,
+                _ => insert_task(tx, &task, &placement)?,
             }
             check_planned(tx, &task, &placement)?;
             let ordinal = last.map_or(0, |row| row.ordinal).checked_add(1).ok_or(CommandError::Format)?;
@@ -335,6 +368,9 @@ impl SqliteTaskStore {
         cut: &CatalogTaskCut,
     ) -> Result<String> {
         require(valid_key(trigger) && valid_key(evaluation_id) && valid_key(request_key))?;
+        if reserved_capture_cut(cut) {
+            return Err(Rejection::Conflict.into());
+        }
         let digest = publication_digest(cut)?;
         self.write(|tx, _| {
             let evaluation =
@@ -473,25 +509,40 @@ impl SqliteTaskStore {
         let trigger = schedule.trigger();
         let key = &occurrence.request.key;
         let row = read_admission(&tx, trigger, key)?;
-        let private_batch = private_batch_cut(schedule.target());
         if matches!(kind, OccurrenceRoot::Ordinary(_)) {
             if row.is_none() {
                 return Ok(None);
             }
-            if private_batch {
+            if reserved_capture_cut(schedule.target()) {
                 return Err(Rejection::Conflict.into());
             }
         }
         let run =
             trigger_run_id(&self.deployment.namespace, trigger, key).ok_or(CommandError::Format)?;
         let (root, placement) = catalog_root(schedule.target(), &run)?;
+        #[cfg(target_os = "linux")]
+        if let OccurrenceRoot::Empty {
+            deployment,
+            capture,
+            ..
+        } = kind
+        {
+            capture.check(deployment, &self.deployment, &root)?;
+            if row.is_none() {
+                let evaluation = read_evaluation(&tx, trigger, &occurrence.evaluation_id)?
+                    .ok_or(Rejection::Stale)?;
+                if !evaluation.requests.contains(&occurrence.request) {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
+        }
         #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
         let batch = match kind {
             OccurrenceRoot::Batch { binding, .. } => {
-                require(private_batch)?;
+                require(private_batch_cut(schedule.target()))?;
                 Some(binding.check(&self.deployment, &root)?)
             }
-            OccurrenceRoot::Ordinary(_) => None,
+            _ => None,
         };
         let Some(row) = row else {
             return Ok(None);
@@ -507,6 +558,10 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         check_planned(&tx, &root, &placement)?;
+        #[cfg(target_os = "linux")]
+        if matches!(kind, OccurrenceRoot::Empty { .. }) {
+            scheduled_capture::check_empty_retained(&tx, &root, &registration, &row)?;
+        }
         #[cfg(all(target_os = "linux", any(test, feature = "operator-scheduled-batch")))]
         if let Some(batch) = &batch {
             if registration.latest.as_deref() != Some(key.as_str()) || row.ordinal != 1 {
@@ -625,6 +680,11 @@ pub(super) fn require_generic_delivery(
     if reserves_schedule_delivery(request) || read_registration(tx, trigger)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
+    if let Some(pin) = request.catalog_cut()?
+        && read_cut(tx, pin)?.is_some_and(|cut| reserved_capture_cut(&cut))
+    {
+        return Err(Rejection::Conflict.into());
+    }
     Ok(())
 }
 
@@ -684,11 +744,11 @@ pub(in crate::native_task) fn validate_schedule_history(
         let mut last = None;
         let mut ordinal = 0i64;
         let mut prior_settled = true;
-        let private_batch = private_batch_cut(&cut);
+        let reserved_capture = reserved_capture_cut(&cut);
         while let Some(row) = rows.next()? {
-            // The stock restore path has no private checked reader/launcher
+            // The stock restore path has no checked capture reader/launcher
             // authority. Do not treat this history as a scalar schedule.
-            if private_batch {
+            if reserved_capture {
                 return Err(Rejection::Conflict.into());
             }
             ordinal = ordinal.checked_add(1).ok_or(CommandError::Format)?;
@@ -836,6 +896,9 @@ fn pinned_task(
     let Some(cut) = read_cut(tx, pin)? else {
         return Ok(None);
     };
+    if reserved_capture_cut(&cut) {
+        return Err(Rejection::Conflict.into());
+    }
     Ok(Some(catalog_root(&cut, &run.id)?))
 }
 

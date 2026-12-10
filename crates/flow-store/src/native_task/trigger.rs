@@ -13,6 +13,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 mod catalog;
 #[cfg(target_os = "linux")]
+pub use catalog::scheduled_capture::ScheduledEmptyCapture;
+#[cfg(target_os = "linux")]
+pub(super) use catalog::scheduled_capture::matches_empty_completion;
+#[cfg(target_os = "linux")]
 pub(super) use catalog::validate_schedule_history;
 mod dispatch;
 pub use dispatch::TriggerRun;

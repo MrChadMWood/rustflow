@@ -1,0 +1,231 @@
+//! A sealed capture declaration for the original scheduled occurrence.
+
+use super::*;
+use crate::native_task::{checkpoint, coverage, write_scope};
+use flow_model::native_task::{Checkpoint, EmptyCapture, InvocationId, valid_digest};
+
+const EMPTY_INPUTS: &str = "rustflow/scheduled-empty-capture-inputs/v1";
+
+/// Prepared evidence from a trusted source reader. The published cut must be
+/// built for the same deployment, occurrence, predecessor and empty outcome.
+pub struct ScheduledEmptyCapture<'a> {
+    pub predecessor: &'a Checkpoint,
+    pub capture: &'a EmptyCapture,
+}
+
+impl ScheduledEmptyCapture<'_> {
+    /// Build a cut for one exact occurrence. The reader definition is
+    /// supplied by the trusted caller.
+    pub fn cut(
+        &self,
+        deployment: &Deployment,
+        trigger: &str,
+        request_key: &str,
+        task: &str,
+        definition: &str,
+    ) -> Result<CatalogTaskCut> {
+        let run = trigger_run_id(&deployment.namespace, trigger, request_key)
+            .ok_or(Rejection::Invalid)?;
+        let cut = CatalogTaskCut {
+            task: task.into(),
+            definition: definition.into(),
+            inputs: self.input_pin(deployment, &run, task)?,
+            output_contract: checkpoint::scheduled_empty_output_pin().into(),
+        };
+        require(cut.digest().is_some() && !private_batch_cut(&cut))?;
+        Ok(cut)
+    }
+
+    fn input_pin(&self, deployment: &Deployment, run: &str, task: &str) -> Result<String> {
+        let outcome = self.capture.outcome_digest().ok_or(Rejection::Invalid)?;
+        require(matches_predecessor(self.capture, self.predecessor))?;
+        input_pin(
+            EMPTY_INPUTS,
+            deployment,
+            run,
+            task,
+            self.predecessor,
+            &outcome,
+        )
+    }
+
+    pub(super) fn check(
+        &self,
+        expected: &Deployment,
+        active: &Deployment,
+        task: &Invocation,
+    ) -> Result<()> {
+        if expected != active
+            || !checkpoint::scheduled_empty_contract(&task.output_contract)
+            || task.definition == blob_digest(PRIVATE_BATCH_DEFINITION)
+            || task.inputs != self.input_pin(active, &task.id.run, &task.id.task)?
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_predecessor(&self, tx: &Connection) -> Result<()> {
+        check_predecessor(tx, self.capture, self.predecessor)
+    }
+}
+
+impl SqliteTaskStore {
+    /// Admit and acknowledge the original occurrence in one native write.
+    /// Only a fresh admission is positive; resolve an ambiguous response with
+    /// `lookup_scheduled_empty_capture_admission` rather than retrying launch.
+    pub fn admit_scheduled_empty_capture(
+        &mut self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        capture: &ScheduledEmptyCapture<'_>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
+        self.admit_occurrence(
+            schedule,
+            &occurrence.evaluation_id,
+            &occurrence.request.key,
+            OccurrenceRoot::Empty {
+                deployment,
+                request: &occurrence.request,
+                capture,
+            },
+            charge,
+        )
+    }
+
+    /// Resolve the original declaration without rereading the source or
+    /// checking the latest source head. A match is metadata, not a launch grant.
+    pub fn lookup_scheduled_empty_capture_admission(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        capture: &ScheduledEmptyCapture<'_>,
+    ) -> Result<Option<InvocationId>> {
+        self.lookup_occurrence_admission(
+            schedule,
+            occurrence,
+            OccurrenceRoot::Empty {
+                deployment,
+                request: &occurrence.request,
+                capture,
+            },
+        )
+    }
+}
+
+pub(super) fn check_empty_retained(
+    tx: &Connection,
+    task: &Invocation,
+    registration: &Registration,
+    admission: &RetainedAdmission,
+) -> Result<()> {
+    if registration.latest.as_deref() != Some(admission.key.as_str())
+        || admission.ordinal != 1
+        || coverage::read_contract(tx, &task.id)?.is_some()
+        || checkpoint::read_contract(tx, &task.id)?.is_some()
+        || !write_scope::matches_declaration(tx, &task.id, None)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    check_root_shape(tx, task, 0)
+}
+
+pub(in crate::native_task) fn matches_empty_completion(
+    tx: &Connection,
+    task: &Invocation,
+    deployment: &Deployment,
+    predecessor: &Checkpoint,
+    outcome: &str,
+) -> Result<bool> {
+    let id = &task.id;
+    if task.inputs
+        != input_pin(
+            EMPTY_INPUTS,
+            deployment,
+            &id.run,
+            &id.task,
+            predecessor,
+            outcome,
+        )?
+    {
+        return Ok(false);
+    }
+    // Quoting the reserved pin on an unrelated direct submission cannot
+    // manufacture the matching native occurrence acknowledgement.
+    Ok(tx.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM trigger_logical_run r
+            JOIN daily_schedule_admission a USING (trigger_key, request_key)
+            JOIN daily_schedule_registration s USING (trigger_key)
+            JOIN trigger_request_intent i USING (trigger_key, request_key)
+            JOIN catalog_task_cut c ON c.digest = s.target_digest
+            WHERE r.run_id = ?1 AND s.target_digest = ?2 AND c.task = ?3
+              AND i.pending = 0 AND s.latest_request = r.request_key AND a.ordinal = 1
+        )",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn matches_predecessor(capture: &EmptyCapture, predecessor: &Checkpoint) -> bool {
+    capture.expected_revision == predecessor.revision
+        && match &predecessor.cursor {
+            None => predecessor.revision == 0,
+            Some(cursor) => predecessor.revision > 0 && valid_digest(cursor),
+        }
+}
+
+pub(super) fn check_predecessor(
+    tx: &Connection,
+    capture: &EmptyCapture,
+    predecessor: &Checkpoint,
+) -> Result<()> {
+    if &checkpoint::read_checkpoint(tx, &capture.source)? != predecessor {
+        return Err(Rejection::Stale.into());
+    }
+    Ok(())
+}
+
+pub(super) fn input_pin(
+    domain: &str,
+    deployment: &Deployment,
+    run: &str,
+    task: &str,
+    predecessor: &Checkpoint,
+    outcome: &str,
+) -> Result<String> {
+    let bytes = serde_json::to_vec(&(
+        domain,
+        &deployment.namespace,
+        &deployment.incarnation,
+        run,
+        task,
+        predecessor.revision,
+        &predecessor.cursor,
+        outcome,
+    ))
+    .map_err(|_| Rejection::Invalid)?;
+    Ok(blob_digest(&bytes))
+}
+
+pub(super) fn check_root_shape(tx: &Connection, task: &Invocation, scope_count: i64) -> Result<()> {
+    let id = &task.id;
+    let matches = tx.query_row(
+        "SELECT scope_count = ?4 AND epoch <= 1 AND retry_delay_ms IS NULL
+            AND named_only = 0 AND protected_binding IS NULL AND consumption_contract IS NULL
+            AND once_only = 0 AND gated_dispatch = 0 AND origin_required = 0
+         FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task, scope_count],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !matches {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

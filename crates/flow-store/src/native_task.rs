@@ -164,6 +164,8 @@ pub use placement::{
     PlacementDenial, PolicySnapshot, RetainedPlacementExplanation, RetainedPlacementStatus,
     RuntimeCompatibility, TaskPlacement,
 };
+#[cfg(target_os = "linux")]
+pub use trigger::ScheduledEmptyCapture;
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest, TriggerRun,

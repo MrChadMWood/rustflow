@@ -274,6 +274,9 @@ impl SqliteTaskStore {
         };
         let late = matches!(pin, Some(CompletionPin::LateReport));
         require(late == super::late_report::is_pin(&invocation.output_contract))?;
+        require(!checkpoint::scheduled_empty_contract(
+            &invocation.output_contract,
+        ))?;
         if late {
             require(
                 coverage::standalone_output_id(&invocation.id)

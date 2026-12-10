@@ -1,11 +1,12 @@
 //! Typed declaration for one sealed local batch on the original root.
 
+use super::scheduled_capture;
 use super::*;
 use crate::native_task::{Deployment, checkpoint, coverage, materialization, write_scope};
 #[cfg(feature = "operator-scheduled-batch")]
 use crate::schedule_wake::BatchOperands;
 use flow_model::{
-    native_task::{Checkpoint, EmptyCapture, valid_digest},
+    native_task::{Checkpoint, EmptyCapture},
     protected_admission::WriteSet,
     result_bundle::{MaterializedOutputContract, ResultBundle},
 };
@@ -84,18 +85,14 @@ impl Binding<'_> {
     // The sealed window commits to source bytes; the batch outcome commits to
     // that window, source/revision, schema, cursor and exact local CAS proposal.
     fn input_pin(&self, run: &str, task: &str) -> Result<String> {
-        let bytes = serde_json::to_vec(&(
+        scheduled_capture::input_pin(
             "rustflow/private-scheduled-batch-inputs/v1",
-            &self.deployment.namespace,
-            &self.deployment.incarnation,
+            self.deployment,
             run,
             task,
-            self.predecessor.revision,
-            &self.predecessor.cursor,
-            self.outcome()?,
-        ))
-        .map_err(|_| Rejection::Invalid)?;
-        Ok(blob_digest(&bytes))
+            self.predecessor,
+            &self.outcome()?,
+        )
     }
 
     pub(super) fn check(
@@ -104,11 +101,7 @@ impl Binding<'_> {
         task: &Invocation,
     ) -> Result<Declaration<'_>> {
         if self.deployment != deployment
-            || self.capture.expected_revision != self.predecessor.revision
-            || match &self.predecessor.cursor {
-                None => self.predecessor.revision != 0,
-                Some(cursor) => self.predecessor.revision <= 0 || !valid_digest(cursor),
-            }
+            || !scheduled_capture::matches_predecessor(self.capture, self.predecessor)
             || self.bundle.workspace() != deployment.namespace
             || self.outputs.is_sliced()
             || !self.outputs.matches(self.bundle)
@@ -153,17 +146,7 @@ impl Declaration<'_> {
         task: &Invocation,
         placement: &[u8],
     ) -> Result<()> {
-        let head = tx
-            .query_row(
-                "SELECT revision, cursor FROM source_capture WHERE source = ?1 ORDER BY revision DESC LIMIT 1",
-                [&self.binding.capture.source],
-                |row| Ok(Checkpoint { revision: row.get(0)?, cursor: Some(row.get(1)?) }),
-            )
-            .optional()?
-            .unwrap_or_default();
-        if &head != self.binding.predecessor {
-            return Err(Rejection::Stale.into());
-        }
+        scheduled_capture::check_predecessor(tx, self.binding.capture, self.binding.predecessor)?;
         let id = &task.id;
         // Only the schedule-specific writer may insert this reserved run.
         // Do not upsert: the replay branch checks the original declaration.
@@ -191,21 +174,8 @@ impl Declaration<'_> {
 
     pub(super) fn check_retained(&self, tx: &Connection, task: &Invocation) -> Result<()> {
         let id = &task.id;
-        let exact_shape = tx.query_row(
-            "SELECT scope_count = ?4 AND epoch <= 1 AND retry_delay_ms IS NULL
-                AND named_only = 0 AND protected_binding IS NULL AND consumption_contract IS NULL
-                AND once_only = 0 AND gated_dispatch = 0 AND origin_required = 0
-             FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
-            params![
-                id.run,
-                id.revision,
-                id.task,
-                self.writes.scopes().len() as i64
-            ],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !exact_shape
-            || coverage::read_contract(tx, id)?.as_deref() != Some(self.output_pin.as_str())
+        scheduled_capture::check_root_shape(tx, task, self.writes.scopes().len() as i64)?;
+        if coverage::read_contract(tx, id)?.as_deref() != Some(self.output_pin.as_str())
             || checkpoint::read_contract(tx, id)?.as_deref() != Some(self.capture_pin.as_str())
             || !write_scope::matches_declaration(tx, id, Some(&self.writes))?
         {
@@ -216,4 +186,4 @@ impl Declaration<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
