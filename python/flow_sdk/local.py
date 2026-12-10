@@ -377,7 +377,11 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
             seen.add(option)
             options[option] = value.value
             continue
-        if option == "deferral" and allow_deferral:
+        if option == "deferral":
+            if not allow_deferral:
+                raise _declaration_error(
+                    value, "deferral requires unconfigured scalar Python execution on SQLite"
+                )
             if (
                 option in seen or not isinstance(value, ast.Constant)
                 or value.value != "checkpoint_v1"
@@ -591,7 +595,7 @@ def _parameters(node):
     return {arg.arg for arg in parameters}
 
 
-def _imports(node, *, allow_deferral=False):
+def _imports(node):
     if isinstance(node, ast.ImportFrom):
         if (
             node.level
@@ -602,8 +606,8 @@ def _imports(node, *, allow_deferral=False):
                 node, "relative and wildcard imports are unsupported"
             )
         if node.module == "flow_sdk.local" and all(
-            (alias.name in ("task", "RetryTask", "COMPLETED_EMPTY")
-             or (allow_deferral and alias.name == "defer")) and alias.asname is None
+            alias.name in ("task", "RetryTask", "COMPLETED_EMPTY", "defer")
+            and alias.asname is None
             for alias in node.names
         ):
             return [alias.name for alias in node.names]
@@ -616,7 +620,7 @@ def _imports(node, *, allow_deferral=False):
     ):
         raise _declaration_error(
             node,
-            "only standard library imports and local task, RetryTask and COMPLETED_EMPTY imports are supported",
+            "only standard library imports and local task, RetryTask, COMPLETED_EMPTY and defer imports are supported",
         )
     return [alias.asname or alias.name.split(".")[0] for alias in node.names]
 
@@ -668,7 +672,7 @@ def _plan(
             if isinstance(node.value.value, str):
                 continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = _imports(node, allow_deferral=allow_deferral)
+            names = _imports(node)
             if "task" in names and not (
                 isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local"
             ):
@@ -1748,12 +1752,12 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
     ], None
 
 
-def _native(request, *, capture, diagnostic=False):
+def _native(request, *, capture, diagnostic=False, _engine=None):
     args, frame = request
     stderr = subprocess.PIPE if diagnostic else subprocess.DEVNULL if capture else None
     try:
         return subprocess.run(
-            [_NATIVE, *args],
+            [_NATIVE if _engine is None else _engine, *args],
             input=frame,
             stdin=subprocess.DEVNULL if frame is None else None,
             stdout=subprocess.PIPE if capture else None,

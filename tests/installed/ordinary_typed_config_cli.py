@@ -10,7 +10,7 @@ import tempfile
 
 from local_preview import ROOT, check_report, command, db_snapshot, require
 from ordinary_rerun import facts
-from ordinary_typed_config import CONSUMER, VALUES, attempts, blob_for, install
+from ordinary_typed_config import CHECKPOINT_TASK, CONSUMER, VALUES, attempts, blob_for, install
 
 SCHEMA = {"enabled": "bool", "count": "int", "label": "str"}
 SENTINEL = b"OFFERED_CONFIG_MUST_NOT_LEAK"
@@ -78,7 +78,6 @@ def preflight(cwd, flow, env):
             (["--db", "never.sqlite", *use_config], scope),
             ([*sqlite, *use_config, "--yaml", "absent.yaml"], scope),
             ([*sqlite, *use_config, "--placement", "absent.json"], scope),
-            ([*sqlite, *use_config, "--deferral"], scope),
             ([*sqlite, "--config", fifo], b"must be a regular file"),
             ([*sqlite, "--config", "absent.json"], b"cannot read configuration snapshot"),
         ):
@@ -93,6 +92,14 @@ def preflight(cwd, flow, env):
         refuse(flow, cwd, env, args, b"invalid command arguments")
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),
                 "alternate command changed local state")
+    checkpoint = cwd / "checkpoint.py"
+    checkpoint.write_text(CHECKPOINT_TASK, encoding="utf-8")
+    config.write_bytes(encoded())
+    for verb in ("run", "resume"):
+        refuse(flow, cwd, env, [verb, checkpoint, *sqlite, *use_config],
+               b"deferral requires unconfigured scalar Python")
+        require(set(cwd.iterdir()) == original_paths | {checkpoint} and not list(cas.iterdir()),
+                "checkpoint route refusal changed local state")
     print("Ambiguous, malformed, unsupported and nonregular inputs refused before effects.", flush=True)
 
 

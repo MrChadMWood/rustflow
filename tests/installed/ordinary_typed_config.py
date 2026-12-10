@@ -36,6 +36,16 @@ def consume(config):
     return 0
 """
 
+CHECKPOINT_TASK = """\
+from flow_sdk.local import defer, task
+
+@task(deferral="checkpoint_v1")
+def checkpoint_root(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=1000, checkpoint=b'{"cursor":7}')
+    return 42
+"""
+
 VALUES = {"enabled": False, "count": -9007199254740993, "label": 'Line "1" \\\nCafe\u0301'}
 
 

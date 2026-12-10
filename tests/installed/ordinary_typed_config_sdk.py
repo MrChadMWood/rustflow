@@ -10,7 +10,7 @@ import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_rerun import facts
-from ordinary_typed_config import CONSUMER, VALUES, attempts, blob_for, install
+from ordinary_typed_config import CHECKPOINT_TASK, CONSUMER, VALUES, attempts, blob_for, install
 
 DRIVER = """\
 import json
@@ -40,7 +40,7 @@ try:
     else:
         config = ConfigSnapshot(values, schema=schema) if mode != "raw" else values
         if mode == "deferral":
-            outcome = local.run(source, db, artifact_root=cas, config=config, deferral=True)
+            outcome = local.run("checkpoint.py", db, artifact_root=cas, config=config)
         elif mode == "resume":
             outcome = local.resume(source, db, artifact_root=cas, config=config)
         else:
@@ -59,6 +59,7 @@ else:
 def prepare(cwd):
     cwd.mkdir()
     (cwd / "dag.py").write_text(CONSUMER, encoding="utf-8")
+    (cwd / "checkpoint.py").write_text(CHECKPOINT_TASK, encoding="utf-8")
     (cwd / "cas").mkdir(mode=0o700)
 
 
@@ -86,7 +87,7 @@ def journey(cwd, python, env):
     for mode, values, diagnostic in (
         ("run", dict(VALUES, count=True), b"configuration field count requires int"),
         ("raw", VALUES, b"config requires a checked ConfigSnapshot"),
-        ("deferral", VALUES, b"config cannot be combined with deferral"),
+        ("deferral", VALUES, b"deferral requires unconfigured scalar Python"),
     ):
         refuse(mode, values, diagnostic)
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),

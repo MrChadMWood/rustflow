@@ -366,7 +366,7 @@ class LocalYamlSDK(unittest.TestCase):
         for execute in (local.run, local.resume):
             for args in (
                 {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},
-                {"postgres": True}, {"deferral": True},
+                {"postgres": True},
             ):
                 with self.subTest(execute=execute, args=args), self.assertRaises(ValueError):
                     execute(self.source, self.db, yaml=self.yaml, **args)
@@ -390,7 +390,6 @@ class LocalYamlSDK(unittest.TestCase):
             for extras, diagnostic in (
                 (["--artifact-root", "private-path-not-in-output"], "YAML execution"),
                 (["--placement", "private-path-not-in-output"], "YAML execution"),
-                (["--deferral"], "--deferral requires unconfigured scalar Python"),
             ):
                 with self.subTest(verb=verb, extras=extras), redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(_local_cli.main([
@@ -407,6 +406,19 @@ class LocalYamlSDK(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regular file"):
             local.plan(self.source, yaml=self.yaml)
         self.native.assert_not_called()
+        self.assertFalse(self.db.exists())
+
+        self.yaml.unlink()
+        self.yaml.write_bytes(_YAML)
+        self.source.write_bytes(_PYTHON.replace(
+            "def root(): return False",
+            '@task(deferral="checkpoint_v1")\ndef root(*, checkpoint): return False',
+        ).encode())
+        for execute in (local.run, local.resume):
+            self.native.reset_mock()
+            with self.subTest(execute=execute), self.assertRaisesRegex(ValueError, "YAML requires unadorned"):
+                execute(self.source, self.db, yaml=self.yaml)
+            self.native.assert_called_once_with((["authoring-yaml"], _YAML), capture=True, diagnostic=True)
         self.assertFalse(self.db.exists())
 
     def test_cli_yaml_json_and_summary_preserve_raw_plan_default(self):
