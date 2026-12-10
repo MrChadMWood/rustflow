@@ -85,6 +85,7 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
+_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite or PostgreSQL JSON run/resume with --artifact-root"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires unconfigured built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
@@ -250,6 +251,7 @@ def task(
     *,
     inputs=None,
     retry=None,
+    loss_policy=None,
     deadline_at_ms=_DEADLINE_OMITTED,
     deferral=None,
     after=None,
@@ -268,13 +270,20 @@ def task(
     successive retry, starting with ``delay_ms``. Non-default values require
     an ordinary unconfigured scalar or managed-object SQLite run or resume.
 
+    Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
+    losing a dispatched attempt, including when that attempt already acted
+    or is still running. The default is to hold the lost attempt. This option
+    requires an unconfigured scalar Python SQLite run or resume and cannot
+    share a task with ``retry`` or ``deadline_at_ms``.
+
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
     Omit it for no deadline. Deadlines are supported only for unconfigured
     scalar SQLite run or resume, and no task in the plan may declare assets or
     ``all_done``. A retry retains its original eligibility and cannot run at or
     after the deadline. A task that expires before admission or while waiting
-    to retry reports ``deadline_expired``; an interrupted claim stays held.
+    to retry reports ``deadline_expired``; an interrupted deadline-bound claim
+    stays held.
 
     For explicit SQLite deferral, use literal ``deferral="checkpoint_v1"``
     on exactly one scalar root with signature ``(*, checkpoint)``. The
@@ -306,6 +315,12 @@ def task(
     and custom codecs only with trusted code and object stores. A task body
     can opt into retry; codec and storage failures do not schedule retries.
     """
+    if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
+        raise ValueError('loss_policy must be "retry_safe"')
+    if loss_policy is not None and retry is not None:
+        raise ValueError("loss_policy and retry cannot be declared on the same task")
+    if loss_policy is not None and deadline_at_ms is not _DEADLINE_OMITTED:
+        raise ValueError("loss_policy and deadline_at_ms cannot be declared on the same task")
     if deadline_at_ms is not _DEADLINE_OMITTED and not _positive_i64(deadline_at_ms):
         raise ValueError(_DEADLINE_VALUE_ERROR)
     if deferral is not None and (type(deferral) is not str or deferral != "checkpoint_v1"):
@@ -373,17 +388,22 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
             continue
         if (
             option not in (
-                "inputs", "retry", "deadline_at_ms", "after", "trigger_rule",
+                "inputs", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
                 "assets", "subsettable", "output_codec",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
-                "@task accepts only inputs, retry, deadline_at_ms, after, trigger_rule, assets, "
-                "subsettable and output_codec, each at most once",
+                "@task accepts only inputs, retry, loss_policy, deadline_at_ms, after, "
+                "trigger_rule, assets, subsettable and output_codec, each at most once",
             )
         seen.add(option)
+        if option == "loss_policy":
+            if not isinstance(value, ast.Constant) or value.value != "retry_safe":
+                raise _declaration_error(value, 'loss_policy must be literal "retry_safe"')
+            options[option] = "retry_safe"
+            continue
         if option == "deadline_at_ms":
             if not isinstance(value, ast.Constant) or not _positive_i64(value.value):
                 raise _declaration_error(value, _DEADLINE_VALUE_ERROR)
@@ -414,6 +434,12 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
         options[option] = (
             _task_inputs(value) if option == "inputs" else _task_retry(value)
+        )
+    if {"loss_policy", "retry"} <= seen:
+        raise _declaration_error(node, "loss_policy and retry cannot be declared on the same task")
+    if {"loss_policy", "deadline_at_ms"} <= seen:
+        raise _declaration_error(
+            node, "loss_policy and deadline_at_ms cannot be declared on the same task"
         )
     if "trigger_rule" in options and (
         not options.get("after")
@@ -742,6 +768,15 @@ def _plan(
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    if any("loss_policy" in options for options in tasks.values()) and (
+        has_asset_declaration or any(
+            not options.keys().isdisjoint(
+                ("deferral", "semantic_yield", "trigger_rule", "output_codec", "subsettable")
+            )
+            for options in tasks.values()
+        )
+    ):
+        raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
     deferring = sum("deferral" in options for options in tasks.values())
     if deferring and (
         deferring != 1 or has_asset_declaration or any(
@@ -1233,6 +1268,11 @@ def _reject_extended_retry(tasks):
         raise ValueError("extended retry requires unconfigured scalar SQLite run or resume")
 
 
+def _reject_loss_policy(tasks):
+    if any("loss_policy" in entry for entry in tasks):
+        raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
+
+
 def _reject_deadlines(tasks, *, reason=None):
     if any("deadline_at_ms" in entry for entry in tasks):
         raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
@@ -1455,6 +1495,8 @@ def _execution_request(
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
             raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
         attempt_args = ["--max-attempts", "1"]
+    if not (unconfigured_scalar_sqlite and yaml is None):
+        _reject_loss_policy(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(plan["tasks"])
     _reject_subsettable(plan["tasks"])
@@ -1813,6 +1855,7 @@ def explain(source, *, placement, task=None, worker=None):
     _check_placement(placement, "explain")
     plan = _execution_plan(source, allow_assets=False)
     _reject_objects(plan["tasks"])
+    _reject_loss_policy(plan["tasks"])
     _check_restricted_execution_tasks(plan["tasks"])
     profiles = placement["profiles"]
     names = [entry["name"] for entry in plan["tasks"]]
@@ -2640,6 +2683,7 @@ def preview_materialization(source, *, asset=None, assets=None):
         raise ValueError("asset must be a valid declared asset key")
     _, tasks = _plan(_read_source(source), subset_parameter=parameter)
     entries = _task_entries(tasks)
+    _reject_loss_policy(entries)
     _reject_objects(entries)
     _reject_deadlines(entries)
     _reject_all_done(entries)
@@ -2763,6 +2807,7 @@ def materialize(
         )
         backend.extend(["--artifact-root", root])
     plan = _execution_plan(source, subset_parameter=parameter)
+    _reject_loss_policy(plan["tasks"])
     _reject_objects(plan["tasks"])
     _reject_deadlines(plan["tasks"])
     _reject_all_done(plan["tasks"])
@@ -3077,8 +3122,10 @@ def resume(
     Select the same backend, database, and artifact root (if enabled) as for run.
     No retry policy is needed to dispatch queued tasks whose prerequisites
     succeeded. Accepted results are reused; held, failed, and cancelled tasks
-    are not reset. Only a known, still-eligible declared retry can repeat an
-    invocation.
+    are not reset. A still-eligible declared retry can repeat an invocation
+    after a classified failure. A scalar Python SQLite task that declared
+    ``loss_policy="retry_safe"`` can also get a new attempt after its lost
+    dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
     SQLite object plans with one worker may use ``max_attempts=1``.

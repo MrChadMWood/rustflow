@@ -406,7 +406,8 @@ class LocalPlanSDK(unittest.TestCase):
             "self": ('after=["a"]', "contains a cycle"),
             "trigger": (
                 'after=["root"], trigger="all_done"',
-                "only inputs, retry, deadline_at_ms, after, trigger_rule, assets, subsettable and output_codec",
+                "only inputs, retry, loss_policy, deadline_at_ms, after, trigger_rule, assets, "
+                "subsettable and output_codec",
             ),
         }
         for spelling in ('"all_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):

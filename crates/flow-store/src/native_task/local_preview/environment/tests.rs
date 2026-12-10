@@ -172,7 +172,9 @@ fn refuses_malformed_or_out_of_route_reports_without_affecting_resume_pins() {
         "UPDATE deployment SET preview_rerun_digest = '00000000000000000000000000000000000000000000000000000000000000000000000'",
         "INSERT INTO preview_rerun_link VALUES (1, X'00')",
         "INSERT INTO placement_policy VALUES (1, X'00')",
-        "UPDATE invocation SET retry_delay_ms = NULL, retry_max = NULL, retry_exponential = NULL, retry_safe = 1",
+        "PRAGMA ignore_check_constraints = ON;
+         UPDATE invocation SET retry_safe = 1;
+         PRAGMA ignore_check_constraints = OFF",
     ].into_iter().enumerate() {
         let source = scratch.path().join(format!("source-{i}.db"));
         let copy = scratch.path().join(format!("copy-{i}.db"));

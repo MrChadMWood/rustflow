@@ -221,8 +221,8 @@ impl SqliteTaskStore {
         Ok(active)
     }
 
-    /// Does not transition expired claims: those already cannot accept a result
-    /// and have Hold policy, so display them as held even after a runner crash.
+    /// Does not transition expired claims. Project held or pending work
+    /// according to the retained loss policy; only recovery can requeue it.
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
@@ -286,6 +286,17 @@ impl SqliteTaskStore {
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
         let named_graph = super::named_returns::local_graph(tx)?;
+        let loss_recovery = loss_recovery_graph(tx)?;
+        if loss_recovery
+            && (candidate
+                || control
+                || configured.is_some()
+                || objects.is_some()
+                || named_graph
+                || !super::preview_retry::extended_route(tx)?)
+        {
+            return Err(CommandError::Format);
+        }
         if candidate
             && (control
                 || configured.is_some()
@@ -329,7 +340,7 @@ impl SqliteTaskStore {
                         t.deadline, a.commit_id,
                         CASE WHEN length(a.bundle) <= 512 THEN a.bundle END,
                         i.definition = i.revision AND (i.output_contract IN (?2, ?3) OR i.named_only = 1) AND
-                        i.scope_count = 0 AND i.retry_safe = 0 AND
+                        i.scope_count = 0 AND
                         (i.placement IS NOT NULL) = ?4 AND i.gated_dispatch = 0 AND
                         t.dispatch_gate IS NULL AND
                         NOT EXISTS (SELECT 1 FROM attempt x WHERE
@@ -349,7 +360,8 @@ impl SqliteTaskStore {
                             AND i.combined_plan IS NULL,
                         i.deadline_at_ms,
                         a.bundle IS NOT NULL,
-                        a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL, i.named_only, i.named_returns IS NOT NULL
+                        a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL,
+                        i.named_only, i.named_returns IS NOT NULL, i.retry_safe, i.origin_required
                  FROM invocation i LEFT JOIN attempt t USING (run, revision, task, epoch)
                  LEFT JOIN accepted a USING (run, revision, task, epoch)
                  LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
@@ -409,6 +421,16 @@ impl SqliteTaskStore {
                 }
                 let artifacts = objects.is_none() && row.get::<_, bool>(17)?;
                 let retry = read_retry_policy(row, 11)?;
+                let retry_safe: bool = row.get(26)?;
+                if (retry_safe
+                    && (!loss_recovery
+                        || retry.is_some()
+                        || row.get::<_, Option<i64>>(21)?.is_some()))
+                    || (loss_recovery
+                        && (artifacts || !row.get::<_, bool>(20)? || row.get::<_, bool>(27)?))
+                {
+                    return Err(CommandError::Format);
+                }
                 if let Some(plan) = &objects
                     && (plan.revision != id.revision
                         || (plan.linked && retry.is_some())
@@ -462,7 +484,12 @@ impl SqliteTaskStore {
                 let commit: Option<String> = row.get(7)?;
                 let bytes: Option<Vec<u8>> = row.get(8)?;
                 let epoch: i64 = row.get(10)?;
-                if epoch > i64::from(retry.map_or(0, |p| p.max_retries)) + 1 + i64::from(deferred)
+                if retry_safe {
+                    validate_loss_prefix(tx, &id, epoch, at)?;
+                }
+                if (!retry_safe
+                    && epoch
+                        > i64::from(retry.map_or(0, |p| p.max_retries)) + 1 + i64::from(deferred))
                     || (candidate
                         && (artifacts
                             || !row.get::<_, bool>(20)?
@@ -491,11 +518,14 @@ impl SqliteTaskStore {
                 let eligible_at: Option<i64> = row.get(14)?;
                 let deadline_at_ms: Option<i64> = row.get(21)?;
                 let expired = deadline_at_ms.filter(|deadline| *deadline <= at);
+                let pending = || {
+                    expired.map_or(TaskState::Queued, |deadline_at_ms| {
+                        TaskState::DeadlineExpired { deadline_at_ms }
+                    })
+                };
                 let state = match (state.as_str(), attempt.as_deref(), commit, bytes) {
-                    ("ready", None, None, None) if epoch == 0 => expired
-                        .map_or(TaskState::Queued, |deadline_at_ms| {
-                            TaskState::DeadlineExpired { deadline_at_ms }
-                        }),
+                    ("ready", None, None, None) if epoch == 0 => pending(),
+                    ("ready", Some("expired"), None, None) if retry_safe => pending(),
                     ("cancelled", None, None, None) if epoch == 0 => TaskState::Cancelled,
                     ("cancelled", Some("deferred" | "retry_failed"), None, None) if deferred => {
                         TaskState::Cancelled
@@ -519,10 +549,17 @@ impl SqliteTaskStore {
                     {
                         TaskState::InFlight
                     }
+                    ("claimed", Some("dispatch"), None, None) if retry_safe => pending(),
+                    ("held" | "cancel_held", Some("expired"), None, None) if retry_safe => {
+                        TaskState::Held
+                    }
                     ("claimed", Some("dispatch"), None, None)
                     | ("held" | "cancel_held", Some("held"), None, None)
                     | ("cancel_held", Some("retry_failed"), None, None) => TaskState::Held,
                     ("accepted", Some("accepted"), Some(commit), bytes) if valid_key(&commit) => {
+                        if loss_recovery && !row.get::<_, bool>(23)? {
+                            return Err(CommandError::Format);
+                        }
                         if objects.is_some()
                             && (bytes.is_some() != row.get::<_, bool>(22)?
                                 || !row.get::<_, bool>(23)?)
@@ -699,8 +736,70 @@ impl SqliteTaskStore {
     }
 }
 
+pub(super) fn loss_recovery_graph(tx: &Connection) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND retry_safe = 1)
+            AND EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?2)",
+        params![RUN, NAMESPACE],
+        |row| row.get(0),
+    )?)
+}
+
+/// Every epoch before the current fence must be the original, unaccepted
+/// attempt with a persisted expiry decision. No classified failure, missing
+/// generation, or future attempt can stand in for that history.
+fn validate_loss_prefix(tx: &Connection, id: &InvocationId, epoch: i64, at: i64) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT a.epoch, a.id, a.worker, a.deployment, a.deadline, a.state, h.sequence,
+                c.epoch IS NOT NULL, a.placement_revision IS NULL AND a.dispatch_gate IS NULL
+                    AND a.named_input IS NULL AND (a.state != 'dispatch' OR a.deployment =
+                        (SELECT incarnation FROM deployment WHERE singleton = 1)),
+                f.epoch IS NOT NULL
+         FROM attempt a JOIN worker w ON w.incarnation = a.worker AND w.deployment = a.deployment
+         JOIN deployment_history h ON h.incarnation = a.deployment
+         LEFT JOIN accepted c USING (run, revision, task, epoch)
+         LEFT JOIN preview_retry_failure f USING (run, revision, task, epoch)
+         WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) ORDER BY a.epoch",
+    )?;
+    let mut rows = stmt.query(params![id.run, id.revision, id.task])?;
+    let (mut seen, mut prior_deadline, mut prior_deployment) = (0, 0, 0);
+    while let Some(row) = rows.next()? {
+        let current: i64 = row.get(0)?;
+        let deadline: i64 = row.get(4)?;
+        let state = row.get_ref(5)?.as_str().map_err(|_| CommandError::Format)?;
+        let deployment: i64 = row.get(6)?;
+        let accepted: bool = row.get(7)?;
+        if current > epoch
+            || current.checked_sub(1) != Some(seen)
+            || deadline <= prior_deadline
+            || deployment < prior_deployment
+            || !row.get::<_, bool>(8)?
+            || row.get::<_, bool>(9)?
+            || (state == "expired" && deadline > at)
+            || (current < epoch && state != "expired")
+            || accepted != (state == "accepted")
+        {
+            return Err(CommandError::Format);
+        }
+        for key in 1..=3 {
+            if !valid_key(
+                row.get_ref(key)?
+                    .as_str()
+                    .map_err(|_| CommandError::Format)?,
+            ) {
+                return Err(CommandError::Format);
+            }
+        }
+        (seen, prior_deadline, prior_deployment) = (current, deadline, deployment);
+    }
+    if seen != epoch {
+        return Err(CommandError::Format);
+    }
+    Ok(())
+}
+
 fn has_dispatch(tx: &Connection) -> Result<bool> {
-    // Even a claim which expired after the scan still needs hold recovery.
+    // Even a claim which expired after the scan still needs recovery.
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM attempt WHERE state = 'dispatch')",
         [],

@@ -52,6 +52,168 @@ fn eligible(store: &SqliteTaskStore, name: &str) -> i64 {
 }
 
 #[test]
+fn retry_safe_preview_requires_the_original_expired_prefix_and_fences_old_completions() {
+    let scratch = Scratch::new("preview-loss-prefix");
+    let path = scratch.path().join("run.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let mut task = invocation("repeatable");
+    task.loss_policy = LossPolicy::RetrySafe;
+    let mut committed = invocation("committed");
+    committed.loss_policy = LossPolicy::RetrySafe;
+    let hold = invocation("dependent");
+    let predecessors = [task.id.task.clone()];
+    let plan = [
+        PreviewSubmission {
+            invocation: &task,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &committed,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &hold,
+            predecessors: &predecessors,
+            retry: None,
+        },
+    ];
+    assert!(store.submit(&task).is_err());
+    assert!(store.submit_preview_retry(&task, &[], None).is_err());
+    let mut artifact = task.clone();
+    artifact.output_contract = artifact_output_contract();
+    assert!(
+        store
+            .submit_local_preview_plan(&[PreviewSubmission {
+                invocation: &artifact,
+                ..plan[0]
+            }])
+            .is_err()
+    );
+    let mut mixed = plan;
+    mixed[0].retry = Some(RetryPolicy::fixed(1));
+    assert!(store.submit_local_preview_plan(&mixed).is_err());
+    assert!(
+        store
+            .submit_local_preview_plan_with_control(&plan, None, &[hold.id.task.clone()])
+            .is_err()
+    );
+    assert!(
+        store
+            .submit_local_preview_plan_with_deadlines(
+                &plan,
+                None,
+                &[],
+                &BTreeMap::from([(task.id.task.clone(), now(&store.conn).unwrap() + 60_000)]),
+            )
+            .is_err()
+    );
+    store.submit_local_preview_plan(&plan).unwrap();
+    assert!(store.submit(&invocation("extra")).is_err());
+    assert!(
+        store
+            .activate_placement(None, &PolicySnapshot::default())
+            .is_err()
+    );
+    let mut mismatched = plan;
+    let mut changed = task.clone();
+    changed.loss_policy = LossPolicy::Hold;
+    mismatched[0].invocation = &changed;
+    assert!(store.verify_local_preview_plan(&mismatched).is_err());
+
+    let worker = store.register_worker("original").unwrap();
+    let settled = failed(&claim(&mut store, &committed, &worker).fence);
+    let original_receipt = store.complete(&settled).unwrap();
+    assert_eq!(
+        store.recover_expired(&committed.id).unwrap(),
+        Recovery::NotExpired
+    );
+    assert!(
+        store
+            .claim(&committed.id, &worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.complete(&settled).unwrap(), original_receipt);
+
+    let first = claim(&mut store, &task, &worker).fence;
+    assert!(store.record_preview_retry(&first).is_err());
+    assert_eq!(
+        store.recover_expired(&task.id).unwrap(),
+        Recovery::NotExpired
+    );
+    let expired_at = now(&store.conn).unwrap() - 10;
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = ?1 WHERE id = ?2",
+            params![expired_at, first.attempt],
+        )
+        .unwrap();
+    assert_eq!(store.recover_expired(&task.id).unwrap(), Recovery::Ready);
+    let second = claim(&mut store, &task, &worker).fence;
+    let expired_at = now(&store.conn).unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = ?1 WHERE id = ?2",
+            params![expired_at, second.attempt],
+        )
+        .unwrap();
+    assert_eq!(store.recover_expired(&task.id).unwrap(), Recovery::Ready);
+    store.verify_local_preview_plan(&plan).unwrap();
+    drop(store);
+    let mut reopened = SqliteTaskStore::open(&path).unwrap();
+    let worker = reopened.register_worker("resumed").unwrap();
+    let third = claim(&mut reopened, &task, &worker).fence;
+    assert_eq!((first.epoch, second.epoch, third.epoch), (1, 2, 3));
+    let latest = failed(&third);
+    let receipt = reopened.complete(&latest).unwrap();
+    for epoch in [first, second] {
+        let old = failed(&epoch);
+        assert!(matches!(
+            reopened.complete(&old),
+            Err(CommandError::Rejected(Rejection::Stale))
+        ));
+        assert!(reopened.lookup(&old.commit).unwrap().is_none());
+    }
+    assert_eq!(reopened.lookup(&latest.commit).unwrap(), Some(receipt));
+    assert_eq!(
+        reopened.lookup(&settled.commit).unwrap(),
+        Some(original_receipt)
+    );
+    reopened.verify_local_preview_plan(&plan).unwrap();
+    assert!(
+        reopened
+            .prepare_local_preview_rerun(&plan, &[task.id.task.clone()])
+            .is_err()
+    );
+
+    for damage in [
+        "DELETE FROM attempt WHERE task = 'repeatable' AND epoch = 1",
+        "UPDATE attempt SET state = 'held' WHERE task = 'repeatable' AND epoch = 1",
+        "UPDATE attempt SET deadline = deadline + 86400000 WHERE task = 'repeatable' AND epoch = 2",
+        "UPDATE accepted SET epoch = 1 WHERE task = 'repeatable'",
+    ] {
+        reopened.conn.execute_batch("SAVEPOINT damage").unwrap();
+        reopened.conn.execute(damage, []).unwrap();
+        assert!(
+            matches!(
+                SqliteTaskStore::read_local_preview(&reopened.conn),
+                Err(CommandError::Format)
+            ),
+            "{damage}"
+        );
+        reopened
+            .conn
+            .execute_batch("ROLLBACK TO damage; RELEASE damage")
+            .unwrap();
+    }
+    reopened.verify_local_preview_plan(&plan).unwrap();
+}
+
+#[test]
 fn all_done_pins_and_receipts_survive_restore_without_enabling_success_only_work() {
     let scratch = Scratch::new("preview-control-restore");
     let source = scratch.path().join("source.db");

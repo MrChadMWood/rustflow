@@ -1128,7 +1128,16 @@ fn command() -> Result<u8> {
             stop_after_attempt,
             environment,
         } => {
-            let plan = Plan::read(io::stdin().lock())?;
+            let input = io::stdin().lock();
+            let plan = if matches!(backend, Backend::Sqlite(_))
+                && matches!(mode, Mode::Run | Mode::Resume)
+                && artifact_root.is_none()
+                && !stop_after_attempt
+            {
+                Plan::read_ordinary_sqlite(input)?
+            } else {
+                Plan::read(input)?
+            };
             let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
             if (plan.has_objects() && artifact_root.is_none())
                 || (stop_after_attempt && (!plan.has_objects() || workers != 1 || pg_local_json))
@@ -1958,7 +1967,10 @@ impl<'a> Graph<'a> {
                 definition: revision.clone(),
                 inputs: blob_digest(&bytes),
                 output_contract: contract.clone(),
-                loss_policy: LossPolicy::Hold,
+                loss_policy: match task.loss_policy {
+                    Some(wire::AuthoredLossPolicy::RetrySafe) => LossPolicy::RetrySafe,
+                    None => LossPolicy::Hold,
+                },
             };
             by_name.insert(task.name.as_str(), entries.len());
             entries.push(Entry {

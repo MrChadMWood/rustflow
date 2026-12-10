@@ -1,7 +1,9 @@
 //! Ordinary-preview binding and explicit failure classification, independent of loss recovery.
 
 use super::{local_preview::*, ordinary_object::RetainedPlan, *};
-use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+use flow_model::preview_submission::{
+    PreviewSubmission, validate_preview_plan, validate_sqlite_scalar_preview_plan,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl SqliteTaskStore {
@@ -58,7 +60,8 @@ impl SqliteTaskStore {
         deadlines: &BTreeMap<String, i64>,
         deferral_scope: DeferralScope<'_>,
     ) -> Result<()> {
-        let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
+        let joins =
+            validate_control_plan(&self.deployment, tasks, all_done, deferral_scope.is_none())?;
         validate_deadline_plan(tasks, all_done, deadlines)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -133,13 +136,16 @@ impl SqliteTaskStore {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<()> {
-        let joins = validate_control_plan(&self.deployment, tasks, all_done)?;
+        let joins = validate_control_plan(&self.deployment, tasks, all_done, true)?;
         validate_deadline_plan(tasks, all_done, deadlines)?;
         self.write(|tx, deployment| {
             if environment.is_some()
                 || !joins.is_empty()
                 || !deadlines.is_empty()
-                || tasks.iter().any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
+                || tasks.iter().any(|task| {
+                    task.invocation.loss_policy == LossPolicy::RetrySafe
+                        || task.retry.is_some_and(|policy| policy.is_extended())
+                })
             {
                 require_fresh(tx)?;
             } else {
@@ -228,7 +234,9 @@ impl SqliteTaskStore {
             let id = &fence.invocation;
             let stored = read_invocation(tx, id)?.ok_or(Rejection::Stale)?;
             let objects = ordinary_object::read(tx)?;
-            validate_ordinary_request(deployment, &stored.invocation, stored.retry, objects.as_ref())?;
+            validate_ordinary_request(
+                deployment, &stored.invocation, stored.retry, objects.as_ref(), false,
+            )?;
             if let Some(plan) = &objects {
                 plan.codec(tx, id)?;
             }
@@ -302,8 +310,14 @@ fn validate_control_plan<'a>(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     all_done: &'a [String],
+    ordinary: bool,
 ) -> Result<BTreeSet<&'a str>> {
-    validate_preview_plan(tasks)?;
+    let allow_loss_recovery = ordinary && all_done.is_empty();
+    if allow_loss_recovery {
+        validate_sqlite_scalar_preview_plan(tasks)?;
+    } else {
+        validate_preview_plan(tasks)?;
+    }
     require(all_done.len() <= tasks.len())?;
     let joins: BTreeSet<_> = all_done.iter().map(String::as_str).collect();
     require(joins.len() == all_done.len())?;
@@ -318,7 +332,13 @@ fn validate_control_plan<'a>(
         }
     }
     for task in tasks {
-        validate_ordinary_request(deployment, task.invocation, task.retry, None)?;
+        validate_ordinary_request(
+            deployment,
+            task.invocation,
+            task.retry,
+            None,
+            allow_loss_recovery,
+        )?;
     }
     Ok(joins)
 }
@@ -338,7 +358,10 @@ fn validate_deadline_plan(
             .all(|task| task.invocation.output_contract == output_contract()),
     )?;
     require(deadlines.iter().all(|(key, deadline)| {
-        *deadline > 0 && tasks.iter().any(|task| task.invocation.id.task == *key)
+        *deadline > 0
+            && tasks.iter().any(|task| {
+                task.invocation.id.task == *key && task.invocation.loss_policy == LossPolicy::Hold
+            })
     }))
 }
 
@@ -382,7 +405,7 @@ pub(super) fn validate_request(
     retry: Option<RetryPolicy>,
 ) -> Result<()> {
     require(!retry.is_some_and(|policy| policy.is_extended()))?;
-    validate_ordinary_request(deployment, invocation, retry, None)
+    validate_ordinary_request(deployment, invocation, retry, None, false)
 }
 
 fn validate_ordinary_request(
@@ -390,6 +413,7 @@ fn validate_ordinary_request(
     invocation: &Invocation,
     retry: Option<RetryPolicy>,
     objects: Option<&RetainedPlan>,
+    allow_loss_recovery: bool,
 ) -> Result<()> {
     let contract_matches = match objects {
         Some(plan) => {
@@ -409,7 +433,10 @@ fn validate_ordinary_request(
             && invocation.id.run == RUN
             && invocation.definition == invocation.id.revision
             && contract_matches
-            && invocation.loss_policy == LossPolicy::Hold
+            && (invocation.loss_policy == LossPolicy::Hold
+                || (allow_loss_recovery
+                    && invocation.output_contract == output_contract()
+                    && retry.is_none()))
             && retry.is_none_or(|policy| policy.is_valid()),
     )
 }
@@ -541,7 +568,7 @@ pub(super) fn validate_projected_history(
             loss_policy: LossPolicy::Hold,
         };
         let policy = read_retry_policy(row, 6)?.ok_or(CommandError::Format)?;
-        validate_ordinary_request(&deployment, &invocation, Some(policy), objects)
+        validate_ordinary_request(&deployment, &invocation, Some(policy), objects, false)
             .map_err(|_| CommandError::Format)?;
         let predecessors: Vec<String> =
             serde_json::from_str(row.get_ref(9)?.as_str().map_err(|_| CommandError::Format)?)

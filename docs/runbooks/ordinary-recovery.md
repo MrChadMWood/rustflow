@@ -10,6 +10,45 @@ and isolate any old workers. Deactivation fences database writes; it does not
 prove that a task process stopped or that an external effect did not happen.
 Do not activate multiple copies or run two recovery operators concurrently.
 
+## Resume after ordinary runner loss
+
+Use `flow inspect --db run.sqlite` to read the retained run. Resume with the
+original source and database: `flow resume dag.py --db run.sqlite`. Accepted
+tasks keep their original results. By default an interrupted dispatch becomes
+held after its lease expires; a fresh runner can still run eligible independent
+tasks.
+
+For an unconfigured scalar Python DAG on SQLite, an author can explicitly permit
+a task to run again after losing a dispatched attempt:
+
+```python
+from flow_sdk.local import task
+
+
+@task
+def extract():
+    return -7
+
+
+@task(inputs={"value": "extract"}, loss_policy="retry_safe")
+def normalize(value):
+    return abs(value)
+```
+
+Choose this only when another execution is safe even if the old process already
+acted or is still running. Expiry fences the old attempt's acceptance; it does
+not stop its process or roll back effects. The resumed task uses a fresh attempt
+of the same invocation. Return types do not determine repeat safety.
+
+This declaration does not enable retries for a classified failure and cannot
+be combined with `retry` or `deadline_at_ms` on the same task. It does not
+authorize selected reexecution, replay of a prepared acceptance, or recovery
+of an uncertain protected destination apply. Plans using assets, managed output codecs,
+artifacts, configured placement, `all_done`, deferral, or PostgreSQL are outside
+this option. YAML has no corresponding declaration. This option covers resuming
+the original database after runner loss; copy and restore with the opt-in are
+outside this journey.
+
 ## SQLite
 
 Use private paths on persistent local storage. Stop the runner and keep the
@@ -74,6 +113,7 @@ Run both journeys with the CPython version matching the wheel:
 ```sh
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 ```
 
 The PostgreSQL journey uses a disposable socket-only server with persistent

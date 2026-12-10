@@ -391,7 +391,24 @@ impl SqliteTaskStore {
             {
                 return Err(Rejection::Conflict.into());
             }
-            if predecessors::closed_preview_graph(tx)? && !named_consumer {
+            if !named_consumer && predecessors::closed_preview_graph(tx)? {
+                // Only the fresh whole-plan transaction may finish inserting
+                // its declared graph after the first retry-safe row closes it.
+                #[cfg(target_os = "linux")]
+                let inserting_loss_plan =
+                    fresh_preview && super::local_preview::loss_recovery_graph(tx)?;
+                #[cfg(not(target_os = "linux"))]
+                let inserting_loss_plan = false;
+                if !inserting_loss_plan {
+                    return Err(Rejection::Conflict.into());
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if !fresh_preview
+                && deployment.namespace == super::local_preview::NAMESPACE
+                && invocation.id.run == super::local_preview::RUN
+                && invocation.loss_policy == LossPolicy::RetrySafe
+            {
                 return Err(Rejection::Conflict.into());
             }
             if let Some(writes) = writes {

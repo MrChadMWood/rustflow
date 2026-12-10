@@ -77,6 +77,12 @@ pub struct Task {
     pub retry: Option<RetryPolicy>,
     #[serde(
         default,
+        deserialize_with = "present_loss_policy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub loss_policy: Option<AuthoredLossPolicy>,
+    #[serde(
+        default,
         deserialize_with = "present_codec",
         skip_serializing_if = "Option::is_none"
     )]
@@ -220,6 +226,18 @@ fn present_retry<'de, D: Deserializer<'de>>(
     Object::<RetryPolicy>::deserialize(d).map(|Object(retry)| Some(retry))
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoredLossPolicy {
+    RetrySafe,
+}
+
+fn present_loss_policy<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<AuthoredLossPolicy>, D::Error> {
+    AuthoredLossPolicy::deserialize(d).map(Some)
+}
+
 fn unique_inputs<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<BTreeMap<String, String>, D::Error> {
@@ -326,17 +344,22 @@ pub fn identifier(name: &str) -> bool {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, false)
+        Self::read_inner(stdin, false, false, false, false)
+    }
+
+    /// The only entry allowed to lower an author declaration into RetrySafe.
+    pub fn read_ordinary_sqlite(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, false, false, false, true)
     }
 
     pub fn read_sqlite_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true, false)
+        Self::read_inner(stdin, false, true, false, false)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true, false, false)
+        Self::read_inner(stdin, true, false, false, false)
     }
 
     #[cfg(any(
@@ -344,7 +367,7 @@ impl Plan {
         all(test, feature = "sqlite-deferral-worker-test")
     ))]
     pub(super) fn read_deferral_candidate(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, true)
+        Self::read_inner(stdin, false, false, true, false)
     }
 
     fn read_inner(
@@ -352,6 +375,7 @@ impl Plan {
         materialization: bool,
         allow_object_repair: bool,
         _deferral_candidate: bool,
+        allow_loss_recovery: bool,
     ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
@@ -383,6 +407,18 @@ impl Plan {
             || plan.tasks.is_empty()
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
+            || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
+                && (!allow_loss_recovery
+                    || plan.artifacts
+                    || plan.placement.is_some()
+                    || plan.repair_source.is_some()
+                    || plan.has_all_done()
+                    || plan.has_objects()
+                    || plan.tasks.iter().any(|task| {
+                        !task.assets.is_empty()
+                            || (task.loss_policy.is_some()
+                                && (task.retry.is_some() || task.deadline_at_ms.is_some()))
+                    })))
             || (plan.has_objects()
                 && (!plan.artifacts
                     || materialization
@@ -1215,6 +1251,36 @@ mod tests {
             r#"{"name":"publish","inputs":{},"assets":["ns:key"]}"#,
         ] {
             assert!(read_tasks(&format!("{with_deadline},{unsupported}")).is_err());
+        }
+    }
+
+    #[test]
+    fn loss_policy_requires_ordinary_sqlite_and_is_an_exact_plan_pin() {
+        let raw = r#"{"version":1,"source":"...","tasks":[{"name":"root","inputs":{},"loss_policy":"retry_safe"}]}"#;
+        let baseline = raw.replace(r#","loss_policy":"retry_safe""#, "");
+        let plan = Plan::read_ordinary_sqlite(raw.as_bytes()).unwrap();
+        assert!(matches!(
+            plan.tasks[0].loss_policy,
+            Some(AuthoredLossPolicy::RetrySafe)
+        ));
+        assert_ne!(
+            plan.digest().unwrap(),
+            Plan::read(baseline.as_bytes()).unwrap().digest().unwrap()
+        );
+        assert!(Plan::read(raw.as_bytes()).is_err());
+        assert!(Plan::read_sqlite_linked(raw.as_bytes()).is_err());
+        assert!(Plan::read_materialization(raw.as_bytes()).is_err());
+        for value in [r#""hold""#, "null", "true", "1"] {
+            let invalid = raw.replace(r#""retry_safe""#, value);
+            assert!(Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err());
+        }
+        for field in [
+            r#""assets":["catalog:root"],"#,
+            r#""retry":{"delay_ms":1},"#,
+            r#""deadline_at_ms":1,"#,
+        ] {
+            let invalid = raw.replace(r#""loss_policy":"#, &format!(r#"{field}"loss_policy":"#));
+            assert!(Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err());
         }
     }
 

@@ -22,6 +22,21 @@ pub struct PreviewSubmission<'a> {
 /// The store must verify its preview authority, reserved run and output
 /// contract, and absence of existing invocations in the submission transaction.
 pub fn validate_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
+    validate_plan(tasks, false)
+}
+
+/// Structural validation for the unconfigured ordinary scalar SQLite route.
+/// The caller must check the reserved namespace and scalar output contract.
+pub fn validate_sqlite_scalar_preview_plan(
+    tasks: &[PreviewSubmission<'_>],
+) -> Result<(), Rejection> {
+    validate_plan(tasks, true)
+}
+
+fn validate_plan(
+    tasks: &[PreviewSubmission<'_>],
+    allow_loss_recovery: bool,
+) -> Result<(), Rejection> {
     let Some(first) = tasks.first() else {
         return Err(Rejection::Invalid);
     };
@@ -35,7 +50,8 @@ pub fn validate_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Reje
         let invocation = task.invocation;
         let id = &invocation.id;
         if !invocation.is_valid()
-            || invocation.loss_policy != LossPolicy::Hold
+            || (invocation.loss_policy == LossPolicy::RetrySafe
+                && (!allow_loss_recovery || task.retry.is_some()))
             || id.run != pins.id.run
             || id.revision != pins.id.revision
             || invocation.definition != id.revision
