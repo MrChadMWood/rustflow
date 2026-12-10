@@ -3,7 +3,9 @@
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -11,6 +13,71 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
+
+
+def sealed_cross_run_members(catalog):
+    # Select only the sealed run pages and matching static frontend. Never copy
+    # the publisher's tree wholesale, its lock, or any native input.
+    check(__debug__, "the detached fixture requires enabled Python assertions")
+    frontend = {"index.html", "catalog.js", "source.js", "catalog.css"}
+    source = Path(__file__).resolve().parents[2] / "web/catalog"
+
+    def read(name, links=1):
+        path = catalog / name
+        check(path.resolve(strict=True) == path, f"noncanonical catalog member: {name}")
+        meta = path.lstat()
+        check(stat.S_ISREG(meta.st_mode) and meta.st_nlink == links, f"unsafe catalog member: {name}")
+        check(meta.st_size <= 4 * 1024 * 1024, f"oversized catalog member: {name}")
+        return path.read_bytes()
+
+    active = catalog / "catalog-v1.json"
+    check(active.resolve(strict=True) == active, "noncanonical active catalog")
+    active_links = active.lstat().st_nlink
+    check(active_links in (1, 2), "unexpected active root links")
+    raw = read("catalog-v1.json", active_links)
+    root = json.loads(raw)
+    gen = root["generation"]
+    check(re.fullmatch(r"native-[0-9a-f]{32}", gen), "unexpected catalog generation")
+    sealed = f"generations/{gen}/root.json"
+    check(read(sealed, active_links) == raw, "seal differs from active root")
+    check((catalog / sealed).samefile(active) == (active_links == 2), "unexpected seal link")
+    check(root["indexes"]["asset"] == root["indexes"]["observed"] == [], "unexpected indexes")
+    files = {"catalog-v1.json": raw, sealed: raw}
+
+    def page(reference, kind):
+        digest = reference["sha256"]
+        check(re.fullmatch(r"[0-9a-f]{64}", digest), "invalid member digest")
+        name = f"generations/{gen}/pages/{digest}.json"
+        check(reference["path"] == name, "invalid member path")
+        data = read(name)
+        check(
+            len(data) == reference["size"] and hashlib.sha256(data).hexdigest() == digest,
+            "member differs from seal",
+        )
+        value = json.loads(data)
+        check(
+            (value["generation"], value["format"], value["kind"], value["type"])
+            == (gen, root["format"], "run", kind),
+            "member identity differs from seal",
+        )
+        files[name] = data
+        return value["data"]
+
+    [index] = root["indexes"]["run"]
+    [row] = page(index["ref"], "index")
+    detail = page(row["detail"], "detail")
+    check(index["first"] == index["last"] == row["id"] == detail["id"], "unexpected run")
+    for name in frontend:
+        files[name] = read(name)
+        check(files[name] == (source / name).read_bytes(), f"frontend mismatch: {name}")
+    check(read(".rustflow-history.lock") == b"", "unexpected publication lock")
+    dirs = {"generations", f"generations/{gen}", f"generations/{gen}/pages"}
+    check(
+        {path.relative_to(catalog).as_posix() for path in catalog.rglob("*")}
+        == files.keys() | dirs | {".rustflow-history.lock"},
+        "unexpected files in publication",
+    )
+    return files
 
 
 def stage(root, source, name):
@@ -62,13 +129,16 @@ def run(detached):
     installed_capture = len(sys.argv) == 6 and sys.argv[3:5] == [
         "--sparse-associated", "--installed-capture",
     ]
-    sparse = installed_capture or (
+    cross_run_static = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static"
+    cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
+    sparse = installed_capture or cross_run or (
         len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
     )
     check(
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
-        "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL]], "
+        "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
+        "| --cross-run-hold FLOW_LOCAL | --cross-run-static FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
         "or the built flow_store unit test and "
@@ -86,6 +156,14 @@ def run(detached):
             browser_python.is_absolute() and browser_python.is_file(),
             "expected absolute browser Python",
         )
+    if cross_run_static:
+        host = Path(sys.argv[5])
+        check(
+            host.is_absolute() and host.parent.resolve(strict=True) == host.parent
+            and not os.path.lexists(host),
+            "expected a fresh absolute detached output path below a canonical directory",
+        )
+    if static or cross_run_static:
         links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
         check(
             [link["ifname"] for link in links] == ["lo"],
@@ -129,13 +207,19 @@ def run(detached):
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
-        if installed_capture:
-            stage(root, Path(sys.argv[5]), "flow-local")
+        if installed_capture or cross_run:
+            stage(root, Path(sys.argv[4] if cross_run else sys.argv[5]), "flow-local")
         if static:
             stage(root, Path(sys.argv[4]), "reconciled-static-publisher")
             catalog = root / "reconciled-static/catalog"
             catalog.parent.mkdir(mode=0o700)
             catalog.mkdir(mode=0o700)
+        if cross_run_static:
+            catalog = root / "cross-run/catalog"
+            catalog.parent.mkdir(mode=0o700)
+            catalog.mkdir(mode=0o700)
+            for path in (catalog.parent, catalog):
+                os.chown(path, 2, 1)  # Same mapped operator as the capture workspace.
         (root / "merge-fixture").write_text(
             "sensor fresh writer\n"
             if fresh
@@ -160,6 +244,8 @@ def run(detached):
                     else "sensor_pinned_load_checks_owner_role_association"
                 )
             )
+        elif cross_run:
+            test = "installed_scheduled_cross_run_confirmation_and_hold"
         elif installed_capture:
             test = "installed_capture_feeds_exact_ordered_owner_pair"
         elif sparse and sys.argv[3] == "--sparse-associated":
@@ -180,7 +266,7 @@ def run(detached):
             "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
             "LD_LIBRARY_PATH": "/fixture-libs",
         }
-        if installed_capture:
+        if installed_capture or cross_run:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
         if runtime:
             env["RUSTFLOW_TEST_SENSOR_HELD_LOOKUP"] = "/sensor-held-lookup"
@@ -188,6 +274,8 @@ def run(detached):
             env["RUSTFLOW_TEST_SENSOR_RECONCILE"] = "1"
         if static:
             env["RUSTFLOW_TEST_SENSOR_STATIC"] = "1"
+        if cross_run_static:
+            env["RUSTFLOW_TEST_CROSS_RUN_CATALOG"] = "/cross-run/catalog"
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact", test, "--nocapture",
@@ -216,6 +304,14 @@ def run(detached):
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(catalog / name, out)
             removed = root.parent
+        if cross_run_static:
+            check(
+                {p.name for p in (root / "proc").iterdir() if p.name.isdecimal()} == {"1"},
+                "native process survived the cross-run fixture",
+            )
+            check(not list((root / "tmp").iterdir()), "native cross-run workspace survived cleanup")
+            files = sealed_cross_run_members(catalog)
+            removed = root.parent
 
     if static:
         check(not os.path.lexists(removed), "native fixture scratch survived cleanup")
@@ -226,6 +322,15 @@ def run(detached):
             timeout=60,
             check=True,
         )
+    if cross_run_static:
+        check(not os.path.lexists(removed), "native fixture scratch survived cleanup")
+        host.mkdir(mode=0o700)
+        for name, data in files.items():
+            path = host / "catalog" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as file:
+                file.write(data)
+        print(f"Detached cross-run catalog: {host / 'catalog'}", flush=True)
 
 
 if __name__ == "__main__":

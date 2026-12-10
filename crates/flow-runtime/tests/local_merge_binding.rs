@@ -235,6 +235,15 @@ fn installed_capture_feeds_exact_ordered_owner_pair() {
     sparse_sequence::check(true, Some(&capture), false);
 }
 
+#[test]
+#[ignore = "run with the split-role launcher --cross-run-hold"]
+fn installed_scheduled_cross_run_confirmation_and_hold() {
+    require_split_roles();
+    let capture = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE").unwrap());
+    assert!(capture.is_absolute() && fs::symlink_metadata(&capture).unwrap().is_file());
+    sparse_sequence::check_cross_run(&capture);
+}
+
 fn require_split_roles() {
     assert_eq!(
         fs::read_to_string("/merge-fixture").unwrap(),

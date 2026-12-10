@@ -36,6 +36,9 @@ const SCHEMA_CHANGE: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":2
 const CORRECTION: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":3,
 "columns":[["seq","uint64"],["order","string"],["quantity","uint32"],["currency","nullable-string"]],
 "changes":[{"seq":1,"order":"A-17","quantity":2},{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]}"#;
+const LATER_EMPTY: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":4,
+"columns":[["seq","uint64"],["order","string"],["quantity","uint32"],["currency","nullable-string"]],
+"changes":[{"seq":1,"order":"A-17","quantity":2},{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]}"#;
 const ORIGINAL_ROWS: &str = r#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 const CORRECTION_ROWS: &str = r#"[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#;
 
@@ -233,9 +236,8 @@ fn installed_captures(
     workspace: &Path,
     native: &Path,
 ) -> ([EmptyCapture; 3], [String; 2], Receipt) {
-    let private = workspace.parent().unwrap();
     let initialized = json_reply(
-        command_as(engine, private, Some(OPERATOR))
+        command_as(engine, workspace.parent().unwrap(), Some(OPERATOR))
             .args(["capture", "init"])
             .arg(workspace)
             .stdin(Stdio::null())
@@ -250,7 +252,36 @@ fn installed_captures(
         assert_eq!(initialized["incarnation"], deployment.incarnation);
         assert_ne!(deployment.namespace, NAMESPACE);
     }
+    let [(first, p1), (empty, gap), (third, p3)] = scheduled_captures(
+        engine,
+        workspace,
+        native,
+        [
+            (1, ORIGINAL, 1, schema(&V1), Some(ORIGINAL_ROWS)),
+            (2, SCHEMA_CHANGE, 2, schema(&V2), None),
+            (3, CORRECTION, 2, schema(&V2), Some(CORRECTION_ROWS)),
+        ],
+    );
+    (
+        [first, empty, third],
+        [p1.completion.commit, p3.completion.commit],
+        gap,
+    )
+}
 
+type SnapshotPoll<'a> = (u64, &'a [u8], u8, String, Option<&'a str>);
+
+fn scheduled_captures<const N: usize>(
+    engine: &Path,
+    workspace: &Path,
+    native: &Path,
+    polls: [SnapshotPoll<'_>; N],
+) -> [(EmptyCapture, Receipt); N] {
+    let private = workspace.parent().unwrap();
+    let deployment = SqliteTaskStore::open_read_only(native)
+        .unwrap()
+        .deployment()
+        .clone();
     const DAY: i64 = 86_400;
     // A bounded UTC calendar matching the installed schedule operator fixture.
     let mut tzif = b"TZif\0".to_vec();
@@ -282,12 +313,7 @@ fn installed_captures(
         handoff: PathBuf,
         wake: Value,
     }
-    let occurrences = [
-        (1, ORIGINAL, 1, schema(&V1), Some(ORIGINAL_ROWS)),
-        (2, SCHEMA_CHANGE, 2, schema(&V2), None),
-        (3, CORRECTION, 2, schema(&V2), Some(CORRECTION_ROWS)),
-    ]
-    .map(|(through, snapshot_bytes, schema_version, schema, rows)| {
+    let occurrences = polls.map(|(through, snapshot_bytes, schema_version, schema, rows)| {
         let after = through - 1;
         let day = i64::try_from(through).unwrap();
         let observed_utc = day * DAY;
@@ -329,7 +355,7 @@ fn installed_captures(
         };
         let mut config = json!({
             "version": 1, "native_db": native, "commands_dir": handoff,
-            "namespace": initialized["namespace"], "incarnation": initialized["incarnation"],
+            "namespace": deployment.namespace, "incarnation": deployment.incarnation,
             "trigger": trigger, "first_day": day, "last_day": day,
             "second_of_day": 0, "max_lateness_seconds": 0,
             "tzif": tzif, "horizon_start_utc": -DAY, "horizon_end_utc": 9 * DAY,
@@ -370,6 +396,12 @@ fn installed_captures(
             store.materializations(commit).unwrap().len(),
             usize::from(rows.is_some())
         );
+        if rows.is_none() {
+            assert_eq!(
+                receipt.completion.outcome,
+                capture.outcome_digest().unwrap()
+            );
+        }
         let checkpoint = store.checkpoint(STREAM).unwrap();
         assert_eq!(checkpoint.revision, capture.revision().unwrap());
         assert_eq!(
@@ -385,7 +417,7 @@ fn installed_captures(
             wake,
         }
     });
-    // After P3 advances the source, recover the original receipts without their exports.
+    // Recover the original receipts without their source exports.
     for occurrence in &occurrences {
         let commands = || {
             ["wake.command", "occurrence.command"]
@@ -403,22 +435,18 @@ fn installed_captures(
         );
         assert_eq!(commands(), original_commands);
     }
-    let [first, empty, third] = occurrences;
-    assert_eq!(
-        empty.receipt.completion.outcome,
-        empty.capture.outcome_digest().unwrap()
-    );
-    (
-        [first.capture, empty.capture, third.capture],
-        [
-            first.receipt.completion.commit,
-            third.receipt.completion.commit,
-        ],
-        empty.receipt,
-    )
+    occurrences.map(|occurrence| (occurrence.capture, occurrence.receipt))
 }
 
 pub(super) fn check(associated: bool, capture_engine: Option<&Path>, lose_ack: bool) {
+    check_pair(associated, capture_engine, lose_ack, false);
+}
+
+pub(super) fn check_cross_run(engine: &Path) {
+    check_pair(true, Some(engine), false, true);
+}
+
+fn check_pair(associated: bool, capture_engine: Option<&Path>, lose_ack: bool, cross_run: bool) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
     let root = Scratch(std::env::temp_dir().join(format!("rf-sparse-{}", std::process::id())));
@@ -1031,6 +1059,204 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>, lose_ack: b
             assert_eq!(saved().2, 1);
             replace(&raw);
         }
+        if cross_run {
+            // P1 is normally confirmed. P3 applies on the same target but has
+            // no receipt listener, leaving its distinct original attempt held.
+            refused(
+                invoke("run", &next_dispatch),
+                "MERGE_UNCONFIRMED_CHECK_HISTORY",
+            );
+            let mut writer = SqliteTaskStore::open(&native).unwrap();
+            assert_eq!(
+                writer.cancel(&successor.id).unwrap(),
+                Cancellation::HeldForRecovery
+            );
+            drop(writer);
+            let held = store
+                .inspect_held_consumption(&successor.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(held.intent, successor.intent);
+            assert_eq!(held.hold.summary.invocation, successor.id);
+            assert_eq!(held.hold.summary.epoch, 1);
+            assert!(held.hold.summary.generation > 0);
+            let (raw3, actual, applications, count): (String, Vec<u8>, u32, u32) = db
+                .query_row(
+                    "SELECT confirmation, body, n, (SELECT count(*) FROM receipts)
+                 FROM receipts, orders, apply_probe WHERE operation = ?1 AND id = 1",
+                    [successor.intent.operation()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            let confirmation3 = ConsumptionConfirmation::parse_retained(&raw3, namespace).unwrap();
+            assert!(successor.intent.matches_confirmation(&confirmation3));
+            assert_eq!(confirmation3.changed_rows(), 1);
+            assert_eq!((applications, count), (2, 2));
+            assert_eq!(actual, third_body.as_bytes());
+            let target_bytes = fs::read(&dest).unwrap();
+            assert_eq!(
+                json_reply(invoke("run", &next_dispatch))["status"],
+                "not_admitted"
+            );
+            assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+            assert!(!socket.exists());
+            drop(db);
+            drop(store);
+
+            let [(later, later_receipt)] = scheduled_captures(
+                capture_engine.unwrap(),
+                &workspace,
+                &native,
+                [(4, LATER_EMPTY, 2, schema(&V2), None)],
+            );
+            let store = SqliteTaskStore::open_read_only(&native).unwrap();
+            let cut = later.revision().unwrap();
+            let checkpoint = store.checkpoint(source).unwrap();
+            assert_eq!(checkpoint.revision, cut);
+            assert_eq!(checkpoint.cursor, Some(later.next_cursor));
+            let later_commit = &later_receipt.completion.commit;
+            assert_eq!(
+                store
+                    .read_completed_empty_capture(
+                        source,
+                        InitialBoundary {
+                            revision: cut,
+                            commit: later_commit
+                        },
+                        &later.window
+                    )
+                    .unwrap(),
+                Some(later_receipt.clone()),
+            );
+            assert_eq!(
+                store
+                    .read_completed_empty_capture(source, empty_pin, &empty.window)
+                    .unwrap(),
+                Some(empty_receipt.clone())
+            );
+            assert_eq!(
+                store.inspect_held_consumption(&successor.id).unwrap(),
+                Some(held.clone())
+            );
+            assert!(
+                store
+                    .read_catalog_invocation(&successor.id)
+                    .unwrap()
+                    .unwrap()
+                    .accepted
+                    .is_none()
+            );
+            assert!(
+                store
+                    .read_consumed_input_confirmation(&scope, &successor.intent.inputs()[0])
+                    .unwrap()
+                    .is_none()
+            );
+            let p1_receipt = store.lookup(&first_commit).unwrap().unwrap();
+            let p3_receipt = store.lookup(&third_commit).unwrap().unwrap();
+            let distinct_runs = [
+                &p1_receipt.completion.fence.invocation.run,
+                &empty_receipt.completion.fence.invocation.run,
+                &p3_receipt.completion.fence.invocation.run,
+                &later_receipt.completion.fence.invocation.run,
+                &original.id.run,
+                &successor.id.run,
+            ];
+            assert_eq!(
+                std::collections::BTreeSet::from(distinct_runs).len(),
+                distinct_runs.len()
+            );
+            let window_request = CaptureSelectionRequest { cut, ..backlog };
+            let original_selection = store
+                .plan_capture_inputs(&CaptureSelectionRequest {
+                    exact_inputs: Some(original.intent.inputs()),
+                    ..window_request
+                })
+                .unwrap();
+            assert_eq!(original_selection.batches(), std::slice::from_ref(p1));
+            let pending_selection = store.pending_capture_page(&window_request).unwrap();
+            assert_eq!(
+                pending_selection.selection.batches(),
+                std::slice::from_ref(p3)
+            );
+            assert_eq!(pending_selection.selection.scope(), &scope);
+            assert_ne!(
+                original_selection.digest(),
+                original.intent.selection_digest()
+            );
+            if let Some(catalog) = std::env::var_os("RUSTFLOW_TEST_CROSS_RUN_CATALOG") {
+                let catalog = PathBuf::from(catalog);
+                let selection = |digest: &str| {
+                    json!({
+                        "consumer": backlog.consumer, "target": backlog.target,
+                        "target_incarnation": backlog.target_incarnation, "generation": backlog.generation,
+                        "policy_digest": backlog.policy, "after": backlog.after, "limit": backlog.limit,
+                        "readers": backlog.readers.iter().collect::<Vec<_>>(), "selection_digest": digest,
+                    })
+                };
+                let consumer = |load: &Singleton, producer_commit: &str| {
+                    json!({
+                        "revision": load.id.revision, "task": load.id.task, "operation": load.intent.operation(),
+                        "producer_commit": producer_commit, "recipe": load.exact.canonical_json(),
+                    })
+                };
+                let pins = json!({
+                    "format": "rustflow.catalog-cross-run-capture-window-delivery-pins/1",
+                    "workspace": namespace, "incarnation": deployment.incarnation,
+                    "run": original.id.run, "source": source, "source_revision_cut": cut,
+                    "producer_commit": first_commit, "materialization": original.intent.inputs()[0],
+                    "empty_commit": later_commit, "empty_window": later.window,
+                    "original": selection(original_selection.digest()),
+                    "pending": selection(pending_selection.selection.digest()),
+                    "delivery": {
+                        "producer_run": distinct_runs[0], "empty_run": distinct_runs[3],
+                        "held_producer_run": distinct_runs[2], "held_run": successor.id.run,
+                        "confirmation_commit": commit,
+                        "confirmed": consumer(&original, &first_commit),
+                        "held": consumer(&successor, &third_commit),
+                        "held_attempt": held.hold.summary.attempt, "hold_generation": held.hold.summary.generation,
+                    },
+                });
+                drop(store);
+                let profile = private.join("cross-run-pins.json");
+                let export = |profile_pins: &Value| {
+                    write_config(&profile, profile_pins);
+                    assign_role(&profile, OPERATOR);
+                    command_as(capture_engine.unwrap(), &private, Some(OPERATOR))
+                        .arg("__catalog_export_capture")
+                        .arg(&native)
+                        .arg(&catalog)
+                        .args([original.id.run.as_str(), "--pins"])
+                        .arg(&profile)
+                        .output()
+                        .unwrap()
+                };
+                let publication = json_reply(export(&pins));
+                assert!(publication["generation"].is_string(), "{publication}");
+                let active = catalog.join("catalog-v1.json");
+                let seal = fs::read(&active).unwrap();
+                let mut wrong = pins.clone();
+                wrong["delivery"]["held_producer_run"] = json!(distinct_runs[1]);
+                refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                assert_eq!(fs::read(&active).unwrap(), seal);
+                verify_cross_run_projection(&catalog, &seal, &pins, &scope.digest(), p1, p3);
+            }
+            eprintln!(
+                "cross_run_hold cut={cut} p1_producer={} p2_empty_producer={} p3_producer={} p4_empty_producer={} confirmed_run={} held_run={} p1_capture={first_commit} p3_capture={third_commit} p4_capture={later_commit} confirmation_commit={commit} p1_materialization={} p3_materialization={} held_attempt={} hold_generation={} scope={} policy={policy}",
+                distinct_runs[0],
+                distinct_runs[1],
+                distinct_runs[2],
+                distinct_runs[3],
+                original.id.run,
+                successor.id.run,
+                original.intent.inputs()[0],
+                successor.intent.inputs()[0],
+                held.hold.summary.attempt,
+                held.hold.summary.generation,
+                scope.digest(),
+            );
+            return;
+        }
         reader_config(&successor);
         let server = ReceiptService::start(&merge, &root.0, &reader_path);
         let response = json_reply(invoke("run", &next_dispatch));
@@ -1204,5 +1430,95 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>, lose_ack: b
         "sparse_same_target cut=3 p1={} empty_revision=2 p3={} p1_native_commit={commit} p3_order=PredecessorSatisfied p3_submit=MERGE_BINDING_REFUSED singleton_manifest=original receipts=1 apply_calls=1 p3_pending=true",
         original.intent.inputs()[0],
         successor.intent.inputs()[0]
+    );
+}
+
+fn verify_cross_run_projection(
+    catalog: &Path,
+    seal: &[u8],
+    pins: &Value,
+    scope: &str,
+    first: &flow_model::native_selection::SelectedCapture,
+    held_input: &flow_model::native_selection::SelectedCapture,
+) {
+    let read = |reference: &Value| -> Value {
+        let path = reference["path"].as_str().unwrap();
+        serde_json::from_slice(&fs::read(catalog.join(path)).unwrap()).unwrap()
+    };
+    let root: Value = serde_json::from_slice(seal).unwrap();
+    let [range] = root["indexes"]["run"].as_array().unwrap().as_slice() else {
+        panic!("expected one selected run shard");
+    };
+    let index = read(&range["ref"]);
+    let [row] = index["data"].as_array().unwrap().as_slice() else {
+        panic!("expected one selected consumer run");
+    };
+    let page = read(&row["detail"]);
+    let detail = &page["data"];
+    assert_eq!(detail["id"], pins["run"]);
+    let point = &detail["consumption_evidence"];
+    assert_eq!(point["source_revision_cut"], "3");
+    assert_eq!(point["scope_digest"], scope);
+    assert_eq!(point["producer_commit"], pins["producer_commit"]);
+    assert_eq!(point["materialization"], pins["materialization"]);
+    assert_eq!(
+        point["retained_confirmation"]["commit"],
+        pins["delivery"]["confirmation_commit"]
+    );
+
+    let window = &detail["capture_window"];
+    assert_eq!(window["source_revision_cut"], "4");
+    assert_eq!(window["completed_empty"]["commit"], pins["empty_commit"]);
+    assert!(window["completed_empty"]["landing_materialization"].is_null());
+    assert_eq!(window["original"]["batch"]["reader"], first.reader);
+    assert_eq!(
+        window["original"]["batch"]["materializations"],
+        json!([pins["materialization"]])
+    );
+    assert_eq!(
+        window["original"]["selection_digest"],
+        pins["original"]["selection_digest"]
+    );
+    assert_eq!(window["pending"]["scope"]["digest"], scope);
+    assert_eq!(
+        window["pending"]["policy_digest"],
+        pins["pending"]["policy_digest"]
+    );
+    assert_eq!(
+        window["pending"]["selection_digest"],
+        pins["pending"]["selection_digest"]
+    );
+    let [pending] = window["pending"]["batches"].as_array().unwrap().as_slice() else {
+        panic!("expected only the held materialization to remain pending");
+    };
+    assert_eq!(pending["reader"], held_input.reader);
+    assert_eq!(pending["commit"], held_input.batch.commit);
+    assert_eq!(
+        pending["materializations"],
+        json!([held_input.batch.materializations[0].id])
+    );
+    let cross_run = &detail["cross_run_delivery"];
+    for field in ["producer_run", "empty_run", "held_producer_run"] {
+        assert_eq!(cross_run[field], pins["delivery"][field], "{field}");
+    }
+    assert_eq!(cross_run["held_producer_commit"], pending["commit"]);
+    let held = &cross_run["held"];
+    assert_eq!(held["invocation"]["run"], pins["delivery"]["held_run"]);
+    assert_eq!(
+        held["invocation"]["revision"],
+        pins["delivery"]["held"]["revision"]
+    );
+    assert_eq!(held["invocation"]["task"], pins["delivery"]["held"]["task"]);
+    assert!(held["accepted"].is_null());
+    assert_eq!(
+        held["recovery_hold"]["attempt"],
+        pins["delivery"]["held_attempt"]
+    );
+    assert_eq!(
+        held["recovery_hold"]["reservation_generation"],
+        pins["delivery"]["hold_generation"]
+            .as_i64()
+            .unwrap()
+            .to_string()
     );
 }
