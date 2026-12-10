@@ -114,7 +114,7 @@ python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" \
   --python313 /absolute/path/to/python3.13 \
   --python314 /absolute/path/to/python3.14 \
   --out-dir "$QUALIFICATION_ROOT" --cargo-target-dir "$NATIVE_TARGET" \
-  --tmp-dir "$FIXTURE_SCRATCH" --installed-jobs 2 2>&1 | tee "$QUALIFICATION_LOG"
+  --tmp-dir "$FIXTURE_SCRATCH" --python-jobs 2 --installed-jobs 1 2>&1 | tee "$QUALIFICATION_LOG"
 ```
 
 The paths for evidence, native Cargo cache and short fixture scratch must be
@@ -128,16 +128,27 @@ Docker with preloaded `postgres:16.4` and
 shared venv, live database DSN or existing object store are accepted. Native PG
 and installed PG journeys use dedicated socket-only clusters/stores; the MinIO
 checks use disposable containers, dynamically assigned loopback ports, and the
-inactive dump/restore sequence. No live PG journey overlaps another journey.
+inactive dump/restore sequence. Installed PostgreSQL journeys from different
+interpreter lanes can overlap, but each owns its own cluster, socket, databases,
+and teardown. The native PostgreSQL and MinIO checks finish before the wheel
+lanes start.
 
 The inventory covers format, workspace Clippy, 15 focused native commands,
 five live native PostgreSQL commands, both exact live S3 acceptance/restore
 tests, 63 installed journeys **per interpreter**, and the final all-target
-workspace regression and harness totals. Builds and lanes run serially. Only
-the 17 independent SQLite journeys use a pool (default and measured cap: 2); build
-jobs and ordinary native test threads are capped at 2. A failed prerequisite
-stops its lane; pool and serial-tail failures are collected without dropping
-other checks in those groups. A failed lane prevents the next lane/workspace.
+workspace regression and harness totals. By default, the two interpreter lanes
+run concurrently. Each has its own artifact directory, private scratch, Cargo
+build directories, and fixture venvs and stores. Keep `--tmp-dir` short enough
+for the per-lane directory and the fixture sockets. Use `--python-jobs 1` to
+serialize the lanes on a resource-constrained host.
+
+Within a lane, only the 17 independent SQLite journeys can use a pool. The
+`--installed-jobs` default is 1 per parallel lane (2 in serial mode); the
+maximum is 2 per lane. Build jobs and ordinary native test threads remain
+capped at 2. A failed prerequisite stops its lane; pool and serial-tail failures
+are collected as before. The workspace suite runs once after both lanes pass.
+In parallel mode, a failed lane still lets the other finish and clean up; in
+serial mode, a failure stops before the next lane starts.
 
 Each installed lane runs `ordinary_postgres_json` once in the serial tail. It
 checks fresh CLI and SDK JSON exchange using local CAS, then exact CLI and SDK

@@ -365,7 +365,10 @@ def require(condition, message):
 
 def clean_cut(cut):
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+        return subprocess.check_output(
+            ["git", *args], cwd=ROOT, text=True,
+            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+        ).strip()
 
     require(
         git("rev-parse", "HEAD") == cut, "HEAD must be the requested full commit hash"
@@ -785,6 +788,18 @@ class Gate:
                         f"artifact changed during qualification: {path}",
                     )
 
+    def run_python_lane(self, minor, interpreter):
+        with (
+            timed(f"python{minor}"),
+            tempfile.TemporaryDirectory(prefix="abi-", dir=self.args.tmp_dir) as scratch,
+        ):
+            env = self.env | {
+                "TMPDIR": scratch,
+                "CARGO_TARGET_DIR": str(Path(scratch) / "target"),
+                "CARGO_BUILD_BUILD_DIR": str(Path(scratch) / "build"),
+            }
+            Gate(self.args, self.out, env).wheel_lane(minor, interpreter)
+
     def run(self, interpreters):
         for phase, checks in NATIVE:
             with timed(phase):
@@ -795,9 +810,17 @@ class Gate:
                 else:
                     for spec in checks:
                         self.check(phase, spec)
-        for minor, interpreter in interpreters:
-            with timed(f"python{minor}"):
-                self.wheel_lane(minor, interpreter)
+        if self.args.python_jobs == 1:
+            for minor, interpreter in interpreters:
+                self.run_python_lane(minor, interpreter)
+        else:
+            with ThreadPoolExecutor(max_workers=self.args.python_jobs) as pool:
+                lanes = [
+                    pool.submit(self.run_python_lane, minor, interpreter)
+                    for minor, interpreter in interpreters
+                ]
+                for lane in lanes:
+                    lane.result()
         clean_cut(self.args.commit)
         self.check("workspace", WORKSPACE)
         print(
@@ -926,10 +949,15 @@ def main(argv=None):
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE, help="cached PostgreSQL fixture image")
     parser.add_argument("--pg-major", type=int, default=POSTGRES_MAJOR, help="required server major")
     parser.add_argument(
+        "--python-jobs", choices=(1, 2), type=int, default=2,
+        help="number of Python interpreter lanes to run concurrently (default: 2)",
+    )
+    parser.add_argument(
         "--installed-jobs",
         choices=(1, 2),
         type=int,
-        default=os.environ.get("RUSTFLOW_INSTALLED_JOBS", "2"),
+        default=os.environ.get("RUSTFLOW_INSTALLED_JOBS"),
+        help="SQLite pool limit per lane (default: 1 with parallel lanes, 2 with serial lanes)",
     )
     args = parser.parse_args(argv)
     if args.list:
@@ -940,7 +968,9 @@ def main(argv=None):
             "commit, --out-dir and --cargo-target-dir are required (unless --list)"
         )
     # argparse does not check choices for string defaults passed via environment variables.
-    if args.installed_jobs not in (1, 2):
+    if args.installed_jobs is None:
+        args.installed_jobs = 1 if args.python_jobs == 2 else 2
+    elif args.installed_jobs not in (1, 2):
         parser.error("--installed-jobs must be 1 or 2")
     if args.pg_major < POSTGRES_MAJOR:
         parser.error(f"--pg-major must be at least {POSTGRES_MAJOR}")
@@ -979,7 +1009,8 @@ def main(argv=None):
             )
         )
         print(
-            f"Exact cut: {args.commit}\nEvidence: {out}\nSQLite pool limit: {args.installed_jobs}",
+            f"Exact cut: {args.commit}\nEvidence: {out}\n"
+            f"Python lane limit: {args.python_jobs}\nSQLite pool limit per lane: {args.installed_jobs}",
             flush=True,
         )
         with timed("qualification"):

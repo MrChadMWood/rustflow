@@ -3,6 +3,7 @@ import io
 import json
 import subprocess
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -18,7 +19,8 @@ class QualificationTests(unittest.TestCase):
         self.root = Path(root)
         self.cut = "a" * 40
         self.gate = qualify.Gate(
-            SimpleNamespace(installed_jobs=2, commit=self.cut, tmp_dir=self.root, release=False,
+            SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
+                            tmp_dir=self.root, release=False,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
@@ -230,6 +232,51 @@ class QualificationTests(unittest.TestCase):
         with patch.object(self.gate, "command", side_effect=fake) as command:
             self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel"))
         self.assertEqual(command.call_count, sum(len(checks) for _, checks in qualify.JOURNEYS))
+
+    def test_parallel_python_lanes_isolate_scratch_and_join_before_workspace(self):
+        interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        for failing_minor in (None, "3.13"):
+            with self.subTest(failing_minor=failing_minor):
+                both_started = threading.Barrier(2, timeout=5)
+                roots = {}
+                finished = set()
+                self.gate.env["TMPDIR"] = str(self.root)
+
+                def lane(gate, minor, interpreter):
+                    scratch = Path(gate.env["TMPDIR"])
+                    self.assertTrue(scratch.is_dir())
+                    self.assertEqual(scratch.parent, self.root)
+                    self.assertEqual(Path(gate.env["CARGO_TARGET_DIR"]), scratch / "target")
+                    self.assertEqual(Path(gate.env["CARGO_BUILD_BUILD_DIR"]), scratch / "build")
+                    roots[minor] = scratch
+                    both_started.wait()
+                    self.assertNotEqual(roots["3.13"], roots["3.14"])
+                    finished.add(minor)
+                    if minor == failing_minor:
+                        raise ValueError("Python lane failed")
+
+                def workspace(phase, check):
+                    self.assertEqual(finished, {"3.13", "3.14"})
+                    self.assertTrue(all(not root.exists() for root in roots.values()))
+                    (self.root / f"{check.name}.log").write_text("workspace result")
+
+                with (
+                    patch.object(qualify, "NATIVE", ()),
+                    patch.object(qualify, "clean_cut"),
+                    patch.object(qualify, "workspace_summary"),
+                    patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
+                    patch.object(self.gate, "check", side_effect=workspace) as check,
+                ):
+                    if failing_minor is None:
+                        self.gate.run(interpreters)
+                        check.assert_called_once_with("workspace", qualify.WORKSPACE)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Python lane failed"):
+                            self.gate.run(interpreters)
+                        check.assert_not_called()
+                    self.assertEqual(finished, {"3.13", "3.14"})
+                    self.assertTrue(all(not root.exists() for root in roots.values()))
+                    self.assertEqual(self.gate.env["TMPDIR"], str(self.root))
 
     def fake_build(self, argv, log):
         lane = argv[-1]
