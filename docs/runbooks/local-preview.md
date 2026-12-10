@@ -842,6 +842,20 @@ schedule profiles; pre-restore profiles carry stale write authority.
 This route refuses unadmitted or unresolved schedules, manual captures mixed
 into the workspace, and histories containing destination consumption work.
 
+#### Load and inspect the scheduled orders
+
+The separately built `orders_merge_operator` can wake an exact owner-approved
+load from this workspace. See “Explicit capture sensor wake for an
+owner-provisioned pair” in the repository's `docs/development/scopes/store.md`.
+Keep the original wake profile: `sensor-resolve` reads its admitted request,
+confirmation, or hold without opening a destination connection.
+
+To browse the result with RustFlow stopped, use the stock
+`flow catalog export-capture` command with the exact producer and consumer run
+pins documented in the repository's `web/catalog/README.md`. The sealed
+generation can show a later empty poll alongside a prior confirmed load and
+a distinct held successor.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

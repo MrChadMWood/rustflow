@@ -1601,7 +1601,7 @@ logical run, ordered declaration and request acknowledgment together. A
 waiting candidate leaves the cursor unchanged. Generic trigger delivery and
 plain sidecar `submit` cannot admit this route.
 
-After admission, the same operator invokes the existing ordered reservation,
+After admission, `sensor-wake` invokes the existing ordered reservation,
 fresh grant and independently verified receipt path. An acknowledgment of
 ordered admission is not proof that an effect started or finished. Use
 `sensor-resolve` with the exact original wake profile to read the acknowledged
