@@ -17,7 +17,7 @@ POINT = "Exact consumption evidence"
 FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
 
 
-def check_generation(directory, pins, case):
+def read_generation(directory, *, publisher_lock):
     root_bytes = (directory / "catalog-v1.json").read_bytes()
     root = json.loads(root_bytes)
     generation = root["generation"]
@@ -43,15 +43,23 @@ def check_generation(directory, pins, case):
     [shard] = root["indexes"]["run"]
     [run] = member(shard["ref"], "index")
     detail = member(run["detail"], "detail")
-    joined = pins["joined"] if case == "joined" else None
-    expected_run = joined["run"] if joined else pins["run"]
-    assert shard["first"] == shard["last"] == run["id"] == detail["id"] == expected_run
+    assert shard["first"] == shard["last"] == run["id"] == detail["id"]
     assert detail["source_url"] is None and detail["lineage"] is None
     paths = [shard["ref"]["path"], run["detail"]["path"]]
-    assert {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()} == (
-        FRONTEND | {"catalog-v1.json", ".rustflow-history.lock", f"generations/{generation}/root.json", *paths}
-    )
-    assert (directory / ".rustflow-history.lock").stat().st_size == 0
+    expected = FRONTEND | {"catalog-v1.json", f"generations/{generation}/root.json", *paths}
+    if publisher_lock:
+        expected.add(".rustflow-history.lock")
+        assert (directory / ".rustflow-history.lock").stat().st_size == 0
+    files = list(directory.rglob("*"))
+    assert not any(path.is_symlink() for path in files)
+    assert {path.relative_to(directory).as_posix() for path in files if path.is_file()} == expected
+    return root, detail, paths
+
+
+def check_generation(directory, pins, case):
+    root, detail, paths = read_generation(directory, publisher_lock=True)
+    joined = pins["joined"] if case == "joined" else None
+    assert detail["id"] == (joined["run"] if joined else pins["run"])
 
     original, sibling, accepted = pins["receipts"]
     different = case == "sibling"
@@ -171,7 +179,39 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
         page.close()
 
 
+def browse_installed_inbox(directory):
+    # The native fixture independently checked the receipt and hold pins
+    # before detaching just the sealed frontend generation.
+    assert directory.name == "catalog" and set(directory.parent.iterdir()) == {directory}
+    root, detail, paths = read_generation(directory, publisher_lock=False)
+    assert detail["id"] == "local-preview-inbox-v1"
+    window = detail["capture_window"]
+    point = detail["consumption_evidence"]
+    [held] = detail["invocation_evidence"]["points"]
+    [pending] = window["pending"]["batches"]
+    [held_input] = pending["materializations"]
+    assert window["source_revision_cut"] == "5" and point["source_revision_cut"] == "4"
+    assert window["completed_empty"]["landing_materialization"] is None
+    assert point["retained_confirmation"] is not None and point["materialization"] != held_input
+    assert held["accepted"] is None
+    joined = {
+        "empty_schema": window["completed_empty"]["source_schema"],
+        "held_input": held_input,
+        "held_attempt": held["recovery_hold"]["attempt"],
+    }
+    with sync_playwright() as pw, server(directory.parent) as url:
+        browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+        try:
+            browse(browser, url, detail["id"], root, point, paths, joined=joined)
+        finally:
+            browser.close()
+    print("Installed ordered inbox: detached SQLite capture, confirmation and hold over GET-only HTTP.")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--published-inbox":
+        browse_installed_inbox(Path(sys.argv[2]).resolve(strict=True))
+        return
     flow = Path(sys.argv[1]).resolve(strict=True)
     helper = Path(sys.argv[2]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-static-consumption-") as temp:

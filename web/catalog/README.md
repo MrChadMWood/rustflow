@@ -886,6 +886,25 @@ M5 task.
   scope bindings and malformed files leave both an empty and a published
   directory unchanged. The browser uses only pinned GETs after writer, CLI
   and helper exit and source removal, and rejects cross-generation bytes.
+- To check the installed ordered inbox on the same read path, set
+  `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` and `RUSTFLOW_TEST_NATIVE_CATALOG_FLOW`
+  to absolute paths to the verified wheel-installed `flow-local` and separate
+  native `flow`. Set `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE_SHA256` and
+  `RUSTFLOW_TEST_NATIVE_CATALOG_FLOW_SHA256` to the independently verified
+  executable digests. Point `RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT` at a
+  new `catalog` directory inside an otherwise empty private parent.
+
+  ```sh
+  cargo test --offline --locked -p flow-cli --test local_capture_inbox \
+    wheel_installed_ordered_capture_and_stopped_catalog -- --ignored --exact
+  "$CATALOG_BROWSER_PYTHON" -B web/catalog/native_consumption_browser_test.py \
+    --published-inbox "$RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT"
+  ```
+
+  The fixture compares the exact accepted and held identities, durable bytes,
+  and rejection behavior before detaching only sealed frontend files. The
+  browser starts after fixture exit and checks the preserved empty poll,
+  original confirmation, and distinct pending hold on one generation.
 - `cargo test --offline --locked -j 1 -p flow-cli --bin flow -- commands::catalog::checked::exact_version_check_uses_only_the_selected_acceptance --exact`
   creates a private native SQLite fixture with two accepted versions of one
   asset, prepares and accepts a real evaluation of the older version, and

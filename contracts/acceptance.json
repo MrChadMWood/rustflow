@@ -718,7 +718,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_stopped_catalog -- --ignored --exact && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-inbox \"$RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT\"",
+        "inputs": "Linux, locked Cargo dependencies, prepared Playwright/Chromium, exact flow-local from an installed wheel, a separately staged matching native flow exporter and independent executable digests. Set test paths as documented in web/catalog/README.md; use a fresh private output directory.",
+        "covers": "From the wheel-installed capture and ordered inbox, export one sealed generation with a completed-empty window at revision 5, exact confirmation at cut 4, and a scoped hold on a distinct pending input. Crossed pins leave public and durable state unchanged. Detached Chromium verifies the pinned generation over GET-only HTTP after native processes and source scratch are gone.",
+        "limitations": "Private Linux SQLite capture/inbox fixture and separate native read-only exporter. No production catalog install, historical archive/observation join, partition/check/lineage breadth or independent shared-host claim."
+      }
     },
     {
       "acceptance_id": "R32-S23",
