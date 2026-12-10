@@ -40,6 +40,7 @@ class Check:
     args: tuple[str, ...]
     databases: tuple[tuple[str, str], ...] = ()
     completion_fixture: bool = False
+    allow_empty_harnesses: bool = False
 
 
 def words(command):
@@ -47,10 +48,15 @@ def words(command):
     return tuple(command.split())
 
 
-def cargo_test(name, args, *, databases=(), completion_fixture=False):
+def cargo_test(
+    name, args, *, databases=(), completion_fixture=False, allow_empty_harnesses=False
+):
     return Check(
-        name, ("cargo", "test", "--offline", "--locked", *words(args)), databases,
-        completion_fixture,
+        name,
+        ("cargo", "test", "--offline", "--locked", *words(args)),
+        databases=databases,
+        completion_fixture=completion_fixture,
+        allow_empty_harnesses=allow_empty_harnesses,
     )
 
 
@@ -221,6 +227,7 @@ NATIVE = (
 WORKSPACE = cargo_test(
     "workspace-regression",
     "--workspace --all-targets --no-fail-fast -- --test-threads=2",
+    allow_empty_harnesses=True,
 )
 
 
@@ -425,8 +432,14 @@ class Gate:
 
     def check(self, phase, spec, env=None):
         log = self.out / f"{spec.name}.log"
+        is_cargo_test = spec.args[:2] == ("cargo", "test")
         with timed(f"{phase}/{spec.name} ({log})"):
+            log.write_text("")
+            if is_cargo_test:
+                env = (env or {}) | {"CARGO_TERM_COLOR": "never"}
             self.command(spec.args, log, extra=env, reduced=spec.name != "format")
+            if is_cargo_test:
+                return cargo_test_reports(log.read_text(), spec)
 
     def native_postgres(self, phase, checks):
         # Reuse the installed preview's socket-only server lifecycle, without installing a wheel.
@@ -822,11 +835,8 @@ class Gate:
                 for lane in lanes:
                     lane.result()
         clean_cut(self.args.commit)
-        self.check("workspace", WORKSPACE)
-        print(
-            workspace_summary((self.out / f"{WORKSPACE.name}.log").read_text()),
-            flush=True,
-        )
+        reports = self.check("workspace", WORKSPACE)
+        print(workspace_summary(reports), flush=True)
         clean_cut(self.args.commit)
 
 
@@ -857,20 +867,34 @@ def wheel_artifacts(lane, cut, minor, release=None):
     return wheel, archive
 
 
-def workspace_summary(text):
-    reports = [
-        matches[-1]
-        for block in re.split(r"^\s*Running ", text, flags=re.M)[1:]
-        if (
-            matches := re.findall(
-                r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",
-                block,
-                re.M,
-            )
+def cargo_test_reports(text, spec):
+    blocks = re.split(r"^[ \t]*Running ", text, flags=re.M)[1:]
+    require(blocks, f"{spec.name}: Cargo log lacks top-level test harnesses")
+    reports = []
+    for block in blocks:
+        harness = block.split("\n", 1)[0]
+        # A test may run another libtest binary. Its summary precedes the
+        # enclosing harness's own result and cannot satisfy that harness.
+        results = re.findall(
+            r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;",
+            block,
+            re.M,
         )
-    ]
-    require(reports, "workspace log lacks top-level successful test harness results")
-    totals = tuple(sum(int(row[i]) for row in reports) for i in range(3))
+        require(results, f"{spec.name}: missing test result for {harness}")
+        status, *counts = results[-1]
+        passed, failed, ignored = map(int, counts)
+        require(status == "ok" and failed == 0, f"{spec.name}: test failure in {harness}")
+        require(
+            passed > 0 or spec.allow_empty_harnesses,
+            f"{spec.name}: zero tests passed in {harness}",
+        )
+        reports.append((passed, failed, ignored))
+    require(any(passed for passed, _, _ in reports), f"{spec.name}: zero tests passed")
+    return reports
+
+
+def workspace_summary(reports):
+    totals = tuple(map(sum, zip(*reports, strict=True)))
     return (
         f"{len(reports)} top-level workspace harnesses; {totals} passed/failed/ignored"
     )

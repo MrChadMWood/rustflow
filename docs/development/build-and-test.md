@@ -133,12 +133,19 @@ interpreter lanes can overlap, but each owns its own cluster, socket, databases,
 and teardown. The native PostgreSQL and MinIO checks finish before the wheel
 lanes start.
 
-The inventory covers format, workspace Clippy, 15 focused native commands,
-five live native PostgreSQL commands, both exact live S3 acceptance/restore
-tests, 63 installed journeys **per interpreter**, and the final all-target
-workspace regression and harness totals. By default, the two interpreter lanes
-run concurrently. Each has its own artifact directory, private scratch, Cargo
-build directories, and fixture venvs and stores. Keep `--tmp-dir` short enough
+Use `--list` for the exact inventory: format, workspace Clippy, focused native
+tests (including the live PostgreSQL and exact S3 acceptance/restore tests),
+63 installed journeys **per interpreter**, and the final all-target workspace
+regression. Each required native Cargo test command needs a successful result
+with at least one test passed in every selected harness. Zero matches,
+ignored-only selections, and missing results fail even if Cargo exits zero.
+The all-target workspace regression explicitly allows individual empty or
+ignored-only harnesses; it still requires executed tests and reports the
+top-level harness totals. Format and Clippy use their exit statuses.
+
+By default, the two interpreter lanes run concurrently. Each has its own
+artifact directory, private scratch, Cargo build directories, and fixture
+venvs and stores. Keep `--tmp-dir` short enough
 for the per-lane directory and the fixture sockets. Use `--python-jobs 1` to
 serialize the lanes on a resource-constrained host.
 

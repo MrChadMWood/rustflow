@@ -258,7 +258,7 @@ class QualificationTests(unittest.TestCase):
                 def workspace(phase, check):
                     self.assertEqual(finished, {"3.13", "3.14"})
                     self.assertTrue(all(not root.exists() for root in roots.values()))
-                    (self.root / f"{check.name}.log").write_text("workspace result")
+                    return [(1, 0, 0)]
 
                 with (
                     patch.object(qualify, "NATIVE", ()),
@@ -379,19 +379,67 @@ class QualificationTests(unittest.TestCase):
                 call.args[2]["RUSTFLOW_TEST_MINIO"], "http://127.0.0.1:43120"
             )
 
-    def test_workspace_totals_ignore_nested_subprocess_report(self):
+    def test_required_cargo_check_rejects_empty_ignored_or_missing_harness_result(self):
+        spec = qualify.cargo_test("required", "-p example --test one --test two")
+        first_harness = """    Running tests/one.rs (target/debug/one)
+test result: ok. 1 passed; 0 failed; 0 ignored;
+"""
+        second_harness = "    Running tests/two.rs (target/debug/two)\n"
+        for result, error in (
+            ("", "missing test result"),
+            ("test result: ok. 0 passed; 0 failed; 0 ignored;\n", "zero tests passed"),
+            ("test result: ok. 0 passed; 0 failed; 1 ignored;\n", "zero tests passed"),
+            ("test result: FAILED. 0 passed; 1 failed; 0 ignored;\n", "test failure"),
+        ):
+            with self.subTest(result=result):
+                # A success from either another target or a nested subprocess
+                # cannot stand in for this target's result.
+                nested = "test result: ok. 74 passed; 0 failed; 0 ignored;\n" if result else ""
+
+                def command(argv, log, **kwargs):
+                    log.write_text(first_harness + second_harness + nested + result)
+
+                with (
+                    patch.object(self.gate, "command", side_effect=command),
+                    self.assertRaisesRegex(ValueError, f"required: {error} .*tests/two.rs"),
+                ):
+                    self.gate.check("focused-native", spec)
+                self.assertNotIn(" passed elapsed_seconds=", qualify.sys.stdout.getvalue())
+
+    def test_check_requires_fresh_cargo_evidence_but_not_for_format_or_clippy(self):
+        spec = qualify.Check("focused", ("cargo", "test", "some_filter"))
+        (self.root / "focused.log").write_text(
+            "    Running tests/one.rs (target/debug/one)\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored;\n"
+        )
+        with patch.object(self.gate, "command"):
+            with self.assertRaisesRegex(ValueError, "Cargo log lacks top-level test harnesses"):
+                self.gate.check("focused-native", spec)
+            for non_test in dict(qualify.NATIVE)["native"][:2]:
+                self.assertIsNone(self.gate.check("native", non_test))
+
+    def test_workspace_allows_empty_harness_and_totals_ignore_nested_subprocess_report(self):
         text = """    Running target1
 test result: ok. 74 passed; 0 failed; 2 ignored;
 test result: ok. 1 passed; 0 failed; 0 ignored;
     Running target2
 test result: ok. 2 passed; 0 failed; 1 ignored;
+    Running target3
+test result: ok. 0 passed; 0 failed; 0 ignored;
 """
-        self.assertEqual(
-            qualify.workspace_summary(text),
-            "2 top-level workspace harnesses; (3, 0, 1) passed/failed/ignored",
-        )
-        with self.assertRaises(ValueError):
-            qualify.workspace_summary("cargo failed before running tests")
+
+        def command(argv, log, **kwargs):
+            log.write_text(text)
+
+        with patch.object(self.gate, "command", side_effect=command):
+            reports = self.gate.check("workspace", qualify.WORKSPACE)
+            self.assertEqual(
+                qualify.workspace_summary(reports),
+                "3 top-level workspace harnesses; (3, 0, 1) passed/failed/ignored",
+            )
+            text = text[text.index("    Running target3"):]
+            with self.assertRaisesRegex(ValueError, "workspace-regression: zero tests passed"):
+                self.gate.check("workspace", qualify.WORKSPACE)
 
 
 if __name__ == "__main__":
