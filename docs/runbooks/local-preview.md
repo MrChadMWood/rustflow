@@ -648,7 +648,8 @@ flow capture fetch ./orders-capture orders --revision "$revision" \
 ```
 
 The Linux preview creates a new owner-private directory with `native.sqlite`
-and `cas/` under a trusted parent on persistent local storage. Keep the
+and `cas/` under a trusted parent on persistent local storage. Each directory
+has an independent workspace identity. Keep the
 directory and SQLite sidecars together across processes. Use a fresh path
 for `init`; it never adopts an existing directory.
 

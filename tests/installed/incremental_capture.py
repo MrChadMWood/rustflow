@@ -60,17 +60,17 @@ def capture_journey(root, flow, env):
     db = workspace / "native.sqlite"
     cas = workspace / "cas"
 
-    def invoke(verb, *args, code=0):
+    def invoke(verb, *args, code=0, state=workspace):
         stdout = command(
             f"capture {verb} {args}",
-            [flow, "capture", verb, workspace, *args],
+            [flow, "capture", verb, state, *args],
             root,
             env,
             code=code,
         )
         if code != 0:
             require(stdout == "", f"capture {verb}: refusal produced stdout")
-        elif verb != "init":
+        else:
             return json.loads(stdout)
 
     def checkpoint(revision, cursor, source=SOURCE):
@@ -169,7 +169,7 @@ def capture_journey(root, flow, env):
             )
         return page
 
-    invoke("init")
+    initialized = invoke("init")
     for directory in (workspace, cas):
         require(
             directory.is_dir() and stat.S_IMODE(directory.stat().st_mode) == 0o700,
@@ -207,6 +207,15 @@ def capture_journey(root, flow, env):
     )
     first = invoke("record", SOURCE, *first_args)
     check_receipt(first, 1, schema_a, 1)
+    other_workspace = root / "other-capture"
+    other = invoke("init", state=other_workspace)
+    require(other["namespace"] != initialized["namespace"], "capture workspaces share a namespace")
+    duplicate = invoke("record", SOURCE, *first_args, state=other_workspace)
+    check_receipt(duplicate, 1, schema_a, 1)
+    require(
+        duplicate["materializations"] != first["materializations"],
+        "matching polls in independent workspaces share a materialization identity",
+    )
     checkpoint(1, cursor_a)
     pin_a = {
         key: first[key] for key in ("revision", "commit", "schema", "materializations")

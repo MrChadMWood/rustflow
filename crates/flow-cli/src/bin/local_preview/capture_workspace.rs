@@ -2,10 +2,11 @@
 use super::{Error, Result, capture, pending, trusted_parents, validate_file, write_response};
 use crate::runner::store;
 use flow_model::{
+    identity,
     native_selection::CaptureSelectionRequest,
     native_task::{EmptyCapture, TaskCommands},
 };
-use flow_store::{native_artifacts::LocalArtifacts, native_task::local_preview::NAMESPACE};
+use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -35,12 +36,17 @@ pub(in crate::runner) fn execute(
         if !operands.is_empty() {
             return Err(Error::Usage);
         }
+        let mut nonce = [0; 16];
+        File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut nonce))
+            .map_err(|_| Error::Native)?;
+        let namespace = format!("workspace:r128:{}", identity::hex(&nonce));
         let mut mkdir = fs::DirBuilder::new();
         mkdir.mode(0o700);
         mkdir.create(&root).map_err(|_| Error::DatabasePath)?;
         mkdir.create(&artifacts).map_err(|_| Error::Artifact)?;
-        LocalArtifacts::initialize(&artifacts, NAMESPACE).map_err(|_| Error::Artifact)?;
-        let store = store::initialize_sqlite(&db)?;
+        LocalArtifacts::initialize(&artifacts, &namespace).map_err(|_| Error::Artifact)?;
+        let store = SqliteTaskStore::initialize(&db, &namespace)?;
         for directory in [&root, root.parent().ok_or(Error::DatabasePath)?] {
             File::open(directory)
                 .and_then(|file| file.sync_all())
@@ -59,7 +65,7 @@ pub(in crate::runner) fn execute(
     }
     validate_file(&db, uid)?;
     let reader = store::open_sqlite_read_only(&db)?;
-    if reader.deployment().namespace != NAMESPACE {
+    if !identity::is_event_id("workspace", &reader.deployment().namespace) {
         return Err(Error::InboxConfig);
     }
     match (operation.to_str(), operands.as_slice()) {
@@ -85,7 +91,8 @@ pub(in crate::runner) fn execute(
                 .iter()
                 .find(|input| &input.id == materialization)
                 .ok_or(Error::InboxConfig)?;
-            let cas = LocalArtifacts::open(&artifacts, NAMESPACE).map_err(|_| Error::Artifact)?;
+            let cas = LocalArtifacts::open(&artifacts, &reader.deployment().namespace)
+                .map_err(|_| Error::Artifact)?;
             // Verify the complete immutable value before emitting any bytes.
             let bytes = cas
                 .read_verified(
