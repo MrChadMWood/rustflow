@@ -16,8 +16,10 @@ Alpha Preview interface. The initial beta remains unqualified.
 Ordinary explicit body retry, selected reexecution, exact acceptance replay,
 and continuation after worker loss have different authorizations. The preview
 can preserve accepted work and continue eligible dependencies after restart.
-An interrupted in-flight task may remain held. Private destination fixtures
-exercise genuine no-op confirmation and original-identity reconciliation;
+An interrupted in-flight task stays held by default. A scalar SQLite Python
+task can [declare replay-safe loss recovery](../runbooks/ordinary-recovery.md#resume-after-ordinary-runner-loss)
+for a fresh attempt on the same invocation after lease expiry. Private
+destination fixtures exercise no-op confirmation and original-identity reconciliation;
 R32-J still requires supported capture, consumption and inspection in one journey.
 
 ## Historical source assessment

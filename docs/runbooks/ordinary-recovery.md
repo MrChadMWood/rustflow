@@ -43,11 +43,11 @@ of the same invocation. Return types do not determine repeat safety.
 This declaration does not enable retries for a classified failure and cannot
 be combined with `retry` or `deadline_at_ms` on the same task. It does not
 authorize selected reexecution, replay of a prepared acceptance, or recovery
-of an uncertain protected destination apply. Plans using assets, managed output codecs,
-artifacts, configured placement, `all_done`, deferral, or PostgreSQL are outside
-this option. YAML has no corresponding declaration. This option covers resuming
-the original database after runner loss; copy and restore with the opt-in are
-outside this journey.
+of an uncertain protected destination apply. Plans using assets, managed
+output codecs, artifacts, configured placement, `all_done`, deferral, or
+PostgreSQL are outside this option. YAML has no corresponding declaration.
+The opt-in covers resuming the original database after runner loss; copy and
+restore with the opt-in are outside this journey.
 
 ## SQLite
 
