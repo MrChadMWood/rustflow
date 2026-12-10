@@ -777,7 +777,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_read_only_resolution -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, private absolute CARGO_TARGET_DIR and TMPDIR. Set RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE to the verified flow_sdk/_bin/flow-local from a fresh install of the matching preview wheel.",
+        "covers": "The installed operator accepts a later completed-empty capture, retaining the exact window, checkpoint and changed schema with no landing materialization. Reopen returns the original receipt; a changed schema or skipped revision refuses.",
+        "limitations": "Private SQLite operator with trusted pre-observed input descriptors. No public capture authoring, autonomous schedule, shared deployment or stopped-browser claim."
+      }
     },
     {
       "acceptance_id": "R32-W02",
@@ -834,7 +839,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_read_only_resolution -- --ignored --exact",
+        "inputs": "Linux, cached locked Cargo inputs, private absolute CARGO_TARGET_DIR and TMPDIR. Set RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE to the verified flow_sdk/_bin/flow-local from a fresh install of the matching preview wheel.",
+        "covers": "After the newer empty poll and reopen, the installed pending operator returns the same exact accepted backlog at the original cut and at the newer cut, preserving each batch's schema/reader binding. Independent consumer progress, missing-reader refusal and read-only discovery are exercised.",
+        "limitations": "Private SQLite operator with pinned cuts and readers. Selection does not check artifact availability or admit dispatch. No public autonomous scan, merge destination, shared deployment or stopped-browser claim."
+      }
     },
     {
       "acceptance_id": "R32-W05",

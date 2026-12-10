@@ -203,20 +203,11 @@ impl<'a> InboxDelivery<'a> {
                 .is_ok()
         };
         if self.ordered {
-            protected_consumption::dispatch_with_reservation(
+            protected_consumption::dispatch_ordered_sqlite(
                 store,
                 &mut destination,
                 dispatch,
-                |_, selection| available(selection),
-                |store, d, declaration, intent| {
-                    store.reserve_ordered_gated_consumption(
-                        d.id,
-                        d.worker,
-                        d.lease_ms,
-                        declaration,
-                        intent,
-                    )
-                },
+                available,
             )
         } else {
             protected_consumption::dispatch_gated(store, &mut destination, dispatch, available)
