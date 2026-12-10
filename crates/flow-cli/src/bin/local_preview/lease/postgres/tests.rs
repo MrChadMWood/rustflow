@@ -304,7 +304,7 @@ fn reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack() {
     let first_lease = 13_000;
     let (start, root) = claim(&mut claims, "root", first_lease);
     let (returned, window) = renewal
-        .supervise_attempt(&root, start, first_lease, |watch| {
+        .supervise_attempt(&root, start, first_lease, None, |watch| {
             prepare(&work, &graph, entry("root"), &root, &child, watch)
         })
         .unwrap();
@@ -338,7 +338,7 @@ fn reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack() {
         false_bundle.canonical_bytes()
     );
     let ((), window) = renewal
-        .supervise_attempt(&dependent, start, LEASE_MS, |_| Ok(()))
+        .supervise_attempt(&dependent, start, LEASE_MS, None, |_| Ok(()))
         .unwrap();
     let null_bundle = bundle(ReturnValue::Null);
     let result = completion(&dependent, &null_bundle);

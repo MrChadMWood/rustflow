@@ -491,7 +491,6 @@ impl SocketEndpoint {
         Ok(Self(config))
     }
 
-    #[cfg(test)]
     pub(super) fn owned_unix(&self) -> (PathBuf, tokio_postgres::Config) {
         // parse() built this Config from exactly one Unix host and port.
         let [Host::Unix(directory)] = self.0.get_hosts() else {
@@ -501,6 +500,9 @@ impl SocketEndpoint {
         config
             .dbname(self.0.get_dbname().expect("validated database"))
             .user(self.0.get_user().expect("validated user"))
+            // Server-side cleanup aids; the monotonic client limit still
+            // controls acknowledgement and cannot certify backend exit.
+            .options("-c statement_timeout=5000 -c lock_timeout=1500 -c idle_in_transaction_session_timeout=5000")
             .ssl_mode(tokio_postgres::config::SslMode::Disable);
         if let Some(password) = self.0.get_password() {
             config.password(password);

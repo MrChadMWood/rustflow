@@ -3,12 +3,15 @@
 use super::{Error, Result, child::LEASE_MS};
 use flow_model::native_task::{Admission, TaskCommands};
 use std::{
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(any(test, feature = "operator-shared-worker"))]
 #[path = "lease/postgres.rs"]
 pub(super) mod postgres;
 
@@ -121,18 +124,23 @@ impl Window {
     }
 }
 
-pub(super) struct Watch(Mutex<Result<Window>>);
+pub(super) struct Watch<'a> {
+    window: Mutex<Result<Window>>,
+    stop: Option<&'a AtomicBool>,
+}
 
-impl Watch {
+impl Watch<'_> {
     pub(super) fn check(&self) -> Result<()> {
         self.window()?.check()
     }
 
-    fn window(&self) -> Result<Window> {
-        let state = self.0.lock().map_err(|_| Error::LeaseLost)?;
+    pub(super) fn window(&self) -> Result<Window> {
+        if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(Error::LeaseLost);
+        }
+        let state = self.window.lock().map_err(|_| Error::LeaseLost)?;
         match *state {
             Ok(window) => Ok(window),
-            #[cfg(test)]
             Err(Error::LeaseRenewalStale) => Err(Error::LeaseRenewalStale),
             Err(_) => Err(Error::LeaseLost),
         }
@@ -148,6 +156,7 @@ pub(super) fn supervise<T>(
     supervise_with(
         Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
         started,
+        None,
         |window| window.renew(control, claim),
         prepare,
     )
@@ -156,11 +165,15 @@ pub(super) fn supervise<T>(
 fn supervise_with<T>(
     initial: Window,
     started: Instant,
+    stop: Option<&AtomicBool>,
     mut renew: impl FnMut(Window) -> Result<Window> + Send,
     prepare: impl FnOnce(&Watch) -> Result<T>,
 ) -> Result<(T, Window)> {
     initial.check()?;
-    let watch = Watch(Mutex::new(Ok(initial)));
+    let watch = Watch {
+        window: Mutex::new(Ok(initial)),
+        stop,
+    };
     thread::scope(|scope| {
         // Drop the sender on unwind as well, so a panic cannot keep the scope
         // waiting on an idle renewer. Never hold the state lock across SQLite.
@@ -175,8 +188,8 @@ fn supervise_with<T>(
                     wake.recv_timeout(next.saturating_duration_since(Instant::now()))
                 {
                     next = Instant::now() + RENEW_EVERY;
-                    let updated = renew(window);
-                    let mut state = status.0.lock().expect("lease status lock");
+                    let updated = status.window().and_then(|_| renew(window));
+                    let mut state = status.window.lock().expect("lease status lock");
                     match updated {
                         Ok(confirmed) => {
                             window = confirmed;
@@ -412,6 +425,7 @@ mod tests {
         let result = supervise_with(
             Window::new(started, claim.lease_until_ms, started + SUPERVISION_LIMIT),
             started,
+            None,
             move |window| {
                 let renewed = window.renew(&mut control, fence)?;
                 committed.send(renewed.until_ms).unwrap();

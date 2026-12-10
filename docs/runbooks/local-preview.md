@@ -926,9 +926,10 @@ SQLite `materialize` reuses this supervisor for its bounded one-shot graph.
 The native materialization claim and atomic required-output acceptance still
 govern publication; an accepted ordinary prerequisite is resolved from its
 exact receipt. This route does not expose materialization retry or resume.
-PostgreSQL, configured placement, linked reruns, and ordinary `run` with
-legacy artifact returns retain the existing exchange bound (at most 30 seconds,
-with a five-second margin before the native lease deadline).
+The [dedicated local PostgreSQL scalar DAG](postgres-preview.md#renewal-and-lost-replies)
+uses the same supervisor with separate bounded PostgreSQL command owners.
+Other PostgreSQL shapes, configured placement, linked reruns, and ordinary
+`run` with legacy artifact returns retain their lease-bound exchange.
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;

@@ -1,7 +1,7 @@
 # Run the local Python DAG preview on PostgreSQL
 
 This Linux preview runs the same static ordinary Python DAG as the
-[SQLite preview](local-preview.md), with two local worker sessions connected to
+[SQLite preview](local-preview.md), with two local workers connected to
 native PostgreSQL over one Unix socket. Use a composed wheel that matches your
 Linux platform and ordinary CPython interpreter. This is not the full
 [r3.2 release](../architecture/initial-release.md).
@@ -48,7 +48,7 @@ unset RUSTFLOW_POSTGRES_DSN
 The example accepts `false`, `null`, and then `42`: the dependent Python task
 receives the exact `False` and `None` values. Supported scalars are booleans,
 null, and signed 64-bit integers. Report shape and task semantics match the
-SQLite preview. `flow run` exits `0` on success, `1` on task failure, and `2`
+SQLite preview. `flow run` exits `0` on success, `1` for an incomplete run, and `2`
 on refusal. A task exception fails the task without accepting a value; its
 required dependents are blocked, but independent tasks can still succeed.
 Effects already made by a failing task are not rolled back.
@@ -58,6 +58,37 @@ reads retained state without the DAG source, starting any workers, or rerunning
 tasks. It returns `0` on a successful read even if a task failed. A second
 `flow run` against the same database is refused; inspect it instead. To start
 another run, provision another empty dedicated database.
+
+## Renewal and lost replies
+
+Unconfigured scalar `flow run` and `flow resume` use a renewable 35-second
+lease, refreshed about every 10 seconds while the same attempt prepares and
+executes. The child exchange and supervision have independent limits described
+under [Linux process controls](local-preview.md#linux-process-and-resource-controls).
+An explicit retry remains a separate, fenced decision after a known task
+failure. An unknown claim or retry reply does not authorize a new dispatch.
+
+Allow four PostgreSQL connections per worker plus one for launch and final
+status (nine total for two workers). Each worker attaches dedicated command,
+renewal, acceptance, and exact readback sessions before any task is claimed.
+Startup and SQL commands have client deadlines. The same healthy sessions serve
+successive attempts; these workers do not reconnect after a timed-out command.
+Closing the local connection does not prove that PostgreSQL rolled back or
+exited.
+
+If acceptance's reply is lost, the worker may confirm the exact original
+receipt and result from its readback connection. It retires after that attempt.
+Other workers may continue; if queued work remains after the cohort exits, use
+`flow resume dag.py --postgres` with the original source. If exact readback
+cannot confirm the reply, the runner exits with an error. Use `flow inspect
+--postgres` to see retained state. An absent receipt is inconclusive; it
+does not authorize repeating an effect. The default loss policy holds an
+unresolved dispatch after its last lease expires.
+If cancellation definitively fences one worker, other workers can still
+finish eligible tasks and the runner can report the retained outcomes.
+
+Configured workers, linked runs, artifact and object returns, and
+materialization retain their existing execution limits.
 
 ## Rerun named tasks in a separate database
 
@@ -283,6 +314,7 @@ out=$(mktemp -d "$TMPDIR/rustflow-pg-wheel.XXXXXXXX")
 wheel=$(python3 -B tools/build_local_preview.py --offline --out-dir "$out")
 python3 -B tests/installed/local_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel"
+python3 -B tests/installed/postgres_preview.py "$wheel" --renewal
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
@@ -308,6 +340,9 @@ default and with before/after logical dumps. The runner also checks that an
 invalid TCP setting creates no run, and checks credentials and task-output
 sentinels for leaks. Its private server uses local `trust` authentication, so
 the credential check covers data handling, not password authentication.
+The renewal case waits beyond the first lease, withholds committed renewal
+and acceptance replies through the actual Unix-socket transport, and verifies
+that connection exhaustion prevents dispatch before any task body runs.
 
 ## Limits
 

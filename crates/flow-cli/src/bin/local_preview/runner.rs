@@ -65,6 +65,8 @@ mod postgres_test_support;
 mod provider_attempt;
 #[path = "recovery.rs"]
 mod recovery;
+#[path = "scalar_postgres.rs"]
+mod scalar_postgres;
 #[path = "store.rs"]
 mod store;
 #[path = "trigger_launch.rs"]
@@ -101,7 +103,6 @@ pub(crate) enum Error {
     CancelUnknown,
     Child,
     LeaseLost,
-    #[cfg(any(test, feature = "operator-shared-worker"))]
     LeaseRenewalStale,
     CompletionStale,
     CompletionUnknown,
@@ -156,7 +157,6 @@ impl Error {
             }
             Self::Child => "local worker exchange did not complete safely",
             Self::LeaseLost => "local worker authority could not be confirmed; inspect the retained task state",
-            #[cfg(any(test, feature = "operator-shared-worker"))]
             Self::LeaseRenewalStale => "local worker renewal refused by the native fence",
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
@@ -1214,6 +1214,13 @@ fn command() -> Result<u8> {
                 }
                 Backend::Postgres => {
                     let endpoint = SocketEndpoint::from_env()?;
+                    if prepared.is_none()
+                        && !graph.artifacts
+                        && graph.objects.is_none()
+                        && artifact_root.is_none()
+                    {
+                        return run_postgres_scalar(&endpoint, mode, &python, workers, &graph);
+                    }
                     if plan.artifacts && artifact_root.is_some() && matches!(mode, Mode::Run) {
                         endpoint.require_fresh()?;
                     }
@@ -1775,43 +1782,24 @@ where
             .map(|id| Worker::Configured(*revision, id))
             .collect(),
     };
-    let stop = AtomicBool::new(false);
-    let worker_error = thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers.len());
-        let mut error = None;
-        let open_worker = &open_worker;
-        let stop = &stop;
-        for worker in workers {
-            match thread::Builder::new().spawn_scoped(scope, move || {
-                let _guard = StopOnUnwind(stop);
-                let result = (|| {
-                    let store = open_worker(deployment)?;
-                    // Reserve exactly one control connection per worker before
-                    // any claim. Artifact/child work never owns this handle.
-                    let control = renewable.then(|| open_worker(deployment)).transpose()?;
-                    work(store, control, python, graph, worker, cas, stop)
-                })();
-                if !matches!(result, Ok(None)) {
-                    stop.store(true, Ordering::Relaxed);
-                }
-                result
-            }) {
-                Ok(handle) => handles.push(handle),
-                Err(_) => {
-                    stop.store(true, Ordering::Relaxed);
-                    error = Some(Error::Native);
-                }
-            }
-        }
-        for handle in handles {
-            match handle.join() {
-                Ok(Ok(None)) => (),
-                Ok(Ok(Some(cause)) | Err(cause)) => error = Some(cause),
-                Err(_) => error = Some(Error::Native),
-            }
-        }
-        error
-    });
+    let worker_error = run_worker_cohort(
+        workers,
+        |worker, stop| {
+            let store = open_worker(deployment)?;
+            // Ordinary SQLite reserves one control connection before any claim.
+            let control = renewable.then(|| open_worker(deployment)).transpose()?;
+            work(
+                WorkerDb::Standard(store),
+                control,
+                python,
+                graph,
+                worker,
+                cas,
+                stop,
+            )
+        },
+        |_| true,
+    );
     if (configured || graph.objects.is_some() || deferral.is_some())
         && let Some(cause) = worker_error
     {
@@ -1833,6 +1821,92 @@ where
         return Err(cause);
     }
     Ok(u8::from(!all_succeeded))
+}
+
+fn run_postgres_scalar(
+    endpoint: &SocketEndpoint,
+    mode: Mode,
+    python: &Path,
+    workers: usize,
+    graph: &Graph<'_>,
+) -> Result<u8> {
+    let mut cohort = scalar_postgres::Cohort::open(endpoint, mode, graph, workers)?;
+    // All sessions are attached before any native claim is issued, including
+    // the independent readback and each worker's renewal/acceptance owners.
+    let workers = std::mem::take(&mut cohort.workers)
+        .into_iter()
+        .enumerate()
+        .collect();
+    let uncertain =
+        |error: &Error| !matches!(error, Error::CompletionStale | Error::LeaseRenewalStale);
+    if let Some(error) = run_worker_cohort(
+        workers,
+        |(index, worker), stop| {
+            work::<PostgresTasks>(
+                WorkerDb::Postgres(Box::new(worker)),
+                None,
+                python,
+                graph,
+                Worker::Unconfigured(index + 1),
+                None,
+                stop,
+            )
+        },
+        uncertain,
+    ) {
+        if !uncertain(&error) {
+            // A definitive stale refusal only ends this worker. A bounded
+            // status report can show its hold and the other workers' results.
+            cohort.report()?;
+        }
+        return Err(error);
+    }
+    cohort.report()
+}
+
+fn run_worker_cohort<W: Send>(
+    workers: Vec<W>,
+    execute: impl Fn(W, &AtomicBool) -> Result<Option<Error>> + Sync,
+    stop_on_error: impl Fn(&Error) -> bool + Sync,
+) -> Option<Error> {
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers.len());
+        let mut error = None;
+        let execute = &execute;
+        let stop_on_error = &stop_on_error;
+        let stop = &stop;
+        for worker in workers {
+            match thread::Builder::new().spawn_scoped(scope, move || {
+                let _guard = StopOnUnwind(stop);
+                let result = execute(worker, stop);
+                if matches!(&result, Ok(Some(cause)) | Err(cause) if stop_on_error(cause)) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                result
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => {
+                    stop.store(true, Ordering::Relaxed);
+                    error = Some(Error::Native);
+                }
+            }
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(None)) => (),
+                Ok(Ok(Some(cause)) | Err(cause)) => {
+                    if error.as_ref().is_none_or(|earlier| !stop_on_error(earlier))
+                        || stop_on_error(&cause)
+                    {
+                        error = Some(cause);
+                    }
+                }
+                Err(_) => error = Some(Error::Native),
+            }
+        }
+        error
+    })
 }
 
 fn report_run(store: &impl PreviewStore, link: Option<&PreviewRerun>) -> Result<bool> {
@@ -2174,8 +2248,175 @@ fn preflight_objects(
     Ok(())
 }
 
+enum WorkerDb<S> {
+    Standard(S),
+    Postgres(Box<scalar_postgres::Worker>),
+}
+
+impl<S: PreviewStore> WorkerDb<S>
+where
+    Error: From<S::Error>,
+{
+    fn retired(&self) -> bool {
+        matches!(self, Self::Postgres(worker) if worker.retired())
+    }
+
+    fn register_worker(&mut self, name: &str) -> Result<String> {
+        match self {
+            Self::Standard(store) => Ok(store.register_worker(name)?),
+            Self::Postgres(worker) => worker.register_worker(name),
+        }
+    }
+
+    fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
+        match self {
+            Self::Standard(store) => store.local_preview_placement_revision(),
+            Self::Postgres(_) => Err(Error::PlacementUnsupported),
+        }
+    }
+
+    fn expired(&mut self) -> Result<Vec<InvocationId>> {
+        match self {
+            Self::Standard(store) => Ok(store.expired(MAX_TASKS)?),
+            Self::Postgres(worker) => worker.expired(),
+        }
+    }
+
+    fn recover_expired(&mut self, id: &InvocationId) -> Result<()> {
+        match self {
+            Self::Standard(store) => {
+                store.recover_expired(id)?;
+                Ok(())
+            }
+            Self::Postgres(worker) => worker.recover_expired(id),
+        }
+    }
+
+    fn ready(&mut self) -> Result<Vec<InvocationId>> {
+        match self {
+            Self::Standard(store) => Ok(store.ready(None, MAX_TASKS)?.ready),
+            Self::Postgres(worker) => worker.ready(),
+        }
+    }
+
+    fn claim(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        started: Instant,
+    ) -> Result<Option<Admission>> {
+        match self {
+            Self::Standard(store) => Ok(store.claim(id, worker, child::LEASE_MS)?),
+            Self::Postgres(store) => store.claim(id, worker, started),
+        }
+    }
+
+    fn record_preview_retry(
+        &mut self,
+        fence: &flow_model::native_task::Fence,
+        timing: Publication,
+    ) -> Result<bool> {
+        match self {
+            Self::Standard(store) => store.record_preview_retry(fence),
+            Self::Postgres(worker) => worker.record_retry(fence, timing),
+        }
+    }
+
+    fn cancel(&mut self, id: &InvocationId) -> Result<()> {
+        match self {
+            Self::Standard(store) => {
+                store.cancel(id)?;
+                Ok(())
+            }
+            // No cancellation-by-invocation after an uncertain owned command.
+            Self::Postgres(_) => Err(Error::CompletionUnknown),
+        }
+    }
+
+    fn has_work(&mut self) -> Result<bool> {
+        match self {
+            Self::Standard(store) => store.has_work(),
+            Self::Postgres(worker) => worker.has_work(),
+        }
+    }
+
+    fn standard(&self) -> Result<&S> {
+        match self {
+            Self::Standard(store) => Ok(store),
+            Self::Postgres(_) => Err(Error::Contract),
+        }
+    }
+
+    fn deferral_store(&self) -> Result<&flow_store::native_task::SqliteTaskStore> {
+        self.standard()?.deferral_store()
+    }
+
+    fn deferral_store_mut(&mut self) -> Result<&mut flow_store::native_task::SqliteTaskStore> {
+        match self {
+            Self::Standard(store) => store.deferral_store_mut(),
+            Self::Postgres(_) => Err(Error::Contract),
+        }
+    }
+}
+
+impl<S: PreviewStore> PredecessorReader for WorkerDb<S>
+where
+    Error: From<S::Error>,
+{
+    fn predecessor(
+        &self,
+        claim: &Admission,
+        evidence: &PredecessorEvidence,
+        all_done: bool,
+        with_data: bool,
+        timing: Preparation<'_>,
+    ) -> Result<Option<ResultBundle>> {
+        match self {
+            Self::Standard(store) => {
+                store.predecessor(claim, evidence, all_done, with_data, timing)
+            }
+            Self::Postgres(worker) => {
+                let (receipt, bundle) = worker.predecessor(&evidence.commit, with_data, timing)?;
+                verify_predecessor_receipt(&receipt.completion, claim, evidence, all_done)?;
+                if let Some(bundle) = &bundle {
+                    verify_predecessor_bundle(bundle, evidence)?;
+                }
+                Ok(bundle)
+            }
+        }
+    }
+}
+
+impl<S: PreviewStore> OutcomeWriter for WorkerDb<S>
+where
+    Error: From<S::Error>,
+{
+    fn write_outcome(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        timing: Publication,
+    ) -> Result<flow_model::native_task::Receipt> {
+        match self {
+            Self::Standard(store) => store.write_outcome(completion, bundle, artifact, timing),
+            Self::Postgres(worker) if artifact.is_none() => {
+                worker.complete(completion, bundle, timing)
+            }
+            Self::Postgres(_) => Err(Error::Contract),
+        }
+    }
+
+    fn retains_original(&self, completion: &Completion, bundle: Option<&ResultBundle>) -> bool {
+        match self {
+            Self::Standard(store) => store.retains_original(completion, bundle),
+            Self::Postgres(worker) => worker.retains_exact(completion, bundle),
+        }
+    }
+}
+
 fn work<S: PreviewStore + Send>(
-    mut store: S,
+    mut store: WorkerDb<S>,
     mut control: Option<S>,
     python: &Path,
     graph: &Graph<'_>,
@@ -2197,12 +2438,14 @@ where
         }
     };
     let managed = graph.objects.is_some();
-    let renewable = control.is_some();
+    let postgres = matches!(store, WorkerDb::Postgres(_));
+    let renewable = control.is_some() || postgres;
     let deferral = graph.deferral_root();
     let stop_on_error = revision.is_some() || managed || renewable || deferral.is_some();
     let mut exchange_error = None;
     loop {
-        if (stop_on_error && stop.load(Ordering::Relaxed))
+        if store.retired()
+            || (stop_on_error && stop.load(Ordering::Relaxed))
             || (revision.is_some() && store.local_preview_placement_revision()? != revision)
         {
             return Ok(exchange_error);
@@ -2210,7 +2453,7 @@ where
         let cut = deferral
             .map(|id| -> Result<_> { Ok(store.deferral_store()?.local_preview_deferral_work(id)?) })
             .transpose()?;
-        for expired in store.expired(MAX_TASKS)? {
+        for expired in store.expired()? {
             store.recover_expired(&expired)?;
         }
         let continuation = cut
@@ -2220,7 +2463,7 @@ where
         let deferred_graph_has_work = cut.as_ref().map(|cut| cut.has_work);
         let ready = match cut {
             Some(cut) => cut.ordinary,
-            None => store.ready(None, MAX_TASKS)?.ready,
+            None => store.ready()?,
         };
         let mut ran = false;
         for id in ready.into_iter().chain(continuation.cloned()) {
@@ -2241,11 +2484,7 @@ where
                 continue;
             }
             let started = Instant::now();
-            let ordinary = |store: &mut S| {
-                store
-                    .claim(&id, &worker, child::LEASE_MS)
-                    .map_err(Error::from)
-            };
+            let ordinary = |store: &mut WorkerDb<S>| store.claim(&id, &worker, started);
             let claimed = if deferral.is_some() {
                 let route = if continuation == Some(&id) {
                     authored_deferral::Route::Continuation
@@ -2271,7 +2510,13 @@ where
             ran = true;
             let prepare = |timing: Preparation<'_>| {
                 if let Some(phase) = &phase {
-                    return authored_deferral::execute(&store, python, entry, &claim, phase);
+                    return authored_deferral::execute(
+                        store.standard()?,
+                        python,
+                        entry,
+                        &claim,
+                        phase,
+                    );
                 }
                 execute(
                     &store,
@@ -2283,20 +2528,24 @@ where
                     graph.objects.as_ref(),
                 )
             };
-            let prepared = prepare_attempt(
-                control.as_mut(),
-                &claim,
-                started,
-                entry.task.deadline_at_ms,
-                |timing| {
-                    let result = prepare(timing)?;
-                    let artifact = matches!(
-                        &result,
-                        AttemptResult::Finished(ReturnValue::Artifact(_), _)
-                    );
-                    Ok((result, artifact))
-                },
-            );
+            let prepare = |timing: Preparation<'_>| {
+                let result = prepare(timing)?;
+                let artifact = matches!(
+                    &result,
+                    AttemptResult::Finished(ReturnValue::Artifact(_), _)
+                );
+                Ok((result, artifact))
+            };
+            let prepared = match &store {
+                WorkerDb::Standard(_) => prepare_attempt(
+                    control.as_mut(),
+                    &claim,
+                    started,
+                    entry.task.deadline_at_ms,
+                    prepare,
+                ),
+                WorkerDb::Postgres(worker) => worker.supervise(&claim, started, stop, prepare),
+            };
             let result = match prepared {
                 Ok((AttemptResult::Deferred { delay_ms, bytes }, _)) => store
                     .deferral_store_mut()?
@@ -2307,7 +2556,7 @@ where
                     let retry = if matches!(&result, AttemptResult::Retryable) {
                         timing.check().and_then(|()| {
                             store
-                                .record_preview_retry(&claim.fence)
+                                .record_preview_retry(&claim.fence, timing)
                                 .map_err(|error| timing.unconfirmed(error))
                         })
                     } else {
@@ -2333,6 +2582,11 @@ where
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
+                if postgres {
+                    // The bounded owner retires. The cohort only stops other
+                    // workers when this was not a definitive stale refusal.
+                    return Ok(Some(error));
+                }
                 if deferral.is_some()
                     || managed
                     || (renewable && matches!(error, Error::CompletionUnknown))
@@ -2415,7 +2669,7 @@ enum AttemptResult {
 #[derive(Clone, Copy)]
 enum Preparation<'a> {
     Legacy(Instant),
-    Renewing(&'a lease::Watch),
+    Renewing(&'a lease::Watch<'a>),
 }
 
 impl Preparation<'_> {
@@ -2454,18 +2708,15 @@ fn prepare_attempt<T>(
     }
 }
 
-fn execute<S: PreviewStore>(
-    store: &S,
+fn execute(
+    store: &impl PredecessorReader,
     launch: child::Launch<'_>,
     entry: &Entry<'_>,
     claim: &Admission,
     timing: Preparation<'_>,
     cas: Option<&LocalArtifacts>,
     objects: Option<&ObjectPlan>,
-) -> Result<AttemptResult>
-where
-    Error: From<S::Error>,
-{
+) -> Result<AttemptResult> {
     let reply = exchange(store, launch, entry, claim, timing, cas, objects, |_| ())?;
     let deadline = timing.staging_deadline();
     match reply {
@@ -2497,8 +2748,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn exchange<'a, S: PreviewStore>(
-    store: &S,
+fn exchange<'a>(
+    store: &impl PredecessorReader,
     launch: child::Launch<'_>,
     entry: &'a Entry<'a>,
     claim: &'a Admission,
@@ -2506,10 +2757,7 @@ fn exchange<'a, S: PreviewStore>(
     cas: Option<&LocalArtifacts>,
     objects: Option<&'a ObjectPlan>,
     configure: impl FnOnce(&mut Request<'a>),
-) -> Result<StagedReply>
-where
-    Error: From<S::Error>,
-{
+) -> Result<StagedReply> {
     check_claim(entry, claim)?;
     let deadline = timing.staging_deadline();
     let mut inline: BTreeMap<_, _> = entry
@@ -2524,17 +2772,22 @@ where
         .collect();
     for evidence in &claim.predecessors {
         timing.check()?;
-        verify_predecessor(store, claim, evidence, entry.task.trigger_rule.is_some())?;
         // Control-only edges carry no result data.
-        if !entry
+        let with_data = entry
             .task
             .inputs
             .values()
-            .any(|upstream| upstream == &evidence.task)
-        {
+            .any(|upstream| upstream == &evidence.task);
+        let Some(bundle) = store.predecessor(
+            claim,
+            evidence,
+            entry.task.trigger_rule.is_some(),
+            with_data,
+            timing,
+        )?
+        else {
             continue;
-        }
-        let bundle = predecessor_bundle(store, evidence)?;
+        };
         if objects.is_some_and(|plan| plan.outputs.contains_key(&evidence.task)) {
             references.insert(evidence.task.as_str(), object_reference(&bundle)?.clone());
         } else {
@@ -2693,6 +2946,36 @@ fn stage_and_exchange<'a>(
     }
 }
 
+trait PredecessorReader {
+    fn predecessor(
+        &self,
+        claim: &Admission,
+        evidence: &PredecessorEvidence,
+        all_done: bool,
+        with_data: bool,
+        timing: Preparation<'_>,
+    ) -> Result<Option<ResultBundle>>;
+}
+
+impl<S: PreviewStore> PredecessorReader for S
+where
+    Error: From<S::Error>,
+{
+    fn predecessor(
+        &self,
+        claim: &Admission,
+        evidence: &PredecessorEvidence,
+        all_done: bool,
+        with_data: bool,
+        _timing: Preparation<'_>,
+    ) -> Result<Option<ResultBundle>> {
+        verify_predecessor(self, claim, evidence, all_done)?;
+        with_data
+            .then(|| predecessor_bundle(self, evidence))
+            .transpose()
+    }
+}
+
 fn verify_predecessor<S: PreviewStore>(
     store: &S,
     claim: &Admission,
@@ -2706,6 +2989,15 @@ where
         .lookup(&evidence.commit)?
         .ok_or(Error::Native)?
         .completion;
+    verify_predecessor_receipt(&receipt, claim, evidence, all_done)
+}
+
+fn verify_predecessor_receipt(
+    receipt: &Completion,
+    claim: &Admission,
+    evidence: &PredecessorEvidence,
+    all_done: bool,
+) -> Result<()> {
     let id = &receipt.fence.invocation;
     // Accepted history retains its original fence, even after restore.
     if receipt.commit != evidence.commit
@@ -2731,10 +3023,15 @@ fn predecessor_bundle<S: PreviewStore>(
     let bundle = store
         .lookup_bundle(&evidence.commit)?
         .ok_or(Error::Native)?;
+    verify_predecessor_bundle(&bundle, evidence)?;
+    Ok(bundle)
+}
+
+fn verify_predecessor_bundle(bundle: &ResultBundle, evidence: &PredecessorEvidence) -> Result<()> {
     if bundle.outcome_digest() != evidence.outcome {
         return Err(Error::Native);
     }
-    Ok(bundle)
+    Ok(())
 }
 
 fn stage_wire_return(
@@ -2813,7 +3110,7 @@ impl Publication {
 
     fn confirm(
         self,
-        store: &impl PreviewStore,
+        store: &impl OutcomeWriter,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
         response: Result<flow_model::native_task::Receipt>,
@@ -2824,9 +3121,7 @@ impl Publication {
             Err(error) => error,
         };
         let error = self.unconfirmed(error);
-        if matches!(error, Error::CompletionUnknown)
-            && store.retains_exact_completion(completion, bundle)
-        {
+        if matches!(error, Error::CompletionUnknown) && store.retains_original(completion, bundle) {
             return Ok(());
         }
         // Absence, mismatch, or an unreadable store never proves that the
@@ -2835,18 +3130,56 @@ impl Publication {
     }
 }
 
-fn finish<S: PreviewStore>(
-    store: &mut S,
+trait OutcomeWriter {
+    fn write_outcome(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        timing: Publication,
+    ) -> Result<flow_model::native_task::Receipt>;
+
+    fn retains_original(&self, completion: &Completion, bundle: Option<&ResultBundle>) -> bool;
+}
+
+impl<S: PreviewStore> OutcomeWriter for S
+where
+    Error: From<S::Error>,
+{
+    fn write_outcome(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        timing: Publication,
+    ) -> Result<flow_model::native_task::Receipt> {
+        match (bundle, artifact) {
+            (Some(bundle), Some((cas, limit))) => self.complete_artifact(
+                completion,
+                bundle,
+                cas,
+                limit,
+                timing.verification_deadline(),
+            ),
+            (Some(bundle), None) => self.complete_bundle(completion, bundle),
+            (None, _) => self.complete(completion).map_err(Error::from),
+        }
+    }
+
+    fn retains_original(&self, completion: &Completion, bundle: Option<&ResultBundle>) -> bool {
+        self.retains_exact_completion(completion, bundle)
+    }
+}
+
+fn finish(
+    store: &mut impl OutcomeWriter,
     claim: &Admission,
     value: Option<ReturnValue>,
     stage: Option<ObjectFailure>,
     cas: Option<&LocalArtifacts>,
     object_limit: Option<u64>,
     timing: Publication,
-) -> Result<Option<flow_model::artifact_ref::ArtifactRef>>
-where
-    Error: From<S::Error>,
-{
+) -> Result<Option<flow_model::artifact_ref::ArtifactRef>> {
     let artifact = match &value {
         Some(ReturnValue::Artifact(reference)) => Some(reference.clone()),
         _ => None,
@@ -2878,34 +3211,27 @@ where
         ),
     };
     timing.check()?;
-    let response = match bundle.as_ref() {
-        Some(bundle) if artifact.is_some() => {
-            match store.complete_artifact(
-                &completion,
-                bundle,
-                cas.ok_or(Error::Artifact)?,
-                object_limit,
-                timing.verification_deadline(),
-            ) {
-                Err(Error::Artifact) if object_limit.is_some() => {
-                    // A definite pre-transaction storage refusal can become a stage
-                    // failure. An unknown acceptance is never retried here.
-                    return finish(
-                        store,
-                        claim,
-                        None,
-                        Some(ObjectFailure::OutputWrite),
-                        cas,
-                        None,
-                        timing,
-                    );
-                }
-                result => result,
-            }
-        }
-        Some(bundle) => store.complete_bundle(&completion, bundle),
-        None => store.complete(&completion).map_err(Error::from),
+    let stored_artifact = if artifact.is_some() {
+        Some((cas.ok_or(Error::Artifact)?, object_limit))
+    } else {
+        None
     };
+    let response = store.write_outcome(&completion, bundle.as_ref(), stored_artifact, timing);
+    if matches!(response, Err(Error::Artifact))
+        && stored_artifact.is_some()
+        && object_limit.is_some()
+    {
+        // Only a definite storage refusal can become a known stage failure.
+        return finish(
+            store,
+            claim,
+            None,
+            Some(ObjectFailure::OutputWrite),
+            cas,
+            None,
+            timing,
+        );
+    }
     timing.confirm(store, &completion, bundle.as_ref(), response)?;
     Ok(artifact)
 }

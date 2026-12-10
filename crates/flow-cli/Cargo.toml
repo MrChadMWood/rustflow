@@ -42,7 +42,7 @@ serde_json.workspace = true
 rustix.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-flow-store-postgres = { path = "../flow-store-postgres" }
+flow-store-postgres = { path = "../flow-store-postgres", features = ["unix-control"] }
 postgres = "=0.19.14"
 
 [target.'cfg(unix)'.dev-dependencies]
@@ -58,7 +58,7 @@ sqlite-semantic-yield-candidate = []
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
 # Compiles the private Linux flow-local worker fixture only in a test harness.
 sqlite-deferral-worker-test = []
-operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
+operator-publication-owner = ["flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]
 # Source-built Linux static export using an owner-provisioned local PostgreSQL reader.
@@ -71,7 +71,7 @@ operator-scheduled-batch = ["flow-store/operator-scheduled-batch"]
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["net", "time"] }
 serde.workspace = true
-tokio-postgres = { version = "=0.7.18", optional = true }
+tokio-postgres = "=0.7.18"
 
 [lints]
 workspace = true

@@ -118,7 +118,19 @@ cargo test --offline --locked -j2 -p flow-cli --bin flow-local \
   -- --ignored --exact
 ```
 
-Stock `flow run/resume --postgres` still uses lease-bound execution. Renewable
-dispatch requires wiring these owners through worker admission, bounded
-predecessor reads, retry and final acceptance with the confirmed window as the
-upper bound, followed by the exact installed positive and fault cases.
+The stock dedicated Unix-socket scalar route uses these owners through the
+ordinary worker loop. It bounds launch/verification, worker registration,
+readiness, expiry recovery, predecessor reads, retry, acceptance, readback, and
+final status. Its installed fixture waits beyond a real initial lease,
+withholds idle ReadyForQuery after separate committed renewal and acceptance
+commands, and checks refusal before claim when PostgreSQL cannot admit all
+required connections:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py \
+  /absolute/path/to/exact-source-preview.whl --renewal --image postgres:16.4
+```
+
+The fixture verifies two local workers, exact `False`/`None` handoff and a
+fresh resume that keeps the original acceptance after the timed-out worker
+retired. This is a trusted dedicated database on one Linux host.

@@ -6,11 +6,12 @@ use flow_model::native_task::{Admission, Deployment, Rejection};
 use flow_store_postgres::{Error as PgError, owned_control::Control};
 use std::{
     path::Path,
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 use tokio_postgres::Config;
 
-const EXCHANGE_BUDGET: Duration = Duration::from_millis(900);
+pub(in crate::runner) const EXCHANGE_BUDGET: Duration = Duration::from_millis(900);
 // The Unix socket and headroom for the current-thread reactor's descriptors.
 pub(in crate::runner) const CONTROL_FDS: u64 = 8;
 
@@ -22,6 +23,7 @@ pub(in crate::runner) struct ReservedControl {
 impl ReservedControl {
     /// A distinct owner, attached before issuing a native claim. `cutoff` is
     /// the caller's already selected local work limit, not a fresh lease.
+    #[cfg(test)]
     pub(in crate::runner) fn attach(
         pool: &LocalAdmission,
         path: &Path,
@@ -32,7 +34,7 @@ impl ReservedControl {
         Self::attach_unix(pool, path, config, deployment, Some(cutoff))
     }
 
-    fn attach_unix(
+    pub(in crate::runner) fn attach_unix(
         pool: &LocalAdmission,
         path: &Path,
         config: &Config,
@@ -68,7 +70,7 @@ impl ReservedControl {
         })
     }
 
-    fn attach_with<T>(
+    pub(in crate::runner) fn attach_with<T>(
         pool: &LocalAdmission,
         cutoff: Option<Instant>,
         attach: impl FnOnce(Instant) -> std::result::Result<T, PgError>,
@@ -76,7 +78,17 @@ impl ReservedControl {
         let now = Instant::now();
         let limit = now + EXCHANGE_BUDGET;
         let until = cutoff.map_or(limit, |cutoff| cutoff.min(limit));
-        if now >= until {
+        Self::reserve(pool, until, |until| {
+            attach(until).map_err(|_| Error::LeaseLost)
+        })
+    }
+
+    pub(in crate::runner) fn reserve<T>(
+        pool: &LocalAdmission,
+        until: Instant,
+        attach: impl FnOnce(Instant) -> Result<T>,
+    ) -> Result<T> {
+        if Instant::now() >= until {
             return Err(Error::LeaseLost);
         }
         let permit = pool
@@ -85,9 +97,10 @@ impl ReservedControl {
         // Neither failed startup nor socket retirement confirms server
         // cleanup. Consume the slot once for the lifetime of this pool.
         permit.retain();
-        attach(until).map_err(|_| Error::LeaseLost)
+        attach(until)
     }
 
+    #[cfg(test)]
     pub(in crate::runner) fn supervise<T>(
         self,
         claim: &Admission,
@@ -112,6 +125,7 @@ impl ReservedControl {
         )
     }
 
+    #[cfg(any(test, feature = "operator-shared-worker"))]
     pub(in crate::runner) fn supervise_claim<T>(
         mut self,
         claim: &Admission,
@@ -119,14 +133,15 @@ impl ReservedControl {
         first_lease_ms: u32,
         prepare: impl FnOnce(&Watch) -> Result<T>,
     ) -> Result<(T, Window)> {
-        self.supervise_attempt(claim, started, first_lease_ms, prepare)
+        self.supervise_attempt(claim, started, first_lease_ms, None, prepare)
     }
 
-    fn supervise_attempt<T>(
+    pub(in crate::runner) fn supervise_attempt<T>(
         &mut self,
         claim: &Admission,
         started: Instant,
         first_lease_ms: u32,
+        stop: Option<&AtomicBool>,
         prepare: impl FnOnce(&Watch) -> Result<T>,
     ) -> Result<(T, Window)> {
         let initial = self.initial_window(claim, started, first_lease_ms);
@@ -137,6 +152,7 @@ impl ReservedControl {
         let result = supervise_with(
             initial,
             started,
+            stop,
             |window| {
                 window.renew_with(|sent| {
                     let until = sent + EXCHANGE_BUDGET.min(window.remaining_at(sent));
