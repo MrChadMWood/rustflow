@@ -16,7 +16,7 @@ use flow_model::{
 };
 use flow_runtime::{
     capture_inbox::dispatch_ordered_sqlite,
-    orders_snapshot::{STREAM, V1, V2, cursor, schema, window},
+    orders_snapshot::{self, STREAM, V1, V2, cursor, schema, window},
     protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
 use std::os::unix::fs::MetadataExt;
@@ -234,14 +234,9 @@ fn installed_captures(
     native: &Path,
 ) -> ([EmptyCapture; 3], [String; 2], Receipt) {
     let private = workspace.parent().unwrap();
-    let capture_command = || {
-        let mut command = command_as(engine, private, Some(OPERATOR));
-        command.arg("capture");
-        command
-    };
     let initialized = json_reply(
-        capture_command()
-            .arg("init")
+        command_as(engine, private, Some(OPERATOR))
+            .args(["capture", "init"])
             .arg(workspace)
             .stdin(Stdio::null())
             .output()
@@ -256,90 +251,170 @@ fn installed_captures(
         assert_ne!(deployment.namespace, NAMESPACE);
     }
 
-    struct Poll {
-        path: PathBuf,
-        digest: String,
-        after: u64,
-        through: u64,
-        expected: EmptyCapture,
+    const DAY: i64 = 86_400;
+    // A bounded UTC calendar matching the installed schedule operator fixture.
+    let mut tzif = b"TZif\0".to_vec();
+    tzif.extend_from_slice(&[0; 15]);
+    for n in [0u32, 0, 0, 2, 1, 4] {
+        tzif.extend_from_slice(&n.to_be_bytes());
     }
-    let [first, empty, third] = [
-        (0, 1, ORIGINAL, schema(&V1)),
-        (1, 2, SCHEMA_CHANGE, schema(&V2)),
-        (2, 3, CORRECTION, schema(&V2)),
-    ]
-    .map(|(after, through, snapshot, schema)| {
-        let path = private.join(format!("orders-{through}.json"));
-        fs::write(&path, snapshot).unwrap();
-        assign_role(&path, OPERATOR);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-        let digest = blob_digest(snapshot);
-        let expected = EmptyCapture {
-            source: STREAM.into(),
-            expected_revision: i64::try_from(after).unwrap(),
-            next_cursor: cursor(through),
-            window: window(after, through, &digest),
-            schema,
-        };
-        Poll {
-            path,
-            digest,
-            after,
-            through,
-            expected,
-        }
-    });
-    let run = |poll: &Poll| {
+    for n in [-2 * DAY, 10 * DAY] {
+        tzif.extend_from_slice(&i32::try_from(n).unwrap().to_be_bytes());
+    }
+    tzif.extend_from_slice(&[0; 8]); // Two transition indices and one UTC type.
+    tzif.extend_from_slice(b"UTC\0");
+    let schedule = |action: &str, profile: &Path| {
         json_reply(
-            capture_command()
-                .arg("poll")
-                .arg(workspace)
-                .arg(&poll.path)
-                .arg(STREAM)
-                .arg(poll.expected.expected_revision.to_string())
-                .arg(poll.after.to_string())
-                .arg(poll.through.to_string())
-                .arg(&poll.digest)
+            command_as(engine, private, Some(OPERATOR))
+                .args(["__daily_schedule_operator", action])
+                .arg(profile)
                 .stdin(Stdio::null())
                 .output()
                 .unwrap(),
         )
     };
-    let accept = |poll: &Poll, count: usize| {
-        let capture = &poll.expected;
-        let response = run(poll);
-        assert_eq!(response["status"], "accepted");
-        assert_eq!(response["revision"], capture.revision().unwrap());
-        assert_eq!(response["schema"], capture.schema);
+
+    struct Occurrence {
+        capture: EmptyCapture,
+        receipt: Receipt,
+        profile: PathBuf,
+        snapshot: PathBuf,
+        handoff: PathBuf,
+        wake: Value,
+    }
+    let occurrences = [
+        (1, ORIGINAL, 1, schema(&V1), Some(ORIGINAL_ROWS)),
+        (2, SCHEMA_CHANGE, 2, schema(&V2), None),
+        (3, CORRECTION, 2, schema(&V2), Some(CORRECTION_ROWS)),
+    ]
+    .map(|(through, snapshot_bytes, schema_version, schema, rows)| {
+        let after = through - 1;
+        let day = i64::try_from(through).unwrap();
+        let observed_utc = day * DAY;
+        let trigger = format!("sparse-orders-{day}");
+        let request_key = format!("schedule-tick-v1:{observed_utc}");
+        let handoff = workspace.join(&trigger);
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        assign_role(&handoff, OPERATOR);
+        let snapshot = private.join(format!("orders-{day}.json"));
+        fs::write(&snapshot, snapshot_bytes).unwrap();
+        assign_role(&snapshot, OPERATOR);
+        fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o400)).unwrap();
+        let digest = blob_digest(snapshot_bytes);
+        let capture = EmptyCapture {
+            source: STREAM.into(),
+            expected_revision: day - 1,
+            next_cursor: cursor(through),
+            window: window(after, through, &digest),
+            schema,
+        };
+        let mut orders = json!({
+            "request_key": request_key, "snapshot": snapshot, "snapshot_sha256": digest,
+            "expected_revision": capture.expected_revision, "after": after, "through": through,
+            "schema_version": schema_version,
+        });
+        let (action, field, definition) = if let Some(rows) = rows {
+            orders["member"] = json!({"sha256":blob_digest(rows.as_bytes()), "bytes":rows.len()});
+            (
+                "provision-batch",
+                "batch_orders",
+                blob_digest(b"rustflow/scheduled-orders-batch-reader/v1"),
+            )
+        } else {
+            (
+                "provision-empty",
+                "empty_orders",
+                blob_digest(orders_snapshot::READER),
+            )
+        };
+        let mut config = json!({
+            "version": 1, "native_db": native, "commands_dir": handoff,
+            "namespace": initialized["namespace"], "incarnation": initialized["incarnation"],
+            "trigger": trigger, "first_day": day, "last_day": day,
+            "second_of_day": 0, "max_lateness_seconds": 0,
+            "tzif": tzif, "horizon_start_utc": -DAY, "horizon_end_utc": 9 * DAY,
+            "task": "capture-orders", "definition": definition,
+            "wake": {"observed_utc": observed_utc, "page_days": 1, "after_revision": 0,
+                     "evaluation_limit": 2, "expected_cursor_revision": 0},
+        });
+        config[field] = orders;
+        let profile = private.join(format!("{trigger}.json"));
+        write_config(&profile, &config);
+        assign_role(&profile, OPERATOR);
+
+        let provisioned = schedule(action, &profile);
+        assert_eq!(provisioned["status"], "provisioned");
+        assert_eq!(provisioned["request_key"], request_key);
+        assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
+        let wake = schedule("wake-once", &profile);
+        assert_eq!(wake["status"], "admitted");
+        assert_eq!(wake["evaluation"]["observed_utc"], observed_utc);
+        assert_eq!(wake["selected"]["evaluation_id"], wake["evaluation"]["id"]);
+        assert_eq!(wake["selected"]["request_key"], request_key);
+        let receipt: Receipt = serde_json::from_value(wake["capture_receipt"].clone()).unwrap();
+        let invocation = &receipt.completion.fence.invocation;
+        assert_eq!(wake["selected"]["invocation"], json!(invocation));
+        assert_eq!(receipt.completion.fence.epoch, 1);
+
         let store = SqliteTaskStore::open_read_only(native).unwrap();
-        let commit = response["commit"].as_str().unwrap();
-        let receipt = store.lookup(commit).unwrap().unwrap();
-        let inputs = store.materializations(commit).unwrap();
-        assert_eq!(inputs.len(), count);
+        assert_eq!(store.trigger_cursor(&trigger).unwrap().revision, 1);
+        let run = store
+            .lookup_trigger_run(&trigger, &request_key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.id, invocation.run);
+        assert_eq!(&receipt.completion.fence.deployment, store.deployment());
+        let commit = &receipt.completion.commit;
+        assert_eq!(store.lookup(commit).unwrap().as_ref(), Some(&receipt));
         assert_eq!(
-            response["materializations"],
-            json!(inputs.iter().map(|input| &input.id).collect::<Vec<_>>())
+            store.materializations(commit).unwrap().len(),
+            usize::from(rows.is_some())
         );
-        let checkpoint = store.checkpoint(&capture.source).unwrap();
+        let checkpoint = store.checkpoint(STREAM).unwrap();
         assert_eq!(checkpoint.revision, capture.revision().unwrap());
         assert_eq!(
             checkpoint.cursor.as_deref(),
             Some(capture.next_cursor.as_str())
         );
-        (receipt, response)
-    };
-    let (p1, _) = accept(&first, 1);
-    let (gap, empty_response) = accept(&empty, 0);
+        Occurrence {
+            capture,
+            receipt,
+            profile,
+            snapshot,
+            handoff,
+            wake,
+        }
+    });
+    // After P3 advances the source, recover the original receipts without their exports.
+    for occurrence in &occurrences {
+        let commands = || {
+            ["wake.command", "occurrence.command"]
+                .map(|name| fs::read(occurrence.handoff.join(name)).unwrap())
+        };
+        let original_commands = commands();
+        fs::remove_file(&occurrence.snapshot).unwrap();
+        assert_eq!(
+            schedule("resolve", &occurrence.profile),
+            json!({
+                "acceptance": {"status": "retained", "result": occurrence.wake["evaluation"]},
+                "admission": {"status": "retained", "result": occurrence.wake["selected"]},
+                "capture_receipt": occurrence.receipt,
+            })
+        );
+        assert_eq!(commands(), original_commands);
+    }
+    let [first, empty, third] = occurrences;
     assert_eq!(
-        gap.completion.outcome,
-        empty.expected.outcome_digest().unwrap()
+        empty.receipt.completion.outcome,
+        empty.capture.outcome_digest().unwrap()
     );
-    let (p3, _) = accept(&third, 1);
-    assert_eq!(run(&empty), empty_response);
     (
-        [first, empty, third].map(|poll| poll.expected),
-        [p1.completion.commit, p3.completion.commit],
-        gap,
+        [first.capture, empty.capture, third.capture],
+        [
+            first.receipt.completion.commit,
+            third.receipt.completion.commit,
+        ],
+        empty.receipt,
     )
 }
 
