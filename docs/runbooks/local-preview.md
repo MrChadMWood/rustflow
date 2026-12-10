@@ -126,9 +126,11 @@ repeat a task body that raises `RetryTask`. Exact resume preserves the retry
 budget, eligibility time, and codec pins. Stage failures are not retryable,
 and an unknown worker outcome does not permit another attempt.
 
-This route does not combine with PostgreSQL, placement, YAML,
+This SQLite codec-and-retry route does not combine with placement, YAML,
 inactive restore, asset/materialization declarations, `all_done`, or
-deadlines. Only built-in JSON plans without retry can use
+deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
+built-in JSON with local artifact storage on `run` and `resume`, without retry.
+Only built-in JSON plans without retry can use
 [linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite).
 Missing or corrupt object bytes do not cause automatic producer
 reexecution. The existing 2 KiB inline transport limit for the separate
@@ -637,9 +639,13 @@ An unconfirmed completion with no visible receipt is not proof of rollback;
 this runner does not durably spool the unconfirmed completion for replay.
 Explicit `RetryTask` classification remains a separate durable retry decision.
 
-PostgreSQL, configured placement, linked reruns, legacy artifact returns, and
-materialization retain their existing exchange bound (at most 30 seconds, with
-a five-second margin before the native lease deadline).
+SQLite `materialize` reuses this supervisor for its bounded one-shot graph.
+The native materialization claim and atomic required-output acceptance still
+govern publication; an accepted ordinary prerequisite is resolved from its
+exact receipt. This route does not expose materialization retry or resume.
+PostgreSQL, configured placement, linked reruns, and ordinary `run` with
+legacy artifact returns retain the existing exchange bound (at most 30 seconds,
+with a five-second margin before the native lease deadline).
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;

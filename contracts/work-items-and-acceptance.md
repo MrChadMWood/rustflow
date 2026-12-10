@@ -2,7 +2,10 @@
 
 The [adopted initial-release scope](../docs/architecture/initial-release.md) and the preserved [revision 3.2 review](../docs/architecture/r3.2/REVISED-PLAN.md) define the development target. These catalogs replace the former LF work and acceptance obligations. They do not assert that the current implementation supports the target.
 
-M0 scope adoption is completed by this documentation change. The next product task is **R32-M1-01: Native identities, atomic commands and scoped SQLite task claims**. The [implementation priorities](../docs/development/implementation-priorities.md) explain its useful first slice and the dependency sequence. All product task entries initially say `NOT_STARTED`; all acceptance entries say `NOT_RUN`.
+M0 scope adoption is complete. The [implementation priorities](../docs/development/implementation-priorities.md)
+describe the current integration direction and dependency sequence. The catalog's
+`NOT_STARTED` task entries record the adoption baseline; acceptance verification
+is recorded separately.
 
 ## One current contract
 

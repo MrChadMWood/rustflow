@@ -67,6 +67,21 @@ class R32WorkspaceState(unittest.TestCase):
         self.assertIn('not verified against the live checkout', output)
         self.assertNotIn('**Integrated source:**', output)
 
+    def test_current_handoff_keeps_history_in_ledger_and_shows_open_exit(self):
+        self.state["tasks"]["R32-M1-01"]["remaining"] = "Prove independent local claims."
+        job = dict(task_id="R32-M1-01", base="a" * 40, checkout="worktrees/claims",
+                   result="evidence/claims.log", owner="coordinator")
+        self.state["jobs"] = [
+            dict(job, id="old", observed="Historical long report"),
+            dict(job, id="live", observed="Live claim verification", active=True),
+        ]
+        state = self.validate()
+        output = render(state)
+        self.assertIn("Prove independent local claims.", output)
+        self.assertIn("Live claim verification", output)
+        self.assertNotIn("Historical long report", output)
+        self.assertEqual(len(state["jobs"]), 2)
+
 
 if __name__ == '__main__':
     unittest.main()

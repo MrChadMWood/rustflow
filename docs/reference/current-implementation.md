@@ -1,8 +1,26 @@
 # Current implementation and target gaps
 
-**Local ordinary-task preview:** The [installed preview guide](../runbooks/local-preview.md)
-defines the supported public Python/CLI journey and its limits. It is distinct
-from both the retained candidate executable and the full initial release.
+The [installed preview guide](../runbooks/local-preview.md) and
+[package instructions](../development/local-preview-package.md) define the
+supported Alpha Preview interface. The initial beta remains unqualified.
+
+| Entry point | Current boundary |
+| --- | --- |
+| Wheel `flow` and `flow_sdk.local` | `_local_cli.py` / `local.py` lower to `flow-local`. SQLite supports bounded ordinary Python DAGs, managed codecs, explicit retries, selection, and asset graphs through route-specific combinations. `runner.rs` owns ordinary execution and receipt-pinned inputs; `materialize.rs` owns typed native output acceptance. |
+| Wheel `flow --postgres` | [Dedicated database and Unix socket](../runbooks/postgres-preview.md), including managed JSON with local artifact storage on run/resume. The preview does not establish remote worker replacement or general codec/placement parity. |
+| Native catalog and operator paths | Source `flow` exposes native static export and recovery operations. Some wheel operator selectors verify bounded schedule/capture/inbox workflows. These have separate provisioning and evidence limits. |
+| Feature-selected shared worker | `flow-shared-worker` reuses native claims, `stage_and_exchange`, provider storage and exact completion. M2-01/M3-03 must qualify normal provisioning, channel fencing and independent-host replacement before shipping a supported shared route. |
+| Retained source `flow` execution and legacy SDK | `src/main.rs` saved-plan execution and `flow_sdk.client` use the workspace-owner engine. M2–M5 transfer required semantics and affected tests to native per-task claims, exact result acceptance and indexed reads. Retire the old execution route after required supported workflows run on its replacement. |
+| Experimental SQLite/package variants | M2-02 deferral72 and M4 mapped73/74/75 use isolated, mutually exclusive formats. Transfer durable wake/checkpoint and exact mapped binding/claim/result semantics and tests into one supported native format before retiring variants/sidecars. Fixture interpreter digests do not define the beta runtime contract. |
+
+Ordinary explicit body retry, selected reexecution, exact acceptance replay,
+and continuation after worker loss have different authorizations. The preview
+can preserve accepted work and continue eligible dependencies after restart.
+An interrupted in-flight task may remain held. Private destination fixtures
+exercise genuine no-op confirmation and original-identity reconciliation;
+R32-J still requires supported capture, consumption and inspection in one journey.
+
+## Historical source assessment
 
 **Background source assessment: the supplied 26 November 2026 source archive.** Its 1,777-file
 tree matches the source assessed by the adopted r3.2 review. The outer handoff
@@ -11,7 +29,7 @@ so that report does not independently establish the live checkout's HEAD.
 No product build, runtime test, database fault test or benchmark is claimed by
 this documentation correction.
 
-| Subsystem | Source evidence and implication | Current work |
+| Subsystem | November source evidence and implication | Work identified at that cut |
 | --- | --- | --- |
 | Native store | `SqliteTaskStore` and `PostgresTasks` implement per-task claims for prebound invocations; the existing candidate CLI path still uses workspace ownership | M1 backend, result and eligibility integration; M2 public execution wiring |
 | Environment/profile | `crates/flow-runtime` and `profiles/candidates` encode exact candidate host/interpreter admission | M2 ordinary environments |

@@ -15,12 +15,14 @@ automatically resume LF-T030/LF-T035 or repeat the restructuring phase.
 
 ```sh
 python3 -B tools/project.py check-contracts
-python3 -B tools/project.py task R32-M1-01 --tests
+python3 -B tools/project.py task R32-M4-03 --tests
 ```
 
 With an explicit outer state, validate/render it using `tools/workspace_state.py`.
-The generated handoff is not edited separately. Record the actual live integrated
-source once observed; the provided archive does not establish Git HEAD.
+The generated handoff shows current provenance, blockers, explicitly active jobs
+and remaining exits. Set `active` only for a live assignment and clear it when
+the assignment returns; completed and uncertain-custody records stay in the
+ledger. Record the actual live integrated source once observed.
 
 ## Assign and integrate
 

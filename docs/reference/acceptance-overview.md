@@ -29,7 +29,7 @@ old PASS/DONE statuses are not carried forward. Format migration and old-reader
 qualification are excluded for the initial release, while restore/fencing and
 reference integrity remain in the restore journey.
 
-The first executable task is `R32-M1-01`. Basic task-group capability selection
+`R32-M1-01` established the native claim foundation. Basic task-group capability selection
 belongs in M1/M2, before optional owned-domain optimization in M6. Work on stable,
 independent boundaries can proceed in parallel. Finish useful working slices;
 do not turn the acceptance matrix into a new paperwork hierarchy.

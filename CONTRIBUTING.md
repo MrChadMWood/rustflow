@@ -10,7 +10,7 @@ From the product root:
 
 ```sh
 python3 -B tools/project.py check-contracts
-python3 -B tools/project.py task R32-M1-01 --tests
+python3 -B tools/project.py task R32-M4-03 --tests
 ```
 
 These commands inspect the current task and acceptance catalogs. They do not run

@@ -100,6 +100,8 @@ def validate(path):
             ids_by_file[file] = definition_ids(workspace, file)
         if fragment != task_id or task_id not in ids_by_file[file]:
             raise ValueError(f"unknown contract: {task_id}")
+        if "remaining" in record:
+            text(record["remaining"], f"remaining exit for {task_id}")
     selected = state["selected"]
     if selected["task_id"] not in tasks:
         raise ValueError("unknown selected task")
@@ -114,6 +116,9 @@ def validate(path):
         raise ValueError("current workspace must state its source verification")
     if state.get("historical_context"):
         relative(state["historical_context"], "historical context")
+    for field in ("development", "artifacts", "installed"):
+        if field in state.get("source_reconciliation", {}):
+            text(state["source_reconciliation"][field], f"current {field}")
     for kind in ("holds", "blockers"):
         for item in state[kind]:
             if not item["tasks"] or any(task not in tasks for task in item["tasks"]):
@@ -130,6 +135,8 @@ def validate(path):
         source_ref(job["base"], "job base")
         relative(job["checkout"], "job checkout")
         relative(job["result"], "job result")
+        if "active" in job and type(job["active"]) is not bool:
+            raise ValueError(f"invalid active flag for {job_id}")
         for key in ("owner", "observed"):
             text(job[key], f"job {key}")
     return state
@@ -151,20 +158,37 @@ def render(state):
                   f"`{source['commit']}`; not verified against the live checkout."]
     else:
         lines += [f"**Integrated source:** `{source['repository']}` at `{source['commit']}`"]
+    reconciliation = state.get("source_reconciliation", {})
+    for key, label in (("development", "Development"), ("artifacts", "Artifact evidence"),
+                       ("installed", "Supported installed boundary")):
+        if key in reconciliation:
+            lines.append(f"**{label}:** {reconciliation[key]}")
     if state.get("historical_context"):
-        lines += ["", f"Prior work and worker inventory: `{state['historical_context']}`.",
-                  "This is historical evidence, not live assignments or inherited release gates."]
+        lines += ["", f"[Prior work and worker inventory]({Path(state['historical_context']).name}). "
+                  "Retained job and validation records are indexed in [the ledger](state.json)."]
     for name in ("blockers", "holds"):
         if state[name]:
             lines += ["", f"## {name.title()}", ""]
             for item in state[name]:
                 tasks = ", ".join(item["tasks"])
                 lines.append(f"- {tasks}: {item['condition']} Resolution: {item['resolution']}")
-    if state["jobs"]:
-        lines += ["", "## Jobs", ""]
-        for job in state["jobs"]:
+    current = state.get("authority") == "R32-INITIAL-RELEASE"
+    jobs = [job for job in state["jobs"] if not current or job.get("active")]
+    if jobs or current:
+        lines += ["", "## Live assignments" if current else "## Jobs", ""]
+        if not jobs:
+            lines.append("None recorded.")
+        for job in jobs:
             lines.append(f"- {job['task_id']} `{job['id']}` ({job['owner']}): {job['observed']} "
                          f"Source: `{job['checkout']}` at `{job['base']}`; result: `{job['result']}`.")
+    if current:
+        lines += ["", "## Remaining initial-beta exits", ""]
+        for task, record in sorted(state["tasks"].items()):
+            if record["status"] != "DONE":
+                file, fragment = record["contract_ref"].rsplit("#", 1)
+                label = f"[{task}](../{file}#{fragment})"
+                lines.append(f"- {label} ({record['status']}): " +
+                             record.get("remaining", "See the adopted exit criteria."))
     return "\n".join(lines) + "\n"
 
 

@@ -2832,6 +2832,7 @@ fn stage_wire_return(
     }
 }
 
+#[cfg(test)]
 fn accept_return<S: PreviewStore>(
     store: &mut S,
     claim: &Admission,

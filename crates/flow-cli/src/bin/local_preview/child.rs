@@ -226,6 +226,7 @@ fn nonblock(fd: impl AsFd) -> Result<()> {
     fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(|_| Error::Child)
 }
 
+#[cfg(test)]
 pub fn run(
     python: &Path,
     request: &Request<'_>,

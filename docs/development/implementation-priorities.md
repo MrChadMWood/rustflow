@@ -1,26 +1,26 @@
 # Initial-release implementation priorities
 
-RustFlow's approved direction is [revision 3.2](../architecture/r3.2/REVISED-PLAN.md), adopted by the [initial-release scope](../architecture/initial-release.md). This replaces the old LF implementation frontier. M0 scope adoption is completed by the present document/catalog update. No product runtime feature is implemented or qualified by that update.
+RustFlow's approved direction is [revision 3.2](../architecture/r3.2/REVISED-PLAN.md), adopted by the [initial-release scope](../architecture/initial-release.md). This replaces the old LF implementation frontier.
 
-The next useful product task is **R32-M1-01**. The [task catalog](../../contracts/work-items.json) and [acceptance catalog](../../contracts/acceptance.json) hold its concrete contract and the remaining work. A coordinator's explicitly supplied live ledger determines assignments; this roadmap does not reactivate an old branch or authorize publication.
+The native claim and artifact foundations (R32-M1-01 and R32-M1-03) are
+complete. The [current entrypoint map](../reference/current-implementation.md)
+describes installed support. The explicitly supplied live ledger owns
+assignments and the current integration outcome.
 
-## First executable task: R32-M1-01
+## Current integration: R32-M4-03 / R32-J
 
-Establish the identities and native atomic-command contract, then implement scoped SQLite admission and completion so two independent local processes can perform useful tasks in one logical run. The essential change is from a Store owner held throughout execution to short authoritative transactions around each task's admission and accepted outcome. User code runs outside those transactions.
-
-Persist distinct deployment incarnation, logical run, immutable execution revision, task invocation, attempt, worker incarnation, task epoch and commit identity. Retries create attempts; a rerun creates a linked revision; neither overwrites a retained successful result. Use durable dispatch intent and commit lookup so a lost acknowledgement does not imply a fresh execution. Define resource and policy hooks at the command boundary so the PostgreSQL implementation and later holds/ordering can use the same semantics.
-
-Useful existing entry points include `flow-store`'s `workspace.rs`, `owner.rs`, `schema.sql`, `runtime_admissions.rs`, `runtime_workers.rs`, `task_completions.rs` and `task_completion_write.rs`; `flow-model`'s admission/worker/workflow records; and the native runtime call path. Existing immutable outcomes, output slots and acceptance validation are reusable foundations. A wrapper around the current workspace lock is insufficient for independent workers.
-
-The first observable result is two processes claiming different tasks of one run. The same-task race admits one winner; an old epoch cannot accept a late completion; a repeated exact commit returns the accepted receipt. Missing discovery hints must not lose durable ready work, and a held or unresolved task must not prevent unrelated work. The shared command specification and bounded conformance fixtures prepare PostgreSQL parity; SQLite observations alone do not establish PostgreSQL isolation or failover behavior.
+Build the [incremental extract/load journey](../architecture/r3.2/WORKFLOW-CASE-STUDY.md)
+on the installed ordinary task lifecycle, using native exact capture, ordered
+consumption and protected recovery. The existing [task](../../contracts/work-items.json)
+and [acceptance](../../contracts/acceptance.json) catalogs define the full exits.
 
 Inspect the full task before work:
 
 ```sh
-python3 -B tools/project.py task R32-M1-01 --tests
+python3 -B tools/project.py task R32-M4-03 --tests
 ```
 
-This reports specifications only. The implementation and its focused controls are future work.
+This reports specifications and current route bindings; it does not run tests.
 
 ## Delivery order
 
@@ -62,7 +62,9 @@ Basic task groups and compatibility queries belong in M1/M2. Optional exclusive 
 | R32-M6-01 | Optional stable task-domain ownership and safe reassignment | R32-M1-04, R32-M3-01, R32-M3-03, R32-M4-04 |
 | R32-M6-02 | Integrated journeys, workload measurements and support qualification | All preceding R32 implementation tasks |
 
-The end-to-end M6 task integrates evidence from the preceding deliverables; it is not a new administrative proof hierarchy. All product tasks start `NOT_STARTED`. The current task and acceptance catalogs supersede the LF task statuses as a roadmap without rewriting any historical result.
+The end-to-end M6 task integrates evidence from the preceding deliverables.
+`NOT_STARTED` in the static task catalog is the adoption baseline. The live
+ledger records progress independently of that baseline.
 
 ## Semantics to carry through every stage
 
