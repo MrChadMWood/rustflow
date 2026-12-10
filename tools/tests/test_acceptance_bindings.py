@@ -119,6 +119,8 @@ class PublicScheduleBinding(unittest.TestCase):
                         f' && {mapped_ordered_load} --ordered-sensor "$installed_flow_local"'
                         f' && {mapped_ordered_load} --cross-run-sensor-static '
                         '"$installed_flow_local" "$detached"'
+                        f' && {mapped_ordered_load} --ordered-sensor-race '
+                        '"$installed_flow_local" "$installed_python"'
                     )
                 self.assertEqual(binding['command'], expected)
                 self.assertIn('verified exact-source Linux release wheel', binding['inputs'])
