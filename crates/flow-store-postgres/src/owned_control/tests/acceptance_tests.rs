@@ -13,6 +13,10 @@ const CONTENT: &[u8] = b"fixture versioned bytes";
 const BUCKET: &str = "owned-acceptance-fixture";
 const CODEC_LIMIT: u64 = 256;
 
+#[cfg(feature = "unix-control-test")]
+#[path = "retained_registration.rs"]
+mod retained_registration;
+
 struct Reader {
     calls: Cell<usize>,
     returned_version: &'static str,

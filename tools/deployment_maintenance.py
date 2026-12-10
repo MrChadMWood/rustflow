@@ -243,10 +243,11 @@ class SqlEpochAdmission:
         return ((run.instance, run.cluster) == (self._initial.instance, self._initial.cluster)
                 and run.generation not in {past.generation for past in runs})
 
-    def _store(self, index, run):
+    def _store(self, index, run, previous=None):
         return AssignmentStore(self._path / f"assignments-{index}",
                                replace(self._plan, server_run=run.generation),
-                               _epoch_guard=lambda: self._gate(run))
+                               _epoch_guard=lambda: self._gate(run),
+                               _service_transition=(previous, run))
 
     @contextmanager
     def _gate(self, run):
@@ -261,7 +262,8 @@ class SqlEpochAdmission:
             runs, closed = self._history(fd)
             if closed:
                 raise AssignmentError("SQL admission is closed")
-            return self._store(len(runs) - 1, runs[-1])
+            previous = runs[-2] if len(runs) > 1 else None
+            return self._store(len(runs) - 1, runs[-1], previous)
 
     def read_binding(self, index, slot):
         with self._lock() as fd:

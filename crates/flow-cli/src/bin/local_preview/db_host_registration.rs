@@ -5,11 +5,13 @@ use super::*;
 use flow_store_postgres::{
     Error as PostgresError,
     owned_control::{
-        RegistrationPins, RegistrationSelection, StartupAllowance, register_db_host_once,
+        RegistrationPins, RegistrationSelection, RetainedRegistration, StartupAllowance,
+        register_db_host_once, register_retained_db_host_once,
     },
 };
 use rustix::time::{ClockId, clock_gettime};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[path = "db_host_native_owner.rs"]
 mod native_owner;
@@ -41,6 +43,50 @@ struct ImportPins {
     task_cutoff_ms: i64,
 }
 
+impl ImportPins {
+    fn registration(&self) -> RegistrationPins<'_> {
+        RegistrationPins {
+            socket: &self.socket_path,
+            system_identifier: self.system_identifier,
+            database_oid: self.database_oid,
+            database: &self.database,
+            role: &self.role,
+            deployment: &self.deployment,
+            invocation: &self.invocation,
+            predecessors: self.predecessors,
+            task_cutoff_ms: self.task_cutoff_ms,
+        }
+    }
+
+    fn plan(&self, bytes: &[u8]) -> std::result::Result<Plan, &'static str> {
+        if bytes.is_empty() || bytes.len() > MAX_LAUNCH || blob_digest(bytes) != self.plan_sha256 {
+            return Err("refused");
+        }
+        Plan::read(bytes).map_err(|_| "refused")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedImportPins {
+    registration: ImportPins,
+    previous_postmaster_us: i64,
+    postmaster_us: i64,
+    role_oid: u32,
+    worker: String,
+    deadlines: BTreeMap<String, i64>,
+    binding: [String; 4],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedFixtureRequest {
+    scope: String,
+    plan: String,
+    prepared: String,
+    cutoff_ns: u64,
+}
+
 /// Safe application-side entry of the proposed synchronous ABI. The caller
 /// owns the live debit/epoch guard; none of these data can authorize an import.
 fn import(
@@ -48,6 +94,28 @@ fn import(
     exact_plan: &[u8],
     cutoff_ns: u64,
 ) -> std::result::Result<RegistrationSelection, &'static str> {
+    let until = local_cutoff(cutoff_ns)?;
+    if scope.is_empty() || scope.len() > MAX_SCOPE {
+        return Err("refused");
+    }
+    let pins: ImportPins = serde_json::from_slice(scope).map_err(|_| "refused")?;
+    let plan = pins.plan(exact_plan)?;
+    let graph = Graph::new(&plan).map_err(|_| "refused")?;
+    let objects = graph.objects.as_ref().ok_or("refused")?;
+    // The Python handoff has checked the exact live durable debit under
+    // its epoch guard. The test driver is trusted to invoke this once
+    // synchronously; this JSON is not an authorization format.
+    register_db_host_once(
+        StartupAllowance::provisioned_once(),
+        pins.registration(),
+        &graph.submissions(),
+        objects,
+        until,
+    )
+    .map_err(import_error)
+}
+
+fn local_cutoff(cutoff_ns: u64) -> std::result::Result<Instant, &'static str> {
     // Sample Instant first to round conservatively; do not give parsing or
     // startup a fresh timeout. Both clocks are local to the DB host.
     let instant = Instant::now();
@@ -57,49 +125,64 @@ fn import(
         .and_then(|secs| secs.checked_mul(1_000_000_000))
         .and_then(|ns| ns.checked_add(u64::try_from(mono.tv_nsec).ok()?))
         .ok_or("refused")?;
-    let until = cutoff_ns
+    cutoff_ns
         .checked_sub(now_ns)
         .filter(|&ns| ns > 0)
         .and_then(|ns| instant.checked_add(Duration::from_nanos(ns)))
-        .ok_or("refused")?;
-    if scope.is_empty()
-        || scope.len() > MAX_SCOPE
-        || exact_plan.is_empty()
-        || exact_plan.len() > MAX_LAUNCH
+        .ok_or("refused")
+}
+
+fn import_retained(
+    scope: &[u8],
+    exact_plan: &[u8],
+    original: &[u8],
+    cutoff_ns: u64,
+) -> std::result::Result<RegistrationSelection, &'static str> {
+    let until = local_cutoff(cutoff_ns)?;
+    if scope.is_empty() || scope.len() > MAX_SCOPE {
+        return Err("refused");
+    }
+    let pins: RetainedImportPins = serde_json::from_slice(scope).map_err(|_| "refused")?;
+    let plan = pins.registration.plan(exact_plan)?;
+    let graph = Graph::new(&plan).map_err(|_| "refused")?;
+    let objects = graph.objects.as_ref().ok_or("refused")?;
+    let prepared =
+        recovery::prepared_ordinary::PreparedOrdinary::decode(original).map_err(|_| "refused")?;
+    let (completion, bundle) = prepared.envelope();
+    if pins.binding.each_ref().map(String::as_str)
+        != [
+            completion.fence.deployment.namespace.as_str(),
+            completion.fence.deployment.incarnation.as_str(),
+            completion.fence.attempt.as_str(),
+            completion.commit.as_str(),
+        ]
     {
         return Err("refused");
     }
-    let pins: ImportPins = serde_json::from_slice(scope).map_err(|_| "refused")?;
-    if blob_digest(exact_plan) != pins.plan_sha256 {
-        return Err("refused");
-    }
-    let plan = Plan::read(exact_plan).map_err(|_| "refused")?;
-    let graph = Graph::new(&plan).map_err(|_| "refused")?;
-    let objects = graph.objects.as_ref().ok_or("refused")?;
-    // The Python handoff has checked the exact live durable debit under
-    // its epoch guard. The test driver is trusted to invoke this once
-    // synchronously; this JSON is not an authorization format.
-    register_db_host_once(
+    register_retained_db_host_once(
         StartupAllowance::provisioned_once(),
-        RegistrationPins {
-            socket: &pins.socket_path,
-            system_identifier: pins.system_identifier,
-            database_oid: pins.database_oid,
-            database: &pins.database,
-            role: &pins.role,
-            deployment: &pins.deployment,
-            invocation: &pins.invocation,
-            predecessors: pins.predecessors,
-            task_cutoff_ms: pins.task_cutoff_ms,
+        RetainedRegistration {
+            target: pins.registration.registration(),
+            previous_postmaster_us: pins.previous_postmaster_us,
+            postmaster_us: pins.postmaster_us,
+            role_oid: pins.role_oid,
+            worker: &pins.worker,
+            original: completion,
+            bundle,
         },
         &graph.submissions(),
         objects,
+        &pins.deadlines,
         until,
     )
-    .map_err(|error| match error {
+    .map_err(import_error)
+}
+
+fn import_error(error: PostgresError) -> &'static str {
+    match error {
         PostgresError::Rejected(_) | PostgresError::UnsupportedFormat => "refused",
         _ => "unacknowledged",
-    })
+    }
 }
 
 #[test]
@@ -115,6 +198,26 @@ fn import_live_fixture_start() {
     let reply = match import(
         request.scope.as_bytes(),
         request.plan.as_bytes(),
+        request.cutoff_ns,
+    ) {
+        Ok(ack) => serde_json::json!({"invocation": ack.invocation, "worker": ack.worker}),
+        Err(status) => serde_json::json!({"status": status}),
+    };
+    println!("DB_HOST_REGISTRATION {reply}");
+}
+
+#[test]
+#[ignore = "run only from a trusted bounded retained-registration fixture"]
+fn import_retained_fixture_start() {
+    let limit = FIXTURE_REQUEST_BYTES + 6 * 4096;
+    let mut bytes = Vec::new();
+    io::stdin().take(limit + 1).read_to_end(&mut bytes).unwrap();
+    assert!(bytes.len() as u64 <= limit);
+    let request: RetainedFixtureRequest = serde_json::from_slice(&bytes).unwrap();
+    let reply = match import_retained(
+        request.scope.as_bytes(),
+        request.plan.as_bytes(),
+        request.prepared.as_bytes(),
         request.cutoff_ns,
     ) {
         Ok(ack) => serde_json::json!({"invocation": ack.invocation, "worker": ack.worker}),

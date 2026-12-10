@@ -21,7 +21,7 @@ REVIEWS = (
 )
 PHASES = {
     "old": ("producer-registration", "producer-worker", "producer-publication"),
-    "fresh": ("replacement-recovery", "replacement-worker", "replacement-publication"),
+    "fresh": ("replacement-registration", "replacement-recovery", "replacement-worker", "replacement-publication"),
 }
 
 
@@ -29,7 +29,7 @@ def restart_handoff(data, inputs, *, expected_source, plan_bytes):
     """Check nonsecret provisioning refs before allocating or invoking anything."""
     fixture.require(expected_source is not None, "select the source independently")
     handoff = fixture.handoff(data, expected_source=expected_source)
-    fixture.fields(inputs, ("source", "plan", "old", "fresh", "reviews"), "restart inputs")
+    fixture.fields(inputs, ("source", "plan", "old", "fresh", "reviews", "replacement_registration"), "restart inputs")
     fixture.require(inputs["source"] == handoff["source"] and inputs["plan"] == data["plan"],
                     "restart inputs differ from selected source or exact plan")
     fixture.require(type(plan_bytes) is bytes and 0 < len(plan_bytes) <= 128 * 1024
@@ -47,6 +47,16 @@ def restart_handoff(data, inputs, *, expected_source, plan_bytes):
     fixture.require(old["server_run"] == pg["server_run"] != fresh["server_run"],
                     "require the retained old service generation and a distinct fresh one")
 
+    registration = fixture.fields(inputs["replacement_registration"], ("id", "starts"), "replacement registration")
+    slot = fixture.label(registration["id"], "replacement registration slot")
+    allocated = {entry["id"] for entry in data["start_assignments"].values()}
+    allocated.update({data["db_host_owner"]["role"], data["maintenance"]["control"]})
+    for host in data["hosts"].values():
+        allocated.update(host["bindings"].values())
+    fixture.require(type(registration["starts"]) is int and registration["starts"] == 1
+                    and slot not in allocated,
+                    "replacement registration requires a separate one-start reservation")
+    all_assignments = {**data["start_assignments"], "replacement-registration": dict(registration)}
     budgets = {}
     for phase, assignments in PHASES.items():
         entry = inputs[phase]
@@ -54,11 +64,11 @@ def restart_handoff(data, inputs, *, expected_source, plan_bytes):
         overhead = fixture.fields(entry["overhead"], overhead_fields, f"{phase} overhead")
         fixture.require(all(type(v) is int and 1 <= v <= 65535 for v in overhead.values()),
                         f"{phase}: missing explicit SQL overhead allowance")
-        reserved = sum(data["start_assignments"][name]["starts"] for name in assignments)
+        reserved = sum(all_assignments[name]["starts"] for name in assignments)
         budget = entry["budget"]
         fixture.require(type(budget) is int and reserved + sum(overhead.values()) <= budget <= pg["start_budget"],
                         f"{phase}: insufficient or unapproved server-run budget")
-        budgets[phase] = {**entry, "assignments": {name: data["start_assignments"][name] for name in assignments}}
+        budgets[phase] = {**entry, "assignments": {name: all_assignments[name] for name in assignments}}
     fixture.require(old["overhead"]["setup"] >= pg["overhead_starts"],
                     "old setup understates the base handoff allowance")
     fixture.require(sum(fresh["overhead"].values()) >= pg["overhead_starts"],
@@ -72,7 +82,7 @@ def restart_handoff(data, inputs, *, expected_source, plan_bytes):
         "retain exact native acceptance evidence and old binding; close the old epoch, account for old owners, "
         "observe complete stop and confirm stale denial before fresh recovery"
     )
-    return {**handoff, "order": ["producer", "maintenance", "recovery", "consumer"],
+    return {**handoff, "order": ["producer", "maintenance", "replacement-registration", "recovery", "consumer"],
             "restart_inputs": {"epochs": budgets, "reviews": dict(reviews)}, "no_redial": True}
 
 
@@ -220,6 +230,7 @@ def example_inputs(data):
         "old": {"server_run": data["services"]["postgres"]["server_run"], "budget": 15, "overhead": {"setup": 8}},
         "fresh": {"server_run": "run-fresh-example", "budget": 20,
                   "overhead": {"identity": 1, "old_denial": 5, "b_probe": 1, "retirement": 1}},
+        "replacement_registration": {"id": "replacement-registration-slot", "starts": 1},
         "reviews": {name: fixture.sha256_id(name.encode()) for name in REVIEWS},
     }
 

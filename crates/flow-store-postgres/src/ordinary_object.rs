@@ -49,7 +49,7 @@ impl PostgresTasks {
         objects: &ObjectPlan,
     ) -> Result<(), Error> {
         let deadlines = BTreeMap::new();
-        let plan = NewSharedPlan::validate_for(
+        let plan = ObjectPlanPins::validate_for(
             &self.deployment,
             tasks,
             objects,
@@ -92,7 +92,7 @@ impl PostgresTasks {
         objects: &ObjectPlan,
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<(), Error> {
-        let plan = NewSharedPlan::validate(&self.deployment, tasks, objects, deadlines)?;
+        let plan = ObjectPlanPins::validate(&self.deployment, tasks, objects, deadlines)?;
         self.command(|tx| plan.install(tx))
     }
 
@@ -125,47 +125,23 @@ impl PostgresTasks {
         deadlines: &BTreeMap<String, i64>,
         storage: Storage,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let (digest, bytes) =
-            validate_request(&self.deployment, tasks, objects, deadlines, storage)?;
-        self.inspect_preview(|tx| {
-            let plan = read(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
-            if plan.storage != storage
-                || plan.revision != tasks[0].invocation.id.revision
-                || plan.digest != digest
-                || plan.bytes != bytes
-            {
-                return Err(Rejection::Conflict.into());
-            }
-            let snapshot =
-                local_preview::read_tasks_with_objects(tx, &self.deployment, None, Some(&plan))?;
-            if snapshot.len() != tasks.len() {
-                return Err(Rejection::Conflict.into());
-            }
-            for task in tasks {
-                ordinary_retry::verify_preview_pins_with_cutoff(
-                    tx,
-                    task.invocation,
-                    task.predecessors,
-                    None,
-                    None,
-                    deadlines.get(&task.invocation.id.task).copied(),
-                )?;
-            }
-            Ok(snapshot)
-        })
+        let pins =
+            ObjectPlanPins::validate_for(&self.deployment, tasks, objects, deadlines, storage)?;
+        self.inspect_preview(|tx| pins.verify_retained(tx))
     }
 }
 
-/// Validated inputs to the same fresh-plan decision on either transaction owner.
-pub(super) struct NewSharedPlan<'a, 'plan> {
+/// Exact graph and codec pins shared by fresh submission and retained verification.
+pub(super) struct ObjectPlanPins<'a, 'plan> {
     deployment: &'a Deployment,
     tasks: &'a [PreviewSubmission<'plan>],
     deadlines: &'a BTreeMap<String, i64>,
     digest: String,
     bytes: Vec<u8>,
+    storage: Storage,
 }
 
-impl<'a, 'plan> NewSharedPlan<'a, 'plan> {
+impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
     pub(super) fn validate(
         deployment: &'a Deployment,
         tasks: &'a [PreviewSubmission<'plan>],
@@ -189,7 +165,38 @@ impl<'a, 'plan> NewSharedPlan<'a, 'plan> {
             deadlines,
             digest,
             bytes,
+            storage,
         })
+    }
+
+    pub(super) fn verify_retained(
+        &self,
+        tx: &mut impl TransactionSql,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        let plan = read(tx, self.deployment)?.ok_or(Rejection::Conflict)?;
+        if plan.storage != self.storage
+            || plan.revision != self.tasks[0].invocation.id.revision
+            || plan.digest != self.digest
+            || plan.bytes != self.bytes
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let snapshot =
+            local_preview::read_tasks_with_objects(tx, self.deployment, None, Some(&plan))?;
+        if snapshot.len() != self.tasks.len() {
+            return Err(Rejection::Conflict.into());
+        }
+        for task in self.tasks {
+            ordinary_retry::verify_preview_pins_with_cutoff(
+                tx,
+                task.invocation,
+                task.predecessors,
+                None,
+                None,
+                self.deadlines.get(&task.invocation.id.task).copied(),
+            )?;
+        }
+        Ok(snapshot)
     }
 
     pub(super) fn install(self, tx: &mut impl TransactionSql) -> Result<(), Error> {

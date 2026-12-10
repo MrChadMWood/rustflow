@@ -46,6 +46,7 @@ class CrossHostCustody(unittest.TestCase):
         self.data["db_host_owner"]["host"] = "example-db-host"
         self.inputs = restart.example_inputs(self.data)
         self.inputs["fresh"]["overhead"]["old_denial"] = 7
+        self.inputs["fresh"]["budget"] = 21
         self.handoff = restart.restart_handoff(self.data, self.inputs, expected_source=self.data["source"],
                                                plan_bytes=fixture.example_plan())
         old_store = AssignmentStore(self.root / "a", self.plan("producer"))

@@ -38,7 +38,11 @@ impl SocketDir {
     }
 
     fn listener(&self) -> (PathBuf, UnixListener) {
-        let path = self.0.join("pg");
+        self.named_listener("pg")
+    }
+
+    fn named_listener(&self, name: &str) -> (PathBuf, UnixListener) {
+        let path = self.0.join(name);
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
         (path, listener)
@@ -48,6 +52,7 @@ impl SocketDir {
 impl Drop for SocketDir {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0.join("pg"));
+        let _ = fs::remove_file(self.0.join(".s.PGSQL.5432"));
         let _ = fs::remove_dir(&self.0);
     }
 }

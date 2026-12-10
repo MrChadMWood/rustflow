@@ -116,13 +116,14 @@ class RegistrationAck:
 class AssignmentStore:
     """No deletion, repair, refund or epoch rotation. Reopen never issues a grant."""
 
-    def __init__(self, path: Path, plan: AssignmentPlan, *, _epoch_guard=None):
+    def __init__(self, path: Path, plan: AssignmentPlan, *, _epoch_guard=None, _service_transition=None):
         plan.validate()
         if not path.is_absolute() or path.parent != path.parent.resolve(strict=True):
             raise AssignmentError("requires an absolute operator-local store path")
         self._path = path
         self._plan = plan
         self._epoch_guard = _epoch_guard
+        self._service_transition = _service_transition
         self._manifest = _encode({"format": "rustflow-launch-assignments-v1", **asdict(plan),
                                   **({"epoch_managed": True} if _epoch_guard is not None else {})})
 
@@ -344,13 +345,14 @@ class LaunchAssignment:
         # The whole slot stays debited, including any unused worker capacity.
         return budget
 
-    def start_db_host_registration(self, *, registration, plan_bytes, connect_once):
+    def start_db_host_registration(self, *, registration, plan_bytes, connect_once, registration_only=False):
         """Delegate one bounded start to the trusted DB-host connector.
 
         Its synchronous adapter imports one guarded peer start and returns an
         exact ACK only after native plan/registration commits. It must validate
         the authenticated database and deployment before writing, and never
-        reconnect. There is no wire grant or refund, even if it never dials.
+        reconnect. A registration-only slot reserves exactly one start and
+        cannot start a worker. There is no wire grant or refund.
         """
         with self._store._admission():
             self._take("registration", caller_required=False)
@@ -360,7 +362,11 @@ class LaunchAssignment:
             registration.validate(self._store._plan, self.slot)
             if registration != pinned:
                 raise AssignmentError("DB-host registration does not match its launch debit")
-            self.preselected_startup_budget(pinned.predecessors)
+            if registration_only:
+                if self.sql_starts != 1:
+                    raise AssignmentError("registration-only slot requires exactly one startup allowance")
+            else:
+                self.preselected_startup_budget(pinned.predecessors)
             self._store._require_debit(self)
             if (type(plan_bytes) is not bytes or not 0 < len(plan_bytes) <= _MAX_LAUNCH
                     or "sha256:" + hashlib.sha256(plan_bytes).hexdigest() != pinned.plan_sha256):

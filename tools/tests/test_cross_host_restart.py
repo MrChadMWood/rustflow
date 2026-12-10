@@ -31,13 +31,14 @@ class CrossHostRestart(unittest.TestCase):
         with patch("socket.socket", side_effect=AssertionError("no dial")), \
                 patch("subprocess.Popen", side_effect=AssertionError("no process")):
             result = self.handoff()
-            self.assertEqual(result["order"], ["producer", "maintenance", "recovery", "consumer"])
+            self.assertEqual(result["order"], ["producer", "maintenance", "replacement-registration",
+                                              "recovery", "consumer"])
             self.assertFalse(result["live_ready"])
             self.assertTrue(result["no_redial"])
             old, fresh = (result["restart_inputs"]["epochs"][p] for p in ("old", "fresh"))
             self.assertEqual((old["budget"], fresh["budget"]), (15, 20))
             self.assertEqual([a["starts"] for a in old["assignments"].values()], [1, 3, 3])
-            self.assertEqual([a["starts"] for a in fresh["assignments"].values()], [2, 5, 3])
+            self.assertEqual([a["starts"] for a in fresh["assignments"].values()], [1, 2, 5, 3])
             self.assertNotIn("registration", result["producer"])
             for phase, generation, allowance in (("producer", "run-example", 6),
                                                   ("recovery", "run-fresh-example", 2),
@@ -56,7 +57,9 @@ class CrossHostRestart(unittest.TestCase):
             (("reviews", "service-observer"), None, "capability reviews"),
             (("reviews", "replacement-receipt-caller"), None, "capability reviews"),
             (("fresh", "server_run"), "run-example", "distinct fresh"),
-            (("fresh", "budget"), 17, "insufficient"),
+            (("fresh", "budget"), 18, "insufficient"),
+            (("replacement_registration", "starts"), 2, "separate one-start"),
+            (("replacement_registration", "id"), "allowance-replacement-recovery", "separate one-start"),
             (("fresh", "overhead", "old_denial"), 0, "overhead allowance"),
         ):
             with self.subTest(field=field):

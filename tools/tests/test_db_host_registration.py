@@ -17,7 +17,7 @@ from pathlib import Path
 from time import monotonic_ns, sleep, time_ns
 from unittest.mock import Mock, patch
 
-from tools.db_host_owner import DbHostRegistrationOwner, DbHostTarget
+from tools.db_host_owner import DbHostRegistrationOwner, DbHostTarget, RetainedDbHostRegistrationOwner
 from tools.deployment_assignment import (
     AssignmentError, AssignmentPlan, AssignmentStore, DbHostRegistration, RegistrationAck,
 )
@@ -146,6 +146,65 @@ class DbHostRegistrationJoin(unittest.TestCase):
                 self.assertEqual(native.call_count, 1)
                 spawn.assert_not_called()
                 self.refuse_redebit(admission)
+
+    def test_retained_owner_requires_fresh_epoch_and_spends_registration_only_slot(self):
+        for acknowledged in (True, False):
+            with self.subTest(acknowledged=acknowledged):
+                admission = self.epoch(self.path.with_name(f"retained-{acknowledged}"),
+                                       replace(self.plan, sql_starts_per_slot=1))
+                current = replace(self.run, generation="run-2")
+                service = Mock()
+                service.stop.return_value = CompleteStop(self.run)
+                service.start.return_value = current
+                admission.maintain(service, cutoff_ns=self.cutoff)
+                pins = replace(self.registration, server_run=current.generation, task="consume", predecessors=1)
+                store = admission.current_assignments()
+                assignment = store.debit(0, cutoff_ns=self.cutoff, registration=pins)
+                target = DbHostTarget(current.generation, pins.namespace, pins.incarnation,
+                                      pins.system_identifier, pins.database_oid, pins.database,
+                                      pins.socket_path, pins.role)
+                prepared = b"bounded old envelope"
+                binding = (pins.namespace, pins.incarnation, "attempt-a", "commit-a")
+
+                def imported(scope, exact_plan, envelope, cutoff):
+                    self.assertEqual((exact_plan, envelope, cutoff), (self.plan_bytes, prepared, self.cutoff))
+                    fields = json.loads(scope)
+                    self.assertEqual((fields["registration"]["invocation"], fields["worker"], fields["binding"]),
+                                     (pins.invocation, "provisioned-b", list(binding)))
+                    self.assertEqual(fields["deadlines"], {pins.task: pins.task_cutoff_ms})
+                    with self.assertRaisesRegex(AssignmentError, "transition in progress"):
+                        admission.current_assignments()
+                    if acknowledged:
+                        return json.dumps({"invocation": pins.invocation, "worker": "native-b-incarnation"}).encode()
+
+                importer = Mock(side_effect=imported)
+                owner = RetainedDbHostRegistrationOwner(
+                    target=target, previous=self.run, current=current, registration=pins,
+                    previous_postmaster_us=100, postmaster_us=200, role_oid=42,
+                    logical_worker="provisioned-b", decoder_sha256=self.decoder,
+                    deadlines=((pins.task, pins.task_cutoff_ms),), original_binding=binding,
+                    prepared=prepared, _import=importer,
+                )
+                with self.assertRaisesRegex(AssignmentError, "owner pins"):
+                    replace(owner, previous=replace(self.run, generation="other-old")).register(
+                        assignment, plan_bytes=self.plan_bytes,
+                    )
+                importer.assert_not_called()
+                if acknowledged:
+                    self.assertEqual(owner.register(assignment, plan_bytes=self.plan_bytes), {
+                        "plan_sha256": pins.plan_sha256, "invocation": pins.invocation,
+                        "worker": "native-b-incarnation", "predecessors": 1, "decoder_sha256": self.decoder,
+                    })
+                else:
+                    with self.assertRaisesRegex(AssignmentError, "acknowledgement unconfirmed"):
+                        owner.register(assignment, plan_bytes=self.plan_bytes)
+                with self.assertRaisesRegex(AssignmentError, "not available"):
+                    owner.register(assignment, plan_bytes=self.plan_bytes)
+                with self.assertRaisesRegex(AssignmentError, "spent or interrupted"):
+                    admission.current_assignments().debit(0, cutoff_ns=self.cutoff, registration=pins)
+                with self.assertRaisesRegex(AssignmentError, "startup allowance"):
+                    assignment.preselected_startup_budget(1)
+                self.assertEqual(importer.call_count, 1)
 
     def test_one_physical_canary_dial_feeds_exact_preselected_consumer(self):
         assignment = self.debit()

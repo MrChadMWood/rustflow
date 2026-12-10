@@ -30,7 +30,10 @@ mod db_host_registration;
 mod preview;
 #[cfg(feature = "unix-control-test")]
 #[doc(hidden)]
-pub use db_host_registration::{RegistrationPins, RegistrationSelection, register_db_host_once};
+pub use db_host_registration::{
+    RegistrationPins, RegistrationSelection, RetainedRegistration, register_db_host_once,
+    register_retained_db_host_once,
+};
 #[cfg(feature = "remote-pg-startup")]
 mod remote;
 #[cfg(feature = "remote-pg-startup")]
