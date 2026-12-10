@@ -783,10 +783,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_read_only_resolution -- --ignored --exact",
-        "inputs": "Linux, cached locked Cargo inputs, private absolute CARGO_TARGET_DIR and TMPDIR. Set RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE to the verified flow_sdk/_bin/flow-local from a fresh install of the matching preview wheel.",
-        "covers": "The installed operator accepts a later completed-empty capture, retaining the exact window, checkpoint and changed schema with no landing materialization. Reopen returns the original receipt; a changed schema or skipped revision refuses.",
-        "limitations": "Private SQLite operator with trusted pre-observed input descriptors. No public capture authoring, autonomous schedule, shared deployment or stopped-browser claim."
+        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
+        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
+        "covers": "The installed typed orders reader polls a later sealed snapshot containing earlier history but no changes in the new window. It accepts completed-empty progress and a changed schema without creating a landing materialization. An exact original replay returns the retained receipt after the head advances.",
+        "limitations": "Local SQLite and the bounded sealed orders snapshot profile. No autonomous schedule, shared deployment or stopped-browser claim."
       }
     },
     {
@@ -892,7 +892,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
+        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
+        "covers": "The installed reader derives the exact second source schema from a sealed empty interval and exposes the changed pin on its original receipt with no landing. The earlier batch still has its first schema and reader at both cuts.",
+        "limitations": "Local source schema evidence only. No target schema observation, catalog history, OpenLineage replay or shared deployment."
+      }
     },
     {
       "acceptance_id": "R32-W07",
@@ -1029,7 +1034,12 @@
         "R32-M5-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
+        "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
+        "covers": "A correction for the same order at a later sequence has a distinct accepted materialization and schema. Fixed-cut selection retains the original backlog; the later cut discovers both exact inputs and their reader pins, with identical results for independent consumers.",
+        "limitations": "Tests local ordered source progress and pending identity. Loader reprocessing and gap policy, archive retention and shared deployment remain open."
+      }
     },
     {
       "acceptance_id": "R32-W13",
