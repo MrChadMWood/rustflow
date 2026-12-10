@@ -862,7 +862,12 @@
         "R32-M4-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --sparse-associated --installed-capture \"$installed_flow_local\"",
+        "inputs": "Use the exact local_merge_binding test executable and separately built orders_merge_operator, and independently verify flow-local from a preview wheel. See the Wheel-installed capture feeding the ordered owner pair section of docs/development/scopes/store.md for the mapped Linux role fixture and build setup.",
+        "covers": "A wheel-installed producer accepts exact sparse revisions 1 and 3 and an explicit empty revision 2 with no landing. The ordered merge applies those two exact materializations on one unpartitioned target, once each.",
+        "limitations": "Private Linux SQLite split-role fixture, with one source landing coordinate and two materialization identities. The native sparse control separately exercises distinct partitions. No public dispatch, scheduled source query, PostgreSQL or independent-host replacement."
+      }
     },
     {
       "acceptance_id": "R32-W06",
@@ -946,7 +951,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --sparse-associated --installed-capture \"$installed_flow_local\"",
+        "inputs": "Use the exact local_merge_binding test executable, separately built orders_merge_operator, and a verified installed flow-local. See docs/development/scopes/store.md for the disposable mapped Linux role fixture.",
+        "covers": "A destination acknowledgment is withheld after its zero-row transaction. Accepted source materializations and the capture checkpoint stay unchanged; both inputs remain pending while the original delivery is held. An independent consumer retains its own exact backlog across reconciliation and later delivery.",
+        "limitations": "Private Linux SQLite fixture with an uncertain load. Does not qualify a known-aborted load, retention/compaction or stopped-browser inspection."
+      }
     },
     {
       "acceptance_id": "R32-W10",
