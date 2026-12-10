@@ -418,7 +418,7 @@ fn installed_captures(
     )
 }
 
-pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
+pub(super) fn check(associated: bool, capture_engine: Option<&Path>, lose_ack: bool) {
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
     let root = Scratch(std::env::temp_dir().join(format!("rf-sparse-{}", std::process::id())));
@@ -644,15 +644,16 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     };
     let (dest, pair_path, pair, dispatch, next_dispatch) = if associated {
         let owner_config = root.0.join("provision.json");
-        let provision = |cfg: &Value, role| {
+        let owner_command = |action: &str, cfg: &Value, role| {
             write_config(&owner_config, cfg);
             assign_role(&owner_config, role);
-            command_as(&merge, &root.0, Some(role))
-                .arg("provision-pair")
-                .arg(&owner_config)
-                .output()
-                .unwrap()
+            let mut command = command_as(&merge, &root.0, Some(role));
+            command.arg(action).arg(&owner_config);
+            command
         };
+        let provision =
+            |cfg: &Value, role| owner_command("provision-pair", cfg, role).output().unwrap();
+        let resolve = |cfg: &Value| owner_command("resolve-pair", cfg, 0).output().unwrap();
         let pin = |load: &Singleton, batch: &AcceptedCaptureBatch| {
             json!({
                 "invocation":load.id, "revision":batch.capture.revision().unwrap(),
@@ -675,13 +676,34 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         wrong["operations"][0]["commit"] = json!(empty_pin.commit);
         refused(provision(&wrong, 0), "MERGE_BINDING_REFUSED");
         refused(provision(&cfg, OPERATOR), "MERGE_BINDING_REFUSED");
+        refused(resolve(&cfg), "MERGE_BINDING_REFUSED");
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 3);
-        let result = json_reply(provision(&cfg, 0));
+        let lost = owner_command("provision-pair", &cfg, 0)
+            .stdout(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(lost.status.success() && lost.stdout.is_empty(), "{lost:?}");
+        let result = json_reply(resolve(&cfg));
         assert_eq!(result["status"], "provisioned");
+        assert_eq!(json_reply(resolve(&cfg)), result);
+        refused(resolve(&wrong), "MERGE_BINDING_REFUSED");
+        refused(
+            owner_command("resolve-pair", &cfg, OPERATOR)
+                .output()
+                .unwrap(),
+            "MERGE_BINDING_REFUSED",
+        );
         let dispatch = result["dispatch"][0].clone();
         let next_dispatch = result["dispatch"][1].clone();
         let dest = PathBuf::from(dispatch["merge_db"].as_str().unwrap());
         let pair_path = PathBuf::from(dispatch["target_manifest"].as_str().unwrap());
+        let saved_target = dest.with_file_name("owner-test-original.sqlite");
+        fs::rename(&dest, &saved_target).unwrap();
+        fs::copy(&saved_target, &dest).unwrap();
+        assign_role(&dest, OPERATOR);
+        refused(resolve(&cfg), "MERGE_BINDING_REFUSED");
+        fs::rename(&saved_target, &dest).unwrap();
+        assert_eq!(json_reply(resolve(&cfg)), result);
         for (config, load) in [(&dispatch, &original), (&next_dispatch, &successor)] {
             assert_eq!(config["binding"], load.binding);
             assert_eq!(config["exact_selection"], load.exact.canonical_json());
@@ -691,6 +713,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         let db_bytes = fs::read(&dest).unwrap();
         let pair_bytes = fs::read(&pair_path).unwrap();
         refused(provision(&cfg, 0), "MERGE_BINDING_REFUSED");
+        refused(provision(&wrong, 0), "MERGE_BINDING_REFUSED");
         assert_eq!(fs::read(&dest).unwrap(), db_bytes);
         assert_eq!(fs::read(&pair_path).unwrap(), pair_bytes);
         let pair_meta = fs::symlink_metadata(&pair_path).unwrap();
@@ -706,10 +729,12 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
             (dest_meta.uid(), dest_meta.gid(), dest_meta.mode() & 0o7777),
             (OPERATOR, GROUP, 0o640)
         );
-        // Test-only baseline and attempt counter. Provisioning creates no rows or receipts.
+        // An empty target is the normal path. Seed only the lost-ACK zero-row control.
         let db = Connection::open(&dest).unwrap();
-        db.execute("INSERT INTO orders VALUES (1, ?1)", [first_body.as_bytes()])
-            .unwrap();
+        if lose_ack {
+            db.execute("INSERT INTO orders VALUES (1, ?1)", [first_body.as_bytes()])
+                .unwrap();
+        }
         install_apply_probe(&db);
         (dest, pair_path, pair, dispatch, next_dispatch)
     } else {
@@ -765,31 +790,33 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         json_reply(invoke("submit", &dispatch))["status"],
         "submitted"
     );
-    // Lose P1's confirmation (there is no receipt listener). The destination
-    // transaction is real, but must not open the P3 predecessor gate.
-    refused(invoke("run", &dispatch), "MERGE_UNCONFIRMED_CHECK_HISTORY");
-    let mut store = SqliteTaskStore::open(&native).unwrap();
-    assert_eq!(
-        store.cancel(&original.id).unwrap(),
-        Cancellation::HeldForRecovery
-    );
-    drop(store);
+    let reader_path = endpoint.join("reader.json");
+    let reader_config = |load: &Singleton| {
+        let mut cfg = json!({"binding":load.binding, "merge_db":dest});
+        if associated {
+            cfg["target_manifest"] = json!(pair_path);
+        }
+        write_config(&reader_path, &cfg);
+        assign_role(&reader_path, READER);
+    };
+    let acknowledged = if lose_ack {
+        // With no listener, the real destination transaction leaves P1 held.
+        refused(invoke("run", &dispatch), "MERGE_UNCONFIRMED_CHECK_HISTORY");
+        let mut store = SqliteTaskStore::open(&native).unwrap();
+        assert_eq!(
+            store.cancel(&original.id).unwrap(),
+            Cancellation::HeldForRecovery
+        );
+        None
+    } else {
+        reader_config(&original);
+        let server = ReceiptService::start(&merge, &root.0, &reader_path);
+        let response = json_reply(invoke("run", &dispatch));
+        assert_eq!(json_reply(server.finish())["status"], "served");
+        assert!(!socket.exists());
+        Some(response)
+    };
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
-    let held = store
-        .inspect_held_consumption(&original.id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(held.intent, original.intent);
-    assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
-    assert_eq!(
-        store.plan_pending_capture_inputs(&backlog).unwrap(),
-        pending
-    );
-    check_successor(&store, &order, &successor, b1, b3, None);
-    assert_eq!(
-        json_reply(invoke("run", &dispatch))["status"],
-        "not_admitted"
-    );
 
     let before = fs::read(&dest).unwrap();
     let db = Connection::open_with_flags(&dest, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -805,75 +832,96 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     assert_eq!(operation, original.intent.operation());
     assert!(original.intent.matches_confirmation(&confirmation));
     assert_eq!(confirmation.applied(), original.intent.inputs());
-    assert_eq!(confirmation.changed_rows(), 0);
+    assert_eq!(confirmation.changed_rows(), u64::from(!lose_ack));
     assert_eq!(applications, 1);
     assert_eq!(body, first_body.as_bytes());
-    if associated {
-        // An original destination receipt is not native reconciliation. The
-        // queued P3 cannot reserve or apply.
+    let (receipt, audit) = if let Some(response) = acknowledged {
+        assert_eq!(response["status"], "accepted");
+        let receipt = store
+            .lookup(response["commit"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .lookup_consumption_reconciliation(&original.id)
+                .unwrap()
+                .is_none()
+        );
+        (receipt, None)
+    } else {
+        let held = store
+            .inspect_held_consumption(&original.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.intent, original.intent);
+        assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
         assert_eq!(
-            json_reply(invoke("run", &next_dispatch))["status"],
+            store.plan_pending_capture_inputs(&backlog).unwrap(),
+            pending
+        );
+        check_successor(&store, &order, &successor, b1, b3, None);
+        assert_eq!(
+            json_reply(invoke("run", &dispatch))["status"],
             "not_admitted"
         );
-        check_native_wait(&native, &successor);
-        assert_eq!(
-            saved(),
-            (operation.clone(), raw.clone(), applications, body.clone())
-        );
-        assert_eq!(fs::read(&dest).unwrap(), before);
-    }
-
-    let reader_path = endpoint.join("reader.json");
-    let reader_config = |load: &Singleton| {
-        let mut cfg = json!({"binding":load.binding, "merge_db":dest});
+        let recovery = json!({
+            "binding":original.binding, "native_db":native, "attempt":held.hold.summary.attempt,
+            "hold_generation":held.hold.summary.generation, "actor":"fixture-operator",
+            "reason":"original-sparse-receipt",
+        });
         if associated {
-            cfg["target_manifest"] = json!(pair_path);
+            // A target receipt alone is insufficient. Even the genuine receipt
+            // account cannot settle P1 using the genuine P3 binding.
+            assert_eq!(
+                json_reply(invoke("run", &next_dispatch))["status"],
+                "not_admitted"
+            );
+            check_native_wait(&native, &successor);
+            assert_eq!(
+                saved(),
+                (operation.clone(), raw.clone(), applications, body.clone())
+            );
+            assert_eq!(fs::read(&dest).unwrap(), before);
+            reader_config(&successor);
+            let crossed = ReceiptService::start(&merge, &root.0, &reader_path);
+            refused(
+                invoke("reconcile", &recovery),
+                "MERGE_UNCONFIRMED_CHECK_HISTORY",
+            );
+            refused(crossed.finish(), "MERGE_UNCONFIRMED_CHECK_HISTORY");
+            assert_eq!(
+                store.inspect_held_consumption(&original.id).unwrap(),
+                Some(held.clone())
+            );
+            assert!(!socket.exists());
         }
-        write_config(&reader_path, &cfg);
-        assign_role(&reader_path, READER);
-    };
-    let recovery = json!({
-        "binding":original.binding, "native_db":native, "attempt":held.hold.summary.attempt,
-        "hold_generation":held.hold.summary.generation, "actor":"fixture-operator",
-        "reason":"original-sparse-receipt",
-    });
-    if associated {
-        // Even a genuine receipt UID with the genuine P3 config cannot serve
-        // P1's receipt. This connection passes UID authentication but has
-        // the wrong binding on the one-operation request.
-        reader_config(&successor);
-        let crossed = ReceiptService::start(&merge, &root.0, &reader_path);
-        refused(
-            invoke("reconcile", &recovery),
-            "MERGE_UNCONFIRMED_CHECK_HISTORY",
-        );
-        refused(crossed.finish(), "MERGE_UNCONFIRMED_CHECK_HISTORY");
-        assert_eq!(
-            store.inspect_held_consumption(&original.id).unwrap(),
-            Some(held.clone())
-        );
+        reader_config(&original);
+        let server = ReceiptService::start(&merge, &root.0, &reader_path);
+        let response = json_reply(invoke("reconcile", &recovery));
+        assert_eq!(response["status"], "accepted");
+        assert_eq!(json_reply(server.finish())["status"], "served");
         assert!(!socket.exists());
-    }
-    reader_config(&original);
-    let server = ReceiptService::start(&merge, &root.0, &reader_path);
-    let response = json_reply(invoke("reconcile", &recovery));
-    assert_eq!(response["status"], "accepted");
-    assert_eq!(json_reply(server.finish())["status"], "served");
-    assert!(!socket.exists());
-    drop(store);
-    let store = SqliteTaskStore::open_read_only(&native).unwrap();
-    let audit = store
-        .lookup_consumption_reconciliation(&original.id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(audit.original, held);
-    assert_eq!(audit.confirmation.canonical_json(), raw);
-    let receipt = &audit.result.receipt;
+        let audit = store
+            .lookup_consumption_reconciliation(&original.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.original, held);
+        assert_eq!(audit.confirmation.canonical_json(), raw);
+        let receipt = audit.result.receipt.clone();
+        assert_eq!(receipt.completion.commit, response["commit"]);
+        assert_eq!(receipt.completion.fence.attempt, held.hold.summary.attempt);
+        (receipt, Some(audit))
+    };
     let commit = &receipt.completion.commit;
-    assert_eq!(*commit, response["commit"]);
-    assert_eq!(receipt.completion.fence.attempt, held.hold.summary.attempt);
+    assert_eq!(receipt.completion.fence.invocation, original.id);
+    assert_eq!(receipt.completion.fence.epoch, 1);
     assert_eq!(receipt.completion.outcome, confirmation.outcome_digest());
-    assert_eq!(store.lookup(commit).unwrap().as_ref(), Some(receipt));
+    assert_eq!(
+        store
+            .read_consumed_input_confirmation(&scope, &original.intent.inputs()[0])
+            .unwrap(),
+        Some((receipt.clone(), confirmation.clone()))
+    );
     assert!(store.materializations(commit).unwrap().is_empty());
     assert!(
         store
@@ -951,6 +999,38 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
             std::slice::from_ref(p3)
         );
         assert_eq!(fs::read(&dest).unwrap(), before);
+        if !lose_ack {
+            // A manifest without the owner's publication record retains the
+            // legacy audit-only predecessor gate.
+            let mut legacy = pair.clone();
+            legacy.as_object_mut().unwrap().remove("publication");
+            let path = root.0.join("legacy-pair.json");
+            write_pair(&path, &legacy, 0);
+            let mut legacy_dispatch = next_dispatch.clone();
+            legacy_dispatch["target_manifest"] = json!(path);
+            assert_eq!(
+                json_reply(invoke("run", &legacy_dispatch))["status"],
+                "not_admitted"
+            );
+            // The native confirmation is exact; a target receipt with even
+            // different formatting cannot authorize applying the successor.
+            let writable = Connection::open(&dest).unwrap();
+            let replace = |text: &str| {
+                assert_eq!(
+                    writable
+                        .execute(
+                            "UPDATE receipts SET confirmation = ?1 WHERE operation = ?2",
+                            params![text, operation],
+                        )
+                        .unwrap(),
+                    1
+                );
+            };
+            replace(&format!("{raw}\n"));
+            refused(invoke("run", &next_dispatch), "MERGE_BINDING_REFUSED");
+            assert_eq!(saved().2, 1);
+            replace(&raw);
+        }
         reader_config(&successor);
         let server = ReceiptService::start(&merge, &root.0, &reader_path);
         let response = json_reply(invoke("run", &next_dispatch));
@@ -1006,7 +1086,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
             store
                 .lookup_consumption_reconciliation(&original.id)
                 .unwrap(),
-            Some(audit.clone())
+            audit
         );
         assert_eq!(
             store
@@ -1040,9 +1120,10 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         );
         assert_eq!(fs::read(&dest).unwrap(), final_db);
         eprintln!(
-            "sparse_owner_pair installed_capture={} cut=3 empty_revision=2 p1_capture={first_commit} p1={} p1_native_commit={commit} p1_changed=0 p3_capture={third_commit} p3={} p3_native_commit={commit3} p3_changed=1 receipts=2 apply_calls=2",
+            "sparse_owner_pair installed_capture={} lost_ack={lose_ack} cut=3 empty_revision=2 p1_capture={first_commit} p1={} p1_native_commit={commit} p1_changed={} p3_capture={third_commit} p3={} p3_native_commit={commit3} p3_changed=1 receipts=2 apply_calls=2",
             capture_engine.is_some(),
             original.intent.inputs()[0],
+            confirmation.changed_rows(),
             successor.intent.inputs()[0],
         );
         return;
@@ -1104,7 +1185,7 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
             .lookup_consumption_reconciliation(&original.id)
             .unwrap()
             .as_ref(),
-        Some(&audit)
+        audit.as_ref()
     );
     assert_eq!(
         store

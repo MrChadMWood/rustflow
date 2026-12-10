@@ -1431,11 +1431,16 @@ owner. The sidecar independently reads the exact native selections and ordered
 history and derives the existing canonical bindings. It publishes a fresh,
 empty SQLite target at `AUTHORITY_DIR/pair-<scope-digest-hex>/target/orders.sqlite`
 and its sibling `owner-pair.json` (in the pair directory) together by a
-no-replace rename. Keep that authority directory and target scope fixed.
+no-replace rename. The same publication retains the exact owner report in
+`owner-report.json` (`0400`). Keep that authority directory and target scope fixed.
 A repeated command refuses; an existing target is never opened for
 provisioning, adopted or rewritten. If publication acknowledgement is lost,
-inspect the fixed final directory before taking any action; provisioning is
-not a restore or reconciliation command.
+run `orders_merge_operator resolve-pair OWNER_CONFIG` as the owner with the
+original profile. Resolution checks the profile and report pins in the
+root-owned manifest and verifies the published target inode and binding.
+It returns the original report without reopening capture inputs or creating
+anything. A missing or mismatched publication refuses; provisioning is not
+a restore or consumption reconciliation command.
 
 The published regular `0440` manifest is owned by the deployment owner in the
 destination DB group. Its bounded record contains
@@ -1469,21 +1474,23 @@ ordered reservation, which checks scoped predecessor consumption in the same
 transaction as the application and write reservations. A separate fresh grant
 still precedes the apply.
 
-The pair also requires the declared original's exact immutable audited
-reconciliation in the active native deployment before the successor can
-run. A destination receipt, unresolved hold, or passive predecessor plan
-alone does not satisfy it. The writer compares the original receipt bytes
-to that audit when opening the target and again in the destination write
-transaction, and leaves the original receipt untouched. Previously
-manually provisioned unordered pairs continue to check that audit before
-allowing successor submission. This is
-a fixed, owner-pinned **reconciled predecessor** contract, with no route
-for normally completed predecessors, groups, or alternate targets.
+For an owner-provisioned pair, the successor can follow either a normally
+confirmed original or the exact audited reconciliation of its hold. The
+normal path reads the accepted receipt and confirmation through the original
+scoped consumed-input link and checks the original deployment, invocation,
+binding, intent and changed-row proof. A destination receipt, unresolved hold,
+or passive predecessor plan alone cannot satisfy the gate. The writer compares
+the original receipt bytes with the native confirmation when opening the
+target and again in the destination write transaction, and leaves the
+original receipt untouched. Manually provisioned legacy pairs still require
+the reconciliation audit. This remains a fixed two-operation contract.
 
-The case queues P3 first and verifies that native ordered reservation
+The fixture discards the provision response and recovers its report with the
+original owner profile. It runs an acknowledged P1 and a lost-ACK P1 on
+separate fresh pairs. Both queue P3 first and verify that native ordered reservation
 refuses it before P1 starts, when there is no conflicting P1 write hold.
-P3 stays pending through the empty poll and P1's committed but unconfirmed
-zero-row application. A genuine reader configured for P3
+In the recovery case P3 stays pending through the empty poll and P1's
+committed but unconfirmed zero-row application. A genuine reader configured for P3
 cannot settle P1; the correctly bound independent read-only UID reconciles
 the original attempt. It rejects substituted manifests, binding/role
 pins and database copies, then confirms the first P3 attempt's exact
@@ -1531,8 +1538,9 @@ coordinates. The producer uses the native entries behind public `flow capture`
 and `flow schedule`; the split-role harness invokes the engine directly inside
 its isolated root.
 The genuine sidecar owner entry provisions the target and association. The
-fixture inserts the exact P1 body and an apply-count probe after provisioning
-so that it can specifically test a zero-row original receipt. This composition
+fixture installs an apply-count probe and seeds the exact P1 body only for
+the zero-row lost-ACK case; the acknowledged case starts with an empty target.
+This composition
 does not exercise public merge dispatch or general source querying.
 
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a

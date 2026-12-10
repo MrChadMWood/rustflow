@@ -619,6 +619,35 @@ impl SqliteTaskStore {
         require(scope.application_digest(materialization).is_ok())?;
         lookup_input(&self.conn, &scope.digest(), materialization)
     }
+
+    /// Read the original accepted receipt and confirmation through the exact
+    /// scoped input link in one snapshot. This grants no dispatch authority.
+    pub fn read_consumed_input_confirmation(
+        &self,
+        scope: &ConsumptionScope,
+        materialization: &str,
+    ) -> Result<Option<(Receipt, ConsumptionConfirmation)>> {
+        require(scope.application_digest(materialization).is_ok())?;
+        require(scope.is_in_namespace(&self.deployment.namespace))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_consumption_snapshot(&tx, &self.deployment)?;
+        let result = lookup_input(&tx, &scope.digest(), materialization)?
+            .map(|commit| {
+                let result = read_confirmation(&tx, &self.deployment.namespace, scope, &commit)?;
+                if !result
+                    .1
+                    .applied()
+                    .iter()
+                    .any(|input| input == materialization)
+                {
+                    return Err(CommandError::Format);
+                }
+                Ok(result)
+            })
+            .transpose()?;
+        tx.commit()?;
+        Ok(result)
+    }
 }
 
 pub(super) fn recover_planned_gated_recipe(

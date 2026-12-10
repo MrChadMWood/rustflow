@@ -1,8 +1,9 @@
 //! Deployment-owner publication of one exact, fresh ordered target.
 use super::{
-    Binding, BindingConfig, CONFIG, DestinationSelection, INPUT_LIMIT, Roles, destination,
-    private_artifacts, private_db, target_manifest,
+    Binding, BindingConfig, CONFIG, CONFIG_LIMIT, DestinationSelection, INPUT_LIMIT, Roles,
+    destination, digest, private_artifacts, private_db, target_manifest,
 };
+use crate::private_operator_config::read_private_file;
 use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
@@ -18,17 +19,23 @@ use flow_model::{
 use flow_runtime::operator_recovery::unix_inbox::{endpoint_mode, trusted_parents};
 use flow_store::native_task::SqliteTaskStore;
 use rustix::fs::{CWD, Gid, Mode, RenameFlags, Uid, fchmod, fchown, renameat_with};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Write},
     num::NonZeroU64,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
-#[derive(Deserialize)]
+const REPORT: &str = "owner-report.json";
+const REPORT_LIMIT: u64 = 2 * CONFIG_LIMIT;
+const TARGET: &str = "target/orders.sqlite";
+const MANIFEST: &str = "owner-pair.json";
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     version: u8,
@@ -44,7 +51,7 @@ pub(super) struct Config {
     operations: [Operation; 2],
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
     consumer: String,
@@ -58,7 +65,7 @@ struct Selection {
     readers: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Operation {
     invocation: InvocationId,
@@ -100,9 +107,56 @@ impl Selection {
     }
 }
 
+impl Config {
+    fn scope(&self) -> Result<ConsumptionScope, Error> {
+        let sel = &self.selection;
+        ConsumptionScope::new(
+            &self.namespace,
+            &sel.consumer,
+            &sel.target,
+            &sel.target_incarnation,
+            sel.generation,
+        )
+        .map_err(|_| CONFIG)
+    }
+
+    fn published_path(&self, scope: &ConsumptionScope) -> Result<PathBuf, Error> {
+        // Within the fixed owner directory, a scope has one publication name.
+        let digest = scope.digest();
+        let path = self.authority_dir.join(format!(
+            "pair-{}",
+            digest.strip_prefix("sha256:").ok_or(CONFIG)?
+        ));
+        trusted_parents(&path, 0).map_err(|_| CONFIG)?;
+        if fs::symlink_metadata(&self.authority_dir)
+            .map_err(|_| CONFIG)?
+            .mode()
+            & 0o022
+            != 0
+        {
+            return Err(CONFIG);
+        }
+        Ok(path)
+    }
+}
+
+pub(super) fn resolve(cfg: Config) -> Result<Value, Error> {
+    let published = cfg.published_path(&cfg.scope()?)?;
+    let pair = target_manifest::Association::read(&published.join(MANIFEST))?;
+    let report = read_private_file(&published.join(REPORT), 0, REPORT_LIMIT).map_err(|_| CONFIG)?;
+    pair.check_publication(&digest(&cfg)?, &report)?;
+    destination::OriginalReader::open(&published.join(TARGET), pair.original(), Some(&pair))?;
+    serde_json::from_slice(&report).map_err(|_| CONFIG)
+}
+
 pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     cfg.roles.validate()?;
     if cfg.version != 1 || cfg.group == 0 || cfg.group == u32::MAX {
+        return Err(CONFIG);
+    }
+    let scope = cfg.scope()?;
+    let published = cfg.published_path(&scope)?;
+    if !matches!(fs::symlink_metadata(&published), Err(e) if e.kind() == ErrorKind::NotFound) {
         return Err(CONFIG);
     }
     let owner = cfg.roles.operator_uid;
@@ -129,14 +183,6 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     }
     store.check_reconciliation_authority().map_err(|_| CONFIG)?;
     let sel = &cfg.selection;
-    let scope = ConsumptionScope::new(
-        &deployment.namespace,
-        &sel.consumer,
-        &sel.target,
-        &sel.target_incarnation,
-        sel.generation,
-    )
-    .map_err(|_| CONFIG)?;
     let order = AuthorizedOrder {
         namespace: &deployment.namespace,
         scope: &scope,
@@ -202,18 +248,9 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     let (first_exact, first_config, original) = plan(first, None)?;
     let (next_exact, next_config, successor) = plan(next, Some(&first.commit))?;
     target_manifest::validate_pair(&original, &successor)?;
-    let scope_digest = scope.digest();
     drop(store);
-
-    // One stable owner-selected authority directory per deployment. Within it,
-    // the destination scope has exactly one publication name.
-    let leaf = format!(
-        "pair-{}",
-        scope_digest.strip_prefix("sha256:").ok_or(CONFIG)?
-    );
-    let published = cfg.authority_dir.join(leaf);
-    let merge_db = published.join("target/orders.sqlite");
-    let manifest = published.join("owner-pair.json");
+    let merge_db = published.join(TARGET);
+    let manifest = published.join(MANIFEST);
     let dispatch = |binding: &BindingConfig, exact: &ExactCaptureRequest, order: Value| {
         json!({
             "binding": binding, "native_db": cfg.native_db, "artifact_root": cfg.artifact_root,
@@ -229,14 +266,20 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             json!({"first": next.pin(), "prior": first.pin()}),
         ),
     ];
+    let report = json!({"version": 1, "status": "provisioned", "dispatch": dispatches});
+    let encoded = serde_json::to_vec(&report).map_err(|_| CONFIG)?;
+    if encoded.len() as u64 > REPORT_LIMIT {
+        return Err(CONFIG);
+    }
     publish(
         &published,
-        &merge_db,
         [first_config, next_config],
         &original,
         cfg.group,
+        digest(&cfg)?,
+        &encoded,
     )?;
-    Ok(json!({"version": 1, "status": "provisioned", "dispatch": dispatches}))
+    Ok(report)
 }
 
 fn binding_config(
@@ -263,20 +306,17 @@ fn binding_config(
     })
 }
 
-// Write both objects under an inaccessible staging parent. One no-replace
-// rename publishes the association and its database together on one filesystem.
+// One no-replace rename publishes the target, association and original report
+// together, from an inaccessible stage on the same filesystem.
 fn publish(
     published: &Path,
-    merge_db: &Path,
     bindings: [BindingConfig; 2],
     original: &Binding,
     group: u32,
+    profile: String,
+    report: &[u8],
 ) -> Result<(), Error> {
-    trusted_parents(published, 0).map_err(|_| CONFIG)?;
     let authority = published.parent().ok_or(CONFIG)?;
-    if fs::symlink_metadata(authority).map_err(|_| CONFIG)?.mode() & 0o022 != 0 {
-        return Err(CONFIG);
-    }
     let scratch = authority.join(format!(".orders-merge-stage-{}", std::process::id()));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -293,7 +333,7 @@ fn publish(
         .mode(0o700)
         .create(&target)
         .map_err(|_| CONFIG)?;
-    let db = target.join("orders.sqlite");
+    let db = stage.join(TARGET);
     destination::initialize(&db, &original.identity)?;
     let uid = Some(Uid::from_raw(original.roles.operator_uid));
     let group = Gid::from_raw(group);
@@ -302,7 +342,23 @@ fn publish(
     fchmod(&db_file, Mode::from_raw_mode(0o640)).map_err(|_| CONFIG)?;
     db_file.sync_all().map_err(|_| CONFIG)?;
     let meta = db_file.metadata().map_err(|_| CONFIG)?;
-    target_manifest::create(&stage.join("owner-pair.json"), merge_db, &meta, bindings)?;
+    let mut retained = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(stage.join(REPORT))
+        .map_err(|_| CONFIG)?;
+    retained.write_all(report).map_err(|_| CONFIG)?;
+    fchmod(&retained, Mode::from_raw_mode(0o400)).map_err(|_| CONFIG)?;
+    retained.sync_all().map_err(|_| CONFIG)?;
+    target_manifest::create(
+        &stage.join(MANIFEST),
+        &published.join(TARGET),
+        &meta,
+        bindings,
+        profile,
+        report,
+    )?;
     directory(&target, uid, group, 0o2750)?;
     directory(&stage, None, group, 0o750)?;
     renameat_with(CWD, &stage, CWD, published, RenameFlags::NOREPLACE).map_err(|_| CONFIG)?;

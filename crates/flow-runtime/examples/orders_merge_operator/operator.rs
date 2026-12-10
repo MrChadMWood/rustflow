@@ -214,6 +214,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let config = Path::new(config);
     match mode.to_str() {
         Some("provision-pair") if uid == 0 => provision::pair(load(config, uid)?),
+        Some("resolve-pair") if uid == 0 => provision::resolve(load(config, uid)?),
         Some(mode @ ("bind-order" | "submit" | "run")) => run(load(config, uid)?, uid, mode),
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
@@ -314,9 +315,14 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
             return Err(CONFIG);
         }
     }
-    let prior = match association.as_ref().and_then(|a| a.predecessor(&binding)) {
-        Some(original) => {
-            let Some(prior) = confirmed_predecessor(&store, &cfg.native_db, original)? else {
+    let prior = match association
+        .as_ref()
+        .and_then(|pair| pair.predecessor(&binding).map(|original| (pair, original)))
+    {
+        Some((pair, original)) => {
+            let Some(prior) =
+                confirmed_predecessor(&store, &cfg.native_db, original, pair.is_provisioned())?
+            else {
                 return Ok(json!({"version":1,"status":"not_admitted"}));
             };
             Some(prior)
@@ -385,33 +391,53 @@ fn association(
         .transpose()
 }
 
-// This finite manifest supports one successor of an *exact reconciled*
-// original. Reconciliation commits an immutable accepted outcome; neither a
-// target receipt alone nor a planning/readiness snapshot unlocks this route.
-// The normal native reservation still checks active deployment, exact
-// application and write exclusion; the destination transaction compares the
-// predecessor receipt bytes against the same immutable audit.
+// A target receipt or a planning snapshot alone cannot unlock a successor.
+// The same canonical bytes must appear in native evidence and in the target
+// transaction, which still requires a fresh native reservation and grant.
 fn confirmed_predecessor(
     store: &SqliteTaskStore,
     native_db: &Path,
     original: &Binding,
+    provisioned: bool,
 ) -> Result<Option<destination::PriorReceipt>, Error> {
-    let Some(record) = store
+    let audit = store
         .lookup_consumption_reconciliation(&original.id)
-        .map_err(|_| CONFIG)?
-    else {
+        .map_err(|_| CONFIG)?;
+    let confirmation = if let Some(record) = audit {
+        if record.authority != original.deployment
+            || record.original.intent != original.intent
+            || record.original.hold.writes != original.writes
+            || record.original.hold.summary.invocation != original.id
+        {
+            return Err(CONFIG);
+        }
+        record.confirmation
+    } else if provisioned {
+        let [input] = original.intent.inputs() else {
+            return Err(CONFIG);
+        };
+        let Some((receipt, confirmation)) = store
+            .read_consumed_input_confirmation(original.intent.scope(), input)
+            .map_err(|_| CONFIG)?
+        else {
+            return Ok(None);
+        };
+        let fence = &receipt.completion.fence;
+        if fence.invocation != original.id
+            || fence.deployment != original.deployment
+            || receipt.completion.outcome != confirmation.outcome_digest()
+        {
+            return Err(CONFIG);
+        }
+        confirmation
+    } else {
         return Ok(None);
     };
     check_native_binding(native_db, original)?;
-    if record.authority != original.deployment
-        || record.original.intent != original.intent
-        || record.original.hold.writes != original.writes
-        || record.original.hold.summary.invocation != original.id
-        || !original.intent.matches_confirmation(&record.confirmation)
-    {
+    if !original.intent.matches_confirmation(&confirmation) {
         return Err(CONFIG);
     }
-    let confirmation = record.confirmation.canonical_json();
+    let confirmation = confirmation.canonical_json();
     destination::parse_confirmation(original, &confirmation).map_err(|_| CONFIG)?;
     Ok(Some(destination::PriorReceipt {
         operation: original.intent.operation().into(),

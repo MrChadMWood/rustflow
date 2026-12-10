@@ -1,7 +1,7 @@
 //! Nondefault deployment-owner association. Neither service account can
 //! issue one, and neither the existing singleton row nor receipts are edited.
 use super::{Binding, BindingConfig, CONFIG, CONFIG_LIMIT};
-use flow_model::Error;
+use flow_model::{Error, identity::blob_digest};
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +23,15 @@ struct Provisioned {
     inode: u64,
     // The positions are the original and its one successor, not a group.
     bindings: [BindingConfig; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication: Option<Publication>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    profile: String,
+    report: String,
 }
 
 pub(super) fn validate_pair(original: &Binding, successor: &Binding) -> Result<(), Error> {
@@ -45,6 +54,8 @@ pub(super) fn create(
     merge_db: &Path,
     target: &Metadata,
     bindings: [BindingConfig; 2],
+    profile: String,
+    report: &[u8],
 ) -> Result<(), Error> {
     let bytes = serde_json::to_vec(&Provisioned {
         format: FORMAT.into(),
@@ -52,6 +63,10 @@ pub(super) fn create(
         device: target.dev(),
         inode: target.ino(),
         bindings,
+        publication: Some(Publication {
+            profile,
+            report: blob_digest(report),
+        }),
     })
     .map_err(|_| CONFIG)?;
     if bytes.len() as u64 > LIMIT {
@@ -77,10 +92,17 @@ pub(super) struct Association {
     group: u32,
     original: Binding,
     successor: Binding,
+    publication: Option<Publication>,
 }
 
 impl Association {
     pub(super) fn load(path: &Path, binding: &Binding) -> Result<Self, Error> {
+        let pair = Self::read(path)?;
+        pair.anchor(binding)?;
+        Ok(pair)
+    }
+
+    pub(super) fn read(path: &Path) -> Result<Self, Error> {
         fn owner(meta: &Metadata) -> bool {
             meta.is_file() && meta.uid() == 0 && meta.mode() & 0o7777 == 0o440
         }
@@ -111,9 +133,7 @@ impl Association {
         let [original, successor] = cfg.bindings.map(BindingConfig::bind);
         let (original, successor) = (original?, successor?);
         validate_pair(&original, &successor)?;
-        if cfg.format != FORMAT
-            || ![&original.identity, &successor.identity].contains(&&binding.identity)
-        {
+        if cfg.format != FORMAT {
             return Err(CONFIG);
         }
         Ok(Self {
@@ -123,7 +143,28 @@ impl Association {
             group: meta.gid(),
             original,
             successor,
+            publication: cfg.publication,
         })
+    }
+
+    pub(super) fn is_provisioned(&self) -> bool {
+        self.publication.is_some()
+    }
+
+    pub(super) fn original(&self) -> &Binding {
+        &self.original
+    }
+
+    pub(super) fn check_publication(&self, profile: &str, report: &[u8]) -> Result<(), Error> {
+        if self
+            .publication
+            .as_ref()
+            .is_some_and(|pins| pins.profile == profile && pins.report == blob_digest(report))
+        {
+            Ok(())
+        } else {
+            Err(CONFIG)
+        }
     }
 
     pub(super) fn check_target(&self, path: &Path, meta: &Metadata) -> Result<(), Error> {

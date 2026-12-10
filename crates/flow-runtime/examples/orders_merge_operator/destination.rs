@@ -105,7 +105,10 @@ fn open(
         .pragma_query_value(None, "application_id", |row| row.get(0))
         .map_err(|_| CONFIG)?;
     let ordered_pair = app == ORDERED_PAIR;
-    if mode != "delete" || identity != anchor || (ordered_pair && association.is_none()) {
+    if mode != "delete"
+        || identity != anchor
+        || ordered_pair != association.is_some_and(Association::is_provisioned)
+    {
         return Err(CONFIG);
     }
     conn.prepare(READ_RECEIPT).map_err(|_| CONFIG)?;
