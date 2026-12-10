@@ -202,9 +202,17 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                         ("Target schema", target["schema"]),
                         ("Observed target identity", target["observation"]["identity"]),
                         ("Destination receipt digest", target["observation"]["receipt_digest"]),
-                        ("Declared target transform", "Unknown"),
+                        ("Declared target transform", "initial-load (reported JobEvent)"
+                         if target["declared_transform"] else "Unknown"),
                     ):
                         expect(region.locator(f"dt:text-is('{label}') + dd")).to_have_text(value)
+                    if target["declared_transform"]:
+                        expect(region.locator("dt:text-is('Reported field mapping') + dd")).to_have_text(
+                            "order, quantity, seq → body"
+                        )
+                        expect(region.locator("dt:text-is('Declaration digest') + dd")).to_have_text(
+                            target["observation"]["declaration_digest"]
+                        )
                     expect(region).not_to_contain_text(joined["held_input"])
 
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
@@ -235,6 +243,23 @@ def ordered_sensor_request(scope, materialization):
 
 def json_digest(value):
     return "sha256:" + hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
+
+
+def declaration_digest(event):
+    canonical = json.dumps(event, sort_keys=True, separators=(",", ":")).encode()
+    return "sha256:" + hashlib.sha256(canonical).hexdigest()
+
+
+def orders_receipt_digest(lineage, point):
+    target = lineage["target"]
+    observed = target["observation"]
+    subject = [
+        lineage["consumer"]["definition"], point["operation"], point["input_selection_digest"],
+        observed["changed_rows"], observed["identity"], target["schema"], target["version"],
+    ]
+    if "declaration_digest" in observed:
+        return json_digest(["rustflow/orders-target-receipt/v2", subject, observed["declaration_digest"]])
+    return json_digest(["rustflow/orders-target-receipt/v1", *subject])
 
 
 def check_capture_lineage(detail, point):
@@ -275,14 +300,17 @@ def check_capture_lineage(detail, point):
     assert target["version"] == json_digest([
         "rustflow/orders-target-row/v1", target["schema"], 1, landing["artifact_digest"],
     ])
-    assert target["declared_transform"] is None
     observed = target["observation"]
     assert observed["changed_rows"] == 1
-    assert observed["receipt_digest"] == json_digest([
-        "rustflow/orders-target-receipt/v1", lineage["consumer"]["definition"],
-        point["operation"], point["input_selection_digest"], observed["changed_rows"],
-        observed["identity"], target["schema"], target["version"],
-    ])
+    assert observed["receipt_digest"] == orders_receipt_digest(lineage, point)
+    if transform := target["declared_transform"]:
+        event = transform["event"]
+        assert transform["confidence"] == "reported"
+        assert event["job"] == {"namespace": "rustflow.orders-merge", "name": "initial-load"}
+        fields = event["outputs"][0]["facets"]["columnLineage"]["fields"]["body"]["inputFields"]
+        assert [source["field"] for source in fields] == ["order", "quantity", "seq"]
+        assert "run" not in event and "eventType" not in event
+        assert observed["declaration_digest"] == declaration_digest(event)
     assert len({target["schema"], target["version"], observed["receipt_digest"],
                 observed["identity"], landing["artifact_digest"], landing["schema"]}) == 6
     return lineage
@@ -362,13 +390,21 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
                     correction = b'[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]'
                     body = "sha256:" + hashlib.sha256(correction).hexdigest()
                     target["version"] = json_digest(["rustflow/orders-target-row/v1", target["schema"], 1, body])
-                    observed["receipt_digest"] = json_digest([
-                        "rustflow/orders-target-receipt/v1", lineage["consumer"]["definition"],
-                        point["operation"], point["input_selection_digest"], observed["changed_rows"],
-                        observed["identity"], target["schema"], target["version"],
-                    ])
+                    observed["receipt_digest"] = orders_receipt_digest(lineage, point)
 
-                for substitute in (wrong_landing, wrong_target):
+                def wrong_declaration(run_detail):
+                    lineage = run_detail["capture_lineage"]
+                    target = lineage["target"]
+                    event = target["declared_transform"]["event"]
+                    event["outputs"][0]["facets"]["columnLineage"]["fields"]["body"]["inputFields"].pop()
+                    observed = target["observation"]
+                    observed["declaration_digest"] = declaration_digest(event)
+                    observed["receipt_digest"] = orders_receipt_digest(lineage, point)
+
+                substitutions = [wrong_landing, wrong_target]
+                if joined["lineage"]["target"]["declared_transform"]:
+                    substitutions.append(wrong_declaration)
+                for substitute in substitutions:
                     with tempfile.TemporaryDirectory(prefix="rf-crossed-evidence-") as temp:
                         forged = Path(temp) / "catalog"
                         shutil.copytree(directory, forged)

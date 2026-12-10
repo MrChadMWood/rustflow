@@ -240,7 +240,8 @@ the cross-run profile can also include:
   "snapshot_sha256": "sha256:<digest of the original sealed snapshot bytes>",
   "through": 1
 },
-"target_observation_db": "/absolute/private/owner-pair/target/orders.sqlite"
+"target_observation_db": "/absolute/private/owner-pair/target/orders.sqlite",
+"transform_declaration": "/absolute/private/initial-orders-job-event.json"
 ```
 
 The snapshot and `through` locate the initial source window for verification;
@@ -265,20 +266,39 @@ byte with the native confirmation and recomputes its observation commitment.
 It reads the retained row rather than the current orders table. The detached
 detail contains the target identity, table DDL digest, content version and
 destination receipt digest; it does not carry the row bytes or database path.
-This is an observation of that transaction's orders table. The transform
-declaration stays **Unknown**, and the observation supplies no application
-authority or evidence of destination finality.
+This is an observation of that transaction's orders table. It supplies no
+application authority or evidence of destination finality.
 
-Omit `target_observation_db` to leave target version and schema **Unknown**.
-Omit both locators for the delivery-only view. A receipt written without the
+For `transform_declaration`, the root owner must have pinned the digest of
+the exact canonical JobEvent in the sensor's provisioned pair manifest
+before admission. The original destination receipt binds that independent
+pin to the Definition, original selection, operation and observed target.
+The optional locator supplies only bytes; it cannot add a pin to an
+existing receipt. The bounded OpenLineage 2-0-2 profile accepts a `JobEvent`
+for `rustflow.orders-merge/initial-load`, from `rustflow.orders-landing/orders`
+to `rustflow.orders-target/orders`, with a `columnLineage` map from a
+nonempty sorted subset of `order`, `quantity`, `seq` to the target `body`.
+Use compact JSON with sorted object keys and no trailing whitespace. The
+fixture `declared_job_event` in
+[`local_merge_sparse_sequence.rs`](../../crates/flow-runtime/tests/fixtures/local_merge_sparse_sequence.rs)
+shows the accepted envelope and facet. The event is displayed as
+**reported**. It supplies no evidence of executed
+SQL, row causality or finality. The declaration is **Unknown** without a
+verified pin and locator. Legacy and held receipts cannot supply this pin.
+
+Omit the target and declaration locators to leave target version and schema
+**Unknown**. Omit all observation and declaration fields for the delivery-only
+view. A receipt written without the
 observation commitment cannot authenticate an earlier target version. A
 requested proof is refused if evidence is unavailable or contradictory. The
 mapped sensor test refuses the real later source snapshot, alternate source
 bytes with identical landing rows, and the genuine correction's target row
-under the initial receipt and equal target schema. Those refusals leave the
-active seal unchanged.
+under the initial receipt and equal target schema. A different valid
+JobEvent with the same job and datasets is also refused. Those refusals
+leave the active seal unchanged.
 The detached browser verifies the observation against the native outcome digest
-and refuses resealed substitutions of the held landing input or target version.
+and refuses resealed substitutions of the held landing input, target version
+or declaration.
 
 The scheduled orders fixture exercises that profile against the owner-provisioned
 ordered merge, launching both consumers through the bounded sensor wake.

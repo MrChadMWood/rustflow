@@ -256,10 +256,17 @@ function showCaptureLineage(parent, point) {
         field(dl, "Observed target identity", point.target.observation.identity);
         field(dl, "Destination receipt digest", point.target.observation.receipt_digest);
     }
-    field(dl, "Declared target transform", point.target.declared_transform);
+    const declared = point.target.declared_transform;
+    field(dl, "Declared target transform", declared ? `${declared.event.job.name} (${declared.confidence} JobEvent)` : null);
+    if (declared) {
+        const fields = declared.event.outputs[0].facets.columnLineage.fields.body.inputFields;
+        field(dl, "Reported field mapping", `${fields.map(input => input.field).join(", ")} → body`);
+        field(dl, "Declaration digest", point.target.observation.declaration_digest);
+        add(section, "p", "The owner approved this declaration before admission. It does not establish executed SQL or row causality.");
+    }
     add(section, "p", "The accepted source snapshot projects to the verified landing bytes. The retained confirmation identifies their consumer.");
     if (point.target.observation) {
-        add(section, "p", "The initial destination transaction retained this orders table observation. It does not establish current target state, a transform declaration, or destination finality.");
+        add(section, "p", "The initial destination transaction retained this orders table observation. It does not establish current target state or destination finality.");
     }
 }
 

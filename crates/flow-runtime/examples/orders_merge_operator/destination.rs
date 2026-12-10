@@ -4,7 +4,7 @@ use super::{Binding, CONFIG, UNCONFIRMED, target_manifest::Association};
 use flow_model::{Error, identity::blob_digest, native_consumption::ConsumptionConfirmation};
 use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
-    orders_target::{self, ORDERED_PAIR, ORDERS_SCHEMA, Observation},
+    orders_target::{self, DECLARATION_FORMAT, ORDERED_PAIR, ORDERS_SCHEMA, Observation},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
@@ -24,6 +24,7 @@ struct Authorized {
     exact: String,
     ordered_pair: bool,
     initial_observation_target: Option<String>,
+    initial_declaration_digest: Option<String>,
 }
 
 pub(super) struct PriorReceipt {
@@ -51,12 +52,15 @@ pub(super) fn initialize(path: &Path, anchor: &str) -> Result<(), Error> {
     let tx = conn.transaction().map_err(|_| CONFIG)?;
     tx.pragma_update(None, "application_id", ORDERED_PAIR)
         .map_err(|_| CONFIG)?;
+    tx.pragma_update(None, "user_version", DECLARATION_FORMAT)
+        .map_err(|_| CONFIG)?;
     tx.execute_batch(&format!(
         "CREATE TABLE merge_binding (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), identity TEXT NOT NULL) STRICT;
          {ORDERS_SCHEMA};
          CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL) STRICT;
          CREATE TABLE initial_orders_observation (
-             operation TEXT PRIMARY KEY, target TEXT NOT NULL, ddl TEXT NOT NULL, body BLOB NOT NULL
+             operation TEXT PRIMARY KEY, target TEXT NOT NULL, ddl TEXT NOT NULL, body BLOB NOT NULL,
+             declaration TEXT
          ) STRICT;",
     ))
     .map_err(|_| CONFIG)?;
@@ -118,15 +122,29 @@ fn open(
         return Err(CONFIG);
     }
     conn.prepare(READ_RECEIPT).map_err(|_| CONFIG)?;
+    let initial_observation_target = association
+        .map(|pair| pair.initial_observation_target(binding))
+        .transpose()?
+        .flatten();
+    let initial_declaration_digest = initial_observation_target
+        .as_ref()
+        .and(association.and_then(Association::sensor))
+        .and_then(|sensor| sensor.initial_declaration_digest.clone());
+    if let Some(pin) = &initial_declaration_digest {
+        let format: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| CONFIG)?;
+        if !flow_model::native_task::valid_digest(pin) || format != DECLARATION_FORMAT {
+            return Err(CONFIG);
+        }
+    }
     Ok(Authorized {
         conn,
         anchor: anchor.into(),
         exact: binding.identity.clone(),
         ordered_pair,
-        initial_observation_target: association
-            .map(|pair| pair.initial_observation_target(binding))
-            .transpose()?
-            .flatten(),
+        initial_observation_target,
+        initial_declaration_digest,
     })
 }
 
@@ -232,12 +250,22 @@ impl Writer {
                 params![ORDERS_SCHEMA, super::INPUT_LIMIT as i64],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            let observation = Observation::from_row(target.clone(), &ddl, &body)
+            let mut observation = Observation::from_row(target.clone(), &ddl, &body)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            tx.execute(
-                "INSERT INTO initial_orders_observation VALUES (?1, ?2, ?3, ?4)",
-                params![operation, target, ddl, body],
-            )?;
+            if let Some(pin) = &self.0.initial_declaration_digest {
+                tx.execute(
+                    "INSERT INTO initial_orders_observation (operation, target, ddl, body, declaration)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![operation, target, ddl, body, pin],
+                )?;
+                observation.declaration_digest = Some(pin.clone());
+            } else {
+                tx.execute(
+                    "INSERT INTO initial_orders_observation (operation, target, ddl, body)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![operation, target, ddl, body],
+                )?;
+            }
             Some(observation)
         } else {
             None
@@ -275,7 +303,9 @@ impl OriginalReader {
                 binding.intent.operation(),
             )
             .map_err(|_| UNCONFIRMED)?;
-            if &observation.identity != target {
+            if &observation.identity != target
+                || observation.declaration_digest != self.0.initial_declaration_digest
+            {
                 return Err(UNCONFIRMED);
             }
             return Ok((

@@ -47,6 +47,32 @@ const LATER_EMPTY: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":4,
 const ORIGINAL_ROWS: &str = r#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 const CORRECTION_ROWS: &str = r#"[{"seq":3,"order":"A-17","quantity":3,"currency":"USD"}]"#;
 
+fn declared_job_event() -> Value {
+    let fields: Vec<_> = ["order", "quantity", "seq"]
+        .into_iter()
+        .map(|field| {
+            json!({
+                "namespace": "rustflow.orders-landing", "name": "orders", "field": field,
+                "transformations": [{"type": "DIRECT", "subtype": "TRANSFORMATION"}],
+            })
+        })
+        .collect();
+    json!({
+        "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json",
+        "producer": "urn:rustflow:orders-merge",
+        "eventTime": "2026-12-05T00:00:00Z",
+        "job": {"namespace": "rustflow.orders-merge", "name": "initial-load"},
+        "inputs": [{"namespace": "rustflow.orders-landing", "name": "orders"}],
+        "outputs": [{"namespace": "rustflow.orders-target", "name": "orders",
+            "facets": {"columnLineage": {
+                "_producer": "urn:rustflow:orders-merge",
+                "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet",
+                "fields": {"body": {"inputFields": fields}},
+            }}
+        }],
+    })
+}
+
 fn sparse_slot(partition: &str) -> EmptyOutputSlot {
     let limits = Limits {
         bytes: 4096,
@@ -937,6 +963,10 @@ fn check_pair_with_policy(
             .unwrap()
     };
     let seed_noop = lose_ack && !race;
+    let declaration = (sensor && cross_run).then(declared_job_event);
+    let declaration_digest = declaration
+        .as_ref()
+        .map(|event| blob_digest(&serde_json::to_vec(event).unwrap()));
     let (dest, pair_path, pair, dispatch, next_dispatch) = if associated {
         let owner_config = root.0.join("provision.json");
         let owner_command = |action: &str, cfg: &Value, role| {
@@ -974,6 +1004,9 @@ fn check_pair_with_policy(
         if sensor {
             cfg["sensor_trigger"] = json!(SENSOR);
         }
+        if let Some(pin) = &declaration_digest {
+            cfg["initial_declaration_digest"] = json!(pin);
+        }
         if let Some(daily) = &daily {
             cfg["daily_predecessor"] = json!(daily.policy);
         }
@@ -992,6 +1025,12 @@ fn check_pair_with_policy(
         assert_eq!(result["status"], "provisioned");
         assert_eq!(json_reply(resolve(&cfg)), result);
         refused(resolve(&wrong), "MERGE_BINDING_REFUSED");
+        if declaration_digest.is_some() {
+            let mut changed = cfg.clone();
+            changed["initial_declaration_digest"] = json!(blob_digest(b"another owner pin"));
+            refused(resolve(&changed), "MERGE_BINDING_REFUSED");
+            refused(provision(&changed, 0), "MERGE_BINDING_REFUSED");
+        }
         refused(
             owner_command("resolve-pair", &cfg, OPERATOR)
                 .output()
@@ -1861,17 +1900,24 @@ fn check_pair_with_policy(
                 });
                 drop(store);
                 let profile = private.join("cross-run-pins.json");
-                let export = |profile_pins: &Value| {
+                let export = |catalog: &Path, profile_pins: &Value| {
                     write_config(&profile, profile_pins);
                     assign_role(&profile, OPERATOR);
                     command_as(capture_engine.unwrap(), &private, Some(OPERATOR))
                         .arg("__catalog_export_capture")
                         .arg(&native)
-                        .arg(&catalog)
+                        .arg(catalog)
                         .args([original.id.run.as_str(), "--pins"])
                         .arg(&profile)
                         .output()
                         .unwrap()
+                };
+                let declaration_locator = |name: &str, event: &Value| {
+                    let path = private.join(name);
+                    fs::write(&path, serde_json::to_vec(event).unwrap()).unwrap();
+                    assign_role(&path, OPERATOR);
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+                    json!(path)
                 };
                 let source_observation = |name: &str, bytes: &[u8], through| {
                     // The capture handoffs already resolved without their
@@ -1883,9 +1929,13 @@ fn check_pair_with_policy(
                     json!({"snapshot":path,"snapshot_sha256":blob_digest(bytes),"through":through})
                 };
                 let expected_lineage = if sensor {
+                    let event = declaration.as_ref().unwrap();
+                    let pin = declaration_digest.as_ref().unwrap();
                     pins["source_observation"] =
                         source_observation("lineage-original.json", ORIGINAL, 1);
                     pins["target_observation_db"] = json!(dest);
+                    pins["transform_declaration"] =
+                        declaration_locator("original-job-event.json", event);
                     let db = Connection::open_with_flags(&dest, OpenFlags::SQLITE_OPEN_READ_ONLY)
                         .unwrap();
                     let (ddl, historical, live, target): (String, Vec<u8>, Vec<u8>, String) = db
@@ -1901,6 +1951,16 @@ fn check_pair_with_policy(
                     assert_eq!(historical, first_body.as_bytes());
                     assert_eq!(live, third_body.as_bytes());
                     assert_ne!(historical, live);
+                    assert_eq!(
+                        db.query_row(
+                            "SELECT operation, declaration FROM initial_orders_observation
+                             WHERE (SELECT count(*) FROM initial_orders_observation) = 1",
+                            [],
+                            |r| { Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)) }
+                        )
+                        .unwrap(),
+                        (original.intent.operation().to_string(), pin.clone())
+                    );
                     let hash = |bytes: Vec<u8>| blob_digest(&bytes);
                     let schema = blob_digest(ddl.as_bytes());
                     let version = hash(
@@ -1928,30 +1988,77 @@ fn check_pair_with_policy(
                     Some((
                         original.manifest.as_str(),
                         json!({
-                            "version": version, "schema": schema, "declared_transform": null,
+                            "version": version, "schema": schema,
+                            "declared_transform": {"confidence": "reported", "event": event},
                             "observation": {
                                 "identity": target, "receipt_digest": confirmation.receipt_digest(),
                                 "changed_rows": confirmation.changed_rows(),
+                                "declaration_digest": pin,
                             },
                         }),
                     ))
                 } else {
                     None
                 };
-                let publication = json_reply(export(&pins));
+                let publication = json_reply(export(&catalog, &pins));
                 assert!(publication["generation"].is_string(), "{publication}");
                 let active = catalog.join("catalog-v1.json");
                 let seal = fs::read(&active).unwrap();
                 let mut wrong = pins.clone();
                 wrong["delivery"]["held_producer_run"] = json!(distinct_runs[1]);
-                refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                refused(
+                    export(&catalog, &wrong),
+                    "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                );
                 if sensor {
+                    let event = declaration.as_ref().unwrap();
+                    let mut alternate_event = event.clone();
+                    alternate_event
+                        .pointer_mut("/outputs/0/facets/columnLineage/fields/body/inputFields")
+                        .unwrap()
+                        .as_array_mut()
+                        .unwrap()
+                        .pop()
+                        .unwrap();
+                    let mut wrong_job = pins.clone();
+                    wrong_job["transform_declaration"] =
+                        declaration_locator("other-job-event.json", &alternate_event);
+                    refused(
+                        export(&catalog, &wrong_job),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
+
+                    let mut without = pins.clone();
+                    without
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("transform_declaration");
+                    let unknown = private.join("catalog-without-declaration");
+                    fs::create_dir(&unknown).unwrap();
+                    assign_role(&unknown, OPERATOR);
+                    json_reply(export(&unknown, &without));
+                    let unknown_seal = fs::read(unknown.join("catalog-v1.json")).unwrap();
+                    let (definition, target) = expected_lineage.as_ref().unwrap();
+                    let mut unknown_target = target.clone();
+                    unknown_target["declared_transform"] = Value::Null;
+                    verify_cross_run_projection(
+                        &unknown,
+                        &unknown_seal,
+                        &without,
+                        &scope.digest(),
+                        p1,
+                        p3,
+                        Some((definition, unknown_target)),
+                    );
                     // The genuine later snapshot contains the original row
                     // too, but its whole sealed window is different.
                     let mut corrected = pins.clone();
                     corrected["source_observation"] =
                         source_observation("lineage-correction.json", CORRECTION, 3);
-                    refused(export(&corrected), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    refused(
+                        export(&catalog, &corrected),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
                     // The real later row has the same target schema. Keep
                     // the initial keys and receipt; replace just its bytes.
                     let alternate = private.join("alternate-orders.sqlite");
@@ -1978,7 +2085,10 @@ fn check_pair_with_policy(
                     drop(clone);
                     let mut substituted = pins.clone();
                     substituted["target_observation_db"] = json!(alternate);
-                    refused(export(&substituted), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    refused(
+                        export(&catalog, &substituted),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
                     assert_eq!(fs::read(&dest).unwrap(), target_bytes);
                     // Equal columns and projected rows cannot substitute
                     // for the exact snapshot bytes in the accepted window.
@@ -1987,7 +2097,10 @@ fn check_pair_with_policy(
                         &[ORIGINAL, b"\n"].concat(),
                         1,
                     );
-                    refused(export(&corrected), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+                    refused(
+                        export(&catalog, &corrected),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
                     assert_eq!(
                         fs::read_dir(catalog.join("generations")).unwrap().count(),
                         1

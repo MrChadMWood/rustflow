@@ -52,6 +52,8 @@ pub(super) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sensor_trigger: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_declaration_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     daily_predecessor: Option<DailyPredecessorPolicy>,
 }
 
@@ -156,6 +158,15 @@ pub(super) fn resolve(cfg: Config) -> Result<Value, Error> {
 pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     cfg.roles.validate()?;
     if cfg.version != 1 || cfg.group == 0 || cfg.group == u32::MAX {
+        return Err(CONFIG);
+    }
+    if cfg
+        .initial_declaration_digest
+        .as_ref()
+        .is_some_and(|digest| {
+            cfg.sensor_trigger.is_none() || !flow_model::native_task::valid_digest(digest)
+        })
+    {
         return Err(CONFIG);
     }
     let scope = cfg.scope()?;
@@ -304,6 +315,7 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             native_db: cfg.native_db,
             artifact_root: cfg.artifact_root,
             daily_predecessor: cfg.daily_predecessor,
+            initial_declaration_digest: cfg.initial_declaration_digest,
         }),
     )?;
     Ok(report)

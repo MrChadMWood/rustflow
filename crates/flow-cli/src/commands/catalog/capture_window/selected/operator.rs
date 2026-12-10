@@ -52,6 +52,8 @@ struct Pins {
     source_observation: Option<super::lineage::SourceObservation>,
     #[serde(default, deserialize_with = "present")]
     target_observation_db: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    transform_declaration: Option<PathBuf>,
 }
 
 // Distinguish an omitted field from a present null, which neither variant
@@ -204,6 +206,7 @@ fn export(
     if pins.run != run
         || (pins.source_observation.is_some() && format != CROSS_RUN_DELIVERY_FORMAT)
         || (pins.target_observation_db.is_some() && pins.source_observation.is_none())
+        || (pins.transform_declaration.is_some() && pins.target_observation_db.is_none())
         || pins.source_revision_cut <= 0
         || ![
             &pins.workspace,
@@ -308,6 +311,7 @@ fn export(
                 },
                 source_observation: pins.source_observation.as_ref(),
                 target_observation_db: pins.target_observation_db.as_deref(),
+                transform_declaration: pins.transform_declaration.as_deref(),
             },
             None => super::DeliverySelection::SameRun(delivery),
         };

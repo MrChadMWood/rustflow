@@ -13,6 +13,7 @@ use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
 const INVALID: Error = Error("INVALID_ORDERS_TARGET_OBSERVATION");
 const BODY_LIMIT: usize = 1024 * 1024;
 pub const ORDERED_PAIR: u32 = 0x52464d50; // RFMP
+pub const DECLARATION_FORMAT: u32 = 1; // SQLite user_version
 pub const ORDERS_SCHEMA: &str =
     "CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT";
 
@@ -24,6 +25,8 @@ pub struct Observation {
     pub identity: String,
     pub schema: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declaration_digest: Option<String>,
 }
 
 impl Observation {
@@ -42,6 +45,7 @@ impl Observation {
             identity,
             schema,
             version,
+            declaration_digest: None,
         })
     }
 
@@ -59,8 +63,7 @@ impl Observation {
         {
             return Err(INVALID);
         }
-        digest(&(
-            "rustflow/orders-target-receipt/v1",
+        let subject = (
             definition,
             operation,
             selection,
@@ -68,7 +71,23 @@ impl Observation {
             &self.identity,
             &self.schema,
             &self.version,
-        ))
+        );
+        match &self.declaration_digest {
+            Some(pin) if valid_digest(pin) => {
+                digest(&("rustflow/orders-target-receipt/v2", subject, pin))
+            }
+            Some(_) => Err(INVALID),
+            None => digest(&(
+                "rustflow/orders-target-receipt/v1",
+                definition,
+                operation,
+                selection,
+                changed_rows,
+                &self.identity,
+                &self.schema,
+                &self.version,
+            )),
+        }
     }
 
     pub fn matches(&self, definition: &str, confirmation: &ConsumptionConfirmation) -> bool {
@@ -95,20 +114,36 @@ pub fn read_retained(
     definition: &str,
     operation: &str,
 ) -> Result<(String, Observation), Error> {
-    let (receipt, identity, ddl, body): (String, String, String, Vec<u8>) = conn
+    let tx = conn.unchecked_transaction().map_err(|_| INVALID)?;
+    let format: u32 = tx
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(|_| INVALID)?;
+    let declaration = match format {
+        0 => "NULL",
+        DECLARATION_FORMAT => {
+            "CASE WHEN length(CAST(h.declaration AS BLOB)) = 71 THEN h.declaration
+                                    WHEN h.declaration IS NOT NULL THEN '' END"
+        }
+        _ => return Err(INVALID),
+    };
+    let (receipt, identity, ddl, body, pin): (String, String, String, Vec<u8>, Option<String>) = tx
         .query_row(
-            "SELECT r.confirmation, h.target, h.ddl, h.body
+            &format!(
+                "SELECT r.confirmation, h.target, h.ddl, h.body, {declaration}
              FROM receipts r JOIN initial_orders_observation h ON h.operation = r.operation
              WHERE r.operation = ?1
                AND (SELECT identity FROM merge_binding WHERE singleton = 1) = ?2
                AND length(CAST(r.confirmation AS BLOB)) <= 4096
                AND length(CAST(h.target AS BLOB)) = 71
-               AND h.ddl = ?3 AND length(h.body) <= ?4",
+               AND h.ddl = ?3 AND length(h.body) <= ?4"
+            ),
             (operation, definition, ORDERS_SCHEMA, BODY_LIMIT as i64),
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .map_err(|_| INVALID)?;
-    Ok((receipt, Observation::from_row(identity, &ddl, &body)?))
+    let mut observation = Observation::from_row(identity, &ddl, &body)?;
+    observation.declaration_digest = pin;
+    Ok((receipt, observation))
 }
 
 /// A private locator supplies bytes only. An exact receipt and its commitment

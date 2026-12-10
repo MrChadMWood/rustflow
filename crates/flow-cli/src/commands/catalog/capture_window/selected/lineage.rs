@@ -1,5 +1,6 @@
 //! One verified stock orders projection, anchored to the joined native read.
 use super::{CatalogCaptureWindow, Error, UNAVAILABLE};
+use crate::private_operator_config::read_private_file;
 use flow_model::{identity::blob_digest, native_task::Checkpoint};
 use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents, orders_snapshot, orders_target,
@@ -22,6 +23,8 @@ const LANDING_SHAPE: [[&str; 2]; 3] = [
     ["seq", "integer"],
 ];
 
+mod declaration;
+
 /// Locate bytes for verification. A valid snapshot and digest are not
 /// evidence that they belong to the original accepted source window.
 #[derive(Deserialize)]
@@ -38,6 +41,7 @@ pub(super) fn project(
     confirmed: &CatalogConsumptionPoint,
     source: &SourceObservation,
     target_db: Option<&Path>,
+    transform_declaration: Option<&Path>,
 ) -> Result<Value, Error> {
     let [batch] = window.original.batches() else {
         return Err(UNAVAILABLE);
@@ -102,15 +106,27 @@ pub(super) fn project(
         let confirmation = &delivery.confirmation;
         let observed = orders_target::verify(path, uid, consumer_definition, confirmation)
             .map_err(|_| UNAVAILABLE)?;
+        let transform = transform_declaration
+            .map(|locator| {
+                let pin = observed.declaration_digest.as_deref().ok_or(UNAVAILABLE)?;
+                let bytes =
+                    read_private_file(locator, uid, declaration::LIMIT).map_err(|_| UNAVAILABLE)?;
+                declaration::read(&bytes, pin)
+            })
+            .transpose()?;
+        let mut proof = json!({
+            "identity": observed.identity,
+            "receipt_digest": confirmation.receipt_digest(),
+            "changed_rows": confirmation.changed_rows(),
+        });
+        if let Some(pin) = observed.declaration_digest {
+            proof["declaration_digest"] = json!(pin);
+        }
         json!({
             "version": observed.version,
             "schema": observed.schema,
-            "declared_transform": null,
-            "observation": {
-                "identity": observed.identity,
-                "receipt_digest": confirmation.receipt_digest(),
-                "changed_rows": confirmation.changed_rows(),
-            },
+            "declared_transform": transform,
+            "observation": proof,
         })
     } else {
         json!({"version": null, "schema": null, "declared_transform": null, "observation": null})

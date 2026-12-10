@@ -248,19 +248,40 @@ function crossRunDelivery(v, run, root, confirmation, window) {
 
 const jsonDigest = async value => `sha256:${await sha256(new TextEncoder().encode(JSON.stringify(value)))}`;
 
+async function declaredOrdersTransform(transform, pin) {
+    if (transform === null) return true;
+    if (!(digest(pin) && shape(transform, "confidence", "event") && transform.confidence === "reported")) return false;
+    const e = transform.event;
+    const fields = e?.outputs?.[0]?.facets?.columnLineage?.fields?.body?.inputFields;
+    if (!(shape(e, "schemaURL", "producer", "eventTime", "job", "inputs", "outputs")
+        && e.schemaURL === "https://openlineage.io/spec/2-0-2/OpenLineage.json"
+        && shape(e.job, "namespace", "name")
+        && e.job.namespace === "rustflow.orders-merge" && e.job.name === "initial-load"
+        && list(fields, 3, f => shape(f, "namespace", "name", "field", "transformations")
+            && ["order", "quantity", "seq"].includes(f.field))
+        && fields.length > 0 && fields.every((f, i) => i === 0 || fields[i - 1].field < f.field))) return false;
+    return pin === `sha256:${await sha256(new TextEncoder().encode(canonical(e)))}`;
+}
+
 async function historicalOrdersTarget(target, definition, confirmation, scope, root) {
-    if (!shape(target, "version", "schema", "declared_transform", "observation")
-        || target.declared_transform !== null) return false;
+    if (!shape(target, "version", "schema", "declared_transform", "observation")) return false;
     const observed = target.observation;
-    if (observed === null) return target.version === null && target.schema === null;
-    if (!(shape(observed, "identity", "receipt_digest", "changed_rows")
+    if (observed === null) return target.version === null && target.schema === null && target.declared_transform === null;
+    const pinFields = Object.hasOwn(observed, "declaration_digest") ? ["declaration_digest"] : [];
+    if (!(shape(observed, "identity", "receipt_digest", "changed_rows", ...pinFields)
+        && (!pinFields.length || digest(observed.declaration_digest))
         && digest(observed.identity) && digest(observed.receipt_digest) && digest(target.version)
         && [0, 1].includes(observed.changed_rows))) return false;
     const ddl = "CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT";
     if (target.schema !== `sha256:${await sha256(new TextEncoder().encode(ddl))}`) return false;
-    if (observed.receipt_digest !== await jsonDigest(["rustflow/orders-target-receipt/v1", definition,
+    const subject = [definition,
         confirmation.operation, confirmation.input_selection_digest, observed.changed_rows,
-        observed.identity, target.schema, target.version])) return false;
+        observed.identity, target.schema, target.version];
+    const receipt = pinFields.length
+        ? ["rustflow/orders-target-receipt/v2", subject, observed.declaration_digest]
+        : ["rustflow/orders-target-receipt/v1", ...subject];
+    if (observed.receipt_digest !== await jsonDigest(receipt)
+        || !await declaredOrdersTransform(target.declared_transform, observed.declaration_digest)) return false;
     // Match Rust's Confirmation serialization, retaining a u64 generation
     // as its validated decimal token rather than rounding through a JS number.
     const scopeFields = JSON.stringify({

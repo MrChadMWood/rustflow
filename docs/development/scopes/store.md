@@ -1573,6 +1573,19 @@ the native confirmation without reading the current `orders` table. See the
 [static catalog profile](../../../web/catalog/README.md) for the optional
 historical locator and the limits of the observation.
 
+The root owner may also set `initial_declaration_digest` in the
+`provision-pair` profile for a sensor pair. This is a SHA-256 digest of the
+owner-reviewed canonical JobEvent bytes, held independently of the later
+inspection locator. It is retained in the no-replace owner manifest before
+admission. Neither sensor dispatch config nor receipt request can supply it.
+The initial transaction and independent reader bind the pin with the
+existing Definition, operation, selection and target observation using
+`rustflow/orders-target-receipt/v2`. The Definition and operation keys are
+unchanged. Pairs without a pin use the v1 receipt proof. The publisher
+verifies the offered JobEvent against the retained pin only after
+authenticating that exact native confirmation; the pin gives no execution
+or reconciliation authority.
+
 Exercise the installed scheduled producer and mapped sensor sidecar with:
 
 ```sh
