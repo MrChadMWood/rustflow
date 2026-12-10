@@ -1,7 +1,10 @@
 //! One trusted Linux caller, with two immutable command slots per private directory.
 
 use super::*;
-use crate::path::Root;
+use crate::{
+    native_task::{CommandError, ScheduledEmptyCapture, SqliteTaskStore},
+    path::Root,
+};
 use flow_core::schedule::SCHEDULE_EVALUATION_ID_PREFIX;
 use flow_model::{
     identity::sha256_bytes,
@@ -99,6 +102,39 @@ impl CallerCommandFiles {
         schedule: &DailyCivilSchedule<'_>,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<ScheduleAdmission, WakeError<S::Error>> {
+        self.retain_occurrence(command, store, schedule, charge)?;
+        command.admit(store, schedule, charge)
+    }
+
+    /// Retain the exact selection before admitting a typed empty capture.
+    /// Only a fresh acknowledged admission permits this caller to launch.
+    pub fn admit_empty_capture(
+        &mut self,
+        command: &OccurrenceCommand,
+        store: &mut SqliteTaskStore,
+        schedule: &DailyCivilSchedule<'_>,
+        capture: &ScheduledEmptyCapture<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<ScheduleAdmission, WakeError<CommandError>> {
+        self.retain_occurrence(command, store, schedule, charge)?;
+        store
+            .admit_scheduled_empty_capture(
+                &command.binding.deployment,
+                schedule,
+                command.occurrence(),
+                capture,
+                charge,
+            )
+            .map_err(WakeError::Admission)
+    }
+
+    fn retain_occurrence<S: DailyWakeStore>(
+        &self,
+        command: &OccurrenceCommand,
+        store: &S,
+        schedule: &DailyCivilSchedule<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<(), WakeError<S::Error>> {
         command.binding.check(store, schedule)?;
         self.unused(OCCURRENCE).map_err(WakeError::Retention)?;
         let occurrence = command.occurrence();
@@ -117,9 +153,7 @@ impl CallerCommandFiles {
             MAX_TRIGGER_REQUEST_BYTES,
         )
         .map_err(WakeError::Retention)?;
-        self.retain(OCCURRENCE, bytes)
-            .map_err(WakeError::Retention)?;
-        command.admit(store, schedule, charge)
+        self.retain(OCCURRENCE, bytes).map_err(WakeError::Retention)
     }
 
     fn retain(&self, slot: &str, mut bytes: Vec<u8>) -> Result<(), Error> {
@@ -172,6 +206,41 @@ impl CallerCommandFiles {
         store: &S,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Option<RetainedWakeAdmission>, WakeError<S::Error>> {
+        self.resolve_occurrence(deployment, schedule, charge, |command| {
+            command.resolve_admission(store, schedule)
+        })
+    }
+
+    /// Read back only the retained occurrence and exact typed declaration.
+    /// A match is metadata, and a miss is inconclusive. Neither permits launch.
+    pub fn resolve_empty_capture_admission(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        store: &SqliteTaskStore,
+        capture: &ScheduledEmptyCapture<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Option<RetainedWakeAdmission>, WakeError<CommandError>> {
+        self.resolve_occurrence(deployment, schedule, charge, |command| {
+            command.binding.check(store, schedule)?;
+            store
+                .lookup_scheduled_empty_capture_admission(
+                    &command.binding.deployment,
+                    schedule,
+                    command.occurrence(),
+                    capture,
+                )
+                .map_err(WakeError::Lookup)
+        })
+    }
+
+    fn resolve_occurrence<E>(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+        lookup: impl FnOnce(&OccurrenceCommand) -> Result<Option<InvocationId>, WakeError<E>>,
+    ) -> Result<Option<RetainedWakeAdmission>, WakeError<E>> {
         let Some(command) = self
             .read_occurrence(deployment, schedule, charge)
             .map_err(WakeError::Retention)?
@@ -179,13 +248,11 @@ impl CallerCommandFiles {
             return Ok(None);
         };
         let occurrence = command.occurrence();
-        Ok(command
-            .resolve_admission(store, schedule)?
-            .map(|invocation| RetainedWakeAdmission {
-                evaluation_id: occurrence.evaluation_id.clone(),
-                request_key: occurrence.request.key.clone(),
-                invocation,
-            }))
+        Ok(lookup(&command)?.map(|invocation| RetainedWakeAdmission {
+            evaluation_id: occurrence.evaluation_id.clone(),
+            request_key: occurrence.request.key.clone(),
+            invocation,
+        }))
     }
 
     fn read_occurrence(

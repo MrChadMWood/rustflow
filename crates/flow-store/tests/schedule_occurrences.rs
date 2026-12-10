@@ -911,6 +911,178 @@ fn caller_files_reopen_exact_commands_without_resuming_writes() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn typed_empty_caller_files_retain_exact_occurrence_and_resolve_read_only() {
+    use flow_model::native_task::{Checkpoint, EmptyCapture};
+    use flow_store::{
+        native_task::ScheduledEmptyCapture,
+        schedule_wake::{CallerCommandFiles, WakeError, WakeInput, WakeProgress, prepare_wake},
+    };
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let scratch = join_scratch();
+    let db = scratch.0.join("typed-empty.sqlite");
+    let mut store = SqliteTaskStore::initialize(&db, "typed-empty-caller").unwrap();
+    let deployment = store.deployment().clone();
+    let head = Checkpoint::default();
+    let empty = EmptyCapture {
+        source: "orders".into(),
+        expected_revision: 0,
+        next_cursor: blob_digest(b"cursor"),
+        window: blob_digest(b"window"),
+        schema: blob_digest(b"schema"),
+    };
+    let capture = ScheduledEmptyCapture {
+        predecessor: &head,
+        capture: &empty,
+    };
+    let key = format!("{SCHEDULE_TICK_KEY_PREFIX}{DAY}");
+    let cut = capture
+        .cut(&deployment, "daily", &key, "poll", &blob_digest(b"reader"))
+        .unwrap();
+    let cal = calendar(3600);
+    let mut meter = |_| Ok(());
+    let schedule = DailyCivilSchedule::new(
+        "daily",
+        DailyCivilSpec {
+            first_day: 1,
+            last_day: 1,
+            second_of_day: 3600,
+            ..spec()
+        },
+        &cal,
+        &cut,
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    store.publish_catalog_task_cut(&cut).unwrap();
+    store.register_daily_schedule(&schedule).unwrap();
+    let initial = TriggerCursor::default();
+    let page = page(schedule.prepare(&initial, DAY, 1, &mut meter).unwrap());
+    let wake = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &initial,
+            observed_utc: DAY,
+            page_days: 1,
+            evaluation_id: Some(&page.evaluation.id),
+        },
+        &mut meter,
+    )
+    .unwrap();
+    let directory = |name: &str| {
+        let path = scratch.0.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        path
+    };
+    let caller = directory("caller");
+    let mut files = CallerCommandFiles::open(&caller).unwrap();
+    let WakeProgress::Discovery {
+        selected: Some(command),
+        ..
+    } = files
+        .wake(&wake, &mut store, &schedule, 0, 1, &mut meter)
+        .unwrap()
+    else {
+        panic!("expected the exact occurrence");
+    };
+    assert_eq!(command.occurrence().request.key, key);
+    assert!(
+        files
+            .resolve_empty_capture_admission(&deployment, &schedule, &store, &capture, &mut meter)
+            .unwrap()
+            .is_none()
+    );
+
+    let interrupted = directory("interrupted");
+    let pending = interrupted.join("occurrence.command.pending");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&pending)
+        .unwrap();
+    let mut interrupted_files = CallerCommandFiles::open(&interrupted).unwrap();
+    assert!(matches!(
+        interrupted_files
+            .admit_empty_capture(&command, &mut store, &schedule, &capture, &mut meter),
+        Err(WakeError::Retention(Error(
+            "DAILY_CALLER_COMMAND_ALREADY_RETAINED"
+        )))
+    ));
+    assert!(store.lookup_trigger_run("daily", &key).unwrap().is_none());
+    assert!(!interrupted.join("occurrence.command").exists());
+
+    let ScheduleAdmission::Admitted(id) = files
+        .admit_empty_capture(&command, &mut store, &schedule, &capture, &mut meter)
+        .unwrap()
+    else {
+        panic!("expected a fresh typed admission");
+    };
+    let retained_path = caller.join("occurrence.command");
+    let retained_bytes = fs::read(&retained_path).unwrap();
+    assert_eq!(fs::read_dir(&caller).unwrap().count(), 2);
+    drop(files);
+    drop(store);
+
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let mut files = CallerCommandFiles::open(&caller).unwrap();
+    let found = files
+        .resolve_empty_capture_admission(&deployment, &schedule, &reader, &capture, &mut meter)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.invocation, id);
+    assert_eq!(found.request_key, key);
+    assert_eq!(found.evaluation_id, page.evaluation.id);
+    assert!(matches!(
+        files.resolve_admission(&deployment, &schedule, &reader, &mut meter),
+        Err(WakeError::Lookup(CommandError::Rejected(
+            Rejection::Conflict
+        )))
+    ));
+    let changed = EmptyCapture {
+        window: blob_digest(b"other window"),
+        ..empty.clone()
+    };
+    assert!(matches!(
+        files.resolve_empty_capture_admission(
+            &deployment,
+            &schedule,
+            &reader,
+            &ScheduledEmptyCapture {
+                capture: &changed,
+                ..capture
+            },
+            &mut meter,
+        ),
+        Err(WakeError::Lookup(CommandError::Rejected(
+            Rejection::Conflict
+        )))
+    ));
+    // Even after the native acknowledgement exists, the interrupted caller
+    // cannot recreate its selection from native history or the pending file.
+    assert!(
+        interrupted_files
+            .resolve_empty_capture_admission(&deployment, &schedule, &reader, &capture, &mut meter)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fs::read(&pending).unwrap(), b"");
+    assert_eq!(fs::read(&retained_path).unwrap(), retained_bytes);
+    assert_eq!(reader.checkpoint("orders").unwrap(), head);
+    assert!(reader.pending_outcomes(2).unwrap().is_empty());
+    let mut writer = SqliteTaskStore::open(&db).unwrap();
+    assert!(matches!(
+        files.admit_empty_capture(&command, &mut writer, &schedule, &capture, &mut meter),
+        Err(WakeError::Retention(Error(
+            "DAILY_CALLER_COMMAND_ALREADY_RETAINED"
+        )))
+    ));
+}
+
+#[test]
 fn explicit_wake_retains_exact_commands_across_unknown_replies() {
     use flow_core::schedule::{PendingScheduleOccurrence, PendingSchedulePage};
     use flow_model::native_task::{Deployment, InvocationId};
