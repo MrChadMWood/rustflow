@@ -12,13 +12,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from local_preview import FIXTURES, ROOT, command, db_snapshot, require
 from ordinary_materialization import check_postgres_restart, receipts
 from ordinary_materialization_dag import check_receipts
 from ordinary_multi_materialization import slots
+from ordinary_renewal import now_ms, wait_for
 from ordinary_rerun import check_effects, install
 from ordinary_scalar_batch_materialization import check_native as check_batch_contract
 from ordinary_scalar_materialization import write_postgres_reader
@@ -419,6 +420,56 @@ def journey(root, flow, python, env, *, pg=None, gdb=None):
                 restart=route == "cli"
                 and label in ("limit", "batch-four", "producer-loss"),
             )
+
+    if not pg:
+        keys = ("ns:a", "ns:b")
+        cwd, source, db, cas = case("renewal", PAYLOAD, keys, mode="renewal", followers=True)
+
+        def active_producer():
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as con:
+                rows = con.execute(
+                    "SELECT id, epoch, state, deadline FROM attempt WHERE task = 'producer'"
+                ).fetchall()
+                accepted = con.execute(
+                    "SELECT task FROM accepted ORDER BY task"
+                ).fetchall()
+            require(accepted == [("z_prepare",)], "published before the producer returned")
+            [row] = rows
+            return row
+
+        with subprocess.Popen(
+            materialize("cli", source, db, cas),
+            cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as proc:
+            try:
+                wait_for((cwd / "batch-ready.effect").exists, proc, "producer barrier", 8)
+                attempt, epoch, state, initial_end = active_producer()
+                require(
+                    epoch == 1 and state == "dispatch"
+                    and 25_000 < initial_end - now_ms() <= 35_000,
+                    "did not observe the original producer lease",
+                )
+                wait_for(lambda: now_ms() > initial_end + 100, proc, "original lease expiry", 38)
+                current = active_producer()
+                require(
+                    current[:3] == (attempt, epoch, state) and current[3] > now_ms(),
+                    "producer was not renewed on the original fence",
+                )
+                (cwd / "release").touch()
+                stdout, stderr = proc.communicate(timeout=15)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=10)
+        require(proc.returncode == 0, f"renewed materialization failed: {stderr!r}")
+        commit, input_ref = prerequisite(db, pg)
+        report = graph(stdout, {"status": "succeeded", "artifact": input_ref}, FOLLOWERS)
+        effects = dict.fromkeys(("z_prepare", "producer", "batch-ready", *FOLLOWERS), 1)
+        terminal = dict.fromkeys(("z_prepare", "producer", *FOLLOWERS), "succeeded")
+        receipt = check_batch_contract(db, pg, keys, FOLLOWERS, terminal, None)
+        check_publication(cas, report, receipt, keys, commit, check_reference(cas, input_ref, PAYLOAD), PAYLOAD)
+        check_effects(cwd, effects)
+        inspect_offline(cwd, source, db, cas, keys, report, effects)
 
     if gdb:
         with instrument_native(root, python, env, gdb):

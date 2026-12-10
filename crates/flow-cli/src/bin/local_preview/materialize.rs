@@ -1,14 +1,16 @@
 //! Explicit required outputs over the native scoped publication commands.
 
 use super::{
-    Args, Backend, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result, SocketEndpoint, accept_return,
-    child, store,
-    wire::{AttemptReply, Request, Scalar, Task, WireValue},
+    Args, AttemptResult, Backend, Entry, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result,
+    SocketEndpoint, StagedReply, child, exchange, finish, prepare_attempt, store,
+    wire::{AttemptReply, Scalar, Task, WireValue},
     write_response,
 };
 use flow_model::{
-    native_task::{Admission, Completion, InvocationId, OutcomeStatus, Receipt, TaskCommands},
-    result_bundle::ResultBundle,
+    native_task::{
+        Admission, Completion, Invocation, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+    },
+    result_bundle::{ResultBundle, ReturnValue},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -25,7 +27,7 @@ use std::{
     ffi::OsString,
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
@@ -68,7 +70,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 store::require_fresh_sqlite(db)?;
                 let mut store = store::initialize_sqlite(db)?;
                 store.submit_preview_materialization(&publication)?;
-                execute_completed_empty(store, &publication, &plan, &python)?
+                let control = store::open_sqlite_worker(db, store.deployment())?;
+                execute_completed_empty(store, Some(control), &publication, task, &plan, &python)?
             }
             Backend::Postgres => {
                 let endpoint = SocketEndpoint::from_env()?;
@@ -77,7 +80,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     endpoint.connect(false)?,
                     &publication,
                 )?;
-                execute_completed_empty(store, &publication, &plan, &python)?
+                execute_completed_empty(store, None, &publication, task, &plan, &python)?
             }
         };
         let report =
@@ -156,9 +159,11 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             } else {
                 store.submit_preview_materialization_dag(&publication, &bindings)?;
             }
+            let control = store::open_sqlite_worker(db, store.deployment())?;
             execute(
-                store,
+                (store, Some(control)),
                 &publication,
+                task,
                 inputs,
                 &followers,
                 &cas,
@@ -203,8 +208,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 )?
             };
             execute(
-                store,
+                (store, None),
                 &publication,
+                task,
                 inputs,
                 &followers,
                 &cas,
@@ -320,9 +326,11 @@ fn validate_semantic_yield(
 
 type MaterializationOrder<'a> = (Vec<&'a Task>, &'a Task, Vec<&'a Task>);
 
-fn execute_completed_empty<S: MaterializationStore>(
+fn execute_completed_empty<S: MaterializationStore + Send>(
     mut store: S,
+    mut control: Option<S>,
     publication: &PreviewMaterialization,
+    task: &Task,
     plan: &Plan,
     python: &Path,
 ) -> Result<Completion>
@@ -335,30 +343,33 @@ where
     let claim = store
         .claim_materialization(id, &worker)?
         .ok_or(Error::Materialization)?;
-    if claim.invocation != publication.invocation
-        || &claim.fence.invocation != id
-        || !claim.predecessors.is_empty()
-    {
-        return Err(Error::Materialization);
-    }
-    let request = Request {
-        version: 1,
-        source: &plan.source,
-        task: &id.task,
-        inputs: BTreeMap::new(),
-        object_io: None,
-        artifacts: false,
-        materialization_assets: &[],
-        requested_asset: None,
-        requested_assets: None,
-        completed_empty: true,
-        empty_asset: None,
-    };
-    let bundle = match child::run(python, &request, started, claim.lease_until_ms) {
-        Ok(AttemptReply::CompletedEmpty) => Some(publication.completed_empty_bundle()?),
-        Ok(AttemptReply::Failed) => None,
-        _ => {
-            store.hold_completed_empty(&claim.fence)?;
+    let entry = member(plan, task, publication.invocation.clone());
+    let prepared = prepare_attempt(control.as_mut(), &claim, started, None, |timing| {
+        let reply = exchange(
+            &store,
+            child::Launch::Direct(python),
+            &entry,
+            &claim,
+            timing,
+            None,
+            None,
+            |request| request.completed_empty = true,
+        )?;
+        let bundle = match reply {
+            StagedReply::Other(AttemptReply::CompletedEmpty) => {
+                Some(publication.completed_empty_bundle()?)
+            }
+            StagedReply::Other(AttemptReply::Failed) => None,
+            _ => return Err(Error::Child),
+        };
+        Ok((bundle, false))
+    });
+    let (bundle, timing) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if !matches!(error, Error::LeaseLost) {
+                store.hold_completed_empty(&claim.fence)?;
+            }
             return Err(Error::Materialization);
         }
     };
@@ -374,10 +385,13 @@ where
             .as_ref()
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
+    timing.check()?;
     let receipt = if let Some(bundle) = &bundle {
         store.accept_completed_empty(&completion, bundle)?
     } else {
-        store.complete(&completion)?
+        store
+            .complete(&completion)
+            .map_err(|error| timing.unconfirmed(error))?
     };
     if receipt.completion != completion {
         return Err(Error::Materialization);
@@ -535,9 +549,11 @@ struct Prerequisites<'a> {
     artifact_input: bool,
 }
 
-fn execute<S: MaterializationStore>(
-    mut store: S,
+#[allow(clippy::too_many_arguments)]
+fn execute<S: MaterializationStore + Send>(
+    (mut store, mut control): (S, Option<S>),
     publication: &PreviewMaterialization,
+    producer: &Task,
     prerequisites: Prerequisites<'_>,
     followers: &[&Task],
     cas: &LocalArtifacts,
@@ -548,68 +564,59 @@ where
     Error: From<S::Error>,
 {
     let worker = store.register_worker("local-materializer")?;
-    let mut successes = BTreeSet::new();
     let mut outcomes = BTreeMap::new();
-    let artifact_input = prerequisites.artifact_input;
-    for task in prerequisites.tasks {
-        let outcome = run_ordinary(
-            &mut store,
-            &worker,
-            publication,
-            task,
-            plan,
-            python,
-            artifact_input.then_some(cas),
-        )?;
-        if outcome.succeeded() {
-            successes.insert(task.name.as_str());
-        }
-        outcomes.insert(task.name.clone(), outcome);
-    }
-    let completion = if prerequisites
+    let mut completion = None;
+    // The fresh one-shot plan has no retry queue. Walk it in dependency order,
+    // leaving readiness to the native claim transaction for every member.
+    for task in prerequisites
         .tasks
         .iter()
-        .all(|task| successes.contains(task.name.as_str()))
+        .copied()
+        .chain(std::iter::once(producer))
+        .chain(followers.iter().copied())
     {
-        Some(publish(
-            &mut store,
-            &worker,
-            publication,
-            cas,
-            plan,
-            python,
-            artifact_input,
-        )?)
-    } else {
-        None
-    };
-    if completion
-        .as_ref()
-        .is_some_and(|row| row.status == OutcomeStatus::Succeeded)
-    {
-        successes.insert(publication.invocation.id.task.as_str());
-    }
-    for task in followers {
-        let predecessors = task.predecessors();
-        let outcome = if predecessors
-            .iter()
-            .all(|task| successes.contains(task.as_str()))
-        {
-            let outcome = run_ordinary(&mut store, &worker, publication, task, plan, python, None)?;
-            if outcome.succeeded() {
-                successes.insert(&task.name);
-            }
-            outcome
+        let artifact_input = prerequisites.artifact_input;
+        if task.name == producer.name {
+            completion = publish(
+                (&mut store, control.as_mut()),
+                &worker,
+                publication,
+                cas,
+                plan,
+                task,
+                python,
+                artifact_input,
+            )?;
         } else {
-            FollowerOutcome::Blocked
-        };
-        outcomes.insert(task.name.clone(), outcome);
+            let passes_artifact = artifact_input && task.after.is_empty();
+            let outcome = run_member(
+                (&mut store, control.as_mut()),
+                &worker,
+                publication,
+                task,
+                plan,
+                python,
+                passes_artifact.then_some(cas),
+            )?;
+            outcomes.insert(task.name.clone(), outcome);
+        }
     }
     Ok((completion, outcomes))
 }
 
-fn run_ordinary<S: MaterializationStore>(
-    store: &mut S,
+fn member<'a>(plan: &'a Plan, task: &'a Task, invocation: Invocation) -> Entry<'a> {
+    Entry {
+        task,
+        source: &plan.source,
+        invocation,
+        predecessors: task.predecessors(),
+        retained: BTreeMap::new(),
+        retained_objects: BTreeMap::new(),
+    }
+}
+
+fn run_member<S: MaterializationStore + Send>(
+    (store, control): (&mut S, Option<&mut S>),
     worker: &str,
     publication: &PreviewMaterialization,
     task: &Task,
@@ -620,59 +627,53 @@ fn run_ordinary<S: MaterializationStore>(
 where
     Error: From<S::Error>,
 {
-    let predecessors = task.predecessors();
     let invocation = if cas.is_some() {
         publication.artifact_prerequisite(&task.name)
     } else {
         publication.follower(&task.name)
     };
     let started = Instant::now();
-    let claim = store
-        .claim_materialization(&invocation.id, worker)?
-        .ok_or(Error::Materialization)?;
-    if claim.invocation != invocation
-        || claim.fence.invocation != invocation.id
-        || !claim
-            .predecessors
-            .iter()
-            .map(|evidence| &evidence.task)
-            .eq(&predecessors)
-    {
-        return Err(Error::Materialization);
-    }
-    let request = Request {
-        version: 1,
-        source: &plan.source,
-        task: &task.name,
-        inputs: BTreeMap::new(),
-        object_io: None,
-        artifacts: cas.is_some(),
-        materialization_assets: &[],
-        requested_asset: None,
-        requested_assets: None,
-        completed_empty: false,
-        empty_asset: None,
+    let Some(claim) = store.claim_materialization(&invocation.id, worker)? else {
+        if task.after.is_empty() {
+            return Err(Error::Materialization);
+        }
+        return Ok(FollowerOutcome::Blocked);
     };
-    let value = match child::run(python, &request, started, claim.lease_until_ms) {
-        Ok(AttemptReply::Succeeded(value)) => Some(value),
-        Ok(AttemptReply::Failed) => None,
+    let entry = member(plan, task, invocation);
+    let result = prepare_attempt(control, &claim, started, None, |timing| {
+        let result = super::execute(
+            store,
+            child::Launch::Direct(python),
+            &entry,
+            &claim,
+            timing,
+            cas,
+            None,
+        )?;
+        let artifact = matches!(
+            &result,
+            AttemptResult::Finished(ReturnValue::Artifact(_), _)
+        );
+        Ok((result, artifact))
+    });
+    let (value, failure, timing) = match result {
+        Ok((AttemptResult::Finished(value, None), timing)) => (Some(value), None, timing),
+        Ok((AttemptResult::Failed(failure), timing)) => (None, failure, timing),
+        Err(Error::LeaseLost) => return Err(Error::Materialization),
         _ => {
-            store.cancel(&invocation.id)?;
+            store.cancel(&entry.invocation.id)?;
             return Err(Error::Materialization);
         }
     };
-    let scalar = match value.as_ref() {
-        Some(WireValue::Scalar(value)) => Some(*value),
-        _ => None,
-    };
-    let artifact = accept_return(store, &claim, value, cas, started)?;
-    Ok(match (scalar, artifact) {
-        (Some(value), None) => FollowerOutcome::Succeeded { value },
-        (None, Some(artifact)) => FollowerOutcome::Artifact {
-            artifact: artifact.to_value(),
+    finish(store, &claim, value.clone(), failure, cas, None, timing)?;
+    Ok(match value {
+        Some(ReturnValue::Artifact(reference)) => FollowerOutcome::Artifact {
+            artifact: reference.to_value(),
         },
-        (None, None) => FollowerOutcome::Failed,
-        _ => return Err(Error::Materialization),
+        Some(value) => FollowerOutcome::Succeeded {
+            value: Scalar::from_return(&value)?,
+        },
+        None => FollowerOutcome::Failed,
     })
 }
 
@@ -773,100 +774,96 @@ macro_rules! materialization_store {
 materialization_store!(SqliteTaskStore, claim);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
-fn publish<S: MaterializationStore>(
-    store: &mut S,
+#[allow(clippy::too_many_arguments)]
+fn publish<S: MaterializationStore + Send>(
+    (store, control): (&mut S, Option<&mut S>),
     worker: &str,
     publication: &PreviewMaterialization,
     cas: &LocalArtifacts,
     plan: &Plan,
+    task: &Task,
     python: &Path,
     artifact_input: bool,
-) -> Result<Completion>
+) -> Result<Option<Completion>>
 where
     Error: From<S::Error>,
 {
-    let task = plan
-        .tasks
-        .iter()
-        .find(|task| task.name == publication.invocation.id.task)
-        .ok_or(Error::Contract)?;
-    let predecessors = task.predecessors();
     let started = Instant::now();
-    let claim = store
-        .claim_materialization(&publication.invocation.id, worker)?
-        .ok_or(Error::Materialization)?;
-    if claim.invocation != publication.invocation
-        || claim.fence.invocation != publication.invocation.id
-        || !claim
-            .predecessors
-            .iter()
-            .map(|row| &row.task)
-            .eq(&predecessors)
-    {
-        return Err(Error::Materialization);
-    }
-    let mut inputs = BTreeMap::new();
-    for (parameter, upstream) in &task.inputs {
-        // Resolve the admitted receipt, not the prerequisite's in-memory return.
-        let input = (|| {
-            let evidence = claim
-                .predecessors
-                .iter()
-                .find(|row| &row.task == upstream)
-                .ok_or(Error::Materialization)?;
-            super::verify_predecessor(store, &claim, evidence, false)?;
-            let bundle = super::predecessor_bundle(store, evidence)?;
-            if artifact_input && let Some(reference) = super::preview_artifact(&bundle) {
-                super::read_artifact(Some(cas), reference, started + Duration::from_secs(30))
-            } else {
-                Ok(WireValue::Scalar(Scalar::from_bundle(&bundle)?))
-            }
-        })();
-        let value = match input {
-            Ok(value) => value,
-            Err(error) => {
-                store.cancel(&publication.invocation.id)?;
-                return Err(error);
-            }
-        };
-        inputs.insert(parameter.as_str(), value);
-    }
-    let request = Request {
-        version: 1,
-        source: &plan.source,
-        task: &publication.invocation.id.task,
-        inputs,
-        object_io: None,
-        artifacts: true,
-        materialization_assets: if publication.selection().is_none()
-            && publication.assets().len() > 1
-        {
-            publication.assets()
-        } else {
-            &[]
-        },
-        requested_asset: publication
-            .selection()
-            .filter(|_| publication.assets().len() == 1)
-            .map(|_| publication.asset()),
-        requested_assets: publication
-            .selection()
-            .filter(|_| publication.assets().len() == 2)
-            .map(|_| publication.assets()),
-        completed_empty: false,
-        empty_asset: publication.mixed_empty_asset(),
-    };
-    let bytes = match child::run(python, &request, started, claim.lease_until_ms) {
-        Ok(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(BTreeMap::from([(
-            publication.assets()[0].clone(),
-            bytes.into_bytes(),
-        )])),
-        Ok(AttemptReply::Materialized(outputs)) => Some(outputs),
-        Ok(AttemptReply::Mixed { asset, bytes, .. }) => {
-            Some(BTreeMap::from([(asset, bytes.into_bytes())]))
+    let Some(claim) = store.claim_materialization(&publication.invocation.id, worker)? else {
+        if task.predecessors().is_empty() {
+            return Err(Error::Materialization);
         }
-        Ok(AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed) => None,
-        _ => {
+        return Ok(None);
+    };
+    let entry = member(plan, task, publication.invocation.clone());
+    let prepared = prepare_attempt(control, &claim, started, None, |timing| {
+        let reply = exchange(
+            store,
+            child::Launch::Direct(python),
+            &entry,
+            &claim,
+            timing,
+            artifact_input.then_some(cas),
+            None,
+            |request| {
+                request.artifacts = true;
+                if publication.selection().is_none() && publication.assets().len() > 1 {
+                    request.materialization_assets = publication.assets();
+                } else if publication.selection().is_some() {
+                    match publication.assets() {
+                        [asset] => request.requested_asset = Some(asset),
+                        assets => request.requested_assets = Some(assets),
+                    }
+                }
+                request.empty_asset = publication.mixed_empty_asset();
+            },
+        )?;
+        let bytes = match reply {
+            StagedReply::Other(AttemptReply::Succeeded(WireValue::Bytes(bytes))) => Some(
+                BTreeMap::from([(publication.assets()[0].clone(), bytes.into_bytes())]),
+            ),
+            StagedReply::Other(AttemptReply::Materialized(outputs)) => Some(outputs),
+            StagedReply::Other(AttemptReply::Mixed { asset, bytes, .. }) => {
+                Some(BTreeMap::from([(asset, bytes.into_bytes())]))
+            }
+            StagedReply::Other(
+                AttemptReply::Succeeded(WireValue::Scalar(_)) | AttemptReply::Failed,
+            ) => None,
+            _ => return Err(Error::Child),
+        };
+        // No reference reaches acceptance until all required bytes are durable.
+        let deadline = timing.staging_deadline();
+        let bundle = bytes
+            .map(|outputs| {
+                let references = outputs
+                    .into_iter()
+                    .map(|(asset, bytes)| {
+                        timing.check()?;
+                        let reference = cas
+                            .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
+                            .map_err(|_| Error::Materialization)?;
+                        Ok((asset, reference))
+                    })
+                    .collect::<Result<BTreeMap<_, _>>>()?;
+                if publication.mixed_empty_asset().is_some() && references.len() == 1 {
+                    let reference = references
+                        .into_values()
+                        .next()
+                        .ok_or(Error::Materialization)?;
+                    publication.mixed_bundle(reference)
+                } else {
+                    publication.bundle_batch(references)
+                }
+                .map_err(|_| Error::Materialization)
+            })
+            .transpose()?;
+        let artifact = bundle.is_some();
+        Ok((bundle, artifact))
+    });
+    let (bundle, timing) = match prepared {
+        Ok(prepared) => prepared,
+        Err(Error::LeaseLost | Error::Materialization) => return Err(Error::Materialization),
+        Err(error) => {
             // No retry route: cancellation fences acceptance and retains the
             // scope without claiming that the task stopped.
             if publication.mixed_empty_asset().is_some() {
@@ -876,40 +873,12 @@ where
                     .cancel(&publication.invocation.id)
                     .map_err(|_| Error::Materialization)?;
             }
-            return Err(Error::Materialization);
+            return Err(error);
         }
     };
     let commit = format!("local:{}", claim.fence.attempt);
-    let deadline = started + Duration::from_secs(30);
-    let bundle = bytes
-        .map(|outputs| {
-            // The worker wire validates every key and the aggregate before
-            // installing anything. A failed install can leave an orphan, but
-            // no reference reaches acceptance until every install succeeds.
-            let references: BTreeMap<_, _> = outputs
-                .into_iter()
-                .map(|(asset, bytes)| {
-                    cas.install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
-                        .map(|reference| (asset, reference))
-                        .map_err(|_| Error::Materialization)
-                })
-                .collect::<Result<_>>()?;
-            if publication.mixed_empty_asset().is_some() {
-                if references.len() != 1 {
-                    return Err(Error::Materialization);
-                }
-                publication.mixed_bundle(
-                    references
-                        .into_values()
-                        .next()
-                        .ok_or(Error::Materialization)?,
-                )
-            } else {
-                publication.bundle_batch(references)
-            }
-            .map_err(|_| Error::Materialization)
-        })
-        .transpose()?;
+    timing.check()?;
+    let deadline = timing.verification_deadline();
     let completion = Completion {
         fence: claim.fence,
         commit,
@@ -927,14 +896,13 @@ where
             store.accept_mixed(&completion, bundle, cas, deadline)
         }
         Some(bundle) => store.accept_local(&completion, bundle, cas, deadline),
-        None => store
-            .complete(&completion)
-            .map_err(|_| Error::Materialization),
-    }?;
+        None => store.complete(&completion).map_err(Error::from),
+    }
+    .map_err(|error| timing.unconfirmed(error))?;
     if receipt.completion != completion {
         return Err(Error::Materialization);
     }
-    Ok(completion)
+    Ok(Some(completion))
 }
 
 fn inspect_args(mut args: impl Iterator<Item = OsString>) -> Result<(String, Backend)> {

@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
+from time import monotonic, sleep
 
 from flow_sdk.local import task
 
@@ -102,6 +103,12 @@ def producer(sample):
     elif mode == "output-oversize":
         outputs[last] += b"!"
     mark("batch-ready")
+    if mode == "renewal":
+        deadline = monotonic() + 65
+        while not Path("release").exists():
+            if monotonic() >= deadline:
+                raise RuntimeError("materialization test barrier not released")
+            sleep(0.02)
     if mode == "producer-loss":
         os.kill(os.getpid(), signal.SIGKILL)
     return outputs

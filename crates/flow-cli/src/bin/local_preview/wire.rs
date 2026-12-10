@@ -594,13 +594,17 @@ impl Scalar {
             ProposedOutcome::Succeeded {
                 returned: Some(value),
                 ..
-            } => match value {
-                ReturnValue::Null => Ok(Self::Null),
-                ReturnValue::Bool(value) => Ok(Self::Bool(*value)),
-                ReturnValue::Integer(value) => Ok(Self::Integer(*value)),
-                ReturnValue::Artifact(_) => Err(Error::Native),
-            },
+            } => Self::from_return(value),
             _ => Err(Error::Native),
+        }
+    }
+
+    pub fn from_return(value: &ReturnValue) -> Result<Self> {
+        match value {
+            ReturnValue::Null => Ok(Self::Null),
+            ReturnValue::Bool(value) => Ok(Self::Bool(*value)),
+            ReturnValue::Integer(value) => Ok(Self::Integer(*value)),
+            ReturnValue::Artifact(_) => Err(Error::Native),
         }
     }
 

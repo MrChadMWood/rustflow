@@ -2340,27 +2340,20 @@ where
                     graph.objects.as_ref(),
                 )
             };
-            let prepared = if let Some(control) = control.as_mut() {
-                lease::supervise(control, &claim, started, |watch| {
-                    prepare(Preparation::Renewing(watch))
-                })
-                .and_then(|(result, window)| {
+            let prepared = prepare_attempt(
+                control.as_mut(),
+                &claim,
+                started,
+                entry.task.deadline_at_ms,
+                |timing| {
+                    let result = prepare(timing)?;
                     let artifact = matches!(
                         &result,
                         AttemptResult::Finished(ReturnValue::Artifact(_), _)
                     );
-                    let window = window.for_completion(
-                        control,
-                        &claim,
-                        entry.task.deadline_at_ms,
-                        artifact,
-                    )?;
-                    Ok((result, Publication::Fenced(window)))
-                })
-            } else {
-                prepare(Preparation::Legacy(started))
-                    .map(|result| (result, Publication::Legacy(started)))
-            };
+                    Ok((result, artifact))
+                },
+            );
             let result = match prepared {
                 #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
                 Ok((AttemptResult::Deferred { delay_ms, bytes }, _)) => store
@@ -2520,6 +2513,25 @@ impl Preparation<'_> {
     }
 }
 
+fn prepare_attempt<T>(
+    control: Option<&mut (impl TaskCommands + Send)>,
+    claim: &Admission,
+    started: Instant,
+    cutoff: Option<i64>,
+    prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
+) -> Result<(T, Publication)> {
+    if let Some(control) = control {
+        let ((result, artifact), window) = lease::supervise(control, claim, started, |watch| {
+            prepare(Preparation::Renewing(watch))
+        })?;
+        let window = window.for_completion(control, claim, cutoff, artifact)?;
+        Ok((result, Publication::Fenced(window)))
+    } else {
+        let (result, _) = prepare(Preparation::Legacy(started))?;
+        Ok((result, Publication::Legacy(started)))
+    }
+}
+
 fn execute<S: PreviewStore>(
     store: &S,
     launch: child::Launch<'_>,
@@ -2529,6 +2541,50 @@ fn execute<S: PreviewStore>(
     cas: Option<&LocalArtifacts>,
     objects: Option<&ObjectPlan>,
 ) -> Result<AttemptResult>
+where
+    Error: From<S::Error>,
+{
+    let reply = exchange(store, launch, entry, claim, timing, cas, objects, |_| ())?;
+    let deadline = timing.staging_deadline();
+    match reply {
+        StagedReply::Object(stage, size, limit) => {
+            let cas = cas.ok_or(Error::Artifact)?;
+            Ok(
+                match stage
+                    .freeze(limit, size)
+                    .and_then(|prefix| prefix.install(cas, deadline))
+                {
+                    Ok(reference) => {
+                        AttemptResult::Finished(ReturnValue::Artifact(reference), Some(limit))
+                    }
+                    Err(stage) => AttemptResult::Failed(Some(stage)),
+                },
+            )
+        }
+        StagedReply::Other(AttemptReply::ObjectFailed(stage)) => {
+            Ok(AttemptResult::Failed(Some(stage)))
+        }
+        StagedReply::Other(AttemptReply::Succeeded(value)) => Ok(AttemptResult::Finished(
+            stage_wire_return(value, cas, deadline)?,
+            None,
+        )),
+        StagedReply::Other(AttemptReply::Failed) => Ok(AttemptResult::Failed(None)),
+        StagedReply::Other(AttemptReply::Retryable) => Ok(AttemptResult::Retryable),
+        _ => Err(Error::Child),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exchange<'a, S: PreviewStore>(
+    store: &S,
+    launch: child::Launch<'_>,
+    entry: &'a Entry<'a>,
+    claim: &'a Admission,
+    timing: Preparation<'_>,
+    cas: Option<&LocalArtifacts>,
+    objects: Option<&'a ObjectPlan>,
+    configure: impl FnOnce(&mut Request<'a>),
+) -> Result<StagedReply>
 where
     Error: From<S::Error>,
 {
@@ -2571,47 +2627,29 @@ where
             inline.insert(evidence.task.as_str(), value);
         }
     }
-    let reply = stage_and_exchange(
+    stage_and_exchange(
         entry,
         (inline, references),
         objects,
         cas.map(object_io::InputResolver::Local),
         deadline,
         (|| timing.check(), |_, _| Ok(())),
-        |request, descriptors| match timing {
-            Preparation::Legacy(started) => {
-                child::run_launched(launch, request, descriptors, started, claim.lease_until_ms)
+        |mut request, descriptors| {
+            configure(&mut request);
+            match timing {
+                Preparation::Legacy(started) => child::run_launched(
+                    launch,
+                    &request,
+                    descriptors,
+                    started,
+                    claim.lease_until_ms,
+                ),
+                Preparation::Renewing(watch) => {
+                    child::run_renewed(launch, &request, descriptors, watch)
+                }
             }
-            Preparation::Renewing(watch) => child::run_renewed(launch, request, descriptors, watch),
         },
-    )?;
-    let deadline = timing.staging_deadline();
-    match reply {
-        StagedReply::Object(stage, size, limit) => {
-            let cas = cas.ok_or(Error::Artifact)?;
-            Ok(
-                match stage
-                    .freeze(limit, size)
-                    .and_then(|prefix| prefix.install(cas, deadline))
-                {
-                    Ok(reference) => {
-                        AttemptResult::Finished(ReturnValue::Artifact(reference), Some(limit))
-                    }
-                    Err(stage) => AttemptResult::Failed(Some(stage)),
-                },
-            )
-        }
-        StagedReply::Other(AttemptReply::ObjectFailed(stage)) => {
-            Ok(AttemptResult::Failed(Some(stage)))
-        }
-        StagedReply::Other(AttemptReply::Succeeded(value)) => Ok(AttemptResult::Finished(
-            stage_wire_return(value, cas, deadline)?,
-            None,
-        )),
-        StagedReply::Other(AttemptReply::Failed) => Ok(AttemptResult::Failed(None)),
-        StagedReply::Other(AttemptReply::Retryable) => Ok(AttemptResult::Retryable),
-        _ => Err(Error::Child),
-    }
+    )
 }
 
 type ResolvedInputs<'a> = (
@@ -2624,17 +2662,17 @@ enum StagedReply {
     Other(AttemptReply),
 }
 
-fn stage_and_exchange(
-    entry: &Entry<'_>,
-    (inline, references): ResolvedInputs<'_>,
-    objects: Option<&ObjectPlan>,
+fn stage_and_exchange<'a>(
+    entry: &'a Entry<'a>,
+    (inline, references): ResolvedInputs<'a>,
+    objects: Option<&'a ObjectPlan>,
     resolver: Option<object_io::InputResolver<'_>>,
     deadline: Instant,
     (check, verify_input): (
         impl Fn() -> Result<()>,
         impl Fn(&str, &flow_model::artifact_ref::ArtifactRef) -> Result<()>,
     ),
-    run: impl FnOnce(&Request<'_>, Vec<std::os::fd::OwnedFd>) -> Result<AttemptReply>,
+    run: impl FnOnce(Request<'a>, Vec<std::os::fd::OwnedFd>) -> Result<AttemptReply>,
 ) -> Result<StagedReply> {
     use object_io::StagedObject;
     let failure = |stage| Ok(StagedReply::Other(AttemptReply::ObjectFailed(stage)));
@@ -2722,7 +2760,7 @@ fn stage_and_exchange(
         completed_empty: false,
         empty_asset: None,
     };
-    let reply = run(&request, descriptors)?;
+    let reply = run(request, descriptors)?;
     check()?;
     match reply {
         AttemptReply::Object(size) => {

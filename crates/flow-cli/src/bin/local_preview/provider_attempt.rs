@@ -454,7 +454,7 @@ pub(super) fn stage_with<'a>(
         |request, descriptors| {
             child_slot.unconfirmed = true;
             let reply = match authority {
-                Authority::Initial => child::run_provider(launch, request, descriptors, live)?,
+                Authority::Initial => child::run_provider(launch, &request, descriptors, live)?,
                 #[cfg(any(test, feature = "operator-shared-worker"))]
                 Authority::Renewable(control, first_lease_ms) => {
                     let (reply, confirmed) = control.supervise_claim(
@@ -462,7 +462,7 @@ pub(super) fn stage_with<'a>(
                         claim_started,
                         first_lease_ms,
                         |watch| {
-                            child::run_provider(launch, request, descriptors, || {
+                            child::run_provider(launch, &request, descriptors, || {
                                 Instant::now() < deadline && watch.check().is_ok()
                             })
                         },
