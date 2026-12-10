@@ -317,6 +317,10 @@ fn seed_destination(dest: &Path, identity: &str, owner: Option<u32>) {
         .unwrap();
     db.execute("INSERT INTO orders VALUES (1, ?1)", [BODY.as_bytes()])
         .unwrap();
+    install_apply_probe(&db);
+}
+
+fn install_apply_probe(db: &Connection) {
     db.execute_batch(
         "CREATE TABLE apply_probe (n INTEGER NOT NULL);
          INSERT INTO apply_probe VALUES (0);

@@ -1,0 +1,330 @@
+//! Deployment-owner publication of one exact, fresh ordered target.
+use super::{
+    Binding, BindingConfig, CONFIG, DestinationSelection, INPUT_LIMIT, Roles, destination,
+    private_artifacts, private_db, target_manifest,
+};
+use flow_core::capture_order::{
+    AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
+};
+use flow_model::{
+    Error,
+    artifact_ref::ArtifactRef,
+    native_consumption::{
+        ConsumptionScope, ProtectedConsumptionIntent, ProtectedConsumptionReconciliation,
+    },
+    native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
+    native_task::{Deployment, InvocationId, TaskCommands},
+};
+use flow_runtime::operator_recovery::unix_inbox::{endpoint_mode, trusted_parents};
+use flow_store::native_task::SqliteTaskStore;
+use rustix::fs::{CWD, Gid, Mode, RenameFlags, Uid, fchmod, fchown, renameat_with};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    num::NonZeroU64,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Config {
+    version: u8,
+    authority_dir: PathBuf,
+    native_db: PathBuf,
+    artifact_root: PathBuf,
+    namespace: String,
+    incarnation: String,
+    group: u32,
+    roles: Roles,
+    resource: String,
+    selection: Selection,
+    operations: [Operation; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    consumer: String,
+    target: String,
+    target_incarnation: String,
+    generation: NonZeroU64,
+    policy: String,
+    source: String,
+    cut: i64,
+    limit: u32,
+    readers: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Operation {
+    invocation: InvocationId,
+    revision: i64,
+    commit: String,
+    materialization: String,
+}
+
+impl Operation {
+    fn boundary(&self) -> InitialBoundary<'_> {
+        InitialBoundary {
+            revision: self.revision,
+            commit: &self.commit,
+        }
+    }
+
+    fn pin(&self) -> Value {
+        json!({"revision": self.revision, "commit": self.commit})
+    }
+}
+
+impl Selection {
+    fn exact(&self, input: &str) -> Result<ExactCaptureRequest, Error> {
+        let inputs = [input.to_owned()];
+        ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            consumer: &self.consumer,
+            target: &self.target,
+            target_incarnation: &self.target_incarnation,
+            generation: self.generation,
+            policy: &self.policy,
+            source: &self.source,
+            cut: self.cut,
+            after: 0,
+            limit: self.limit,
+            readers: &self.readers,
+            exact_inputs: Some(&inputs),
+        })
+        .map_err(|_| CONFIG)
+    }
+}
+
+pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
+    cfg.roles.validate()?;
+    if cfg.version != 1 || cfg.group == 0 || cfg.group == u32::MAX {
+        return Err(CONFIG);
+    }
+    let owner = cfg.roles.operator_uid;
+    private_db(&cfg.native_db, owner)?;
+    private_artifacts(&cfg.artifact_root, owner)?;
+    let socket = &cfg.roles.receipt_socket;
+    if endpoint_mode(socket, cfg.roles.receipt_uid).ok() != Some(0o660)
+        || fs::symlink_metadata(socket.parent().ok_or(CONFIG)?)
+            .map_err(|_| CONFIG)?
+            .gid()
+            != cfg.group
+    {
+        return Err(CONFIG);
+    }
+
+    let [first, next] = &cfg.operations;
+    if next.revision != cfg.selection.cut {
+        return Err(CONFIG);
+    }
+    let store = SqliteTaskStore::open_read_only(&cfg.native_db).map_err(|_| CONFIG)?;
+    let deployment = store.deployment();
+    if deployment.namespace != cfg.namespace || deployment.incarnation != cfg.incarnation {
+        return Err(CONFIG);
+    }
+    store.check_reconciliation_authority().map_err(|_| CONFIG)?;
+    let sel = &cfg.selection;
+    let scope = ConsumptionScope::new(
+        &deployment.namespace,
+        &sel.consumer,
+        &sel.target,
+        &sel.target_incarnation,
+        sel.generation,
+    )
+    .map_err(|_| CONFIG)?;
+    let order = AuthorizedOrder {
+        namespace: &deployment.namespace,
+        scope: &scope,
+        source: &sel.source,
+        cut: sel.cut,
+        policy: &sel.policy,
+        initial: Some(first.boundary()),
+        acceptance: AcceptancePolicy::StrictPerBatch,
+        on_unsatisfied: UnsatisfiedAction::WaitForRepair,
+    };
+    let history = store.read_capture_order(&order).map_err(|_| CONFIG)?;
+    let plan = |op: &Operation, predecessor: Option<&str>| {
+        if store
+            .read_catalog_invocation(&op.invocation)
+            .map_err(|_| CONFIG)?
+            .is_some()
+            || store
+                .consumed_input(&scope, &op.materialization)
+                .map_err(|_| CONFIG)?
+                .is_some()
+        {
+            return Err(CONFIG);
+        }
+        let exact = sel.exact(&op.materialization)?;
+        let planned = history.plan(&order, &exact).map_err(|_| CONFIG)?;
+        let [unit] = planned.units.as_slice() else {
+            return Err(CONFIG);
+        };
+        let [batch] = unit.apply_in_order.as_slice() else {
+            return Err(CONFIG);
+        };
+        let [input] = batch.materializations.as_slice() else {
+            return Err(CONFIG);
+        };
+        if batch.commit != op.commit
+            || batch.capture.revision() != Some(op.revision)
+            || input.artifact.byte_count() > INPUT_LIMIT
+            || input.artifact
+                != ArtifactRef::local(
+                    &deployment.namespace,
+                    input.artifact.blob_digest(),
+                    input.artifact.byte_count(),
+                )
+                .map_err(|_| CONFIG)?
+        {
+            return Err(CONFIG);
+        }
+        match (&unit.requirement, unit.decision, predecessor) {
+            (Requirement::DeclaredSourceOrigin(pin), Decision::PredecessorSatisfied, None)
+                if *pin == first.boundary() => {}
+            (Requirement::PriorBatch { batch, .. }, Decision::Wait, Some(commit))
+                if batch.commit == commit => {}
+            _ => return Err(CONFIG),
+        }
+        let operation = scope
+            .application_digest(&op.materialization)
+            .map_err(|_| CONFIG)?;
+        let intent = unit.bind_operation(&operation).map_err(|_| CONFIG)?;
+        let config = binding_config(&cfg, deployment, &op.invocation, &intent)?;
+        let binding = config.clone().bind()?;
+        Ok((exact, config, binding))
+    };
+    let (first_exact, first_config, original) = plan(first, None)?;
+    let (next_exact, next_config, successor) = plan(next, Some(&first.commit))?;
+    target_manifest::validate_pair(&original, &successor)?;
+    let scope_digest = scope.digest();
+    drop(store);
+
+    // One stable owner-selected authority directory per deployment. Within it,
+    // the destination scope has exactly one publication name.
+    let leaf = format!(
+        "pair-{}",
+        scope_digest.strip_prefix("sha256:").ok_or(CONFIG)?
+    );
+    let published = cfg.authority_dir.join(leaf);
+    let merge_db = published.join("target/orders.sqlite");
+    let manifest = published.join("owner-pair.json");
+    let dispatch = |binding: &BindingConfig, exact: &ExactCaptureRequest, order: Value| {
+        json!({
+            "binding": binding, "native_db": cfg.native_db, "artifact_root": cfg.artifact_root,
+            "merge_db": merge_db, "target_manifest": manifest,
+            "exact_selection": exact.canonical_json(), "order": order,
+        })
+    };
+    let dispatches = [
+        dispatch(&first_config, &first_exact, json!({"first": first.pin()})),
+        dispatch(
+            &next_config,
+            &next_exact,
+            json!({"first": next.pin(), "prior": first.pin()}),
+        ),
+    ];
+    publish(
+        &published,
+        &merge_db,
+        [first_config, next_config],
+        &original,
+        cfg.group,
+    )?;
+    Ok(json!({"version": 1, "status": "provisioned", "dispatch": dispatches}))
+}
+
+fn binding_config(
+    cfg: &Config,
+    deployment: &Deployment,
+    invocation: &InvocationId,
+    intent: &ProtectedConsumptionIntent,
+) -> Result<BindingConfig, Error> {
+    Ok(BindingConfig {
+        version: 2,
+        namespace: deployment.namespace.clone(),
+        incarnation: deployment.incarnation.clone(),
+        run: invocation.run.clone(),
+        revision: invocation.revision.clone(),
+        task: invocation.task.clone(),
+        intent: intent.canonical_json(),
+        destination: serde_json::to_string(&DestinationSelection {
+            adapter: destination::ADAPTER.into(),
+            destination_scope: intent.scope_digest(),
+            resource: cfg.resource.clone(),
+        })
+        .map_err(|_| CONFIG)?,
+        roles: cfg.roles.clone(),
+    })
+}
+
+// Write both objects under an inaccessible staging parent. One no-replace
+// rename publishes the association and its database together on one filesystem.
+fn publish(
+    published: &Path,
+    merge_db: &Path,
+    bindings: [BindingConfig; 2],
+    original: &Binding,
+    group: u32,
+) -> Result<(), Error> {
+    trusted_parents(published, 0).map_err(|_| CONFIG)?;
+    let authority = published.parent().ok_or(CONFIG)?;
+    if fs::symlink_metadata(authority).map_err(|_| CONFIG)?.mode() & 0o022 != 0 {
+        return Err(CONFIG);
+    }
+    let scratch = authority.join(format!(".orders-merge-stage-{}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch)
+        .map_err(|_| CONFIG)?;
+    let scratch = Stage(scratch);
+    let stage = scratch.0.join("pair");
+    let target = stage.join("target");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&stage)
+        .map_err(|_| CONFIG)?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&target)
+        .map_err(|_| CONFIG)?;
+    let db = target.join("orders.sqlite");
+    destination::initialize(&db, &original.identity)?;
+    let uid = Some(Uid::from_raw(original.roles.operator_uid));
+    let group = Gid::from_raw(group);
+    let db_file = File::open(&db).map_err(|_| CONFIG)?;
+    fchown(&db_file, uid, Some(group)).map_err(|_| CONFIG)?;
+    fchmod(&db_file, Mode::from_raw_mode(0o640)).map_err(|_| CONFIG)?;
+    db_file.sync_all().map_err(|_| CONFIG)?;
+    let meta = db_file.metadata().map_err(|_| CONFIG)?;
+    target_manifest::create(&stage.join("owner-pair.json"), merge_db, &meta, bindings)?;
+    directory(&target, uid, group, 0o2750)?;
+    directory(&stage, None, group, 0o750)?;
+    renameat_with(CWD, &stage, CWD, published, RenameFlags::NOREPLACE).map_err(|_| CONFIG)?;
+    File::open(authority)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| CONFIG)?;
+    File::open(&scratch.0)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| CONFIG)
+}
+
+fn directory(path: &Path, user: Option<Uid>, group: Gid, mode: u32) -> Result<(), Error> {
+    let dir = File::open(path).map_err(|_| CONFIG)?;
+    fchown(&dir, user, Some(group)).map_err(|_| CONFIG)?;
+    fchmod(&dir, Mode::from_raw_mode(mode)).map_err(|_| CONFIG)?;
+    dir.sync_all().map_err(|_| CONFIG)
+}
+
+struct Stage(PathBuf);
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

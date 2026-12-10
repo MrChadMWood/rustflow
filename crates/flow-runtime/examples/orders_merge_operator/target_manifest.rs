@@ -3,10 +3,10 @@
 use super::{Binding, BindingConfig, CONFIG, CONFIG_LIMIT};
 use flow_model::Error;
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, Metadata, OpenOptions},
-    io::Read,
+    io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -14,7 +14,7 @@ use std::{
 const FORMAT: &str = "rustflow/private-orders-merge-pair/v1";
 const LIMIT: u64 = 2 * CONFIG_LIMIT;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Provisioned {
     format: String,
@@ -23,6 +23,51 @@ struct Provisioned {
     inode: u64,
     // The positions are the original and its one successor, not a group.
     bindings: [BindingConfig; 2],
+}
+
+pub(super) fn validate_pair(original: &Binding, successor: &Binding) -> Result<(), Error> {
+    if original.deployment != successor.deployment
+        || original.intent.scope() != successor.intent.scope()
+        || original.writes != successor.writes
+        || original.roles != successor.roles
+        || original.id == successor.id
+        || original.intent.inputs() == successor.intent.inputs()
+        || original.intent.operation() == successor.intent.operation()
+        || original.identity == successor.identity
+    {
+        return Err(CONFIG);
+    }
+    Ok(())
+}
+
+pub(super) fn create(
+    path: &Path,
+    merge_db: &Path,
+    target: &Metadata,
+    bindings: [BindingConfig; 2],
+) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(&Provisioned {
+        format: FORMAT.into(),
+        merge_db: merge_db.into(),
+        device: target.dev(),
+        inode: target.ino(),
+        bindings,
+    })
+    .map_err(|_| CONFIG)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(CONFIG);
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| CONFIG)?;
+    rustix::fs::fchown(&file, None, Some(rustix::fs::Gid::from_raw(target.gid())))
+        .map_err(|_| CONFIG)?;
+    file.write_all(&bytes).map_err(|_| CONFIG)?;
+    rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o440)).map_err(|_| CONFIG)?;
+    file.sync_all().map_err(|_| CONFIG)
 }
 
 pub(super) struct Association {
@@ -65,15 +110,8 @@ impl Association {
         let cfg: Provisioned = serde_json::from_slice(&bytes).map_err(|_| CONFIG)?;
         let [original, successor] = cfg.bindings.map(BindingConfig::bind);
         let (original, successor) = (original?, successor?);
+        validate_pair(&original, &successor)?;
         if cfg.format != FORMAT
-            || original.deployment != successor.deployment
-            || original.intent.scope() != successor.intent.scope()
-            || original.writes != successor.writes
-            || original.roles != successor.roles
-            || original.id == successor.id
-            || original.intent.inputs() == successor.intent.inputs()
-            || original.intent.operation() == successor.intent.operation()
-            || original.identity == successor.identity
             || ![&original.identity, &successor.identity].contains(&&binding.identity)
         {
             return Err(CONFIG);

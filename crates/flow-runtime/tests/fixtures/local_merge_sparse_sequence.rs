@@ -425,20 +425,17 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
     fs::set_permissions(&root.0, fs::Permissions::from_mode(0o755)).unwrap();
     let [private, target, endpoint] = ["private", "target", "endpoint"].map(|n| root.0.join(n));
-    for path in [&private, &target, &endpoint] {
+    for path in [&private, &endpoint] {
         fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     }
-    for (path, uid, mode) in [(&target, OPERATOR, 0o2750), (&endpoint, READER, 0o2710)] {
-        assign_role(path, uid);
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
+    assign_role(&endpoint, READER);
+    fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o2710)).unwrap();
     let socket = endpoint.join("original.sock");
     let roles = Pins {
         operator_uid: OPERATOR,
         receipt_uid: READER,
         receipt_socket: &socket,
     };
-    let dest = target.join("orders.sqlite");
     let workspace = private.join("capture");
     let (native, cas) = if capture_engine.is_some() {
         (workspace.join("native.sqlite"), workspace.join("cas"))
@@ -645,49 +642,98 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
             .output()
             .unwrap()
     };
-    seed_destination(&dest, &original.manifest, Some(OPERATOR));
-    if capture_engine.is_some() {
-        // Seed the exact normalized bytes before the writer can observe the target.
-        let db = Connection::open(&dest).unwrap();
+    let (dest, pair_path, pair, dispatch, next_dispatch) = if associated {
+        let owner_config = root.0.join("provision.json");
+        let provision = |cfg: &Value, role| {
+            write_config(&owner_config, cfg);
+            assign_role(&owner_config, role);
+            command_as(&merge, &root.0, Some(role))
+                .arg("provision-pair")
+                .arg(&owner_config)
+                .output()
+                .unwrap()
+        };
+        let pin = |load: &Singleton, batch: &AcceptedCaptureBatch| {
+            json!({
+                "invocation":load.id, "revision":batch.capture.revision().unwrap(),
+                "commit":batch.commit, "materialization":load.intent.inputs()[0],
+            })
+        };
+        let cfg = json!({
+            "version":1, "authority_dir":root.0, "native_db":native, "artifact_root":cas,
+            "namespace":deployment.namespace, "incarnation":deployment.incarnation,
+            "group":GROUP, "roles":roles, "resource":TARGET,
+            "selection":{
+                "consumer":backlog.consumer, "target":backlog.target,
+                "target_incarnation":backlog.target_incarnation, "generation":backlog.generation,
+                "policy":backlog.policy, "source":source, "cut":backlog.cut,
+                "limit":backlog.limit, "readers":readers,
+            },
+            "operations":[pin(&original, b1), pin(&successor, b3)],
+        });
+        let mut wrong = cfg.clone();
+        wrong["operations"][0]["commit"] = json!(empty_pin.commit);
+        refused(provision(&wrong, 0), "MERGE_BINDING_REFUSED");
+        refused(provision(&cfg, OPERATOR), "MERGE_BINDING_REFUSED");
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 3);
+        let result = json_reply(provision(&cfg, 0));
+        assert_eq!(result["status"], "provisioned");
+        let dispatch = result["dispatch"][0].clone();
+        let next_dispatch = result["dispatch"][1].clone();
+        let dest = PathBuf::from(dispatch["merge_db"].as_str().unwrap());
+        let pair_path = PathBuf::from(dispatch["target_manifest"].as_str().unwrap());
+        for (config, load) in [(&dispatch, &original), (&next_dispatch, &successor)] {
+            assert_eq!(config["binding"], load.binding);
+            assert_eq!(config["exact_selection"], load.exact.canonical_json());
+            assert_eq!(config["merge_db"], json!(dest));
+            assert_eq!(config["target_manifest"], json!(pair_path));
+        }
+        let db_bytes = fs::read(&dest).unwrap();
+        let pair_bytes = fs::read(&pair_path).unwrap();
+        refused(provision(&cfg, 0), "MERGE_BINDING_REFUSED");
+        assert_eq!(fs::read(&dest).unwrap(), db_bytes);
+        assert_eq!(fs::read(&pair_path).unwrap(), pair_bytes);
+        let pair_meta = fs::symlink_metadata(&pair_path).unwrap();
         assert_eq!(
-            db.execute(
-                "UPDATE orders SET body = ?1 WHERE id = 1",
-                [first_body.as_bytes()],
-            )
-            .unwrap(),
-            1
+            (pair_meta.uid(), pair_meta.gid(), pair_meta.mode() & 0o7777),
+            (0, GROUP, 0o440)
         );
-    }
-    let pair_path = root.0.join("owner-pair.json");
-    let dest_meta = fs::metadata(&dest).unwrap();
-    let pair = json!({
-        "format":"rustflow/private-orders-merge-pair/v1", "merge_db":dest,
-        "device":dest_meta.dev(), "inode":dest_meta.ino(),
-        "bindings":[original.binding, successor.binding],
-    });
+        let pair: Value = serde_json::from_slice(&pair_bytes).unwrap();
+        let dest_meta = fs::symlink_metadata(&dest).unwrap();
+        assert_eq!(pair["device"], dest_meta.dev());
+        assert_eq!(pair["inode"], dest_meta.ino());
+        assert_eq!(
+            (dest_meta.uid(), dest_meta.gid(), dest_meta.mode() & 0o7777),
+            (OPERATOR, GROUP, 0o640)
+        );
+        // Test-only baseline and attempt counter. Provisioning creates no rows or receipts.
+        let db = Connection::open(&dest).unwrap();
+        db.execute("INSERT INTO orders VALUES (1, ?1)", [first_body.as_bytes()])
+            .unwrap();
+        install_apply_probe(&db);
+        (dest, pair_path, pair, dispatch, next_dispatch)
+    } else {
+        fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
+        assign_role(&target, OPERATOR);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o2750)).unwrap();
+        let dest = target.join("orders.sqlite");
+        seed_destination(&dest, &original.manifest, Some(OPERATOR));
+        let dispatch = original.dispatch(&native, &dest, &cas);
+        let next_dispatch = successor.dispatch(&native, &dest, &cas);
+        (dest, PathBuf::new(), Value::Null, dispatch, next_dispatch)
+    };
     let write_pair = |path: &Path, pair: &Value, owner: u32| {
         write_config(path, pair);
         assign_role(path, owner);
         fs::set_permissions(path, fs::Permissions::from_mode(0o440)).unwrap();
     };
-    let dispatch_for = |load: &Singleton| {
-        let mut cfg = load.dispatch(&native, &dest, &cas);
-        if associated {
-            cfg["target_manifest"] = json!(pair_path);
-            cfg["order"] = if load.id == original.id {
-                json!({"first":{"revision":1,"commit":first_commit}})
-            } else {
-                json!({"first":{"revision":3,"commit":third_commit},
-                       "prior":{"revision":1,"commit":first_commit}})
-            };
-        }
-        cfg
-    };
-    let dispatch = dispatch_for(&original);
-    let next_dispatch = dispatch_for(&successor);
     if associated {
-        write_pair(&pair_path, &pair, 0);
         let before = fs::read(&dest).unwrap();
+        let mut unordered = dispatch.clone();
+        unordered.as_object_mut().unwrap().remove("order");
+        refused(invoke("submit", &unordered), "MERGE_BINDING_REFUSED");
+        unordered.as_object_mut().unwrap().remove("target_manifest");
+        refused(invoke("submit", &unordered), "MERGE_BINDING_REFUSED");
         refused(
             invoke("bind-order", &next_dispatch),
             "MERGE_BINDING_REFUSED",
@@ -864,10 +910,10 @@ pub(super) fn check(associated: bool, capture_engine: Option<&Path>) {
         write_pair(&invalid, &wrong, 0);
         refused(invoke("submit", &changed), "MERGE_BINDING_REFUSED");
         wrong = pair.clone();
-        wrong["inode"] = json!(dest_meta.ino() + 1);
+        wrong["inode"] = json!(fs::metadata(&dest).unwrap().ino() + 1);
         write_pair(&invalid, &wrong, 0);
         refused(invoke("submit", &changed), "MERGE_BINDING_REFUSED");
-        let cloned = target.join("copy.sqlite");
+        let cloned = dest.parent().unwrap().join("copy.sqlite");
         fs::copy(&dest, &cloned).unwrap();
         assign_role(&cloned, OPERATOR);
         changed = next_dispatch.clone();

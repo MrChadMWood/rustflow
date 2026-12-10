@@ -45,6 +45,8 @@ pub(crate) mod endpoint;
 pub(crate) mod fresh_fixture;
 #[path = "order.rs"]
 mod order;
+#[path = "provision.rs"]
+mod provision;
 #[path = "target_manifest.rs"]
 mod target_manifest;
 
@@ -53,7 +55,7 @@ const UNCONFIRMED: Error = Error("MERGE_UNCONFIRMED_CHECK_HISTORY");
 const CONFIG_LIMIT: u64 = 96 * 1024;
 const INPUT_LIMIT: u64 = 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BindingConfig {
     version: u8,
@@ -68,7 +70,7 @@ pub(crate) struct BindingConfig {
     roles: Roles,
 }
 
-#[derive(Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Roles {
     operator_uid: u32,
@@ -96,7 +98,7 @@ impl Roles {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct DestinationSelection {
     adapter: String,
@@ -211,6 +213,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     let config = Path::new(config);
     match mode.to_str() {
+        Some("provision-pair") if uid == 0 => provision::pair(load(config, uid)?),
         Some(mode @ ("bind-order" | "submit" | "run")) => run(load(config, uid)?, uid, mode),
         Some("serve-receipt") => {
             let cfg: ReceiptConfig = load(config, uid)?;
@@ -321,6 +324,7 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str) -> Result<Value, Error> {
         None => None,
     };
     let writer = destination::Writer::open(&cfg.merge_db, &binding, association.as_ref(), prior)?;
+    writer.check_order(cfg.order.is_some())?;
     if mode == "submit" {
         store
             .submit_planned_gated_consumption(

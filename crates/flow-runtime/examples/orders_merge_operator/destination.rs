@@ -1,19 +1,26 @@
 //! The bounded merge and original-receipt endpoint share a SQLite commit,
-//! not a connection or an API. Neither side provisions a database.
+//! not a connection or an API. Only the owner route provisions a database.
 use super::{Binding, CONFIG, UNCONFIRMED, target_manifest::Association};
 use flow_model::{Error, identity::blob_digest, native_consumption::ConsumptionConfirmation};
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use std::{fs, os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    time::Duration,
+};
 
 pub(super) const ADAPTER: &str = "rustflow/private-orders-merge/v1";
 const READ_RECEIPT: &str = "SELECT confirmation FROM receipts WHERE operation = ?1";
 const READ_IDENTITY: &str = "SELECT identity FROM merge_binding WHERE singleton = 1";
+const ORDERED_PAIR: u32 = 0x52464d50; // RFMP
 
 struct Authorized {
     conn: Connection,
     anchor: String,
     exact: String,
+    ordered_pair: bool,
 }
 
 pub(super) struct PriorReceipt {
@@ -23,6 +30,34 @@ pub(super) struct PriorReceipt {
 
 pub(super) struct Writer(Authorized, Option<PriorReceipt>);
 pub(super) struct OriginalReader(Authorized);
+
+pub(super) fn initialize(path: &Path, anchor: &str) -> Result<(), Error> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| CONFIG)?;
+    let mut conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| CONFIG)?;
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(|_| CONFIG)?;
+    let tx = conn.transaction().map_err(|_| CONFIG)?;
+    tx.pragma_update(None, "application_id", ORDERED_PAIR)
+        .map_err(|_| CONFIG)?;
+    tx.execute_batch(
+        "CREATE TABLE merge_binding (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), identity TEXT NOT NULL) STRICT;
+         CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT;
+         CREATE TABLE receipts (operation TEXT PRIMARY KEY, confirmation TEXT NOT NULL) STRICT;",
+    )
+    .map_err(|_| CONFIG)?;
+    tx.execute("INSERT INTO merge_binding VALUES (1, ?1)", [anchor])
+        .map_err(|_| CONFIG)?;
+    tx.commit().map_err(|_| CONFIG)
+}
 
 fn open(
     path: &Path,
@@ -66,7 +101,11 @@ fn open(
     let identity: String = conn
         .query_row(READ_IDENTITY, [], |row| row.get(0))
         .map_err(|_| CONFIG)?;
-    if mode != "delete" || identity != anchor {
+    let app: u32 = conn
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(|_| CONFIG)?;
+    let ordered_pair = app == ORDERED_PAIR;
+    if mode != "delete" || identity != anchor || (ordered_pair && association.is_none()) {
         return Err(CONFIG);
     }
     conn.prepare(READ_RECEIPT).map_err(|_| CONFIG)?;
@@ -74,6 +113,7 @@ fn open(
         conn,
         anchor: anchor.into(),
         exact: binding.identity.clone(),
+        ordered_pair,
     })
 }
 
@@ -93,6 +133,12 @@ fn check_prior(conn: &Connection, prior: Option<&PriorReceipt>) -> rusqlite::Res
 }
 
 impl Writer {
+    pub(super) fn check_order(&self, ordered: bool) -> Result<(), Error> {
+        (!self.0.ordered_pair || ordered)
+            .then_some(())
+            .ok_or(CONFIG)
+    }
+
     pub(super) fn open(
         path: &Path,
         binding: &Binding,

@@ -1362,14 +1362,84 @@ The separate `--sparse-associated` launcher case uses fresh disposable
 state and an explicit `target_manifest` path in the private `submit`/`run`
 and `serve-receipt` configs. Without it the singleton contract above is
 unchanged; `reconcile` still takes only its original native and endpoint
-pins. There is no stock command, stock wheel, schema change, association
-creation command or implicit discovery. This is not a way to change a
-previously unresolved deployment.
+pins. The separately built Linux sidecar provides the owner-only
+`provision-pair` entry. It does not create dispatch authority or adopt an
+existing destination.
 
-The deployment owner (UID 0 in the disposable role namespace), not either
-service account, provisions the regular `0440` association file under
-trusted root-owned parents, in the destination DB group. Its bounded
-JSON record contains `format: "rustflow/private-orders-merge-pair/v1"`,
+The deployment owner (UID 0 in the disposable role namespace) uses one fixed
+absolute, root-owned authority directory per deployment under trusted root-owned
+parents. The directory must be accessible to both service accounts for
+traversal and must not be group- or world-writable. The two distinct non-root
+accounts must have access through a shared group. The owner preconfigures the
+receipt socket's parent at `2710`, owned by the receipt account and that group.
+Use an active local capture workspace owned by the operator and quiesce its
+writers and the receipt service during approval and provisioning. The owner
+trusts this local deployment's operator and storage.
+
+As the capture operator, use `flow capture pending WORKSPACE SOURCE --cut N`
+with `--consumer`, `--target`, `--target-incarnation`, `--policy`, `--limit` and
+one `--reader SCHEMA=READER` per selected schema. Take the revision, commit and
+sole materialization ID of each approved batch from that fixed cut. For this
+bounded route the first batch must be the source origin, the next must be its
+immediate nonempty successor, and the cut must end at the successor. The two
+must be fresh for the selected scope. Use the namespace and incarnation from
+`flow capture init`, and choose distinct native invocation IDs for the two
+loads. Put these approved pins in an owner-private JSON file (`0600`) under
+trusted root-owned parents, for example:
+
+```json
+{
+  "version": 1,
+  "authority_dir": "/srv/orders/authority",
+  "native_db": "/srv/orders/workspace/native.sqlite",
+  "artifact_root": "/srv/orders/workspace/cas",
+  "namespace": "WORKSPACE-NAMESPACE",
+  "incarnation": "WORKSPACE-INCARNATION",
+  "group": 2000,
+  "roles": {
+    "operator_uid": 2001,
+    "receipt_uid": 2002,
+    "receipt_socket": "/srv/orders/receipt/original.sock"
+  },
+  "resource": "warehouse",
+  "selection": {
+    "source": "sample-orders-v1",
+    "cut": 3,
+    "limit": 2,
+    "consumer": "orders-merge",
+    "target": "warehouse",
+    "target_incarnation": "warehouse-v1",
+    "generation": 1,
+    "policy": "POLICY-DIGEST",
+    "readers": {"V1-SCHEMA-DIGEST": "V1-READER-DIGEST", "V2-SCHEMA-DIGEST": "V2-READER-DIGEST"}
+  },
+  "operations": [
+    {
+      "invocation": {"run": "orders-load-1", "revision": "v1", "task": "merge"},
+      "revision": 1, "commit": "P1-COMMIT", "materialization": "P1-MATERIALIZATION"
+    },
+    {
+      "invocation": {"run": "orders-load-3", "revision": "v1", "task": "merge"},
+      "revision": 3, "commit": "P3-COMMIT", "materialization": "P3-MATERIALIZATION"
+    }
+  ]
+}
+```
+
+Run `orders_merge_operator provision-pair OWNER_CONFIG` as the deployment
+owner. The sidecar independently reads the exact native selections and ordered
+history and derives the existing canonical bindings. It publishes a fresh,
+empty SQLite target at `AUTHORITY_DIR/pair-<scope-digest-hex>/target/orders.sqlite`
+and its sibling `owner-pair.json` (in the pair directory) together by a
+no-replace rename. Keep that authority directory and target scope fixed.
+A repeated command refuses; an existing target is never opened for
+provisioning, adopted or rewritten. If publication acknowledgement is lost,
+inspect the fixed final directory before taking any action; provisioning is
+not a restore or reconciliation command.
+
+The published regular `0440` manifest is owned by the deployment owner in the
+destination DB group. Its bounded record contains
+`format: "rustflow/private-orders-merge-pair/v1"`,
 the absolute `merge_db` pathname and exact `device`/`inode` of that file,
 and `bindings: [original, successor]`. The two full version-2 bindings
 must independently validate and have distinct invocation, operation and
@@ -1382,11 +1452,15 @@ reuse its incarnation for a different authority. The two service configs
 and the synchronous writer keep the existing private deployment trust
 requirements; this does not protect a SQLite file against its own owner.
 
-For native ordered admission, the deployment operator adds
-`"order":{"first":{"revision":1,"commit":"P1-COMMIT"}}` to the original
-dispatch config and runs `bind-order CONFIG` before any consumption
-declaration in the native file. The successor config adds `prior` with
-that exact revision and commit, and its `first` pins the successor itself.
+The provision response's `dispatch` array contains the two complete configs in
+approved order. Give the operator those two objects as separate operator-owned
+private JSON files. For the receipt account, copy only `binding`, `merge_db`
+and `target_manifest` from the corresponding dispatch object into each
+receipt-owned private JSON file. Run `bind-order ORIGINAL_CONFIG` as the
+operator before any consumption declaration in the native file. The first
+config pins the original revision/commit as `order.first`; the successor
+also pins that pair as `order.prior`. A newly provisioned target requires its
+association and ordered dispatch.
 Each config retains its own exact singleton selection at the fixed cut.
 The sidecar verifies that the retained source edge names the same original
 input as the owner pair. Ordered `submit` can queue the successor while it
@@ -1400,9 +1474,9 @@ reconciliation in the active native deployment before the successor can
 run. A destination receipt, unresolved hold, or passive predecessor plan
 alone does not satisfy it. The writer compares the original receipt bytes
 to that audit when opening the target and again in the destination write
-transaction, and leaves the original receipt untouched. The original
-unordered pair contract remains available when `order` is omitted; it
-checks that audit before allowing successor submission as well. This is
+transaction, and leaves the original receipt untouched. Previously
+manually provisioned unordered pairs continue to check that audit before
+allowing successor submission. This is
 a fixed, owner-pinned **reconciled predecessor** contract, with no route
 for normally completed predecessors, groups, or alternate targets.
 
@@ -1438,8 +1512,8 @@ executables. The mapped non-root operator initializes a fresh workspace through
 the installed capture engine, provisions three exact schedule ticks and wakes
 each against its sealed orders snapshot. The same native DB and CAS feed the
 merge sidecar. The supervisor resolves the three schedule receipts after
-removing the exports and checks
-the producer's returned materialization IDs against read-only native metadata.
+removing the exports and checks the receipts and their materializations
+against read-only native metadata.
 The sidecar uses those exact IDs, verifies their CAS bytes, and applies the same
 ordered owner-pair and independent receipt checks.
 
@@ -1456,9 +1530,10 @@ the native `--sparse-associated` control still proves distinct logical partition
 coordinates. The producer uses the native entries behind public `flow capture`
 and `flow schedule`; the split-role harness invokes the engine directly inside
 its isolated root.
-The merge sidecar and receipt authority still use private fixture provisioning.
-This composition does not exercise public dispatch, source querying, or trigger
-execution.
+The genuine sidecar owner entry provisions the target and association. The
+fixture inserts the exact P1 body and an apply-count probe after provisioning
+so that it can specifically test a zero-row original receipt. This composition
+does not exercise public merge dispatch or general source querying.
 
 The [sensor handoff below](#private-sensor-to-protected-load-handoff) checks a
 typed prerequisite and exercises refusal at the same native planned-route
