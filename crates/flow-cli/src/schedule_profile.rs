@@ -40,7 +40,8 @@ pub(super) struct Config {
     inputs: Option<String>,
     output_contract: Option<String>,
     pub(super) wake: Option<Wake>,
-    pub(super) empty_orders: Option<EmptyOrders>,
+    empty_orders: Option<Orders>,
+    batch_orders: Option<Orders>,
 }
 
 #[derive(Deserialize)]
@@ -57,7 +58,7 @@ pub(super) struct Wake {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EmptyOrders {
+pub(super) struct Orders {
     pub(super) request_key: Option<String>,
     pub(super) snapshot: PathBuf,
     pub(super) snapshot_sha256: String,
@@ -65,9 +66,17 @@ pub(super) struct EmptyOrders {
     pub(super) after: u64,
     pub(super) through: u64,
     pub(super) schema_version: u8,
+    pub(super) member: Option<Member>,
 }
 
-impl EmptyOrders {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Member {
+    pub(super) sha256: String,
+    pub(super) bytes: u64,
+}
+
+impl Orders {
     fn is_valid(&self) -> bool {
         self.snapshot.is_absolute()
             && valid_digest(&self.snapshot_sha256)
@@ -97,20 +106,32 @@ impl Config {
             || !valid_key(&config.incarnation)
             || config.tzif.len() > LIMITS.bytes
             || config.inputs.is_some() != config.output_contract.is_some()
-            || (config.inputs.is_none() && config.empty_request_key().is_none())
-            || (config.empty_request_key().is_some() && config.first_day != config.last_day)
+            || (config.inputs.is_none() && config.request_key().is_none())
+            || (config.request_key().is_some() && config.first_day != config.last_day)
+            || (config.empty_orders.is_some() && config.batch_orders.is_some())
             || config
                 .empty_orders
                 .as_ref()
-                .is_some_and(|orders| !orders.is_valid())
+                .is_some_and(|orders| !orders.is_valid() || orders.member.is_some())
+            || config.batch_orders.as_ref().is_some_and(|orders| {
+                !orders.is_valid()
+                    || orders.request_key.is_none()
+                    || !orders.member.as_ref().is_some_and(|member| {
+                        valid_digest(&member.sha256) && (1..=4096).contains(&member.bytes)
+                    })
+            })
         {
             return Err(INVALID);
         }
         Ok(config)
     }
 
-    pub(super) fn empty_request_key(&self) -> Option<&str> {
-        self.empty_orders.as_ref()?.request_key.as_deref()
+    pub(super) fn request_key(&self) -> Option<&str> {
+        self.orders()?.request_key.as_deref()
+    }
+
+    pub(super) fn orders(&self) -> Option<&Orders> {
+        self.empty_orders.as_ref().or(self.batch_orders.as_ref())
     }
 
     pub(super) fn validate_database(&self, uid: u32) -> Result<(), Error> {
@@ -144,10 +165,11 @@ impl Config {
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<DailyCivilSchedule<'a>, Error> {
         let target = if let Some(target) = derived {
-            if self
-                .inputs
-                .as_ref()
-                .is_some_and(|pin| pin != &target.inputs)
+            if self.definition != target.definition
+                || self
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|pin| pin != &target.inputs)
                 || self
                     .output_contract
                     .as_ref()
@@ -177,7 +199,7 @@ impl Config {
             LIMITS,
             charge,
         )?;
-        if let Some(key) = self.empty_request_key() {
+        if let Some(key) = self.request_key() {
             schedule.occurrence_request(key, charge)?;
         }
         Ok(schedule)

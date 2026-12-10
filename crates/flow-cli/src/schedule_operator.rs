@@ -23,7 +23,9 @@ use std::{ffi::OsString, path::Path};
 const INSPECTION_FAILED: Error = Error("DAILY_OPERATOR_INSPECTION_FAILED");
 
 enum Operation<'a> {
-    ProvisionEmpty,
+    Provision {
+        batch: bool,
+    },
     Wake,
     Resolve(Option<Box<AdmissionReader<'a>>>),
     Inspect {
@@ -51,7 +53,8 @@ pub(crate) fn with_retained_admission(
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let (operation, path) = match args {
-        [mode, path] if mode == "provision-empty" => (Operation::ProvisionEmpty, path),
+        [mode, path] if mode == "provision-empty" => (Operation::Provision { batch: false }, path),
+        [mode, path] if mode == "provision-batch" => (Operation::Provision { batch: true }, path),
         [mode, path] if mode == "wake-once" => (Operation::Wake, path),
         [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
         [mode, path, evaluation_id, request_key] if mode == "inspect" => {
@@ -78,10 +81,10 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 
 fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Error> {
     let wake = matches!(operation, Operation::Wake);
-    let provision = matches!(operation, Operation::ProvisionEmpty);
+    let provision = matches!(operation, Operation::Provision { .. });
     let uid = rustix::process::geteuid().as_raw();
     let config = Config::read(path, uid)?;
-    let request_key = config.empty_request_key();
+    let request_key = config.request_key();
     if (wake && !config.wake.as_ref().is_some_and(Wake::is_valid))
         || (provision && request_key.is_none())
     {
@@ -89,24 +92,15 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     }
     let deployment = config.deployment();
     let typed = config
-        .empty_orders
-        .as_ref()
-        .map(schedule_profile::EmptyOrders::prepare)
+        .orders()
+        .map(|orders| orders.prepare(&deployment.namespace))
         .transpose()?;
     let derived = if let Some(key) = request_key {
         Some(
             typed
                 .as_ref()
                 .ok_or(INVALID)?
-                .operands()
-                .cut(
-                    &deployment,
-                    &config.trigger,
-                    key,
-                    &config.task,
-                    &config.definition,
-                )
-                .map_err(|_| INVALID)?,
+                .cut(&config, &deployment, key)?,
         )
     } else {
         None
@@ -173,16 +167,14 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
     if store.deployment() != &deployment {
         return Err(INVALID);
     }
-    if provision {
+    if let Operation::Provision { batch } = operation {
         let request_key = request_key.ok_or(INVALID)?;
         let typed = typed.as_ref().ok_or(INVALID)?;
-        store
-            .provision_daily_empty_capture_schedule(
-                &schedule,
-                request_key,
-                &typed.operands(),
-                &mut meter,
-            )
+        if batch != typed.is_batch() {
+            return Err(INVALID);
+        }
+        typed
+            .provision(&mut store, &schedule, request_key, &mut meter)
             .map_err(|_| Error("DAILY_OPERATOR_PROVISION_REFUSED"))?;
         return Ok(json!({
             "status": "provisioned",
@@ -190,19 +182,15 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
             "catalog_cut_digest": schedule.target_digest(),
         }));
     }
-    if wake && let (Some(orders), Some(typed)) = (&config.empty_orders, &typed) {
-        orders.verify(typed)?;
-    }
+    let verified = if wake && let (Some(orders), Some(typed)) = (config.orders(), &typed) {
+        orders.verify(typed, &config.native_db, &deployment, uid)?
+    } else {
+        None
+    };
     let mut capture_receipt = None;
     let mut data = if !wake {
         let admitted = if let Some(typed) = &typed {
-            files.resolve_empty_capture_admission(
-                &deployment,
-                &schedule,
-                &store,
-                &typed.operands(),
-                &mut meter,
-            )
+            typed.lookup(&files, &deployment, &schedule, &store, &mut meter)
         } else {
             files.resolve_admission(&deployment, &schedule, &store, &mut meter)
         }
@@ -279,13 +267,7 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
                 let (status, selected) = if let Some(command) = selected {
                     let occurrence = command.occurrence();
                     let admission = if let Some(typed) = &typed {
-                        files.admit_empty_capture(
-                            &command,
-                            &mut store,
-                            &schedule,
-                            &typed.operands(),
-                            &mut meter,
-                        )
+                        typed.admit(&mut files, &command, &mut store, &schedule, &mut meter)
                     } else {
                         files.admit(&command, &mut store, &schedule, &mut meter)
                     }
@@ -294,7 +276,11 @@ fn execute_operation(path: &Path, operation: Operation<'_>) -> Result<Value, Err
                         ScheduleAdmission::Waiting => ("waiting", None),
                         ScheduleAdmission::Admitted(invocation) => {
                             if let Some(typed) = &typed {
-                                capture_receipt = Some(typed.finish(&mut store, &invocation)?);
+                                capture_receipt = Some(typed.finish(
+                                    &mut store,
+                                    &invocation,
+                                    verified.as_ref(),
+                                )?);
                             }
                             ("admitted", Some(invocation))
                         }

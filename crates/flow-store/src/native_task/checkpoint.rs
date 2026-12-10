@@ -167,6 +167,13 @@ pub(super) fn scheduled_empty_contract(output_contract: &str) -> bool {
     output_contract == scheduled_empty_output_pin()
 }
 
+pub(super) fn scheduled_batch_definition() -> &'static str {
+    static PIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| {
+        flow_model::identity::blob_digest(b"rustflow/scheduled-orders-batch-reader/v1")
+    })
+}
+
 pub(super) fn validate_advance(
     tx: &Connection,
     completion: &Completion,
@@ -174,14 +181,18 @@ pub(super) fn validate_advance(
     batch: Option<&str>,
 ) -> Result<()> {
     let id = &completion.fence.invocation;
-    let (output, pinned): (String, Option<String>) = tx.query_row(
-        "SELECT output_contract, capture_contract FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+    let (output, pinned, definition): (String, Option<String>, String) = tx.query_row(
+        "SELECT output_contract, capture_contract, definition FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
         params![id.run, id.revision, id.task],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let scheduled_empty = scheduled_empty_contract(&output);
+    let scheduled_batch = definition == scheduled_batch_definition();
     let Some(capture) = capture else {
-        if scheduled_empty || (pinned.is_some() && completion.status == OutcomeStatus::Succeeded) {
+        if scheduled_empty
+            || scheduled_batch
+            || (pinned.is_some() && completion.status == OutcomeStatus::Succeeded)
+        {
             return Err(Rejection::Conflict.into());
         }
         return Ok(());
@@ -197,7 +208,7 @@ pub(super) fn validate_advance(
                 && capture.outcome_digest().as_deref() == Some(completion.outcome.as_str())
         }
         (false, Some(pin), Some(_)) => pin == expected,
-        (false, None, None) => output == expected,
+        (false, None, None) => !scheduled_batch && output == expected,
         _ => false,
     };
     if !matches_route {
@@ -207,17 +218,24 @@ pub(super) fn validate_advance(
     if head.revision != capture.expected_revision {
         return Err(Rejection::Stale.into());
     }
-    if scheduled_empty {
+    if scheduled_empty || scheduled_batch {
         #[cfg(target_os = "linux")]
         {
             let task = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
-            if !super::trigger::matches_empty_completion(
-                tx,
-                &task.invocation,
-                &completion.fence.deployment,
-                &head,
-                &completion.outcome,
-            )? {
+            if (scheduled_batch
+                && (completion.status != OutcomeStatus::Succeeded
+                    || batch
+                        .and_then(|digest| capture.batch_outcome_digest(digest))
+                        .as_deref()
+                        != Some(completion.outcome.as_str())))
+                || !super::trigger::matches_capture_completion(
+                    tx,
+                    &task.invocation,
+                    &completion.fence.deployment,
+                    &head,
+                    &completion.outcome,
+                )?
+            {
                 return Err(Rejection::Conflict.into());
             }
         }

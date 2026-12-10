@@ -1,25 +1,54 @@
 //! Typed orders declaration and observation for one schedule occurrence.
-use super::schedule_profile::EmptyOrders;
-use flow_core::capture_order::InitialBoundary;
+use super::schedule_profile::{Config, Orders};
+use crate::capture_batch::CaptureBatch;
+use flow_core::{
+    capture_order::InitialBoundary,
+    schedule::{DailyCivilSchedule, ScheduleAdmission},
+};
 use flow_model::{
     Error,
+    artifact_ref::ArtifactRef,
+    identity::blob_digest,
     native_task::{
-        Checkpoint, Completion, EmptyCapture, InvocationId, OutcomeStatus, Receipt, TaskCommands,
+        Checkpoint, Completion, Deployment, EmptyCapture, InvocationId, OutcomeStatus, Receipt,
+        TaskCommands,
+    },
+    native_trigger::CatalogTaskCut,
+};
+use flow_runtime::{
+    operator_recovery::unix_inbox::trusted_parents,
+    orders_snapshot::{self, STREAM, V1, V2},
+};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{CommandError, ScheduledEmptyCapture, SqliteTaskStore},
+    schedule_wake::{
+        BatchOperands, CallerCommandFiles, OccurrenceCommand, RetainedWakeAdmission, WakeError,
     },
 };
-use flow_runtime::orders_snapshot::{self, STREAM, V1, V2};
-use flow_store::native_task::{ScheduledEmptyCapture, SqliteTaskStore};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 const INVALID: Error = Error("DAILY_OPERATOR_INVALID_EMPTY_ORDERS");
 const UNCONFIRMED: Error = Error("DAILY_OPERATOR_EMPTY_CAPTURE_UNCONFIRMED");
+const INVALID_BATCH: Error = Error("DAILY_OPERATOR_INVALID_BATCH_ORDERS");
+const BATCH_UNCONFIRMED: Error = Error("DAILY_OPERATOR_BATCH_CAPTURE_UNCONFIRMED");
 
 pub(super) struct Prepared {
     predecessor: Checkpoint,
     capture: EmptyCapture,
+    batch: Option<CaptureBatch>,
 }
 
-impl EmptyOrders {
-    pub(super) fn prepare(&self) -> Result<Prepared, Error> {
+pub(super) struct VerifiedBatch {
+    cas: LocalArtifacts,
+    rows: String,
+}
+
+impl Orders {
+    pub(super) fn prepare(&self, namespace: &str) -> Result<Prepared, Error> {
         let schema = match self.schema_version {
             1 => orders_snapshot::schema(&V1),
             2 => orders_snapshot::schema(&V2),
@@ -36,13 +65,37 @@ impl EmptyOrders {
             window: orders_snapshot::window(self.after, self.through, &self.snapshot_sha256),
             schema,
         };
+        let batch = self
+            .member
+            .as_ref()
+            .map(|member| {
+                if !flow_model::identity::is_event_id("workspace", namespace) {
+                    return Err(INVALID_BATCH);
+                }
+                let artifact = ArtifactRef::local(namespace, &member.sha256, member.bytes)?;
+                CaptureBatch::new(namespace, STREAM, artifact)
+            })
+            .transpose()
+            .map_err(|_| INVALID_BATCH)?;
         Ok(Prepared {
             predecessor,
             capture,
+            batch,
         })
     }
 
-    pub(super) fn verify(&self, prepared: &Prepared) -> Result<(), Error> {
+    pub(super) fn verify(
+        &self,
+        prepared: &Prepared,
+        db: &Path,
+        deployment: &Deployment,
+        uid: u32,
+    ) -> Result<Option<VerifiedBatch>, Error> {
+        let invalid = if prepared.is_batch() {
+            INVALID_BATCH
+        } else {
+            INVALID
+        };
         let poll = orders_snapshot::observe(
             &self.snapshot,
             &self.snapshot_sha256,
@@ -50,19 +103,155 @@ impl EmptyOrders {
             self.after,
             self.through,
         )
-        .map_err(|_| INVALID)?;
-        if poll.rows.is_some() || poll.capture != prepared.capture {
-            return Err(INVALID);
+        .map_err(|_| invalid)?;
+        if poll.capture != prepared.capture {
+            return Err(invalid);
         }
-        Ok(())
+        match (poll.rows, &prepared.batch) {
+            (None, None) => Ok(None),
+            (Some(rows), Some(batch))
+                if rows.len() as u64 == batch.artifact.byte_count()
+                    && blob_digest(rows.as_bytes()) == batch.artifact.blob_digest() =>
+            {
+                let root = db.parent().ok_or(invalid)?.join("cas");
+                trusted_parents(&root, uid).map_err(|_| invalid)?;
+                let cas =
+                    LocalArtifacts::open(&root, &deployment.namespace).map_err(|_| invalid)?;
+                Ok(Some(VerifiedBatch { cas, rows }))
+            }
+            _ => Err(invalid),
+        }
     }
 }
 
 impl Prepared {
-    pub(super) fn operands(&self) -> ScheduledEmptyCapture<'_> {
+    fn empty_operands(&self) -> ScheduledEmptyCapture<'_> {
         ScheduledEmptyCapture {
             predecessor: &self.predecessor,
             capture: &self.capture,
+        }
+    }
+
+    fn batch_operands<'a>(&'a self, batch: &'a CaptureBatch) -> BatchOperands<'a> {
+        BatchOperands {
+            predecessor: &self.predecessor,
+            capture: &self.capture,
+            outputs: &batch.outputs,
+            bundle: &batch.bundle,
+        }
+    }
+
+    pub(super) fn is_batch(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    fn outcome(&self) -> Option<String> {
+        match &self.batch {
+            Some(batch) => self
+                .capture
+                .batch_outcome_digest(&batch.bundle.outcome_digest()),
+            None => self.capture.outcome_digest(),
+        }
+    }
+
+    fn unconfirmed(&self) -> Error {
+        if self.is_batch() {
+            BATCH_UNCONFIRMED
+        } else {
+            UNCONFIRMED
+        }
+    }
+
+    pub(super) fn cut(
+        &self,
+        config: &Config,
+        deployment: &Deployment,
+        key: &str,
+    ) -> Result<CatalogTaskCut, Error> {
+        if let Some(batch) = &self.batch {
+            self.batch_operands(batch)
+                .cut(deployment, &config.trigger, key, &config.task)
+        } else {
+            self.empty_operands().cut(
+                deployment,
+                &config.trigger,
+                key,
+                &config.task,
+                &config.definition,
+            )
+        }
+        .map_err(|_| INVALID)
+    }
+
+    pub(super) fn provision(
+        &self,
+        store: &mut SqliteTaskStore,
+        schedule: &DailyCivilSchedule<'_>,
+        key: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<(), CommandError> {
+        if let Some(batch) = &self.batch {
+            store.provision_daily_batch_capture_schedule(
+                schedule,
+                key,
+                &self.batch_operands(batch),
+                charge,
+            )
+        } else {
+            store.provision_daily_empty_capture_schedule(
+                schedule,
+                key,
+                &self.empty_operands(),
+                charge,
+            )
+        }
+    }
+
+    pub(super) fn admit(
+        &self,
+        files: &mut CallerCommandFiles,
+        command: &OccurrenceCommand,
+        store: &mut SqliteTaskStore,
+        schedule: &DailyCivilSchedule<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<ScheduleAdmission, WakeError<CommandError>> {
+        if let Some(batch) = &self.batch {
+            files.admit_batch_capture(
+                command,
+                store,
+                schedule,
+                &self.batch_operands(batch),
+                charge,
+            )
+        } else {
+            files.admit_empty_capture(command, store, schedule, &self.empty_operands(), charge)
+        }
+    }
+
+    pub(super) fn lookup(
+        &self,
+        files: &CallerCommandFiles,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        store: &SqliteTaskStore,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Option<RetainedWakeAdmission>, WakeError<CommandError>> {
+        if let Some(batch) = &self.batch {
+            files.resolve_batch_capture_admission(
+                deployment,
+                schedule,
+                store,
+                &self.batch_operands(batch),
+                charge,
+            )
+        } else {
+            files.resolve_empty_capture_admission(
+                deployment,
+                schedule,
+                store,
+                &self.empty_operands(),
+                charge,
+            )
         }
     }
 
@@ -72,23 +261,46 @@ impl Prepared {
         &self,
         store: &mut SqliteTaskStore,
         id: &InvocationId,
+        verified: Option<&VerifiedBatch>,
     ) -> Result<Receipt, Error> {
+        let unconfirmed = self.unconfirmed();
+        let outcome = self.outcome().ok_or(unconfirmed)?;
         let worker = store
             .register_worker("local-scheduled-orders")
-            .map_err(|_| UNCONFIRMED)?;
+            .map_err(|_| unconfirmed)?;
         let admission = store
             .claim(id, &worker, 35_000)
-            .map_err(|_| UNCONFIRMED)?
-            .ok_or(UNCONFIRMED)?;
+            .map_err(|_| unconfirmed)?
+            .ok_or(unconfirmed)?;
         let completion = Completion {
             commit: format!("local:{}", admission.fence.attempt),
             fence: admission.fence,
             status: OutcomeStatus::Succeeded,
-            outcome: self.capture.outcome_digest().ok_or(INVALID)?,
+            outcome,
         };
-        store
-            .complete_empty_capture(&completion, &self.capture)
-            .map_err(|_| UNCONFIRMED)
+        if let Some(batch) = &self.batch {
+            let verified = verified.ok_or(unconfirmed)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let limit = batch.artifact.byte_count();
+            let artifact = verified
+                .cas
+                .install(verified.rows.as_bytes(), limit, deadline)
+                .map_err(|_| unconfirmed)?;
+            if artifact != batch.artifact {
+                return Err(unconfirmed);
+            }
+            store.complete_local_capture_batch(
+                &completion,
+                &batch.bundle,
+                &self.capture,
+                &verified.cas,
+                limit,
+                deadline,
+            )
+        } else {
+            store.complete_empty_capture(&completion, &self.capture)
+        }
+        .map_err(|_| unconfirmed)
     }
 
     pub(super) fn resolve(
@@ -96,13 +308,25 @@ impl Prepared {
         store: &SqliteTaskStore,
         id: &InvocationId,
     ) -> Result<Option<Receipt>, Error> {
+        let unconfirmed = self.unconfirmed();
         let evidence = store
             .read_catalog_invocation(id)
-            .map_err(|_| UNCONFIRMED)?
-            .ok_or(UNCONFIRMED)?;
+            .map_err(|_| unconfirmed)?
+            .ok_or(unconfirmed)?;
         let Some(receipt) = evidence.accepted else {
             return Ok(None);
         };
+        if let Some(batch) = &self.batch {
+            if receipt.completion.status != OutcomeStatus::Succeeded
+                || self.outcome().as_deref() != Some(receipt.completion.outcome.as_str())
+                || !batch
+                    .matches_retained(store, &self.capture, &receipt.completion.commit)
+                    .map_err(|_| unconfirmed)?
+            {
+                return Err(unconfirmed);
+            }
+            return Ok(Some(receipt));
+        }
         let retained = store
             .read_completed_empty_capture(
                 STREAM,

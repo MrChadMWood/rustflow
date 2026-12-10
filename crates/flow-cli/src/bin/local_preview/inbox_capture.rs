@@ -1,6 +1,7 @@
 //! Private handoff of a *completed* bounded poll from a trusted operator.
 //! This route does not execute a source query or attest a destination effect.
 use super::{Error, Result, read_private_json, trusted_parents, validate_file, write_response};
+use crate::capture_batch::{CaptureBatch, LANDING_OWNER as RUN};
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     artifact_ref::ArtifactRef,
@@ -8,10 +9,6 @@ use flow_model::{
     native_task::{
         Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
         TaskCommands,
-    },
-    result_bundle::{
-        Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
-        ResultBundle,
     },
 };
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
@@ -22,7 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RUN: &str = "local-preview-inbox-capture-v1";
 pub(super) const MAX_BATCH_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -117,32 +113,13 @@ pub(super) fn record(
             // cannot create a competing proposal under the same poll identity.
             let artifact = ArtifactRef::local(namespace, &blob_digest(&bytes), bytes.len() as u64)
                 .map_err(|_| Error::Artifact)?;
-            let landing = blob_digest(format!("{RUN}\0landing\0{}", capture.source).as_bytes());
-            let slot = EmptyOutputSlot {
-                coordinate: format!("asset_coordinate:{landing}"),
-                binding: format!("asset_binding:{}", blob_digest(RUN.as_bytes())),
-                asset: format!("landing:{landing}"),
-            };
-            let outputs = MaterializedOutputContract::new(vec![slot.clone()])
+            let batch = CaptureBatch::new(namespace, &capture.source, artifact)
                 .map_err(|_| Error::InboxConfig)?;
-            let bundle = ResultBundle::new(
-                namespace,
-                ProposedOutcome::Succeeded {
-                    returned: None,
-                    checks: vec![],
-                    outputs: vec![OutputEvidence {
-                        coordinate: slot.coordinate,
-                        binding: slot.binding,
-                        coverage: Coverage::Materialized(artifact.clone()),
-                    }],
-                },
-            )
-            .map_err(|_| Error::InboxConfig)?;
-            invocation.output_contract = outputs.digest();
+            invocation.output_contract = batch.outputs.digest();
             invocation.inputs = capture
-                .batch_outcome_digest(&bundle.outcome_digest())
+                .batch_outcome_digest(&batch.bundle.outcome_digest())
                 .ok_or(Error::InboxConfig)?;
-            Some((artifact_root, bytes, artifact, outputs, bundle))
+            Some((artifact_root, bytes, batch))
         }
     };
     if let Some(receipt) = retained {
@@ -155,11 +132,8 @@ pub(super) fn record(
         // Replay is a passive proof of the original outcome, even when its
         // artifact storage has been disconnected. Check the capture record,
         // since a successful ordinary receipt alone cannot prove progress.
-        let exact = if let Some((_, _, _, _, bundle)) = &prepared {
-            let page =
-                store.capture_batches(&capture.source, revision, capture.expected_revision, 1)?;
-            matches!(page.batches.as_slice(), [batch] if batch.capture == capture && batch.commit == commit)
-                && store.lookup_bundle(&commit)?.as_ref() == Some(bundle)
+        let exact = if let Some((_, _, batch)) = &prepared {
+            batch.matches_retained(&store, &capture, &commit)?
         } else {
             store
                 .read_completed_empty_capture(
@@ -178,12 +152,12 @@ pub(super) fn record(
         }
         return report(&store, &commit, revision, &capture.schema);
     }
-    let prepared = if let Some((root, bytes, artifact, outputs, bundle)) = prepared {
+    let prepared = if let Some((root, bytes, batch)) = prepared {
         trusted_parents(&root, uid).map_err(|_| Error::InboxConfig)?;
         let cas = LocalArtifacts::open(&root, namespace).map_err(|_| Error::Artifact)?;
         store.submit_capture_batch(
             &invocation,
-            &outputs,
+            &batch.outputs,
             &capture.source,
             capture.expected_revision,
         )?;
@@ -191,11 +165,11 @@ pub(super) fn record(
         if cas
             .install(bytes.as_slice(), limit, deadline)
             .map_err(|_| Error::Artifact)?
-            != artifact
+            != batch.artifact
         {
             return Err(Error::Artifact);
         }
-        Some((cas, bundle, limit))
+        Some((cas, batch.bundle, limit))
     } else {
         store.submit(&invocation)?;
         None

@@ -3,7 +3,6 @@
 use super::scheduled_capture;
 use super::*;
 use crate::native_task::{Deployment, checkpoint, coverage, materialization, write_scope};
-#[cfg(feature = "operator-scheduled-batch")]
 use crate::schedule_wake::BatchOperands;
 use flow_model::{
     native_task::{Checkpoint, EmptyCapture},
@@ -13,8 +12,28 @@ use flow_model::{
 
 pub(super) const MAX_BYTES: u64 = 4096;
 
-#[cfg(feature = "operator-scheduled-batch")]
 impl BatchOperands<'_> {
+    /// Build the cut for the stock orders batch reader and one exact occurrence.
+    pub fn cut(
+        &self,
+        deployment: &Deployment,
+        trigger: &str,
+        request_key: &str,
+        task: &str,
+    ) -> Result<CatalogTaskCut> {
+        let run = trigger_run_id(&deployment.namespace, trigger, request_key)
+            .ok_or(Rejection::Invalid)?;
+        let cut = CatalogTaskCut {
+            task: task.into(),
+            definition: checkpoint::scheduled_batch_definition().into(),
+            inputs: self.bind(deployment).pin_for(&run, task, true)?,
+            output_contract: self.outputs.digest(),
+        };
+        let root = cut.invocation(&run).ok_or(Rejection::Invalid)?;
+        self.bind(deployment).check(deployment, &root)?;
+        Ok(cut)
+    }
+
     fn bind<'a>(&'a self, deployment: &'a Deployment) -> Binding<'a> {
         Binding {
             deployment,
@@ -26,9 +45,67 @@ impl BatchOperands<'_> {
     }
 }
 
-#[cfg(feature = "operator-scheduled-batch")]
 impl SqliteTaskStore {
+    pub fn provision_daily_batch_capture_schedule(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        request_key: &str,
+        batch: &BatchOperands<'_>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<()> {
+        let expected = batch.cut(
+            &self.deployment,
+            schedule.trigger(),
+            request_key,
+            &schedule.target().task,
+        )?;
+        self.provision_capture_schedule(schedule, request_key, &expected, charge)
+    }
+
+    pub(crate) fn admit_scheduled_batch_capture(
+        &mut self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
+        require(checkpoint::scheduled_batch_definition() == schedule.target().definition)?;
+        if schedule
+            .occurrence_request(&occurrence.request.key, charge)
+            .map_err(CommandError::Schedule)?
+            != occurrence.request
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        self.admit_batch_occurrence(deployment, schedule, occurrence, batch, charge)
+    }
+
+    pub(crate) fn lookup_scheduled_batch_capture_admission(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+    ) -> Result<Option<flow_model::native_task::InvocationId>> {
+        require(checkpoint::scheduled_batch_definition() == schedule.target().definition)?;
+        self.lookup_batch_occurrence(deployment, schedule, occurrence, batch)
+    }
+
+    #[cfg(feature = "operator-scheduled-batch")]
     pub(crate) fn admit_retained_scheduled_batch(
+        &mut self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission> {
+        require(private_batch_cut(schedule.target()))?;
+        self.admit_batch_occurrence(deployment, schedule, occurrence, batch, charge)
+    }
+
+    fn admit_batch_occurrence(
         &mut self,
         deployment: &Deployment,
         schedule: &DailyCivilSchedule<'_>,
@@ -48,7 +125,19 @@ impl SqliteTaskStore {
         )
     }
 
+    #[cfg(feature = "operator-scheduled-batch")]
     pub(crate) fn lookup_retained_scheduled_batch(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+    ) -> Result<Option<flow_model::native_task::InvocationId>> {
+        require(private_batch_cut(schedule.target()))?;
+        self.lookup_batch_occurrence(deployment, schedule, occurrence, batch)
+    }
+
+    fn lookup_batch_occurrence(
         &self,
         deployment: &Deployment,
         schedule: &DailyCivilSchedule<'_>,
@@ -84,9 +173,18 @@ impl Binding<'_> {
 
     // The sealed window commits to source bytes; the batch outcome commits to
     // that window, source/revision, schema, cursor and exact local CAS proposal.
+    #[cfg(test)]
     fn input_pin(&self, run: &str, task: &str) -> Result<String> {
+        self.pin_for(run, task, false)
+    }
+
+    fn pin_for(&self, run: &str, task: &str, stock: bool) -> Result<String> {
         scheduled_capture::input_pin(
-            "rustflow/private-scheduled-batch-inputs/v1",
+            if stock {
+                scheduled_capture::BATCH_INPUTS
+            } else {
+                "rustflow/private-scheduled-batch-inputs/v1"
+            },
             self.deployment,
             run,
             task,
@@ -106,7 +204,12 @@ impl Binding<'_> {
             || self.outputs.is_sliced()
             || !self.outputs.matches(self.bundle)
             || task.output_contract != self.outputs.digest()
-            || task.inputs != self.input_pin(&task.id.run, &task.id.task)?
+            || task.inputs
+                != self.pin_for(
+                    &task.id.run,
+                    &task.id.task,
+                    task.definition == checkpoint::scheduled_batch_definition(),
+                )?
         {
             return Err(Rejection::Conflict.into());
         }

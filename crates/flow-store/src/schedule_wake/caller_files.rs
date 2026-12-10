@@ -8,8 +8,9 @@ use crate::{
 use flow_core::schedule::SCHEDULE_EVALUATION_ID_PREFIX;
 use flow_model::{
     identity::sha256_bytes,
-    native_task::{valid_digest, valid_key},
+    native_task::{Checkpoint, EmptyCapture, valid_digest, valid_key},
     native_trigger::{MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES},
+    result_bundle::{MaterializedOutputContract, ResultBundle},
 };
 use std::path::Path;
 
@@ -27,6 +28,14 @@ const USED: Error = Error("DAILY_CALLER_COMMAND_ALREADY_RETAINED");
 /// trusted caller and handoff. Never share it with workers or another writer.
 /// Existing command slots are recovery-only; this API does not recycle them.
 pub struct CallerCommandFiles(Root);
+
+/// Exact predecessor, capture and landing proposed for one scheduled batch.
+pub struct BatchOperands<'a> {
+    pub predecessor: &'a Checkpoint,
+    pub capture: &'a EmptyCapture,
+    pub outputs: &'a MaterializedOutputContract,
+    pub bundle: &'a ResultBundle,
+}
 
 /// Identity of an evaluation confirmed by exact read-back of its native record.
 pub struct RetainedWakeEvaluation {
@@ -156,6 +165,28 @@ impl CallerCommandFiles {
         self.retain(OCCURRENCE, bytes).map_err(WakeError::Retention)
     }
 
+    /// Retain selection before submitting the batch. Only a fresh
+    /// acknowledgement permits this caller to launch.
+    pub fn admit_batch_capture(
+        &mut self,
+        command: &OccurrenceCommand,
+        store: &mut SqliteTaskStore,
+        schedule: &DailyCivilSchedule<'_>,
+        batch: &BatchOperands<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<ScheduleAdmission, WakeError<CommandError>> {
+        self.retain_occurrence(command, store, schedule, charge)?;
+        store
+            .admit_scheduled_batch_capture(
+                &command.binding.deployment,
+                schedule,
+                command.occurrence(),
+                batch,
+                charge,
+            )
+            .map_err(WakeError::Admission)
+    }
+
     fn retain(&self, slot: &str, mut bytes: Vec<u8>) -> Result<(), Error> {
         let digest = sha256_bytes(&bytes);
         bytes.extend_from_slice(&digest);
@@ -253,6 +284,28 @@ impl CallerCommandFiles {
             request_key: occurrence.request.key.clone(),
             invocation,
         }))
+    }
+
+    /// Match the exact retained batch declaration without granting launch.
+    pub fn resolve_batch_capture_admission(
+        &self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        store: &SqliteTaskStore,
+        batch: &BatchOperands<'_>,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Option<RetainedWakeAdmission>, WakeError<CommandError>> {
+        self.resolve_occurrence(deployment, schedule, charge, |command| {
+            command.binding.check(store, schedule)?;
+            store
+                .lookup_scheduled_batch_capture_admission(
+                    &command.binding.deployment,
+                    schedule,
+                    command.occurrence(),
+                    batch,
+                )
+                .map_err(WakeError::Lookup)
+        })
     }
 
     fn read_occurrence(

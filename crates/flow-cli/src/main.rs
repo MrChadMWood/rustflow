@@ -1,6 +1,8 @@
 //! Native command entry point; machine stdout contains one terminal envelope.
 #![forbid(unsafe_code)]
 mod bootstrap;
+#[cfg(target_os = "linux")]
+mod capture_batch;
 mod commands;
 mod frontend_helper;
 mod global_args;

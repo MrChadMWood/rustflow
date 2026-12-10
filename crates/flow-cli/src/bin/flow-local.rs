@@ -1,6 +1,9 @@
 //! Linux native ordinary-task preview. Do not route through the legacy CLI.
 
 #[cfg(target_os = "linux")]
+#[path = "../capture_batch.rs"]
+mod capture_batch;
+#[cfg(target_os = "linux")]
 #[path = "../named_operator.rs"]
 mod named_operator;
 #[cfg(target_os = "linux")]

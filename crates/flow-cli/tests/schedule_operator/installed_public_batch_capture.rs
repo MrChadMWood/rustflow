@@ -1,0 +1,231 @@
+//! One public nonempty occurrence, followed by an independent empty occurrence.
+use super::*;
+use flow_model::native_task::Checkpoint;
+use flow_runtime::orders_snapshot::{READER, STREAM, V1, V2, cursor, schema};
+
+const ROWS: &[u8] = br#"[{"seq":4,"order":"A-17","quantity":2}]"#;
+
+#[test]
+#[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
+fn wheel_installed_public_schedule_batch_then_empty() {
+    journey(&installed_flow(), "schedule");
+}
+
+#[test]
+fn native_schedule_batch_then_empty_uses_ordinary_capture_workspace() {
+    journey(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        "__daily_schedule_operator",
+    );
+}
+
+fn journey(engine: &Path, group: &str) {
+    let scratch = scratch();
+    let workspace = scratch.0.join("orders");
+    let initialized = run(engine, "capture", "init", &workspace, &[], true);
+    let db = workspace.join("native.sqlite");
+    let write_profile = |name: &str, profile: &Value| {
+        let path = workspace.join(name);
+        write_private(&path, &serde_json::to_vec(profile).unwrap());
+        path
+    };
+    let profile = |day: i64, trigger: &str, definition: &str| {
+        let handoff = workspace.join(trigger);
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        json!({
+            "version":1, "native_db":db, "commands_dir":handoff,
+            "namespace":initialized["namespace"], "incarnation":initialized["incarnation"],
+            "trigger":trigger, "first_day":day, "last_day":day,
+            "second_of_day":0, "max_lateness_seconds":0,
+            "tzif":utc_tzif(), "horizon_start_utc":-DAY, "horizon_end_utc":9*DAY,
+            "task":"capture-orders", "definition":definition,
+            "wake":{"observed_utc":day * DAY,"page_days":1,"after_revision":0,"evaluation_limit":2},
+        })
+    };
+    let batch_def = blob_digest(b"rustflow/scheduled-orders-batch-reader/v1");
+    let source = workspace.join("batch.json");
+    let changes = json!([{"seq":4,"order":"A-17","quantity":2}]);
+    let export = json!({
+        "stream":STREAM, "sealed_through":4, "columns":V1, "changes":changes,
+    })
+    .to_string();
+    let mut batch = profile(1, "daily-batch", &batch_def);
+    batch["batch_orders"] = json!({
+        "request_key":"schedule-tick-v1:86400", "snapshot":source,
+        "snapshot_sha256":blob_digest(export.as_bytes()), "expected_revision":0,
+        "after":0, "through":4, "schema_version":1,
+        "member":{"sha256":blob_digest(ROWS),"bytes":ROWS.len()},
+    });
+    let path = write_profile("batch-profile.json", &batch);
+    let schedule = |mode, profile: &Path, ok| run(engine, group, mode, profile, &[], ok);
+    schedule("provision-empty", &path, false);
+    let provisioned = schedule("provision-batch", &path, true);
+    assert_eq!(provisioned["status"], "provisioned");
+    assert_eq!(schedule("provision-batch", &path, true), provisioned);
+    write_private(&source, export.as_bytes());
+
+    let mut wrong = batch.clone();
+    wrong["batch_orders"]["member"]["sha256"] = json!(blob_digest(b"substituted rows"));
+    let wrong = write_profile("wrong-member.json", &wrong);
+    assert!(
+        schedule("wake-once", &wrong, false)
+            .as_str()
+            .unwrap()
+            .ends_with("DAILY_OPERATOR_INVALID_BATCH_ORDERS")
+    );
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(read.checkpoint(STREAM).unwrap(), Checkpoint::default());
+    assert_eq!(
+        read.trigger_cursor("daily-batch").unwrap(),
+        TriggerCursor::default()
+    );
+    assert!(read.pending_outcomes(2).unwrap().is_empty());
+    assert_eq!(
+        fs::read_dir(workspace.join("daily-batch")).unwrap().count(),
+        0
+    );
+    drop(read);
+
+    let admitted = schedule("wake-once", &path, true);
+    assert_eq!(admitted["status"], "admitted");
+    let original: Receipt = serde_json::from_value(admitted["capture_receipt"].clone()).unwrap();
+    let commit = &original.completion.commit;
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    let before = read.capture_batches(STREAM, 1, 0, 2).unwrap().batches;
+    let [batch] = before.as_slice() else {
+        panic!("expected one scheduled landing")
+    };
+    assert_eq!(batch.commit, *commit);
+    assert_eq!(batch.capture.schema, schema(&V1));
+    assert_eq!(batch.capture.next_cursor, cursor(4));
+    let [member] = batch.materializations.as_slice() else {
+        panic!("expected a singleton landing")
+    };
+    assert_eq!(member.artifact.blob_digest(), blob_digest(ROWS));
+    assert_eq!(member.artifact.byte_count(), ROWS.len() as u64);
+    let id = &original.completion.fence.invocation;
+    let accepted = read.read_accepted_catalog_run(&id.run, &[]).unwrap();
+    assert_eq!(accepted.tasks[0].receipt, original);
+    assert_eq!(accepted.tasks[0].attempts.len(), 1);
+    drop(read);
+
+    let empty_source = workspace.join("empty.json");
+    let export = json!({
+        "stream":STREAM, "sealed_through":7, "columns":V2, "changes":changes,
+    })
+    .to_string();
+    write_private(&empty_source, export.as_bytes());
+    let mut empty = profile(2, "daily-empty", &blob_digest(READER));
+    empty["empty_orders"] = json!({
+        "request_key":"schedule-tick-v1:172800", "snapshot":empty_source,
+        "snapshot_sha256":blob_digest(export.as_bytes()), "expected_revision":1,
+        "after":4, "through":7, "schema_version":2,
+    });
+    let empty_path = write_profile("empty-profile.json", &empty);
+    schedule("provision-batch", &empty_path, false);
+    schedule("provision-empty", &empty_path, true);
+    let completed_empty = schedule("wake-once", &empty_path, true);
+    assert_eq!(completed_empty["status"], "admitted");
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(
+        read.checkpoint(STREAM).unwrap(),
+        Checkpoint {
+            revision: 2,
+            cursor: Some(cursor(7))
+        }
+    );
+    assert_eq!(
+        read.capture_batches(STREAM, 2, 0, 2).unwrap().batches,
+        before
+    );
+    assert_eq!(read.trigger_cursor("daily-batch").unwrap().revision, 1);
+    assert_eq!(read.trigger_cursor("daily-empty").unwrap().revision, 1);
+    drop(read);
+
+    let mut fetch = Command::new(engine);
+    fetch.args(["capture", "fetch"]).arg(&workspace).arg(STREAM);
+    if group == "schedule" {
+        fetch.args([
+            "--revision",
+            "1",
+            "--commit",
+            commit,
+            "--materialization",
+            &member.id,
+        ]);
+    } else {
+        fetch.args(["1", commit, &member.id]);
+    }
+    let bytes = fetch.output().unwrap();
+    assert!(bytes.status.success(), "{bytes:?}");
+    assert_eq!(bytes.stdout, ROWS);
+
+    schedule("wake-once", &path, false);
+    fs::remove_file(source).unwrap();
+    fs::remove_file(empty_source).unwrap();
+    fs::rename(workspace.join("cas"), workspace.join("offline-cas")).unwrap();
+    let resolved = schedule("resolve", &path, true);
+    assert_eq!(resolved["capture_receipt"], admitted["capture_receipt"]);
+    assert_eq!(resolved["admission"]["result"], admitted["selected"]);
+    assert_eq!(
+        schedule("resolve", &empty_path, true)["capture_receipt"],
+        completed_empty["capture_receipt"]
+    );
+    schedule("resolve", &wrong, false);
+    assert!(!workspace.join("cas").exists());
+    let policy = blob_digest(b"orders reader policy");
+    let reader_pin = blob_digest(READER);
+    let mapping = format!("{}={reader_pin}", schema(&V1));
+    let pending = if group == "schedule" {
+        run(
+            engine,
+            "capture",
+            "pending",
+            &workspace,
+            &[
+                STREAM,
+                "--cut",
+                "2",
+                "--consumer",
+                "loader",
+                "--target",
+                "warehouse",
+                "--target-incarnation",
+                "target-v1",
+                "--policy",
+                &policy,
+                "--reader",
+                &mapping,
+            ],
+            true,
+        )
+    } else {
+        run(
+            engine,
+            "capture",
+            "pending",
+            &workspace,
+            &[
+                STREAM,
+                "2",
+                "0",
+                "32",
+                "loader",
+                "warehouse",
+                "target-v1",
+                &policy,
+                &mapping,
+            ],
+            true,
+        )
+    };
+    assert_eq!(
+        pending["batches"],
+        json!([{
+            "revision":1, "commit":commit, "schema":schema(&V1),
+            "reader":reader_pin, "materializations":[member.id],
+        }])
+    );
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(read.pending_outcomes(3).unwrap().len(), 2);
+}

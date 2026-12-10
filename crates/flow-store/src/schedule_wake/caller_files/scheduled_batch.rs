@@ -1,20 +1,6 @@
 //! Nondefault trusted caller boundary. No new caller-file format or selector.
 
 use super::*;
-use crate::native_task::{CommandError, SqliteTaskStore};
-use flow_model::{
-    native_task::{Checkpoint, EmptyCapture},
-    result_bundle::{MaterializedOutputContract, ResultBundle},
-};
-
-/// Exact typed operands supplied by the private scheduled-batch owner.
-/// Not a grant: retained selection, registration and declaration must match.
-pub struct BatchOperands<'a> {
-    pub predecessor: &'a Checkpoint,
-    pub capture: &'a EmptyCapture,
-    pub outputs: &'a MaterializedOutputContract,
-    pub bundle: &'a ResultBundle,
-}
 
 /// An exact occurrence recovered from both owner-private slots and joined to
 /// its retained evaluation. This is identity evidence, not authority to pass

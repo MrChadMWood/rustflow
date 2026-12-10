@@ -770,6 +770,48 @@ wake, use `flow schedule resolve "$workspace/daily-empty.json"`. It can return
 the original receipt after the snapshot file is gone. An admission without a
 receipt does not grant permission to run the poll again.
 
+#### Schedule one nonempty orders batch
+
+Use the same owner-private profile and a workspace created by
+`flow capture init`. Choose a distinct trigger and handoff directory for each
+exact occurrence. Replace `empty_orders` with `batch_orders`, retaining
+`request_key`, snapshot, checkpoint, sequence bounds, and schema version. Add
+`member: {"sha256": "sha256:<landing digest>", "bytes": <landing byte count>}`.
+Use the digest of `rustflow/scheduled-orders-batch-reader/v1` as `definition`.
+As for an empty schedule, omit `inputs` and `output_contract` or supply both
+exact pins.
+
+The member pins describe the exact JSON landing array for `(after, through]`,
+without a trailing newline. For example, for a V1 snapshot with one matching
+row, compute the pins over these bytes:
+
+```sh
+rows='[{"seq":1,"order":"A-17","quantity":2}]'
+printf '%s' "$rows" | sha256sum
+printf '%s' "$rows" | wc -c
+```
+
+Use the source owner's exact sealed snapshot digest separately. Both the
+snapshot and landing are bounded to 4 KiB. Set the initial window's
+`expected_revision` and `after` to zero.
+
+```sh
+flow schedule provision-batch "$workspace/daily-batch.json"
+flow schedule wake-once "$workspace/daily-batch.json"
+flow schedule resolve "$workspace/daily-batch.json"
+```
+
+Provisioning registers only metadata. A fresh wake verifies the exact export,
+schema, and member, then accepts the batch into the workspace's ordinary
+`cas` directory. `flow capture pending` and `flow capture fetch` use the same
+exact batch and materialization IDs. A separately provisioned later empty
+occurrence uses the batch's successor checkpoint and leaves that batch
+pending. Resolution uses retained metadata and can return the original
+receipt even when the export and CAS are unavailable; fetching bytes still
+requires the CAS. After an unconfirmed wake, resolve the original handoff.
+An admitted attempt without a receipt remains subject to the existing
+hold-on-loss policy and cannot be relaunched by wake or resolve.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

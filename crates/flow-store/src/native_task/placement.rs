@@ -277,6 +277,7 @@ impl SqliteTaskStore {
         require(!checkpoint::scheduled_empty_contract(
             &invocation.output_contract,
         ))?;
+        require(invocation.definition != checkpoint::scheduled_batch_definition())?;
         if late {
             require(
                 coverage::standalone_output_id(&invocation.id)

@@ -524,6 +524,7 @@ def main(argv=None):
     schedule_commands = schedule.add_subparsers(dest="operation", required=True)
     for verb, help_text in (
         ("provision-empty", "register one exact typed empty orders occurrence"),
+        ("provision-batch", "register one exact typed nonempty orders occurrence"),
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("resolve", "read exact results from the original handoff"),

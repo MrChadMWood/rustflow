@@ -3,9 +3,11 @@
 #[cfg(target_os = "linux")]
 mod caller_files;
 #[cfg(all(target_os = "linux", feature = "operator-scheduled-batch"))]
-pub use caller_files::scheduled_batch::{BatchOperands, RetainedBatchOccurrence};
+pub use caller_files::scheduled_batch::RetainedBatchOccurrence;
 #[cfg(target_os = "linux")]
-pub use caller_files::{CallerCommandFiles, RetainedWakeAdmission, RetainedWakeEvaluation};
+pub use caller_files::{
+    BatchOperands, CallerCommandFiles, RetainedWakeAdmission, RetainedWakeEvaluation,
+};
 
 use flow_core::schedule::{
     DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,

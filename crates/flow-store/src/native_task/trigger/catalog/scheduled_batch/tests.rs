@@ -137,6 +137,143 @@ fn is_conflict<T>(result: Result<T>) -> bool {
 }
 
 #[test]
+fn stock_batch_refuses_substituted_member_and_preserves_original_expired_hold() {
+    use flow_model::native_task::Recovery;
+    let scratch = Scratch::new("stock-scheduled-batch-hold");
+    let path = scratch.path().join("schedule.db");
+    let mut store = SqliteTaskStore::initialize(&path, NS).unwrap();
+    let deployment = store.deployment().clone();
+    let predecessor = Checkpoint::default();
+    let capture = capture(SAMPLE);
+    let outputs = MaterializedOutputContract::new(vec![slot()]).unwrap();
+    let expected_bundle = bundle(ROWS);
+    let batch = BatchOperands {
+        predecessor: &predecessor,
+        capture: &capture,
+        outputs: &outputs,
+        bundle: &expected_bundle,
+    };
+    let cut = batch.cut(&deployment, TRIGGER, KEY, TASK).unwrap();
+    let calendar = calendar();
+    let schedule = DailyCivilSchedule::new(
+        TRIGGER,
+        flow_core::schedule::DailyCivilSpec {
+            first_day: 1,
+            last_day: 1,
+            second_of_day: 0,
+            max_lateness_seconds: 60,
+        },
+        &calendar,
+        &cut,
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    store
+        .provision_daily_batch_capture_schedule(&schedule, KEY, &batch, &mut |_| Ok(()))
+        .unwrap();
+    let cursor = store.trigger_cursor(TRIGGER).unwrap();
+    let ScheduleWake::Prepared(page) = schedule
+        .prepare(&cursor, 86_400, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected due tick")
+    };
+    let wake = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &cursor,
+            observed_utc: 86_400,
+            page_days: 1,
+            evaluation_id: Some(&page.evaluation.id),
+        },
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let WakeProgress::Discovery {
+        selected: Some(command),
+        ..
+    } = wake
+        .wake(&mut store, &schedule, 0, 1, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected one occurrence")
+    };
+    let occurrence = command.occurrence();
+    assert!(is_conflict(store.admit_daily_schedule_occurrence(
+        &schedule,
+        &occurrence.evaluation_id,
+        KEY,
+        &mut |_| Ok(()),
+    )));
+    let ScheduleAdmission::Admitted(id) = store
+        .admit_scheduled_batch_capture(&deployment, &schedule, occurrence, &batch, &mut |_| Ok(()))
+        .unwrap()
+    else {
+        panic!("expected a fresh batch admission")
+    };
+    let worker = store.register_worker("batch-reader").unwrap();
+    let claim = store.claim(&id, &worker, 60_000).unwrap().unwrap();
+    let cas_dir = scratch.path().join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&cas_dir).unwrap();
+    let cas = LocalArtifacts::initialize(&cas_dir, NS).unwrap();
+    let wrong_rows = br#"[{"order":"A-17","quantity":3,"seq":1}]"#;
+    let wrong_bundle = bundle(wrong_rows);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    cas.install(wrong_rows.as_slice(), MAX_BYTES, deadline())
+        .unwrap();
+    let wrong = Completion {
+        commit: "wrong-capture".into(),
+        fence: claim.fence.clone(),
+        status: OutcomeStatus::Succeeded,
+        outcome: capture
+            .batch_outcome_digest(&wrong_bundle.outcome_digest())
+            .unwrap(),
+    };
+    assert!(is_conflict(store.complete_local_capture_batch(
+        &wrong,
+        &wrong_bundle,
+        &capture,
+        &cas,
+        MAX_BYTES,
+        deadline(),
+    )));
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 0 WHERE id = ?1",
+            [&claim.fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(store.recover_expired(&id).unwrap(), Recovery::Held);
+    drop(store);
+    fs::remove_dir_all(&cas_dir).unwrap();
+
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    assert_eq!(
+        store
+            .lookup_scheduled_batch_capture_admission(&deployment, &schedule, occurrence, &batch,)
+            .unwrap(),
+        Some(id.clone())
+    );
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let held = reader.read_catalog_invocation(&id).unwrap().unwrap();
+    assert!(held.accepted.is_none());
+    assert!(held.recovery_hold.is_some());
+    assert!(store.claim(&id, &worker, 60_000).unwrap().is_none());
+    assert!(is_conflict(store.admit_scheduled_batch_capture(
+        &deployment,
+        &schedule,
+        occurrence,
+        &batch,
+        &mut |_| Ok(()),
+    )));
+    assert_eq!(store.checkpoint(SOURCE).unwrap(), predecessor);
+    assert!(store.pending_outcomes(2).unwrap().is_empty());
+}
+
+#[test]
 fn atomically_admits_and_accepts_one_exact_nonempty_scheduled_batch() {
     let scratch = Scratch::new("scheduled-batch-atomic");
     let path = scratch.path().join("schedule.db");

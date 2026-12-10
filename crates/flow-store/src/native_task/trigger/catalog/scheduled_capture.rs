@@ -5,6 +5,7 @@ use crate::native_task::{checkpoint, coverage, write_scope};
 use flow_model::native_task::{Checkpoint, EmptyCapture, InvocationId, valid_digest};
 
 const EMPTY_INPUTS: &str = "rustflow/scheduled-empty-capture-inputs/v1";
+pub(super) const BATCH_INPUTS: &str = "rustflow/scheduled-orders-batch-inputs/v1";
 
 /// Prepared evidence from a trusted source reader. The published cut must be
 /// built for the same deployment, occurrence, predecessor and empty outcome.
@@ -32,7 +33,7 @@ impl ScheduledEmptyCapture<'_> {
             inputs: self.input_pin(deployment, &run, task)?,
             output_contract: checkpoint::scheduled_empty_output_pin().into(),
         };
-        require(cut.digest().is_some() && !private_batch_cut(&cut))?;
+        require(cut.digest().is_some() && !batch_cut(&cut))?;
         Ok(cut)
     }
 
@@ -58,6 +59,7 @@ impl ScheduledEmptyCapture<'_> {
         if expected != active
             || !checkpoint::scheduled_empty_contract(&task.output_contract)
             || task.definition == blob_digest(PRIVATE_BATCH_DEFINITION)
+            || task.definition == checkpoint::scheduled_batch_definition()
             || task.inputs != self.input_pin(active, &task.id.run, &task.id.task)?
         {
             return Err(Rejection::Conflict.into());
@@ -133,7 +135,7 @@ pub(super) fn check_empty_retained(
     check_root_shape(tx, task, 0)
 }
 
-pub(in crate::native_task) fn matches_empty_completion(
+pub(in crate::native_task) fn matches_capture_completion(
     tx: &Connection,
     task: &Invocation,
     deployment: &Deployment,
@@ -141,16 +143,12 @@ pub(in crate::native_task) fn matches_empty_completion(
     outcome: &str,
 ) -> Result<bool> {
     let id = &task.id;
-    if task.inputs
-        != input_pin(
-            EMPTY_INPUTS,
-            deployment,
-            &id.run,
-            &id.task,
-            predecessor,
-            outcome,
-        )?
-    {
+    let domain = if task.definition == checkpoint::scheduled_batch_definition() {
+        BATCH_INPUTS
+    } else {
+        EMPTY_INPUTS
+    };
+    if task.inputs != input_pin(domain, deployment, &id.run, &id.task, predecessor, outcome)? {
         return Ok(false);
     }
     // Quoting the reserved pin on an unrelated direct submission cannot
