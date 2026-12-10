@@ -197,18 +197,31 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
         page.close()
 
 
-def browse_installed_inbox(directory):
+def browse_installed_inbox(directory, *, scheduled=False):
     # The native fixture independently checked the receipt and hold pins
     # before detaching just the sealed frontend generation.
     assert directory.name == "catalog" and set(directory.parent.iterdir()) == {directory}
     root, detail, paths = read_generation(directory, publisher_lock=False)
-    assert detail["id"] == "local-preview-inbox-v1"
     window = detail["capture_window"]
     point = detail["consumption_evidence"]
-    [held] = detail["invocation_evidence"]["points"]
     [pending] = window["pending"]["batches"]
     [held_input] = pending["materializations"]
-    assert window["source_revision_cut"] == "5" and point["source_revision_cut"] == "4"
+    if scheduled:
+        cross = detail["cross_run_delivery"]
+        held = cross["held"]
+        assert "invocation_evidence" not in detail
+        assert detail["id"] == f'load-{point["producer_commit"]}'
+        assert held["invocation"] == {
+            "run": f'load-{pending["commit"]}', "revision": "cut-3", "task": "merge",
+        }
+        assert cross["held_producer_commit"] == pending["commit"]
+        producer_runs = ("producer_run", "empty_run", "held_producer_run")
+        assert len({cross[key] for key in producer_runs}) == len(producer_runs)
+        assert window["source_revision_cut"] == "4" and point["source_revision_cut"] == "3"
+    else:
+        [held] = detail["invocation_evidence"]["points"]
+        assert detail["id"] == "local-preview-inbox-v1"
+        assert window["source_revision_cut"] == "5" and point["source_revision_cut"] == "4"
     assert window["completed_empty"]["landing_materialization"] is None
     assert point["retained_confirmation"] is not None and point["materialization"] != held_input
     assert held["accepted"] is None
@@ -217,18 +230,22 @@ def browse_installed_inbox(directory):
         "held_input": held_input,
         "held_attempt": held["recovery_hold"]["attempt"],
     }
+    if scheduled:
+        joined.update({key: cross[key] for key in (*producer_runs, "held_producer_commit")})
+        joined["held_invocation"] = held["invocation"]
     with sync_playwright() as pw, server(directory.parent) as url:
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
-            browse(browser, url, detail["id"], root, point, paths, joined=joined)
+            browse(browser, url, detail["id"], root, point, paths, joined=joined, cross_run=scheduled)
         finally:
             browser.close()
-    print("Installed ordered inbox: detached SQLite capture, confirmation and hold over GET-only HTTP.")
+    route = "Scheduled cross-run merge" if scheduled else "Installed ordered inbox"
+    print(f"{route}: detached SQLite capture, confirmation and hold over GET-only HTTP.")
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--published-inbox":
-        browse_installed_inbox(Path(sys.argv[2]).resolve(strict=True))
+    if len(sys.argv) == 3 and sys.argv[1] in {"--published-inbox", "--published-scheduled-merge"}:
+        browse_installed_inbox(Path(sys.argv[2]).resolve(strict=True), scheduled=sys.argv[1] == "--published-scheduled-merge")
         return
     flow = Path(sys.argv[1]).resolve(strict=True)
     helper = Path(sys.argv[2]).resolve(strict=True)

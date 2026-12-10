@@ -719,10 +719,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox wheel_installed_ordered_capture_and_stopped_catalog -- --ignored --exact && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-inbox \"$RUSTFLOW_TEST_NATIVE_CATALOG_STATIC_OUTPUT\"",
-        "inputs": "Linux, locked Cargo dependencies, prepared Playwright/Chromium, and flow-local and bin/flow from the same verified installed wheel. Set test paths and executable digests as documented in web/catalog/README.md; use a fresh private output directory.",
-        "covers": "The installed export-capture command publishes one sealed generation with a completed-empty window at revision 5, exact confirmation at cut 4, and a scoped hold on a distinct pending input. Crossed pins and non-private profiles leave the published generation and durable state unchanged. Detached Chromium verifies the pinned generation over GET-only HTTP after native processes and source scratch are gone.",
-        "limitations": "Installed read-only Linux SQLite export over the provisioned same-run capture/inbox fixture. No joined cross-run scheduled merge, historical archive/observation join, partition/check/lineage breadth or independent shared-host claim."
+        "command": "unshare --user --map-root-user --map-auto --mount --propagation private --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \"$fixture\" \"$installed_merge\" --cross-run-static \"$installed_flow_local\" \"$detached\" && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/native_consumption_browser_test.py --published-scheduled-merge \"$detached/catalog\"",
+        "inputs": "Linux mapped roles, locked Cargo dependencies, a matching built local_merge_binding executable and orders_merge_operator, the verified stock wheel's installed flow-local, and prepared Playwright/Chromium. See web/catalog/README.md for paths and the fresh private detached output.",
+        "covers": "The stock exporter seals one coherent generation from the scheduled workspace across distinct producer and consumer runs. It shows a completed-empty window at revision 4, exact cut-3 confirmation, and the original scoped hold on a distinct pending input. Crossed producer pins leave the published generation unchanged. Detached Chromium verifies the sealed generation over GET-only HTTP after native processes and scratch are gone.",
+        "limitations": "Linux SQLite and the bounded orders sidecar; a selected capture/confirmation/hold view. Historical archive and observation join, broader partition/check/lineage reads and independent shared-host qualification remain open."
       }
     },
     {
