@@ -838,8 +838,11 @@ require the separately retained workspace CAS; the backup neither copies
 nor verifies those bytes. Old handles and worker authority cannot start or
 accept new work. Keep the original database inactive; native authority is
 local to each file, and deactivation does not stop a process or fence an
-independent copy. The installed `flow recovery-*` commands still apply to
-the supported local preview, so this capture topology uses the native API.
+independent copy. The installed [scheduled capture recovery
+route](../../runbooks/local-preview.md#restore-a-settled-scheduled-capture-workspace)
+shares the inactive snapshot and activation logic. It restricts the workspace
+to accepted stock scheduled captures, and copy, validation, and activation
+verify every retained landing reference against the workspace CAS.
 
 ### Write-once enforcement boundary
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_scratch::Scratch;
+use crate::{native_task::local_preview::MAX_ARTIFACT_BYTES, test_scratch::Scratch};
 use flow_model::{
     identity::blob_digest,
     preview_submission::PreviewSubmission,

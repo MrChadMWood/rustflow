@@ -812,6 +812,36 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
+#### Restore a settled scheduled capture workspace
+
+The same `flow recovery-*` commands used for ordinary SQLite workflows also
+support a workspace containing only accepted stock scheduled orders captures.
+Stop orchestrating the source and keep its database inactive after the copy.
+Use a fresh, owner-private directory for the restored workspace and the
+incarnation returned by `recovery-status` for `old`:
+
+```sh
+flow recovery-status --db "$workspace/native.sqlite"
+flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+  --target-db "$restored/native.sqlite" --artifact-root "$workspace/cas"
+flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$old" \
+  --artifact-root "$workspace/cas"
+flow recovery-activate --db "$restored/native.sqlite" --expect-incarnation "$old" \
+  --artifact-root "$workspace/cas"
+```
+
+Copy, validation, and activation check retained landing bytes against their
+original references. The metadata copy leaves the CAS in place; when deploying
+the restored workspace, provision those exact bytes under `$restored/cas`
+for `flow capture fetch` and future polls. No original source export is required
+for restore. The restored database retains the workspace namespace, receipts,
+checkpoint, and fixed-cut backlog. Use the returned fresh incarnation for new
+schedule profiles; pre-restore profiles carry stale write authority.
+
+This route refuses unadmitted or unresolved schedules, manual captures mixed
+into the workspace, and histories containing destination consumption work.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

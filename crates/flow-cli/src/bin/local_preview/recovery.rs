@@ -1,7 +1,7 @@
 //! Recovery administration never loads user source or launches a worker.
 
 use super::{Error, NAMESPACE, Result, absolute_path, store, write_response};
-use flow_model::native_task::{Deployment, valid_key};
+use flow_model::native_task::{Deployment, TaskCommands, valid_key};
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use flow_store_postgres::PostgresTasks;
 use serde::Serialize;
@@ -116,11 +116,12 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
         target,
         root,
     } = Request::parse(op, args)?;
-    let cas = root
-        .as_deref()
-        .map(|path| LocalArtifacts::open(path, NAMESPACE))
-        .transpose()
-        .map_err(|_| Error::Artifact)?;
+    let open_cas = |namespace: &str| {
+        root.as_deref()
+            .map(|path| LocalArtifacts::open(path, namespace))
+            .transpose()
+            .map_err(|_| Error::Artifact)
+    };
     let expected = expected.as_deref().unwrap_or_default();
     let (deployment, active) = match backend {
         Backend::Sqlite(path) => match op {
@@ -131,6 +132,12 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
                 let source = path.canonicalize().map_err(|_| Error::Recovery)?;
                 let target = store::rerun_target(&source, &target.ok_or(Error::Usage)?)?;
                 store::require_fresh_sqlite(&target)?;
+                let cas = if root.is_some() {
+                    let reader = store::open_sqlite_read_only(&source)?;
+                    open_cas(&reader.deployment().namespace)?
+                } else {
+                    None
+                };
                 (
                     SqliteTaskStore::copy_local_preview(&source, &target, expected, cas.as_ref())
                         .map_err(|_| Error::Recovery)?,
@@ -144,6 +151,7 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
                     SqliteTaskStore::open(&path)
                 }
                 .map_err(|_| Error::Recovery)?;
+                let cas = open_cas(&store.deployment().namespace)?;
                 let deployment = match op {
                     Operation::Deactivate => store.deactivate_local_preview(expected),
                     Operation::Validate => {
@@ -159,6 +167,7 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
             }
         },
         Backend::Postgres => {
+            let cas = open_cas(NAMESPACE)?;
             let endpoint = SocketEndpoint::from_env()?;
             // Validation may take the same exclusion lock as activation, even
             // though it does not change retained state.

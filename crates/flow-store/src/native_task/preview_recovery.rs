@@ -1,13 +1,11 @@
-//! Recovery for the installed, unconfigured Linux preview only.
+//! Recovery for unconfigured workflows and settled scheduled capture.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
 //! cannot silently skip inherited references.
 
 use super::{
-    local_preview::{
-        MAX_ARTIFACT_BYTES, NAMESPACE, TaskState, preview_artifact, preview_value_artifact,
-    },
+    local_preview::{NAMESPACE, TaskState, preview_artifact, preview_value_artifact},
     preview_rerun_target::read_validated_link,
     restore, *,
 };
@@ -21,7 +19,7 @@ impl SqliteTaskStore {
     pub fn local_preview_recovery_status(&self) -> Result<(Deployment, bool)> {
         let tx = self.conn.unchecked_transaction()?;
         let active = check_authority(&tx, &self.deployment, &self.deployment.incarnation)?;
-        validate_preview(&tx)?;
+        validate_preview(&tx, &self.deployment.namespace)?;
         tx.commit()?;
         Ok((self.deployment.clone(), active))
     }
@@ -31,7 +29,7 @@ impl SqliteTaskStore {
     pub fn deactivate_local_preview(&mut self, expected: &str) -> Result<Deployment> {
         self.write(|tx, deployment| {
             check_authority(tx, deployment, expected)?;
-            validate_preview(tx)?;
+            validate_preview(tx, &deployment.namespace)?;
             tx.execute("UPDATE deployment SET active = 0 WHERE singleton = 1", [])?;
             Ok(deployment.clone())
         })
@@ -92,19 +90,21 @@ impl SqliteTaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         validate_inactive(&tx, &self.deployment, expected, cas)?;
-        let deployment = restore::activate(&tx, NAMESPACE)?;
+        let deployment = restore::activate(&tx, &self.deployment.namespace)?;
         tx.commit()?;
         Ok(deployment)
     }
 }
 
 fn check_authority(conn: &Connection, attached: &Deployment, expected: &str) -> Result<bool> {
-    if attached.namespace != NAMESPACE || attached.incarnation != expected {
+    if !flow_model::identity::is_event_id("workspace", &attached.namespace)
+        || attached.incarnation != expected
+    {
         return Err(Rejection::Conflict.into());
     }
     let active: Option<bool> = conn.query_row(
         "SELECT active FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2",
-        params![NAMESPACE, expected],
+        params![attached.namespace, expected],
         |row| row.get(0),
     ).optional()?;
     let active = active.ok_or(Rejection::Conflict)?;
@@ -132,27 +132,32 @@ fn validate_inactive(
     cas: Option<&LocalArtifacts>,
 ) -> Result<()> {
     require_inactive(conn, attached, expected)?;
-    let references = validate_preview(conn)?;
+    let references = validate_preview(conn, &attached.namespace)?;
     if !references.is_empty() {
         let cas = cas.ok_or(CommandError::Artifact(flow_model::Error(
             "ARTIFACT_UNAVAILABLE",
         )))?;
         let deadline = Instant::now() + Duration::from_secs(30);
         for reference in references {
-            cas.read_verified(&reference, MAX_ARTIFACT_BYTES, deadline)
+            // Each supported projection bounds the retained reference before
+            // this read (ordinary preview values or scheduled landing bytes).
+            cas.read_verified(&reference, reference.byte_count(), deadline)
                 .map_err(CommandError::Artifact)?;
         }
     }
     Ok(())
 }
 
-fn validate_preview(conn: &Connection) -> Result<Vec<ArtifactRef>> {
+fn validate_preview(conn: &Connection, namespace: &str) -> Result<Vec<ArtifactRef>> {
     let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
+    if namespace != NAMESPACE {
+        return validate_capture_preview(conn, namespace);
+    }
     let (_, tasks) = read_unconfigured_graph(conn)?;
     if tasks.is_empty() {
         return Err(Rejection::Conflict.into());
@@ -189,6 +194,51 @@ fn validate_preview(conn: &Connection) -> Result<Vec<ArtifactRef>> {
                     references.push(reference);
                 }
             }
+        }
+    }
+    Ok(references)
+}
+
+fn validate_capture_preview(conn: &Connection, namespace: &str) -> Result<Vec<ArtifactRef>> {
+    // The installed boundary is a source-only workspace: exactly one accepted
+    // capture invocation per registration, and no other invocations. Native
+    // history validation then checks each stock cut and its receipt and refuses
+    // private batch cuts, outstanding admissions, and ordered consumption.
+    let capture_only: bool = conn.query_row(
+        "SELECT (SELECT count(*) FROM invocation) = (SELECT count(*) FROM daily_schedule_registration)
+            AND EXISTS (SELECT 1 FROM invocation)
+            AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
+            AND NOT EXISTS (SELECT 1 FROM invocation i
+                LEFT JOIN accepted a USING (run, revision, task)
+                WHERE a.commit_id IS NULL OR a.captured != 1 OR a.reconciled != 0
+                   OR (i.definition != ?1 AND i.output_contract != ?2))",
+        params![
+            checkpoint::scheduled_batch_definition(),
+            checkpoint::scheduled_empty_output_pin()
+        ],
+        |row| row.get(0),
+    )?;
+    require(capture_only)?;
+    restore::validate_history(conn)?;
+
+    let mut references = Vec::new();
+    let mut captures =
+        conn.prepare("SELECT a.run, a.revision, a.task, a.commit_id, a.bundled FROM accepted a")?;
+    let mut rows = captures.query([])?;
+    while let Some(row) = rows.next()? {
+        require(trigger::has_capture_admission(
+            conn,
+            &InvocationId {
+                run: row.get(0)?,
+                revision: row.get(1)?,
+                task: row.get(2)?,
+            },
+        )?)?;
+        if row.get::<_, bool>(4)? {
+            let commit: String = row.get(3)?;
+            let bundle = SqliteTaskStore::read_bundle_at(conn, namespace, &commit)?
+                .ok_or(CommandError::Format)?;
+            references.extend(bundle.artifacts().cloned());
         }
     }
     Ok(references)

@@ -62,6 +62,7 @@ fn journey(engine: &Path, group: &str) {
     let provisioned = schedule("provision-batch", &path, true);
     assert_eq!(provisioned["status"], "provisioned");
     assert_eq!(schedule("provision-batch", &path, true), provisioned);
+    run(engine, "recovery-status", "--db", &db, &[], false);
     write_private(&source, export.as_bytes());
 
     let mut wrong = batch.clone();
@@ -176,49 +177,52 @@ fn journey(engine: &Path, group: &str) {
     let policy = blob_digest(b"orders reader policy");
     let reader_pin = blob_digest(READER);
     let mapping = format!("{}={reader_pin}", schema(&V1));
-    let pending = if group == "schedule" {
-        run(
-            engine,
-            "capture",
-            "pending",
-            &workspace,
-            &[
-                STREAM,
-                "--cut",
-                "2",
-                "--consumer",
-                "loader",
-                "--target",
-                "warehouse",
-                "--target-incarnation",
-                "target-v1",
-                "--policy",
-                &policy,
-                "--reader",
-                &mapping,
-            ],
-            true,
-        )
-    } else {
-        run(
-            engine,
-            "capture",
-            "pending",
-            &workspace,
-            &[
-                STREAM,
-                "2",
-                "0",
-                "32",
-                "loader",
-                "warehouse",
-                "target-v1",
-                &policy,
-                &mapping,
-            ],
-            true,
-        )
+    let pending_at = |workspace: &Path, cut: &str| {
+        if group == "schedule" {
+            run(
+                engine,
+                "capture",
+                "pending",
+                workspace,
+                &[
+                    STREAM,
+                    "--cut",
+                    cut,
+                    "--consumer",
+                    "loader",
+                    "--target",
+                    "warehouse",
+                    "--target-incarnation",
+                    "target-v1",
+                    "--policy",
+                    &policy,
+                    "--reader",
+                    &mapping,
+                ],
+                true,
+            )
+        } else {
+            run(
+                engine,
+                "capture",
+                "pending",
+                workspace,
+                &[
+                    STREAM,
+                    cut,
+                    "0",
+                    "32",
+                    "loader",
+                    "warehouse",
+                    "target-v1",
+                    &policy,
+                    &mapping,
+                ],
+                true,
+            )
+        }
     };
+    let pending = pending_at(&workspace, "2");
     assert_eq!(
         pending["batches"],
         json!([{
@@ -228,4 +232,101 @@ fn journey(engine: &Path, group: &str) {
     );
     let read = SqliteTaskStore::open_read_only(&db).unwrap();
     assert_eq!(read.pending_outcomes(3).unwrap().len(), 2);
+
+    let restored = scratch.0.join("restored");
+    fs::DirBuilder::new().mode(0o700).create(&restored).unwrap();
+    let target = restored.join("native.sqlite");
+    let cas = restored.join("cas");
+    let old = initialized["incarnation"].as_str().unwrap();
+    let expect = ["--expect-incarnation", old];
+    let recover = |op, db: &Path, args: &[&str], ok| run(engine, op, "--db", db, args, ok);
+    let copy = |ok| {
+        recover(
+            "recovery-copy",
+            &db,
+            &[
+                expect[0],
+                expect[1],
+                "--target-db",
+                target.to_str().unwrap(),
+                "--artifact-root",
+                cas.to_str().unwrap(),
+            ],
+            ok,
+        )
+    };
+    let retained = [
+        expect[0],
+        expect[1],
+        "--artifact-root",
+        cas.to_str().unwrap(),
+    ];
+    fs::rename(workspace.join("offline-cas"), &cas).unwrap();
+    assert_eq!(recover("recovery-status", &db, &[], true)["active"], true);
+    copy(false);
+    let inactive = recover("recovery-deactivate", &db, &expect, true);
+    assert_eq!(inactive["active"], false);
+    let blob = cas
+        .join(initialized["namespace"].as_str().unwrap())
+        .join(member.artifact.local_blob_name().unwrap());
+    let moved = restored.join("offline-member");
+    fs::rename(&blob, &moved).unwrap();
+    copy(false);
+    assert!(!target.exists());
+    fs::rename(&moved, &blob).unwrap();
+    assert_eq!(copy(true), inactive);
+    assert_eq!(
+        recover("recovery-validate", &target, &retained, true),
+        inactive
+    );
+
+    fs::rename(&blob, &moved).unwrap();
+    write_private(&blob, &[b'x'; ROWS.len()]);
+    recover("recovery-activate", &target, &retained, false);
+    assert_eq!(recover("recovery-status", &target, &[], true), inactive);
+    fs::rename(&moved, &blob).unwrap();
+    let active = recover("recovery-activate", &target, &retained, true);
+    assert_eq!(active["active"], true);
+    assert_eq!(active["namespace"], initialized["namespace"]);
+    assert_ne!(active["incarnation"], old);
+    recover("recovery-deactivate", &target, &expect, false);
+    assert_eq!(recover("recovery-status", &db, &[], true), inactive);
+    assert_eq!(pending_at(&restored, "1")["batches"], pending["batches"]);
+    assert_eq!(pending_at(&restored, "2"), pending);
+    let read = SqliteTaskStore::open_read_only(&target).unwrap();
+    for receipt in [
+        admitted["capture_receipt"].clone(),
+        completed_empty["capture_receipt"].clone(),
+    ] {
+        let receipt: Receipt = serde_json::from_value(receipt).unwrap();
+        assert_eq!(
+            read.lookup(&receipt.completion.commit).unwrap(),
+            Some(receipt)
+        );
+    }
+    drop(read);
+
+    let source = restored.join("next.json");
+    let export = json!({
+        "stream":STREAM, "sealed_through":8, "columns":V2, "changes":changes,
+    })
+    .to_string();
+    write_private(&source, export.as_bytes());
+    let mut next = profile(3, "daily-after-restore", &blob_digest(READER));
+    next["native_db"] = json!(target);
+    next["empty_orders"] = json!({
+        "request_key":"schedule-tick-v1:259200", "snapshot":source,
+        "snapshot_sha256":blob_digest(export.as_bytes()), "expected_revision":2,
+        "after":7, "through":8, "schema_version":2,
+    });
+    let stale_profile = write_profile("stale-profile.json", &next);
+    schedule("provision-empty", &stale_profile, false);
+    next["incarnation"] = active["incarnation"].clone();
+    let fresh_profile = write_profile("fresh-profile.json", &next);
+    schedule("provision-empty", &fresh_profile, true);
+    assert_eq!(
+        schedule("wake-once", &fresh_profile, true)["status"],
+        "admitted"
+    );
+    assert_eq!(pending_at(&restored, "3")["batches"], pending["batches"]);
 }
