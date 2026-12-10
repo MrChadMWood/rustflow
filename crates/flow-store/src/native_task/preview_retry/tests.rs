@@ -96,7 +96,11 @@ fn retry_safe_preview_requires_the_original_expired_prefix_and_fences_old_comple
     assert!(store.submit_local_preview_plan(&mixed).is_err());
     assert!(
         store
-            .submit_local_preview_plan_with_control(&plan, None, &[hold.id.task.clone()])
+            .submit_local_preview_plan_with_control(
+                &plan,
+                None,
+                std::slice::from_ref(&hold.id.task),
+            )
             .is_err()
     );
     assert!(
