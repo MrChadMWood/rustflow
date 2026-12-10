@@ -104,11 +104,10 @@ source archive, copied subdirectory, uncommitted source, or via an editable or
 separate metadata build. This is local-only, not a publication path or added
 platform qualification.
 
-The offline direct-builder `--deferral72` selector is a separate
-[private candidate check](ordinary-sqlite-deferral.md#coordinator-handoff-exact-offline-cp313-and-cp314-lanes).
-It is not a PEP 517 setting, an ordinary install option or approval to build or
-publish that candidate. Omitting the selector keeps the ordinary payload and
-version above.
+Authored [SQLite checkpoint deferral](ordinary-sqlite-deferral.md) is in the
+stock payload with one native binary. Use the
+[exact stock wheel scenario](ordinary-sqlite-deferral.md#exact-stock-wheel-scenario)
+to verify it in a fresh ordinary install.
 
 ## Alpha Preview artifacts
 

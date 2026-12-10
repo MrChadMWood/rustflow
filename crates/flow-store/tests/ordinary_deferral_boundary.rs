@@ -1,8 +1,7 @@
-//! Format-70 boundary proof; no fake cooperative continuation is installed.
+//! Distinguish cooperative deferral from retry and replacement checkpoints.
 #![cfg(all(
     target_os = "linux",
     not(any(
-        feature = "sqlite-deferral-candidate",
         feature = "sqlite-mapped-admission-candidate",
         feature = "sqlite-mapped-claim-candidate"
     )),
@@ -109,7 +108,7 @@ fn accept(store: &mut SqliteTaskStore, fence: &Fence) {
 }
 
 #[test]
-fn format_70_ordinary_retry_and_checkpoint_cannot_acknowledge_a_cooperative_end() {
+fn ordinary_retry_and_replacement_checkpoint_cannot_acknowledge_a_cooperative_end() {
     let scratch = Scratch::new();
     let db = scratch.0.join("native.sqlite");
     let mut origin = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
@@ -117,10 +116,7 @@ fn format_70_ordinary_retry_and_checkpoint_cannot_acknowledge_a_cooperative_end(
     let format: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(
-        format, 70,
-        "revisit this format-specific refusal on a successor"
-    );
+    assert_eq!(format, 78);
     let cas_path = scratch.0.join("cas");
     fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
     let cas = LocalArtifacts::initialize(&cas_path, NAMESPACE).unwrap();
@@ -186,7 +182,7 @@ fn format_70_ordinary_retry_and_checkpoint_cannot_acknowledge_a_cooperative_end(
         .unwrap_err();
     assert_eq!(
         rejected.sqlite_error().unwrap().extended_code,
-        rusqlite::ffi::SQLITE_CONSTRAINT_CHECK,
+        rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER,
     );
     assert!(peer.pending_outcomes(16).unwrap().is_empty());
     assert!(

@@ -93,10 +93,6 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub deadline_at_ms: Option<i64>,
-    #[cfg(any(
-        feature = "sqlite-deferral-ordinary-candidate",
-        all(test, feature = "sqlite-deferral-worker-test")
-    ))]
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -130,20 +126,12 @@ fn present_semantic_yield<'de, D: Deserializer<'de>>(
     SemanticYield::deserialize(d).map(Some)
 }
 
-#[cfg(any(
-    feature = "sqlite-deferral-ordinary-candidate",
-    all(test, feature = "sqlite-deferral-worker-test")
-))]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeferralContract {
     CheckpointV1,
 }
 
-#[cfg(any(
-    feature = "sqlite-deferral-ordinary-candidate",
-    all(test, feature = "sqlite-deferral-worker-test")
-))]
 fn present_deferral<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<DeferralContract>, D::Error> {
@@ -344,38 +332,29 @@ pub fn identifier(name: &str) -> bool {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, false, false)
+        Self::read_inner(stdin, false, false, false)
     }
 
-    /// The only entry allowed to lower an author declaration into RetrySafe.
+    /// The only entry allowed to lower RetrySafe or a cooperative checkpoint.
     pub fn read_ordinary_sqlite(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, false, true)
+        Self::read_inner(stdin, false, false, true)
     }
 
     pub fn read_sqlite_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true, false, false)
+        Self::read_inner(stdin, false, true, false)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true, false, false, false)
-    }
-
-    #[cfg(any(
-        feature = "sqlite-deferral-ordinary-candidate",
-        all(test, feature = "sqlite-deferral-worker-test")
-    ))]
-    pub(super) fn read_deferral_candidate(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, true, false)
+        Self::read_inner(stdin, true, false, false)
     }
 
     fn read_inner(
         stdin: impl Read,
         materialization: bool,
         allow_object_repair: bool,
-        _deferral_candidate: bool,
-        allow_loss_recovery: bool,
+        ordinary_sqlite: bool,
     ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
@@ -388,11 +367,7 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
-        #[cfg(any(
-            feature = "sqlite-deferral-ordinary-candidate",
-            all(test, feature = "sqlite-deferral-worker-test")
-        ))]
-        plan.validate_deferral(_deferral_candidate)?;
+        plan.validate_deferral(ordinary_sqlite)?;
         #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
             return Err(Error::Contract);
@@ -408,7 +383,7 @@ impl Plan {
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
-                && (!allow_loss_recovery
+                && (!ordinary_sqlite
                     || plan.artifacts
                     || plan.placement.is_some()
                     || plan.repair_source.is_some()
@@ -469,29 +444,33 @@ impl Plan {
         Ok(plan)
     }
 
-    #[cfg(any(
-        feature = "sqlite-deferral-ordinary-candidate",
-        all(test, feature = "sqlite-deferral-worker-test")
-    ))]
-    fn validate_deferral(&self, candidate: bool) -> Result<()> {
+    fn validate_deferral(&self, ordinary_sqlite: bool) -> Result<()> {
         let mut opted_in = self.tasks.iter().filter(|task| task.deferral.is_some());
-        let first = opted_in.next();
-        if candidate {
-            if first.is_none_or(|task| !task.inputs.is_empty() || !task.after.is_empty())
-                || opted_in.next().is_some()
-                || self.has_all_done()
-                || self.has_objects()
-                || self.artifacts
-                || self.placement.is_some()
-                || self.repair_source.is_some()
-                || self.tasks.iter().any(|task| !task.assets.is_empty())
-            {
-                return Err(Error::Contract);
-            }
-        } else if first.is_some() {
+        let Some(root) = opted_in.next() else {
+            return Ok(());
+        };
+        if !ordinary_sqlite
+            || !flow_store::native_task::SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL
+            || !root.inputs.is_empty()
+            || !root.after.is_empty()
+            || opted_in.next().is_some()
+            || self.has_all_done()
+            || self.has_objects()
+            || self.artifacts
+            || self.placement.is_some()
+            || self.repair_source.is_some()
+            || self
+                .tasks
+                .iter()
+                .any(|task| !task.assets.is_empty() || task.loss_policy.is_some())
+        {
             return Err(Error::Contract);
         }
         Ok(())
+    }
+
+    pub fn has_deferral(&self) -> bool {
+        self.tasks.iter().any(|task| task.deferral.is_some())
     }
 
     pub fn has_all_done(&self) -> bool {

@@ -57,11 +57,7 @@ sqlite-semantic-yield-candidate = []
 # Enables an explicit disposable transport fixture, not a shipped selector.
 remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
 # Compiles the private Linux flow-local worker fixture only in a test harness.
-sqlite-deferral-worker-test = ["flow-store/sqlite-deferral-candidate"]
-# Source-only selector for the ordinary format-72 lifecycle; not packaged.
-sqlite-deferral-ordinary-candidate = ["sqlite-deferral-worker-test"]
-# Private sidecar only: not a format-70 engine and not a public CLI.
-sqlite-deferral-package-candidate = ["sqlite-deferral-ordinary-candidate"]
+sqlite-deferral-worker-test = []
 operator-publication-owner = ["dep:tokio-postgres", "flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]

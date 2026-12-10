@@ -245,7 +245,7 @@ fn freshness_fixture_schema_isolated_from_configured_native_formats() {
         SqliteTaskStore::open_freshness_fixture(&stock, true),
         Err(CommandError::Format)
     ));
-    if FORMAT_VERSION != 70 {
+    if !SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL {
         assert!(matches!(
             SqliteTaskStore::initialize_freshness_fixture(&fixture, "test-namespace"),
             Err(CommandError::Format)
@@ -267,6 +267,18 @@ fn freshness_fixture_schema_isolated_from_configured_native_formats() {
     let mut candidate =
         SqliteTaskStore::initialize_freshness_fixture(&fixture, "test-namespace").unwrap();
     assert_eq!(version(&candidate.conn), 76);
+    assert!(!super::ordinary_deferral::enabled(&candidate.conn).unwrap());
+    assert!(
+        !candidate
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'ordinary_deferral')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    );
+    drop(SqliteTaskStore::open_freshness_fixture(&fixture, true).unwrap());
     assert!(matches!(
         SqliteTaskStore::open(&fixture),
         Err(CommandError::Format)
@@ -286,7 +298,7 @@ fn freshness_fixture_schema_isolated_from_configured_native_formats() {
         Err(CommandError::Format)
     ));
     assert!(!unused.exists());
-    for marker in 70..=75 {
+    for marker in [70, 71, 72, 73, 74, 75, 77, 78] {
         candidate
             .conn
             .pragma_update(None, "user_version", marker)

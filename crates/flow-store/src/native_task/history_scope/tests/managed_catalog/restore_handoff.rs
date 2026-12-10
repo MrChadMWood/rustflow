@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::native_task::{
+    FORMAT_VERSION,
     history_scope::restore_handoff::{
         self as scoped, Handoff, Prepared, pending, preparation, prepare, reopen_source,
     },
@@ -18,23 +19,7 @@ fn active(store: &SqliteTaskStore) -> bool {
 
 #[test]
 fn restore_sidecar_requires_explicit_opt_in_in_both_directions() {
-    #[cfg(feature = "sqlite-deferral-candidate")]
-    let native_version = 72;
-    #[cfg(feature = "sqlite-mapped-admission-candidate")]
-    let native_version = 73;
-    #[cfg(all(
-        feature = "sqlite-mapped-claim-candidate",
-        not(feature = "sqlite-mapped-result-candidate")
-    ))]
-    let native_version = 74;
-    #[cfg(feature = "sqlite-mapped-result-candidate")]
-    let native_version = 75;
-    #[cfg(not(any(
-        feature = "sqlite-deferral-candidate",
-        feature = "sqlite-mapped-admission-candidate",
-        feature = "sqlite-mapped-claim-candidate"
-    )))]
-    let native_version = 70;
+    let native_version = FORMAT_VERSION;
     for (f, version, restore_tables, staging_tables) in [
         (Fixture::new(), 2, 0, 0),
         (fixture(), 3, 2, 0),

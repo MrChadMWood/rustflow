@@ -41,10 +41,6 @@ pub(super) const CONFIG_BATCH: &str = "RUSTFLOW_CONFIG_BATCH_SIZE";
 #[cfg(test)]
 pub(super) const CONFIG_TOKEN: &str = "RUSTFLOW_SECRET_CONFIG_TOKEN";
 
-#[cfg(any(
-    feature = "sqlite-deferral-ordinary-candidate",
-    all(test, feature = "sqlite-deferral-worker-test")
-))]
 #[path = "authored_deferral.rs"]
 pub(super) mod authored_deferral;
 #[cfg(all(test, feature = "sqlite-deferral-worker-test"))]
@@ -68,8 +64,10 @@ pub(super) enum Launch<'a> {
     Direct(&'a Path),
     #[cfg(test)]
     TypedConfig(&'a ConfigLauncher<'a>),
-    #[cfg(feature = "sqlite-deferral-package-candidate")]
-    DeferralPackage(&'a Path),
+    AuthoredCheckpoint {
+        python: &'a Path,
+        package: &'a Path,
+    },
     #[allow(dead_code, reason = "internal launch choice; no public selector")]
     Trusted {
         provisioned: &'a TrustedLaunch<'a>,
@@ -561,15 +559,28 @@ fn exchange_inner(
                 .stderr(Stdio::null());
             (command, Ownership::Direct)
         }
-        #[cfg(feature = "sqlite-deferral-package-candidate")]
-        Launch::DeferralPackage(python) => {
+        Launch::AuthoredCheckpoint { python, package } => {
             if socket_mode || fixture_arg.is_some() {
                 return Err(Error::Child);
             }
-            (
-                super::deferral_package::worker(python, module)?,
-                Ownership::Direct,
-            )
+            let mut command = Command::new(python);
+            command
+                .args([
+                    "-ISB",
+                    "-c",
+                    "import importlib.util, runpy, sys\n\
+                     sys.pycache_prefix = '/dev/null'\n\
+                     spec = importlib.util.spec_from_file_location('flow_sdk', sys.argv.pop(1))\n\
+                     package = importlib.util.module_from_spec(spec)\n\
+                     sys.modules['flow_sdk'] = package\n\
+                     spec.loader.exec_module(package)\n\
+                     runpy.run_module(sys.argv.pop(1), run_name='__main__')",
+                ])
+                .arg(package.join("__init__.py"))
+                .arg(module)
+                .env_clear()
+                .stderr(Stdio::null());
+            (command, Ownership::Direct)
         }
         Launch::Trusted {
             provisioned,

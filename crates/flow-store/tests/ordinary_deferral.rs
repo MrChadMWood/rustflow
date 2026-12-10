@@ -1,5 +1,11 @@
-//! Real native, ordinary claim/deferral/continuation on one disposable SQLite WAL.
-#![cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+//! Stock native claim, deferral and continuation on one disposable SQLite WAL.
+#![cfg(all(
+    target_os = "linux",
+    not(any(
+        feature = "sqlite-mapped-admission-candidate",
+        feature = "sqlite-mapped-claim-candidate"
+    ))
+))]
 
 use flow_model::{
     identity::blob_digest,
@@ -51,7 +57,7 @@ impl Drop for Scratch {
 }
 
 fn task(name: &str) -> Invocation {
-    let revision = blob_digest(b"format 72 ordinary fixture");
+    let revision = blob_digest(b"ordinary deferral fixture");
     Invocation {
         id: InvocationId {
             run: RUN.into(),
@@ -152,7 +158,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 72);
+    assert_eq!(version, 78);
     let first = first_store
         .claim(&source.id, &worker, MAX_LEASE_MS)
         .unwrap()
@@ -252,7 +258,12 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
         peer.record_preview_retry(&first.fence),
         Err(CommandError::Rejected(Rejection::Stale))
     ));
-    assert!(peer.local_preview_snapshot().is_err());
+    assert!(peer.local_preview_snapshot().unwrap().iter().any(|task| {
+        task.name == source.id.task
+            && matches!(task.state, flow_store::native_task::local_preview::TaskState::Deferred {
+                eligible_at_ms
+            } if eligible_at_ms == ack.eligible_at_ms)
+    }));
     assert!(
         peer.activate_placement(None, &PolicySnapshot::default())
             .is_err()

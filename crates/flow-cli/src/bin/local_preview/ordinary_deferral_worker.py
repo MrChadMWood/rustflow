@@ -1,4 +1,4 @@
-"""Trusted source for the private format-72 worker fixture."""
+"""Trusted source for the test-only native deferral worker fixture."""
 
 import json
 

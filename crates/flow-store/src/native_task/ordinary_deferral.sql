@@ -43,11 +43,22 @@ BEGIN
 END;
 
 CREATE TRIGGER ordinary_deferral_closed_attempt_replace BEFORE INSERT ON attempt
-WHEN EXISTS (SELECT 1 FROM attempt WHERE id = NEW.id AND state = 'deferred')
+WHEN NEW.state = 'deferred'
+  OR EXISTS (SELECT 1 FROM attempt WHERE id = NEW.id AND state = 'deferred')
   OR EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task,epoch) = (NEW.run,NEW.revision,NEW.task,NEW.epoch)
         AND state = 'deferred')
 BEGIN
     SELECT RAISE(ABORT, 'deferred writer is immutable');
+END;
+
+CREATE TRIGGER ordinary_deferral_mark_attempt BEFORE UPDATE OF state ON attempt
+WHEN NEW.state = 'deferred'
+  AND (OLD.state != 'dispatch' OR NOT EXISTS (
+      SELECT 1 FROM ordinary_deferral
+      WHERE (run,revision,task,epoch) = (OLD.run,OLD.revision,OLD.task,OLD.epoch)
+  ))
+BEGIN
+    SELECT RAISE(ABORT, 'deferred writer requires its checkpoint record');
 END;
 
 CREATE TRIGGER ordinary_deferral_extra_epoch BEFORE UPDATE OF epoch ON invocation

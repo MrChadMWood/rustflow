@@ -34,7 +34,7 @@ impl SqliteTaskStore {
         let snapshot = source
             .conn
             .transaction_with_behavior(TransactionBehavior::Deferred)?;
-        #[cfg(feature = "sqlite-deferral-candidate")]
+        #[cfg(target_os = "linux")]
         super::ordinary_deferral::refuse_present(&snapshot)?;
         let active: bool = snapshot.query_row(
             "SELECT active FROM deployment WHERE singleton = 1",
@@ -270,7 +270,7 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    #[cfg(feature = "sqlite-deferral-candidate")]
+    #[cfg(target_os = "linux")]
     super::ordinary_deferral::refuse_present(conn)?;
     if super::ordered_consumption::present(conn)?
         || super::executable_origin::present(conn)?

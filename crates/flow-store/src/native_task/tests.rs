@@ -7,6 +7,42 @@ mod cancellation;
 mod discovery;
 mod placement;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn private_sensor_schema_remains_exact_beside_stock_deferral() {
+    if !SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL {
+        return;
+    }
+    let scratch = Scratch::new("native-sensor-schema-isolation");
+    let path = scratch.path().join("sensor.db");
+    let schema = NativeSchema::SensorFixture;
+    let fixture = SqliteTaskStore::initialize_schema(&path, "deployment", schema).unwrap();
+    assert_eq!(schema.version().unwrap(), 77);
+    assert!(
+        !fixture
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'ordinary_deferral')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    );
+    assert!(matches!(
+        SqliteTaskStore::open(&path),
+        Err(CommandError::Format)
+    ));
+    drop(SqliteTaskStore::load_existing_schema(connect(&path).unwrap(), schema).unwrap());
+    fixture
+        .conn
+        .pragma_update(None, "user_version", FORMAT_VERSION)
+        .unwrap();
+    assert!(matches!(
+        SqliteTaskStore::open(&path),
+        Err(CommandError::Format)
+    ));
+}
+
 #[test]
 fn read_only_open_reads_live_wal_and_refuses_task_writes() {
     let scratch = Scratch::new("native-read-only");

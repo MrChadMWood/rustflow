@@ -1,4 +1,4 @@
-//! Private authored worker transport; the ordinary loop owns transitions.
+//! Authored checkpoint transport; the ordinary loop owns transitions.
 use super::{
     super::{
         AttemptResult, Entry, check_claim, predecessor_bundle,
@@ -18,9 +18,75 @@ use flow_store::native_task::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 const MODULE: &str = "flow_sdk._local_deferral_worker";
+
+macro_rules! sdk_source {
+    ($name:literal) => {
+        (
+            $name,
+            include_bytes!(concat!("../../../../../python/flow_sdk/", $name)) as &[u8],
+        )
+    };
+}
+
+const PACKAGE_FILES: &[(&str, &[u8])] = &[
+    (
+        "__init__.py",
+        b"\"\"\"RustFlow local preview; see flow_sdk.local for the public API.\"\"\"\n",
+    ),
+    sdk_source!("local.py"),
+    sdk_source!("local_config.py"),
+    sdk_source!("_local_cli.py"),
+    sdk_source!("_local_worker.py"),
+    sdk_source!("_local_deferral_worker.py"),
+    sdk_source!("_local_object.py"),
+    sdk_source!("_local_repair.py"),
+];
+
+/// Installed checkpoint execution verifies the SDK next to the stock engine
+/// and bypasses Python site startup. The same interpreter operand used by
+/// ordinary execution selects the runtime; its build bytes are not pinned.
+fn installed_package() -> Result<Option<PathBuf>> {
+    let binary = std::env::current_exe().map_err(|_| Error::Child)?;
+    if !binary.ends_with("flow_sdk/_bin/flow-local") {
+        // Source builds use the ordinary isolated module launch.
+        return Ok(None);
+    }
+    let package = binary.parent().and_then(Path::parent).ok_or(Error::Child)?;
+    for entry in fs::read_dir(package).map_err(|_| Error::Child)? {
+        let name = entry.map_err(|_| Error::Child)?.file_name();
+        if PACKAGE_FILES.iter().any(|(expected, _)| {
+            name != *expected
+                && name.to_str().is_some_and(|name| {
+                    let module = expected.trim_end_matches(".py");
+                    name == module
+                        || name
+                            .strip_prefix(module)
+                            .is_some_and(|tail| tail.starts_with('.'))
+                })
+        }) {
+            return Err(Error::Child);
+        }
+    }
+    for (name, source) in PACKAGE_FILES {
+        let path = package.join(name);
+        let metadata = fs::symlink_metadata(&path).map_err(|_| Error::Child)?;
+        if !metadata.is_file()
+            || metadata.len() != source.len() as u64
+            || fs::read(&path).map_err(|_| Error::Child)? != *source
+        {
+            return Err(Error::Child);
+        }
+    }
+    Ok(Some(package.to_owned()))
+}
 
 /// Re-parse with the actual child interpreter before creating or matching a
 /// plan. The source/opt-in pairing cannot be asserted solely by the client.
@@ -47,10 +113,12 @@ fn send(python: &Path, frame: &serde_json::Value, lease_until_ms: i64) -> Result
         local: Instant::now() + PIPE_LIMIT,
         unix_ms: lease_until_ms,
     };
-    #[cfg(not(feature = "sqlite-deferral-package-candidate"))]
-    let launch = Launch::Direct(python);
-    #[cfg(feature = "sqlite-deferral-package-candidate")]
-    let launch = Launch::DeferralPackage(python);
+    let package = installed_package()?;
+    let launch = package
+        .as_deref()
+        .map_or(Launch::Direct(python), |package| {
+            Launch::AuthoredCheckpoint { python, package }
+        });
     exchange(
         launch,
         MODULE,

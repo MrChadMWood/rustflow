@@ -43,6 +43,10 @@ flow inspect --db run.sqlite
 - Held or terminally failed tasks do not rerun; tasks requiring their success
   stay blocked. A hold fences native acceptance, not physical execution or
   external effects. See [named cancellation](ordinary-cancel.md).
+- In an unconfigured scalar Python SQLite DAG, an authored
+  [checkpoint deferral](#resume-an-authored-sqlite-checkpoint) returns
+  the exact checkpoint to a due continuation. An early resume returns
+  incomplete while independent tasks can still proceed.
 - `resume` returns `0` if all tasks succeeded, `1` with a usable report if the
   run is incomplete, or `2` on refusal. An incomplete report can still include
   new successes. Changed source is refused before worker registration or task
@@ -68,6 +72,47 @@ is a separate opt-in policy; this journey does not depend on it. SQLite
 [selected rerun](ordinary-rerun.md) is a separate command that creates a linked
 revision rather than changing this one. Hold resolution, protected operations,
 and cross-host continuation are out of scope.
+
+## Resume an authored SQLite checkpoint
+
+With stock Linux SQLite format 78, one scalar Python root can return a durable
+checkpoint and release its worker slot. Save this trusted example as `poll.py`:
+
+```python
+from flow_sdk.local import defer, task
+
+
+@task(deferral="checkpoint_v1")
+def poll(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=3000, checkpoint=b'{"cursor":7}')
+    assert checkpoint == b'{"cursor":7}'
+    return 42
+
+
+@task(inputs={"value": "poll"})
+def downstream(value):
+    return value + 1
+```
+
+```sh
+flow run poll.py --db poll.sqlite
+flow inspect --db poll.sqlite
+# At or after the reported eligible_at_ms:
+flow resume poll.py --db poll.sqlite
+```
+
+The waiting report includes `status: deferred` and the absolute
+`eligible_at_ms`; it never includes checkpoint bytes. Resume uses the original
+source. A successful continuation releases the dependent with value `43`.
+The corresponding SDK calls are `flow_sdk.local.run`, `inspect`, and `resume`.
+
+Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
+Only the first dispatch may defer, and the original absolute cutoff still
+applies. A classified retry after deferral keeps the same checkpoint and uses
+its own retry eligibility time. Cancellation can end a waiting continuation;
+copy/restore refuses retained deferral history. This route is for unconfigured
+scalar Python tasks with one or two local workers and no artifact store.
 
 ## Verify the exact wheel
 

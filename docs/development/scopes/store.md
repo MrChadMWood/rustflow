@@ -106,18 +106,17 @@ RF_EXACT_UPSTREAM_DEFAULT_FLOW="$CARGO_TARGET_DIR/flow-default" \
     native_equal_result_collector_asset_does_not_conflate_member_commands
 ```
 
-The [SQLite ordinary cooperative deferral candidate](../ordinary-sqlite-deferral.md)
-exercises a private fenced producer and consumer on the existing claim path
-in opt-in format 72. Default format 70 does not support it; an explicit
-scheduled retry and a RetrySafe worker checkpoint are not substitutes.
+[SQLite ordinary cooperative deferral](../ordinary-sqlite-deferral.md) uses the
+stock format 78 with a fenced producer and continuation on the existing claim
+path. Explicit classified retry and RetrySafe replacement checkpoints retain
+their separate contracts.
 
 ### Private SQLite mapped admission (format 73)
 
 Linux `flow-store/sqlite-mapped-admission-candidate` selects format 73 for
-isolated native verification. Formats 72 (`sqlite-deferral-candidate`), 73
-and 74 are mutually exclusive at compile time. Default format 70 and its schema
-are unchanged. Attachment checks both the version and exact schema; there is no
-migration.
+isolated native verification. Formats 73–75 use their own schema compositions
+and are separate from stock format 78. Attachment checks both the version and
+exact schema; there is no migration.
 
 Inside the existing immediate, active-deployment-fenced write transaction,
 the crate-private writer matches an indexed stable operation key and compares

@@ -52,7 +52,7 @@ pub(super) enum ClaimRoute<'a> {
         )
     ))]
     MappedFixture(&'a super::mapped_admission::VerifiedMappedBinding<'a>),
-    #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+    #[cfg(target_os = "linux")]
     DeferredOrdinary(&'a mut Option<Vec<u8>>),
     #[cfg(target_os = "linux")]
     LocalExecutable(&'a ExecutableOriginPin),
@@ -194,8 +194,10 @@ impl SqliteTaskStore {
             if stored.state != "ready" {
                 return Ok(None);
             }
-            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
-            let (deferred, retry_eligible_at_ms) = {
+            #[cfg(target_os = "linux")]
+            let deferral_enabled = super::ordinary_deferral::enabled(tx)?;
+            #[cfg(target_os = "linux")]
+            let (deferred, continuation_wake) = if deferral_enabled {
                 let private_continuation = matches!(route, ClaimRoute::DeferredOrdinary(_));
                 if private_continuation {
                     if protected.is_some() || expected_consumption.is_some() {
@@ -228,6 +230,11 @@ impl SqliteTaskStore {
                         (None, None)
                     }
                 }
+            } else {
+                if matches!(route, ClaimRoute::DeferredOrdinary(_)) {
+                    return Err(CommandError::Format);
+                }
+                (None, None)
             };
             let StoredInvocation {
                 invocation,
@@ -240,7 +247,7 @@ impl SqliteTaskStore {
                 ..
             } = stored;
             let ordinary = matches!(route, ClaimRoute::Regular);
-            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+            #[cfg(target_os = "linux")]
             let ordinary = ordinary || deferred.is_some();
             let origin = match &route {
                 #[cfg(all(test, target_os = "linux", any(feature = "sqlite-mapped-admission-candidate", feature = "sqlite-mapped-claim-candidate")))]
@@ -475,8 +482,11 @@ impl SqliteTaskStore {
                     return Ok(None);
                 }
             }
-            #[cfg(not(all(target_os = "linux", feature = "sqlite-deferral-candidate")))]
-            let retry_eligible_at_ms = if let Some(retry) = retry
+            #[cfg(not(target_os = "linux"))]
+            let (deferral_enabled, continuation_wake) = (false, None);
+            let retry_eligible_at_ms = if deferral_enabled {
+                continuation_wake
+            } else if let Some(retry) = retry
                 && epoch != 0
             {
                 if !matches!(route, ClaimRoute::Regular) {
@@ -543,7 +553,7 @@ impl SqliteTaskStore {
                     params![kind, key, fence.attempt],
                 )?;
             }
-            #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+            #[cfg(target_os = "linux")]
             if let (ClaimRoute::DeferredOrdinary(checkpoint), Some(record)) = (&mut route, deferred) {
                 **checkpoint = Some(record.checkpoint);
             }

@@ -1,6 +1,6 @@
 from pathlib import Path
 from flow_sdk.local import RetryTask, task
-from flow_sdk._local_deferral import defer
+from flow_sdk.local import defer
 
 
 @task(

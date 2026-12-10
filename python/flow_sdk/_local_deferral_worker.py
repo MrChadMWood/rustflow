@@ -1,16 +1,25 @@
-"""Private entry point for the existing bounded local worker exchange."""
+"""Authored checkpoint phases on the bounded local worker exchange."""
 
 import json
 
-from ._local_deferral import CHECKPOINT_LIMIT, _declarations
 from ._local_worker import _HEX_DIGITS, _execute, main
-from .local import _Defer, _decode, _scalar, _task_entries, _version_one
+from .local import _Defer, _decode, _plan, _scalar, _task_entries, _version_one
 
 
-def _decode_candidate(raw):
+CHECKPOINT_LIMIT = 2048  # Hex and the envelope fit the worker reply limit.
+
+
+def _declarations(source):
+    code, tasks = _plan(source, allow_assets=False, allow_deferral=True)
+    if not any("deferral" in options for options in tasks.values()):
+        raise ValueError("deferral plan needs an explicit checkpoint_v1 opt-in")
+    return code, tasks
+
+
+def _decode_deferral(raw):
     message = _decode(raw)
     if not _version_one(message):
-        raise ValueError("invalid candidate frame")
+        raise ValueError("invalid checkpoint frame")
     code, tasks = _declarations(message["source"])
     phase = message.get("phase")
     if phase == "validate":
@@ -23,19 +32,19 @@ def _decode_candidate(raw):
 
         expected = sorted(_task_entries(tasks), key=lambda entry: entry["name"])
         if canonical(message["tasks"]) != canonical(expected):
-            raise ValueError("candidate plan does not match authored declarations")
+            raise ValueError("checkpoint plan does not match authored declarations")
         return lambda: {"version": 1, "status": "validated"}
 
     keys = {"version", "phase", "source", "task", "inputs"}
     if message.keys() != (keys | {"checkpoint_hex"} if phase == "continuation" else keys):
-        raise ValueError("invalid candidate attempt frame")
+        raise ValueError("invalid checkpoint attempt frame")
     name = message["task"]
     options = tasks[name]
     inputs = message["inputs"]
     if type(inputs) is not dict or inputs.keys() != options["inputs"].keys() or not all(
         map(_scalar, inputs.values())
     ):
-        raise ValueError("invalid candidate inputs")
+        raise ValueError("invalid checkpoint task inputs")
     if "deferral" in options:
         if phase == "continuation":
             text = message["checkpoint_hex"]
@@ -76,4 +85,4 @@ def _decode_candidate(raw):
 
 
 if __name__ == "__main__":
-    main(private_decoder=_decode_candidate)
+    main(private_decoder=_decode_deferral)

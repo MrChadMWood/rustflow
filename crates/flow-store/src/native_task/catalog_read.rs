@@ -307,7 +307,6 @@ impl SqliteTaskStore {
         id: &InvocationId,
         captured_at: u64,
     ) -> Result<Option<CatalogInvocationEvidence>> {
-        #[cfg(feature = "sqlite-deferral-candidate")]
         if super::ordinary_deferral::bound(tx, id)? {
             return Err(Rejection::Conflict.into());
         }

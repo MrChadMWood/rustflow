@@ -32,7 +32,6 @@ impl SqliteTaskStore {
         self.verify_projected_plan(tasks, all_done, deadlines, None)
     }
 
-    #[cfg(feature = "sqlite-deferral-candidate")]
     #[doc(hidden)]
     pub fn verify_local_preview_deferral_plan(
         &self,
@@ -255,18 +254,15 @@ impl SqliteTaskStore {
             if installed {
                 Self::read_local_preview(tx)?;
             }
-            #[cfg(feature = "sqlite-deferral-candidate")]
             let ordinal = {
                 let deferred = super::ordinary_deferral::read(tx, deployment, &stored)?.is_some();
-                if !deferred && stored.epoch > 1 {
+                if !deferred && stored.epoch > 1 && super::ordinary_deferral::enabled(tx)? {
                     // Missing both witnesses cannot turn a live continuation's
                     // failure into a normal (and differently counted) retry.
                     super::ordinary_deferral::closed_prefix(tx, &stored, stored.epoch - 1, false)?;
                 }
                 fence.epoch - i64::from(deferred)
             };
-            #[cfg(not(feature = "sqlite-deferral-candidate"))]
-            let ordinal = fence.epoch;
             if fence.deployment.namespace == deployment.namespace {
                 let historical = tx.query_row(
                     "SELECT f.failed_at_ms, f.eligible_at_ms FROM preview_retry_failure f

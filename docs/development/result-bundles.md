@@ -309,8 +309,7 @@ launcher. The wheel provenance identifies the feature and payload digests.
 
 Stock builds (including the unchanged PEP 517 selector) lack the private
 launcher and sidecar. The public planner still refuses generators even with
-the private wheel installed. This selector cannot be combined with
-`--deferral72` and does not change deferral pinning. No public activation,
+the private wheel installed. No public activation,
 yielded checks, PostgreSQL, selected outputs, checkpoints or new recovery
 routes are claimed. Yields are not checkpoint commits, and a failed batch is
 not rollback of user effects.

@@ -239,7 +239,7 @@ class _Defer:
 def defer(*, delay_ms, checkpoint):
     """Return a cooperative end from the first dispatch of a checkpoint_v1 task.
 
-    Use only with the explicit local SQLite deferral route. Pass a delay of
+    Use with a local SQLite task declaring ``deferral="checkpoint_v1"``. Pass a delay of
     1–60,000 ms and a canonical JSON object as bytes (up to 2,048 bytes).
     The engine validates the request after the task returns.
     """
@@ -607,12 +607,6 @@ def _imports(node, *, allow_deferral=False):
             for alias in node.names
         ):
             return [alias.name for alias in node.names]
-        if (
-            allow_deferral and node.module == "flow_sdk._local_deferral"
-            and len(node.names) == 1 and node.names[0].name == "defer"
-            and node.names[0].asname is None
-        ):
-            return ["defer"]
         modules = [node.module]
     else:
         modules = [alias.name for alias in node.names]
@@ -784,7 +778,7 @@ def _plan(
             for options in tasks.values()
         )
     ):
-        raise ValueError("candidate requires one deferring task in an unconfigured scalar DAG")
+        raise ValueError("deferral requires one deferring task in an unconfigured scalar DAG")
     if _has_objects(tasks.values()) and (
         has_asset_declaration
         or any(
@@ -1334,7 +1328,7 @@ def plan(source, *, yaml=None):
     Use preview_materialization() to inspect a subsettable declaration.
     """
     if yaml is None:
-        _, tasks = _plan(_read_source(source))
+        _, tasks = _plan(_read_source(source), allow_deferral=True)
         entries = _task_entries(tasks)
     else:
         entries = _yaml_execution_plan(source, yaml)["tasks"]
@@ -1398,14 +1392,19 @@ def _backend_args(db, postgres):
     return ["--db", _db_path(db)]
 
 
-def _execution_plan(source, *, subset_parameter=None, allow_assets=True, config=None):
+def _execution_plan(
+    source, *, subset_parameter=None, allow_assets=True, allow_deferral=False, config=None,
+):
     source = _read_source(source)
     if config is not None:
         # Host authoring only; isolated workers/verifiers load just the lowered plan.
         from .local_config import _lower
 
         source = _lower(config, source)
-    _, tasks = _plan(source, subset_parameter=subset_parameter, allow_assets=allow_assets)
+    _, tasks = _plan(
+        source, subset_parameter=subset_parameter, allow_assets=allow_assets,
+        allow_deferral=allow_deferral,
+    )
     return {"version": 1, "source": source, "tasks": _task_entries(tasks)}
 
 
@@ -1469,7 +1468,10 @@ def _execution_request(
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
     plan = (
-        _execution_plan(source, config=config)
+        _execution_plan(
+            source, config=config,
+            allow_deferral=unconfigured_scalar_sqlite and max_attempts is None,
+        )
         if yaml is None else _yaml_execution_plan(source, yaml)
     )
     if yaml is not None and command not in ("run", "resume"):
@@ -1746,12 +1748,12 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
     ], None
 
 
-def _native(request, *, capture, diagnostic=False, _engine=None):
+def _native(request, *, capture, diagnostic=False):
     args, frame = request
     stderr = subprocess.PIPE if diagnostic else subprocess.DEVNULL if capture else None
     try:
         return subprocess.run(
-            [_NATIVE if _engine is None else _engine, *args],
+            [_NATIVE, *args],
             input=frame,
             stdin=subprocess.DEVNULL if frame is None else None,
             stdout=subprocess.PIPE if capture else None,
@@ -2061,7 +2063,6 @@ def _report(
     allow_placement=False,
     allow_objects=False,
     json_objects_only=False,
-    _allow_deferral=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -2117,7 +2118,7 @@ def _report(
             ):
                 raise ValueError
             status = info.get("status")
-            if _allow_deferral and status == "deferred":
+            if status == "deferred":
                 if (
                     deferred
                     or info.keys() != {"status", "eligible_at_ms"}
@@ -2185,28 +2186,9 @@ def _report(
     return report
 
 
-def _deferral_selected(deferral):
-    if type(deferral) is not bool:
-        raise ValueError("deferral must be True or False")
-    return deferral
-
-
-def _run_deferral(command, db, *, postgres, incompatible=False, **execution):
-    if postgres is not False or db is None or incompatible:
-        raise ValueError("deferral requires unconfigured scalar Python execution on SQLite")
-    try:
-        from ._local_deferral_package import _invoke
-    except ModuleNotFoundError as exc:
-        if exc.name != "flow_sdk._local_deferral_package":
-            raise
-        # An ordinary wheel deliberately omits this module. Never fall back.
-        raise LocalCommandError("deferral requires the opt-in deferral72 package") from None
-    return _invoke(command, db, **execution)
-
-
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, deferral=False, config=None,
+    yaml=None, max_attempts=None, config=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
@@ -2234,19 +2216,11 @@ def run(
     and capability. Omit expected_revision and leave workers at its default;
     placement and artifact_root are mutually exclusive. A configured report
     includes the active placement_revision.
-    Pass ``deferral=True`` to use the opt-in deferral72 package on a fresh
-    SQLite DB with a ``checkpoint_v1`` root. It excludes YAML, artifacts,
-    placement and max_attempts. A future deferral wake also returns incomplete.
+    In an unconfigured scalar Python SQLite DAG, one root can declare
+    ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
-    if _deferral_selected(deferral):
-        if config is not None:
-            raise ValueError("config cannot be combined with deferral")
-        return _run_deferral(
-            "run", db, postgres=postgres, source=source, workers=workers,
-            incompatible=any(v is not None for v in (artifact_root, placement, yaml, max_attempts)),
-        )
     return _report(
         _native(
             _run_request(
@@ -2270,7 +2244,7 @@ def run(
     )
 
 
-def inspect(db=None, *, postgres=False, deferral=False):
+def inspect(db=None, *, postgres=False):
     """Read a stored report without executing tasks or loading source.
 
     SQLite and PostgreSQL reports may include the bounded lineage object
@@ -2278,11 +2252,8 @@ def inspect(db=None, *, postgres=False, deferral=False):
     opening the artifact store. Configured ordinary runs instead include their
     current placement_revision.
     A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
-    Pass ``deferral=True`` for an existing authored format-72 SQLite run.
     A waiting deferral reports its ``eligible_at_ms``, never checkpoint bytes.
     """
-    if _deferral_selected(deferral):
-        return _run_deferral("inspect", db, postgres=postgres)
     return _report(
         _native(_inspect_request(db, postgres=postgres), capture=True),
         running=False,
@@ -3115,7 +3086,7 @@ def recovery_activate(expected_incarnation, db=None, *, postgres=False, artifact
 
 def resume(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, deferral=False, config=None,
+    yaml=None, max_attempts=None, config=None,
 ):
     """Continue a submitted DAG using exactly the original complete source.
 
@@ -3138,18 +3109,11 @@ def resume(
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     YAML continuation does not support placement, artifacts, or deferral.
 
-    For an authored format-72 SQLite run, pass ``deferral=True`` again.
-    The original absolute cutoff still applies, and future wakes return incomplete.
+    A due deferral receives its retained checkpoint; the original absolute
+    cutoff still applies, and future wakes return incomplete.
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """
-    if _deferral_selected(deferral):
-        if config is not None:
-            raise ValueError("config cannot be combined with deferral")
-        return _run_deferral(
-            "resume", db, postgres=postgres, source=source, workers=workers,
-            incompatible=any(v is not None for v in (artifact_root, placement, yaml, max_attempts)),
-        )
     return _report(
         _native(
             _run_request(

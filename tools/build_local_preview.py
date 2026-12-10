@@ -29,13 +29,9 @@ TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
     "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
-    "_local_repair.py", "_local_object.py",
+    "_local_repair.py", "_local_object.py", "_local_deferral_worker.py",
 )
 NATIVE = "flow_sdk/_bin/flow-local"
-DEFERRAL_NATIVE = "flow_sdk/_bin/flow-local-deferral"
-DEFERRAL_FEATURE = "sqlite-deferral-package-candidate"
-DEFERRAL_MODULES = ("_local_deferral.py", "_local_deferral_worker.py", "_local_deferral_package.py")
-DEFERRAL_KIND = "private-deferral72-wheel"
 SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"
 SEMANTIC_YIELD_FEATURE = "sqlite-semantic-yield-candidate"
 SEMANTIC_YIELD_MODULE = "_local_semantic_yield.py"
@@ -101,14 +97,6 @@ def checked_binary(path: Path) -> bytes:
     return binary
 
 
-def deferral_interpreter() -> tuple[Path, str, str]:
-    interpreter = Path(sys.executable).resolve(strict=True)
-    binary = checked_binary(interpreter)
-    if len(binary) > 64 * 1024 * 1024:
-        raise ValueError("the deferral interpreter exceeds the native launcher size limit")
-    return interpreter, str(sys.version_info.minor), digest(binary)
-
-
 def cargo_environment(private: Path) -> dict[str, str]:
     cache = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry"
     home = private / "cargo-home"
@@ -126,21 +114,11 @@ def cargo_environment(private: Path) -> dict[str, str]:
 
 
 def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | None, *,
-                stage: bool = False,
-                deferral_pin: tuple[str, str] | None = None,
                 semantic_yield: bool = False) -> tuple[bytes, set[Path]]:
     args = ["cargo", "build", "--locked", "-p", "flow-cli", "--bin", "flow-local",
-            "--target", TARGET, "--message-format=json-render-diagnostics"]
-    if not stage:
-        args.append("--release")
-    if deferral_pin is not None:
-        if not offline:
-            raise ValueError("the private deferral build requires --offline")
-        minor, sha256 = deferral_pin
-        args.extend(["--features", DEFERRAL_FEATURE])
-        env = dict(env, RF_DEFERRAL_BUILD_PYTHON_MINOR=minor, RF_DEFERRAL_BUILD_PYTHON_SHA256=sha256)
+            "--target", TARGET, "--message-format=json-render-diagnostics", "--release"]
     if semantic_yield:
-        if not offline or jobs != 1 or stage or deferral_pin is not None:
+        if not offline or jobs != 1:
             raise ValueError("semantic yield sidecar requires its own offline single-job release build")
         args.extend(["--features", SEMANTIC_YIELD_FEATURE])
     if offline:
@@ -153,7 +131,7 @@ def cargo_build(source: Path, env: dict[str, str], offline: bool, jobs: int | No
     bins = [Path(msg["executable"]) for msg in artifacts if msg.get("executable")
             and msg["target"]["name"] == "flow-local" and msg["target"]["kind"] == ["bin"]
             and Path(msg["manifest_path"]) == source / "crates/flow-cli/Cargo.toml"]
-    expected = Path(env["CARGO_TARGET_DIR"]) / TARGET / ("debug" if stage else "release") / "flow-local"
+    expected = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release" / "flow-local"
     if bins != [expected]:
         raise ValueError("Cargo output is not the dedicated flow-local binary")
     return checked_binary(expected), {Path(msg["manifest_path"]) for msg in artifacts}
@@ -232,17 +210,6 @@ def preview_payload(source: Path, binary: bytes) -> dict[str, bytes]:
     return files
 
 
-def deferral_payload(source: Path, binary: bytes, sidecar: bytes) -> dict[str, bytes]:
-    if binary == sidecar:
-        raise ValueError("the deferral sidecar must differ from the default binary")
-    files = preview_payload(source, binary)
-    files.update({f"flow_sdk/{name}": (source / "python/flow_sdk" / name).read_bytes()
-                  for name in DEFERRAL_MODULES})
-    files[DEFERRAL_NATIVE] = sidecar
-    files[DEFERRAL_NATIVE + ".sha256"] = (digest(sidecar) + "\n").encode()
-    return files
-
-
 def package(path: Path, info: str, version: str, tag: str, requires_python: str,
             payload: dict[str, bytes], licenses: dict[str, bytes], provenance: dict,
             executables: tuple[str, ...]) -> None:
@@ -261,17 +228,12 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
     write_wheel(path, files, info, executables)
 
 
-def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72: bool = False,
+def build(repo: Path, out: Path, *, offline: bool, jobs: int | None,
           semantic_yield: bool = False, release: bool = False) -> Path:
-    if release and (deferral72 or semantic_yield):
+    if release and semantic_yield:
         raise ValueError("release builds cannot include private preview features")
-    if deferral72 and not offline:
-        raise ValueError("--deferral72 requires --offline")
-    if semantic_yield:
-        if deferral72:
-            raise ValueError("--semantic-yield and --deferral72 are mutually exclusive")
-        if not offline or jobs != 1:
-            raise ValueError("--semantic-yield requires --offline --jobs 1")
+    if semantic_yield and (not offline or jobs != 1):
+        raise ValueError("--semantic-yield requires --offline --jobs 1")
     tag, requires_python, libc = platform_policy()
     if out.is_relative_to(repo):
         raise ValueError("--out-dir must be outside the source checkout")
@@ -283,9 +245,7 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
         source_version, version = release_versions(repo, commit)
     else:
         source_version = commit
-        version = f"0.1.0.dev0+g{commit}" + (
-            ".deferral72" if deferral72 else ".semantic.yield" if semantic_yield else ""
-        )
+        version = f"0.1.0.dev0+g{commit}" + (".semantic.yield" if semantic_yield else "")
     info = f"{DIST}-{version}.dist-info"
     wheel_name = f"{DIST}-{version}-{tag}.whl"
     archive_name = f"rustflow-source-{source_version}.tar.gz"
@@ -293,10 +253,6 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
     if any(os.path.lexists(out / name) for name in (wheel_name, archive_name)):
         raise ValueError("output already exists; use a fresh --out-dir")
 
-    pin = None
-    if deferral72:
-        _, minor, interpreter_sha256 = deferral_interpreter()
-        pin = (minor, interpreter_sha256)
     with tempfile.TemporaryDirectory(prefix="rustflow-local-build-") as work, \
             tempfile.TemporaryDirectory(prefix=".rustflow-local-", dir=out) as stage:
         work, stage = Path(work), Path(stage)
@@ -308,8 +264,7 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
             if any(not (entry.isfile() or entry.isdir()) for entry in tar):
                 raise ValueError("source archive must contain only regular files and directories")
             tar.extractall(source, filter="data")
-        modules = PYTHON_MODULES + (DEFERRAL_MODULES if deferral72 else ())
-        if missing := [name for name in modules if not (source / "python/flow_sdk" / name).is_file()]:
+        if missing := [name for name in PYTHON_MODULES if not (source / "python/flow_sdk" / name).is_file()]:
             raise ValueError(f"commit {commit} lacks preview Python modules: {', '.join(missing)}")
         env = cargo_environment(work)
         if semantic_yield:
@@ -320,13 +275,7 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
         cargo = subprocess.check_output(["cargo", "--version"], cwd=source, env=env, text=True).strip()
         binary, manifests = cargo_build(source, env, offline, jobs)
         executables = (NATIVE,)
-        if pin is None:
-            payload = preview_payload(source, binary)
-        else:
-            sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, deferral_pin=pin)
-            manifests |= sidecar_manifests
-            payload = deferral_payload(source, binary, sidecar)
-            executables += (DEFERRAL_NATIVE,)
+        payload = preview_payload(source, binary)
         if semantic_yield:
             sidecar, sidecar_manifests = cargo_build(source, env, offline, jobs, semantic_yield=True)
             if binary == sidecar:
@@ -347,12 +296,6 @@ def build(repo: Path, out: Path, *, offline: bool, jobs: int | None, deferral72:
             "source_archive": archive_name, "source_archive_sha256": archive_sha256,
             "registry_build_inputs": inventory,
         }
-        if pin is not None:
-            provenance.update(
-                kind=DEFERRAL_KIND, interpreter_sha256=pin[1],
-                features={NATIVE: [], DEFERRAL_NATIVE: [DEFERRAL_FEATURE]},
-                payload_sha256={name: digest(body) for name, body in payload.items()},
-            )
         if semantic_yield:
             provenance.update(
                 kind=SEMANTIC_YIELD_KIND,
@@ -379,8 +322,6 @@ def main() -> int:
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--release", action="store_true",
                            help="build versioned public alpha artifacts from the clean source cut")
-    selection.add_argument("--deferral72", action="store_true",
-                           help="select the private format-72 companion candidate (requires --offline)")
     selection.add_argument("--semantic-yield", action="store_true",
                            help="select the private semantic yield companion (requires --offline --jobs 1)")
     args = parser.parse_args()
@@ -388,7 +329,7 @@ def main() -> int:
         parser.error("--jobs must be positive")
     try:
         wheel = build(Path(__file__).resolve().parents[1], args.out_dir.resolve(),
-                      offline=args.offline, jobs=args.jobs, deferral72=args.deferral72,
+                      offline=args.offline, jobs=args.jobs,
                       semantic_yield=args.semantic_yield, release=args.release)
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"local preview build failed: {error}", file=sys.stderr)

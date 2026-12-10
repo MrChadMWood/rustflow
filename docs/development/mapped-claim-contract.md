@@ -4,8 +4,8 @@ This is a private contract for the bounded S11/S15 fixture, not a public
 execution route or acceptance of either full case. [Format 73](scopes/store.md#private-sqlite-mapped-admission-format-73)
 remains epoch-zero-only. Even a valid fixture proof cannot claim its row on that
 format. The isolated Linux format-74 successor is selected only by the
-`flow-store/sqlite-mapped-claim-candidate` feature. Formats 72, 73 and 74 are
-mutually exclusive. There is no migration, and the default remains format 70.
+`flow-store/sqlite-mapped-claim-candidate` feature. Mapped 73–75 and stock 78
+retain separate schema compositions. None adopts another format.
 
 ## Authority
 
@@ -181,7 +181,7 @@ export RF_MAPPED_RESULT_DATABASE="$scratch/format75.sqlite"
 cargo test --offline --locked -j1 -p flow-store --features sqlite-mapped-result-candidate \
   --lib mapped_result -- --ignored --test-threads=1
 cargo test --offline --locked -j1 -p flow-store --test mapped_claim_format_boundary -- --ignored
-for candidate in sqlite-deferral-candidate sqlite-mapped-admission-candidate \
+for candidate in sqlite-mapped-admission-candidate \
     sqlite-mapped-claim-candidate sqlite-mapped-result-candidate; do
   cargo test --offline --locked -j1 -p flow-store --features "$candidate" \
     --test mapped_claim_format_boundary -- --ignored

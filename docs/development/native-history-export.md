@@ -251,8 +251,8 @@ The enrollment commit uses an
 immediate transaction, rollback journal and FULL sync; provisioning then
 syncs the control directory. The binding includes all four absolute locators
 and their device/inode identities, the lock, marker and sidecar identities,
-the scope ID, namespace and incarnation. Native SQLite stays at format 70;
-neither the catalog nor Parquet/manifest format changes.
+the scope ID, namespace and incarnation. Sidecar enrollment does not change
+the selected native SQLite format, catalog format or Parquet/manifest format.
 
 Interrupted enrollment can leave an incomplete marker or sidecar. Marker
 **presence**, not contents, denies the unregistered archive writer and
@@ -797,8 +797,8 @@ handoff, or version 4 with preparation and staged seal records as well.
 Normal enrollment, acquire,
 and retention reporting still use sidecar 2, even in a unit-test binary.
 Neither sidecar reader adopts the other's format. These version markers are
-unrelated to native SQLite format 70 or the separately built 72/73 feature
-formats; no native schema or restore eligibility changes here.
+independent of the native SQLite format; sidecar selection changes neither
+the native schema nor restore eligibility.
 
 Ordinary `activate_restored` still chooses a fresh incarnation inside the native
 transaction and returns it after commit; it accepts no caller pin. For the
@@ -983,8 +983,7 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
   native_task::history_scope::tests:: -- --test-threads=1
 ```
 
-The same selector can be run in separate builds with
-`--features sqlite-deferral-candidate` or
+Run the same selector in a separate build with
 `--features sqlite-mapped-admission-candidate` to check that sidecar selection
 does not change or stand in for the native format. The handoff input is an
 ordinary test store, not admitted deferral or mapped work.

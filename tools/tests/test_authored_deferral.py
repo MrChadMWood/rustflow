@@ -1,4 +1,4 @@
-"""Static authoring and fail-closed candidate phase controls (no native writes)."""
+"""Static authoring and fail-closed checkpoint phase controls (no native writes)."""
 
 import json
 from pathlib import Path
@@ -8,13 +8,12 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from flow_sdk import _local_deferral, local
+from flow_sdk import _local_deferral_worker, local
 
 _SDK = Path(__file__).resolve().parents[2] / "python"
 _CANDIDATE = "flow_sdk._local_deferral_worker"
 _SOURCE = """\
-from flow_sdk.local import task
-from flow_sdk._local_deferral import defer
+from flow_sdk.local import defer, task
 
 @task(deferral="checkpoint_v1")
 def poll(*, checkpoint):
@@ -33,18 +32,16 @@ def _worker(message, module=_CANDIDATE, *args):
 
 
 class AuthoredDeferral(unittest.TestCase):
-    def test_deferred_report_is_exact_and_opt_in(self):
+    def test_deferred_report_is_exact_and_omits_checkpoint(self):
         status = {"status": "deferred", "eligible_at_ms": 7}
 
-        def report(tasks, *, opt_in):
+        def report(tasks):
             result = SimpleNamespace(
                 returncode=0, stdout=local._encode({"version": 1, "tasks": tasks}),
             )
-            return local._report(result, running=False, _allow_deferral=opt_in)["tasks"]
+            return local._report(result, running=False)["tasks"]
 
-        self.assertEqual(report({"poll": status}, opt_in=True), {"poll": status})
-        with self.assertRaises(local.LocalCommandError):
-            report({"poll": status}, opt_in=False)
+        self.assertEqual(report({"poll": status}), {"poll": status})
         for tasks in (
             {"poll": {"status": "deferred"}},
             {"poll": status | {"eligible_at_ms": True}},
@@ -52,17 +49,18 @@ class AuthoredDeferral(unittest.TestCase):
             {"poll": status, "other": status},
         ):
             with self.subTest(tasks=tasks), self.assertRaises(local.LocalCommandError):
-                report(tasks, opt_in=True)
+                report(tasks)
 
-    def test_opt_in_is_literal_and_private(self):
+    def test_opt_in_is_literal_and_lowers_into_ordinary_execution(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "tasks.py"
             path.write_text(_SOURCE, encoding="utf-8")
-            self.assertEqual(_local_deferral._execution_plan(path)["tasks"], [
+            _, frame = local._run_request(path, path.with_suffix(".sqlite"), 1)
+            declarations = [
                 {"name": "poll", "deferral": "checkpoint_v1", "inputs": {}},
-            ])
-            with self.assertRaises(ValueError):
-                local.plan(path)
+            ]
+            self.assertEqual(local._decode(frame)["tasks"], declarations)
+            self.assertEqual(local.plan(path)["tasks"], declarations)
         for source in (
             _SOURCE.replace('deferral="checkpoint_v1"', "deferral=True"),
             _SOURCE.replace("*, checkpoint", "checkpoint"),
@@ -73,7 +71,7 @@ class AuthoredDeferral(unittest.TestCase):
             _SOURCE + '\n@task(deferral="checkpoint_v1")\ndef other(*, checkpoint): return 0\n',
         ):
             with self.subTest(source=source), self.assertRaises(ValueError):
-                _local_deferral._declarations(source)
+                _local_deferral_worker._declarations(source)
 
     def test_declaration_frame_does_not_execute_and_requires_exact_binding(self):
         message = {

@@ -24,9 +24,8 @@ fn sdk_plan(path: &Path) -> Vec<u8> {
         .args([
             "-I",
             "-c",
-            "import sys; from flow_sdk._local_deferral import _execution_plan; \
-             from flow_sdk.local import _encode; \
-             sys.stdout.buffer.write(_encode(_execution_plan(sys.argv[1])))",
+            "import sys; from flow_sdk.local import _encode, _execution_plan; \
+             sys.stdout.buffer.write(_encode(_execution_plan(sys.argv[1], allow_deferral=True)))",
         ])
         .arg(path)
         .output()
@@ -86,7 +85,7 @@ fn controller_process() {
     let source = PathBuf::from(env::var_os("RF_AUTHORED_SOURCE").unwrap());
     let bytes = sdk_plan(&source);
     assert!(Plan::read(bytes.as_slice()).is_err());
-    let plan = Plan::read_deferral_candidate(bytes.as_slice()).unwrap();
+    let plan = Plan::read_ordinary_sqlite(bytes.as_slice()).unwrap();
     let python = python();
     verify(&python, &plan).unwrap();
     let graph = Graph::new(&plan).unwrap();
@@ -155,7 +154,7 @@ fn authored_checkpoint_boundary_across_processes() {
     let source = root.join("dag.py");
     fs::write(&source, &text).unwrap();
     let bytes = sdk_plan(&source);
-    let plan = Plan::read_deferral_candidate(bytes.as_slice()).unwrap();
+    let plan = Plan::read_ordinary_sqlite(bytes.as_slice()).unwrap();
     let graph = Graph::new(&plan).unwrap();
     let id = |name| &entry(&graph, name).invocation.id;
     let poll = id("poll");
@@ -176,8 +175,12 @@ fn authored_checkpoint_boundary_across_processes() {
             .is_none()
     );
     assert!(store.ready(None, 16).unwrap().ready.is_empty());
-    // This is the exact reason the test harness is not a normal resume route.
-    assert!(store.local_preview_snapshot().is_err());
+    let tasks = store.local_preview_snapshot().unwrap();
+    assert!(tasks.iter().any(|task| task.name == "poll"
+        && matches!(task.state, flow_store::native_task::local_preview::TaskState::Deferred {
+            eligible_at_ms
+        } if eligible_at_ms == ack.eligible_at_ms)));
+    // Work and exact plan verification must pin the authored root.
     assert!(store.local_preview_has_work().is_err());
     assert!(
         store

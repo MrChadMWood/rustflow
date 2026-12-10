@@ -1,4 +1,4 @@
-//! Private format-72 ordinary continuation. Neither retry classification nor recovery.
+//! Ordinary cooperative continuation and its native record.
 
 use super::{local_preview as preview, *};
 use flow_model::{Limits, identity::blob_digest, json::validate_canonical};
@@ -24,6 +24,11 @@ pub(super) struct Retained {
     pub(super) next_wake: Option<i64>,
 }
 
+pub(super) fn enabled(tx: &Connection) -> Result<bool> {
+    let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version == ORDINARY_FORMAT_VERSION)
+}
+
 /// Enumerate at most two distinct witnesses, including a marker with no row
 /// or an orphaned row. The authored route admits at most one exact binding.
 pub(super) fn single_binding(
@@ -31,6 +36,9 @@ pub(super) fn single_binding(
     deployment: &Deployment,
     expected: Option<&InvocationId>,
 ) -> Result<Option<(InvocationId, Retained)>> {
+    if !enabled(tx)? {
+        return Ok(None);
+    }
     let mut stmt = tx.prepare(
         "SELECT run, revision, task FROM ordinary_deferral
          UNION ALL SELECT a.run, a.revision, a.task FROM attempt a
@@ -57,10 +65,13 @@ pub(super) fn single_binding(
     Ok(Some((id, retained)))
 }
 
-// Keep the default format-70 schema byte-for-byte unchanged. Refuse candidate
-// initialization and attach if the exact reviewed baseline seams move.
-pub(super) fn schema() -> Result<String> {
-    let mut schema = SCHEMA.to_owned();
+// The ordinary and mapped schema builders share the base SQL. Apply this
+// delta only where the exact reviewed base constraints are still present.
+#[cfg(not(any(
+    feature = "sqlite-mapped-admission-candidate",
+    feature = "sqlite-mapped-claim-candidate"
+)))]
+pub(super) fn schema(mut schema: String) -> Result<String> {
     for (old, new) in [
         ("AND epoch <= retry_max + 1", "AND epoch <= retry_max + 2"),
         (
@@ -93,6 +104,9 @@ impl SqliteTaskStore {
             return Err(Rejection::Invalid.into());
         }
         self.write(|tx, deployment| {
+            if !enabled(tx)? {
+                return Err(CommandError::Format);
+            }
             if &fence.deployment != deployment {
                 return Err(Rejection::Stale.into());
             }
@@ -225,6 +239,9 @@ fn plain_route(
 }
 
 pub(super) fn bound(tx: &Connection, id: &InvocationId) -> Result<bool> {
+    if !enabled(tx)? {
+        return Ok(false);
+    }
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM ordinary_deferral WHERE (run,revision,task) = (?1,?2,?3))
              OR EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task,epoch) = (?1,?2,?3,1)
@@ -235,6 +252,9 @@ pub(super) fn bound(tx: &Connection, id: &InvocationId) -> Result<bool> {
 }
 
 pub(super) fn refuse_present(tx: &Connection) -> Result<()> {
+    if !enabled(tx)? {
+        return Ok(());
+    }
     let present: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM ordinary_deferral)
                 OR EXISTS (SELECT 1 FROM attempt WHERE state = 'deferred')",
@@ -252,6 +272,9 @@ pub(super) fn read(
     deployment: &Deployment,
     stored: &StoredInvocation,
 ) -> Result<Option<Retained>> {
+    if !enabled(tx)? {
+        return Ok(None);
+    }
     let id = &stored.invocation.id;
     let Some((attempt, worker, incarnation, lease, at, delay_ms, eligible_at_ms, checkpoint, digest, ordinary_writer)) = tx.query_row(
         "SELECT a.id,a.worker,a.deployment,a.deadline,d.deferred_at_ms,d.delay_ms,d.eligible_at_ms,

@@ -42,11 +42,9 @@ pub(super) trait PreviewStore: TaskCommands {
         false
     }
 
-    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
     fn deferral_store(&self) -> Result<&SqliteTaskStore> {
         Err(Error::Contract)
     }
-    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
     fn deferral_store_mut(&mut self) -> Result<&mut SqliteTaskStore> {
         Err(Error::Contract)
     }
@@ -276,11 +274,9 @@ impl_preview_store!(
         matches!(self.lookup(&completion.commit), Ok(Some(receipt)) if receipt.completion == *completion)
             && matches!(self.lookup_bundle(&completion.commit), Ok(retained) if retained.as_ref() == bundle)
     },
-    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
     fn deferral_store(&self) -> Result<&SqliteTaskStore> {
         Ok(self)
     },
-    #[cfg(feature = "sqlite-deferral-ordinary-candidate")]
     fn deferral_store_mut(&mut self) -> Result<&mut SqliteTaskStore> {
         Ok(self)
     }

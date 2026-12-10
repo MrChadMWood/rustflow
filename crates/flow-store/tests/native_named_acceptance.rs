@@ -355,13 +355,11 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
         74
     } else if cfg!(feature = "sqlite-mapped-admission-candidate") {
         73
-    } else if cfg!(feature = "sqlite-deferral-candidate") {
-        72
     } else {
-        70
+        78
     };
     assert_eq!(version, expected);
-    for parent in [60, 64, 65, 66, 67, 68, 69] {
+    for parent in [60, 64, 65, 66, 67, 68, 69, 70, 72, 76, 77] {
         sql.pragma_update(None, "user_version", parent).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&db),

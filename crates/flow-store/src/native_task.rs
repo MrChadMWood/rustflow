@@ -1,18 +1,10 @@
 //! SQLite implementation of the native task command contract. No workspace owner.
 
 #[cfg(all(
-    feature = "sqlite-deferral-candidate",
+    feature = "sqlite-mapped-claim-candidate",
     feature = "sqlite-mapped-admission-candidate"
 ))]
-compile_error!("SQLite formats 72 and 73 are mutually exclusive");
-#[cfg(all(
-    feature = "sqlite-mapped-claim-candidate",
-    any(
-        feature = "sqlite-deferral-candidate",
-        feature = "sqlite-mapped-admission-candidate"
-    )
-))]
-compile_error!("SQLite format 74 is mutually exclusive with formats 72 and 73");
+compile_error!("SQLite mapped claim and mapped admission formats are mutually exclusive");
 #[cfg(all(
     not(target_os = "linux"),
     feature = "sqlite-mapped-admission-candidate"
@@ -111,11 +103,11 @@ mod non_start;
 mod once;
 mod once_provenance;
 mod once_recovery;
-#[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+#[cfg(target_os = "linux")]
 mod ordinary_deferral;
 #[cfg(target_os = "linux")]
 mod ordinary_object;
-#[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+#[cfg(target_os = "linux")]
 pub use ordinary_deferral::DeferredOrdinary;
 mod outbox;
 mod placement;
@@ -179,38 +171,30 @@ pub use trigger::{
 pub use trigger::{SensorEvaluationOrigin, sensor_output_contract};
 
 const APPLICATION_ID: i32 = 0x5246_5431;
-#[cfg(not(any(
-    all(target_os = "linux", feature = "sqlite-deferral-candidate"),
-    all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"),
-    all(target_os = "linux", feature = "sqlite-mapped-claim-candidate"),
-)))]
+#[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
-#[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
-const FORMAT_VERSION: i32 = 72;
+#[cfg(target_os = "linux")]
+const ORDINARY_FORMAT_VERSION: i32 = 78;
 #[cfg(all(
     target_os = "linux",
-    feature = "sqlite-mapped-admission-candidate",
-    not(feature = "sqlite-deferral-candidate")
+    not(any(
+        feature = "sqlite-mapped-admission-candidate",
+        feature = "sqlite-mapped-claim-candidate"
+    ))
 ))]
+const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
+#[cfg(all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"))]
 const FORMAT_VERSION: i32 = 73;
 #[cfg(all(
     target_os = "linux",
     feature = "sqlite-mapped-claim-candidate",
     not(any(
-        feature = "sqlite-deferral-candidate",
         feature = "sqlite-mapped-admission-candidate",
         feature = "sqlite-mapped-result-candidate"
     ))
 ))]
 const FORMAT_VERSION: i32 = 74;
-#[cfg(all(
-    target_os = "linux",
-    feature = "sqlite-mapped-result-candidate",
-    not(any(
-        feature = "sqlite-deferral-candidate",
-        feature = "sqlite-mapped-admission-candidate"
-    ))
-))]
+#[cfg(all(target_os = "linux", feature = "sqlite-mapped-result-candidate"))]
 const FORMAT_VERSION: i32 = 75;
 const SCHEMA: &str = include_str!("native_task.sql");
 
@@ -235,7 +219,7 @@ impl NativeSchema {
         match self {
             Self::Configured => Ok(FORMAT_VERSION),
             #[cfg(all(test, target_os = "linux"))]
-            Self::FreshnessFixture if FORMAT_VERSION == 70 => Ok(76),
+            Self::FreshnessFixture if FORMAT_VERSION == ORDINARY_FORMAT_VERSION => Ok(76),
             #[cfg(all(test, target_os = "linux"))]
             Self::FreshnessFixture => Err(CommandError::Format),
             #[cfg(all(
@@ -246,7 +230,7 @@ impl NativeSchema {
                     feature = "sqlite-sensor-settled-reader-fixture"
                 )
             ))]
-            Self::SensorFixture if FORMAT_VERSION == 70 => Ok(77),
+            Self::SensorFixture if FORMAT_VERSION == ORDINARY_FORMAT_VERSION => Ok(77),
             #[cfg(all(
                 target_os = "linux",
                 any(
@@ -261,22 +245,23 @@ impl NativeSchema {
 
     fn install(self, conn: &Connection) -> Result<()> {
         self.version()?;
-        install_schema(conn)?;
-        #[cfg(all(
-            target_os = "linux",
-            any(
-                test,
-                feature = "sqlite-sensor-held-reader-fixture",
-                feature = "sqlite-sensor-settled-reader-fixture"
-            )
-        ))]
         match self {
-            Self::Configured => (),
-            #[cfg(test)]
+            Self::Configured => install_schema(conn)?,
+            #[cfg(all(test, target_os = "linux"))]
             Self::FreshnessFixture => {
+                conn.execute_batch(SCHEMA)?;
                 conn.execute_batch(include_str!("native_task/freshness_fixture.sql"))?;
             }
+            #[cfg(all(
+                target_os = "linux",
+                any(
+                    test,
+                    feature = "sqlite-sensor-held-reader-fixture",
+                    feature = "sqlite-sensor-settled-reader-fixture"
+                )
+            ))]
             Self::SensorFixture => {
+                conn.execute_batch(SCHEMA)?;
                 conn.execute_batch(include_str!("native_task/trigger/sensor_fixture.sql"))?;
             }
         }
@@ -285,8 +270,6 @@ impl NativeSchema {
 }
 
 fn install_schema(conn: &Connection) -> Result<()> {
-    #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
-    conn.execute_batch(&ordinary_deferral::schema()?)?;
     #[cfg(all(
         target_os = "linux",
         any(
@@ -295,11 +278,15 @@ fn install_schema(conn: &Connection) -> Result<()> {
         )
     ))]
     conn.execute_batch(&mapped_admission::schema()?)?;
-    #[cfg(not(any(
-        all(target_os = "linux", feature = "sqlite-deferral-candidate"),
-        all(target_os = "linux", feature = "sqlite-mapped-admission-candidate"),
-        all(target_os = "linux", feature = "sqlite-mapped-claim-candidate"),
-    )))]
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            feature = "sqlite-mapped-admission-candidate",
+            feature = "sqlite-mapped-claim-candidate"
+        ))
+    ))]
+    conn.execute_batch(&ordinary_deferral::schema(SCHEMA.to_owned())?)?;
+    #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
     Ok(())
 }
@@ -363,6 +350,10 @@ pub struct SqliteTaskStore {
 }
 
 impl SqliteTaskStore {
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub const SUPPORTS_ORDINARY_DEFERRAL: bool = FORMAT_VERSION == ORDINARY_FORMAT_VERSION;
+
     /// Create a fresh authority. Existing files are never adopted or overwritten.
     pub fn initialize(path: &Path, namespace: &str) -> Result<Self> {
         Self::initialize_schema(path, namespace, NativeSchema::Configured)
@@ -558,7 +549,7 @@ fn ready_page_scoped(
         if page.scanned == limit {
             page.next = Some(id.clone());
         }
-        #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+        #[cfg(target_os = "linux")]
         if eligible && sql == ORDINARY_READY_SQL && ordinary_deferral::bound(conn, &id)? {
             continue;
         }
@@ -933,7 +924,7 @@ fn cancel_in_transaction(
     let Some(stored) = read_invocation(tx, id)? else {
         return Ok(Cancellation::NotFound);
     };
-    #[cfg(all(target_os = "linux", feature = "sqlite-deferral-candidate"))]
+    #[cfg(target_os = "linux")]
     if ordinary_deferral::cancel_waiting(tx, _deployment, &stored)? {
         return Ok(Cancellation::CancelledBeforeDispatch);
     }
