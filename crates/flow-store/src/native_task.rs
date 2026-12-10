@@ -233,7 +233,9 @@ impl NativeSchema {
 
 fn install_schema(conn: &Connection) -> Result<()> {
     #[cfg(target_os = "linux")]
-    conn.execute_batch(&mapped_admission::schema(ordinary_deferral::schema(SCHEMA.to_owned())?)?)?;
+    conn.execute_batch(&mapped_admission::schema(ordinary_deferral::schema(
+        SCHEMA.to_owned(),
+    )?)?)?;
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
     Ok(())
