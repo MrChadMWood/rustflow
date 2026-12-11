@@ -48,6 +48,10 @@ class Journey:
         self.name = root.name
         self.flow = root / "venv/bin/flow"
 
+    @property
+    def socket_file(self):
+        return self.socket / ".s.PGSQL.5432"
+
     def command(
         self, label, args, *, cwd=None, env=None, code=0, timeout=120, error=None
     ):
@@ -529,13 +533,13 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
     retired = Event()
     done = Event()
     directory = Path(tempfile.mkdtemp(prefix=f"proxy-{role}-", dir=journey.root))
-    address = directory / ".s.PGSQL.5432"
+    address = directory / journey.socket_file.name
 
     def exchange(client):
         with client, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as upstream:
             client.settimeout(15)
             upstream.settimeout(15)
-            upstream.connect(str(journey.socket / address.name))
+            upstream.connect(str(journey.socket_file))
             header = _exact_bytes(client, 4)
             length = int.from_bytes(header, "big")
             require(8 <= length <= 8192, "unexpected Unix-socket startup size")
@@ -753,11 +757,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix="rf-pg-") as temporary:
             root = Path(temporary).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+            journey = Journey(root, Path(docker).resolve())
             require(
-                len(os.fsencode(root / "sock/.s.PGSQL.5432")) < 108,
+                len(os.fsencode(journey.socket_file)) < 108,
                 "set TMPDIR to a shorter path for Unix sockets",
             )
-            journey = Journey(root, Path(docker).resolve())
             journey.install(wheel)
             with journey.server(args.image) as version:
                 if args.renewal:

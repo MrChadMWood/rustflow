@@ -532,7 +532,9 @@ class Gate:
                         f"RUSTFLOW_TEST_POSTGRES_{key}": fixture.flow_env(db)[DSN]
                         for key, db in spec.databases
                     }
-                    env["RUSTFLOW_TEST_POSTGRES_SOCKET"] = str(fixture.socket)
+                    # Owned control connects directly to the socket file. The
+                    # PostgreSQL client DSN above takes its containing directory.
+                    env["RUSTFLOW_TEST_POSTGRES_SOCKET"] = str(fixture.socket_file)
                     if spec.completion_fixture:
                         # The relay uses a fresh default database and requires TCP.
                         # Never point it at the socket fixture or an inherited address.
