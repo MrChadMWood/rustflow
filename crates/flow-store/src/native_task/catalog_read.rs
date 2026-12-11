@@ -13,7 +13,9 @@ pub use capture_window::{
     CatalogCrossRunCaptureDeliverySelection, CatalogExportCaptureDelivery,
 };
 mod exact_check;
-pub use exact_check::{CatalogExactCheckSelection, CatalogVersionCheckEvidence};
+pub use exact_check::{
+    CatalogExactCheckSelection, CatalogVersionCheckEvidence, CatalogVersionCheckPoint,
+};
 #[cfg(test)]
 pub(crate) mod daily_predecessor_fixture;
 mod exact_consumption;

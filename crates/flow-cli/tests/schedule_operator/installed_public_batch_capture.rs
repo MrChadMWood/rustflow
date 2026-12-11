@@ -174,6 +174,40 @@ fn journey(engine: &Path, group: &str) {
     );
     schedule("resolve", &wrong, false);
     assert!(!workspace.join("cas").exists());
+    let inspect_subject = |db: &Path, commit: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .args(["catalog", "check-sqlite"])
+            .arg(db)
+            .args([commit, &member.id, "quality-evaluation", "--json"])
+            .output()
+            .unwrap();
+        (
+            result.status.success(),
+            serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+        )
+    };
+    let (ok, approval) = inspect_subject(&db, commit);
+    assert!(ok, "{approval}");
+    assert_eq!(
+        approval["data"]["stock_capture"]["producer"],
+        json!(original)
+    );
+    assert_eq!(
+        approval["data"]["stock_capture"]["asset"],
+        format!(
+            "landing:{}",
+            blob_digest(format!("local-preview-inbox-capture-v1\0landing\0{STREAM}").as_bytes())
+        )
+    );
+    assert_eq!(approval["data"]["subject"], json!(member.check_subject()));
+    assert!(approval["data"]["checks"].is_null());
+    assert!(approval["data"]["evaluation_materializations"].is_null());
+    let crossed = completed_empty["capture_receipt"]["completion"]["commit"]
+        .as_str()
+        .unwrap();
+    let (ok, refused) = inspect_subject(&db, crossed);
+    assert!(!ok);
+    assert_eq!(refused["error"]["code"], "CATALOG_VERSION_UNAVAILABLE");
     let policy = blob_digest(b"orders reader policy");
     let reader_pin = blob_digest(READER);
     let mapping = format!("{}={reader_pin}", schema(&V1));
@@ -275,6 +309,9 @@ fn journey(engine: &Path, group: &str) {
     assert!(!target.exists());
     fs::rename(&moved, &blob).unwrap();
     assert_eq!(copy(true), inactive);
+    let (ok, copied_approval) = inspect_subject(&target, commit);
+    assert!(ok, "{copied_approval}");
+    assert_eq!(copied_approval["data"], approval["data"]);
     assert_eq!(
         recover("recovery-validate", &target, &retained, true),
         inactive
@@ -289,6 +326,9 @@ fn journey(engine: &Path, group: &str) {
     assert_eq!(active["active"], true);
     assert_eq!(active["namespace"], initialized["namespace"]);
     assert_ne!(active["incarnation"], old);
+    let (ok, restored_approval) = inspect_subject(&target, commit);
+    assert!(ok, "{restored_approval}");
+    assert_eq!(restored_approval["data"], approval["data"]);
     recover("recovery-deactivate", &target, &expect, false);
     assert_eq!(recover("recovery-status", &db, &[], true), inactive);
     assert_eq!(pending_at(&restored, "1")["batches"], pending["batches"]);

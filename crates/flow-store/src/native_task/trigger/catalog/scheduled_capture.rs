@@ -1,7 +1,7 @@
 //! A sealed capture declaration for the original scheduled occurrence.
 
 use super::*;
-use crate::native_task::{checkpoint, coverage, lookup, write_scope};
+use crate::native_task::{Receipt, checkpoint, coverage, lookup, write_scope};
 use flow_model::native_task::{Checkpoint, EmptyCapture, InvocationId, valid_digest};
 
 const EMPTY_INPUTS: &str = "rustflow/scheduled-empty-capture-inputs/v1";
@@ -143,7 +143,7 @@ pub(super) fn validate_settled(
     task: &Invocation,
     registration: &Registration,
     admission: &RetainedAdmission,
-) -> Result<()> {
+) -> Result<Receipt> {
     if admission.ordinal != 1 || registration.latest.as_ref() != Some(&admission.key) {
         return Err(CommandError::Format);
     }
@@ -158,7 +158,7 @@ pub(super) fn validate_settled(
         .optional()?
         .ok_or(Rejection::Conflict)?;
     let receipt = lookup(tx, namespace, &commit)?.ok_or(CommandError::Format)?;
-    let completion = receipt.completion;
+    let completion = &receipt.completion;
     let capture = checkpoint::lookup_capture(tx, &commit)?.ok_or(CommandError::Format)?;
     let predecessor = Checkpoint {
         revision: capture.expected_revision,
@@ -195,7 +195,7 @@ pub(super) fn validate_settled(
             bundle: &bundle,
         }
         .check(deployment, task)?
-        .check_retained(tx, task)
+        .check_retained(tx, task)?;
     } else {
         if capture.outcome_digest().as_deref() != Some(&completion.outcome) {
             return Err(CommandError::Format);
@@ -205,8 +205,82 @@ pub(super) fn validate_settled(
             capture: &capture,
         }
         .check(deployment, deployment, task)?;
-        check_empty_retained(tx, task, registration, admission)
+        check_empty_retained(tx, task, registration, admission)?;
     }
+    Ok(receipt)
+}
+
+/// Prove a selected stock batch from its original occurrence and declaration.
+/// Unlike schedule restore, this point read does not require unrelated work
+/// to settle or the file to be active under the accepting incarnation.
+pub(in crate::native_task) fn read_stock_batch_asset(
+    tx: &Connection,
+    receipt: &Receipt,
+    task: &Invocation,
+) -> Result<String> {
+    let completion = &receipt.completion;
+    let fence = &completion.fence;
+    let id = &fence.invocation;
+    let namespace = &fence.deployment.namespace;
+    require(task.id == *id && task.definition == checkpoint::scheduled_batch_definition())?;
+    let (trigger, admission) = tx
+        .query_row(
+            "SELECT r.trigger_key, a.ordinal, a.request_key, a.evaluation_id, a.evidence
+             FROM trigger_logical_run r JOIN daily_schedule_admission a USING (trigger_key, request_key)
+             WHERE r.run_id = ?1",
+            [&id.run],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    RetainedAdmission {
+                        ordinal: row.get(1)?,
+                        key: row.get(2)?,
+                        evaluation_id: row.get(3)?,
+                        evidence: row.get(4)?,
+                    },
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    let registration = read_registration(tx, &trigger)?.ok_or(CommandError::Format)?;
+    admission.check_retained(tx, namespace, &trigger, &registration)?;
+    let binding = read_binding(tx, &trigger, &admission.key)?.ok_or(CommandError::Format)?;
+    let cut = read_cut(tx, &registration.digest)?.ok_or(CommandError::Format)?;
+    let run = trigger_run_id(namespace, &trigger, &admission.key).ok_or(CommandError::Format)?;
+    let (root, placement) = catalog_root(&cut, &run)?;
+    if binding.pending || binding.run_id.as_deref() != Some(&run) || root != *task {
+        return Err(CommandError::Format);
+    }
+    check_planned(tx, &root, &placement)?;
+    if &validate_settled(tx, namespace, &root, &registration, &admission)? != receipt {
+        return Err(Rejection::Conflict.into());
+    }
+    let asset = tx
+        .query_row(
+            "SELECT d.name FROM accepted a JOIN source_capture c USING (commit_id)
+            JOIN invocation i USING (run, revision, task)
+            JOIN attempt t USING (run, revision, task, epoch)
+            JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
+            JOIN deployment_history h ON h.incarnation = t.deployment
+            LEFT JOIN deployment_history next ON next.sequence = h.sequence + 1
+            JOIN write_reservation r USING (run, revision, task, epoch)
+            JOIN declared_write d USING (run, revision, task)
+            JOIN outcome_outbox o USING (commit_id)
+            WHERE a.commit_id = ?1 AND a.succeeded = 1 AND a.captured = 1 AND a.bundled = 1
+                AND a.consumption IS NULL AND a.reconciled = 0 AND a.named_bundle = 0
+                AND c.batch_digest IS NOT NULL AND t.epoch = 1 AND t.state = 'accepted'
+                AND i.epoch = t.epoch AND i.state = 'accepted' AND r.released = 1
+                AND t.dispatch_gate IS NULL AND i.deadline_at_ms IS NULL
+                AND d.kind = 'asset' AND d.slice = ''
+                AND r.generation > h.generation_floor
+                AND (next.sequence IS NULL OR r.generation <= next.generation_floor)",
+            [&completion.commit],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    Ok(asset)
 }
 
 pub(in crate::native_task) fn matches_capture_completion(

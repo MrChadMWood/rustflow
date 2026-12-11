@@ -2,7 +2,7 @@
 use super::{Error, catalog};
 use flow_model::native_task::{valid_digest, valid_key};
 use flow_store::native_task::{CatalogExactCheckSelection, SqliteTaskStore};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
 #[cfg(all(test, target_os = "linux"))]
@@ -28,21 +28,42 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         .filter(|s| s.strip_prefix("materialization:").is_some_and(valid_digest))
         .ok_or(INVALID)?;
     let store = SqliteTaskStore::open_read_only(Path::new(db)).map_err(|_| SOURCE_FAILED)?;
-    let (materialization, evaluation) = store
-        .read_exact_version_check(&CatalogExactCheckSelection {
+    let point = store
+        .read_exact_version_check_point(&CatalogExactCheckSelection {
             subject_commit: subject_commit.into(),
             materialization_id: version.into(),
             evaluation_commit: evaluation_commit.into(),
         })
         .map_err(|_| SOURCE_FAILED)?
         .ok_or(Error("CATALOG_VERSION_UNAVAILABLE"))?;
-    catalog::version_check_detail(
+    let (materialization, evaluation) = point.evidence;
+    let mut detail = catalog::version_check_detail(
         &materialization,
         evaluation_commit,
         evaluation
             .as_ref()
             .map(|(receipt, checks)| (receipt, checks.as_slice())),
-    )
+    )?;
+    if let Some((producer, asset)) = point.stock_capture {
+        detail["stock_capture"] = json!({"producer": producer, "asset": asset});
+    }
+    detail["evaluation_materializations"] = json!(evaluation.as_ref().map(|_| {
+        point
+            .evaluation_materializations
+            .iter()
+            .map(|output| {
+                let version = output.check_subject();
+                json!({
+                    "materialization_id": version.materialization_id,
+                    "result_id": version.result_id,
+                    "binding": output.binding,
+                    "coordinate": output.coordinate,
+                    "artifact": output.artifact.to_value(),
+                })
+            })
+            .collect::<Vec<_>>()
+    }));
+    Ok(detail)
 }
 
 #[cfg(test)]

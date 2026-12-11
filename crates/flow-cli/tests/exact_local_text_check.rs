@@ -250,6 +250,7 @@ fn owner_pinned_local_text_check_is_exact_and_public_readback_is_passive() {
     let (ok, pending) = inspect(&db, &original.commit, &original.id, "evaluate-original");
     assert!(ok, "{pending}");
     assert!(pending["data"]["checks"].is_null());
+    assert!(pending["data"]["evaluation_materializations"].is_null());
     fs::rename(hidden, blob).unwrap();
 
     let pass = store
@@ -265,6 +266,8 @@ fn owner_pinned_local_text_check_is_exact_and_public_readback_is_passive() {
         .unwrap()
         .pop()
         .unwrap();
+    let report_ref = report.artifact.to_value();
+    let report_subject = report.check_subject();
     let report: Value = serde_json::from_slice(
         &cas.read_verified(&report.artifact, 4096, deadline())
             .unwrap(),
@@ -318,9 +321,16 @@ fn owner_pinned_local_text_check_is_exact_and_public_readback_is_passive() {
         detail["data"]["checks"],
         json!([{"contract": report["check"]["contract"], "verdict":"PASS"}])
     );
+    assert_eq!(
+        detail["data"]["evaluation_materializations"],
+        json!([{"materialization_id":report_subject.materialization_id,
+            "result_id":report_subject.result_id, "binding":check.report_output.binding,
+            "coordinate":check.report_output.coordinate, "artifact":report_ref}])
+    );
     let (ok, detail) = inspect(&db, &correction.commit, &correction.id, "evaluate-original");
     assert!(ok, "{detail}");
     assert_eq!(detail["data"]["checks"], json!([]));
+    assert_eq!(detail["data"]["evaluation_materializations"], json!([]));
     let (ok, detail) = inspect(&db, &correction.commit, &original.id, "evaluate-original");
     assert!(!ok);
     assert_eq!(detail["error"]["code"], "CATALOG_VERSION_UNAVAILABLE");
@@ -642,6 +652,10 @@ fn approved_check_publishes_and_recovers_both_artifacts_without_repeating() {
     let (ok, detail) = inspect(&db, &subject.commit, &subject.id, "evaluate-preview");
     assert!(ok, "{detail}");
     assert_eq!(detail["data"]["checks"][0]["verdict"], "PASS");
+    assert_eq!(
+        detail["data"]["evaluation_materializations"][0]["artifact"],
+        report.to_value()
+    );
     let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
         .args(["inspect-materialization", ASSET, "--db"])
         .arg(&db)
@@ -721,6 +735,9 @@ fn approved_check_publishes_and_recovers_both_artifacts_without_repeating() {
         Some(receipt)
     );
     assert_eq!(copy.pending_outcomes(32).unwrap(), outbox);
+    let (ok, copied_detail) = inspect(&target, &subject.commit, &subject.id, "evaluate-preview");
+    assert!(ok, "{copied_detail}");
+    assert_eq!(copied_detail["data"], detail["data"]);
     assert!(
         copy.validate_local_preview_restore(&deployment.incarnation, Some(&cas))
             .is_err()

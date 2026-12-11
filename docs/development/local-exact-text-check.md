@@ -40,6 +40,23 @@ and materialization from different versions are refused; an older PASS never
 appears on a correction, even if both versions point to the same CAS bytes.
 Missing required accepted bundle evidence is a format failure.
 
+`evaluation_materializations` is `null` when the selected evaluation is
+unaccepted, and `[]` when it has no verdict for this exact subject. For
+matching evidence it lists the materializations and artifact references
+retained by that evaluation's accepted bundle, including the diagnostic
+output of the local text evaluator. These are bundle-level outputs; a
+general check bundle does not associate each output with a particular
+verdict. The point read does not verify artifact availability.
+
+For an accepted stock scheduled batch, the point read also returns
+`stock_capture.producer` (the complete original receipt) and
+`stock_capture.asset` (the retained landing write declaration). It verifies
+the original schedule admission and exact batch against the predecessor
+at that occurrence. This works with the source file and CAS offline,
+and on a supported inactive copy or after stock source-only recovery.
+The selected version's Result ID is in `subject`. Those fields help an owner
+identify what they are approving; the read itself records no approval.
+
 ## Installed producer boundary
 
 `flow materialize` owns a closed preview graph. Its inspection validates
@@ -104,10 +121,46 @@ A successful command returns the exact evaluation
 receipt. An unavailable artifact, unresolved hold or conflicting approval
 does not return an accepted receipt. Accepted replay does not open the CAS.
 
+## Scheduled capture evaluation boundary
+
+The stock scheduled-capture point read is available independently of the
+check writer. `check evaluate NAME` still dispatches only the closed
+materialization producer graph. The standalone evaluator calls generic
+`submit_checked_outputs` and `claim`; its exact subject pin does not bind the
+full scheduled producer receipt and is not the operator's dispatch authority.
+
+In a scheduled-capture store, `preview_recovery::validate_capture_preview`
+allows only accepted captures and the supported settled ordered consumers.
+`trigger::validate_schedule_history` refuses any claimed or held invocation
+or outstanding reservation in that store, even for a separate check.
+`ordered_consumption::sensor::recovery::validate_settled_history` also
+requires the exact invocation-to-trigger cardinalities. Adding an ordinary
+evaluator row would break that recovery proof. The static capture-window
+check export likewise requires the evaluator in the producer's run and its
+input pin to equal the exact capture selection digest; a standalone
+`local-text-check-v1:` invocation uses a separate run and different input
+proof.
+
+A bounded writer needs an explicit source-only checked recovery shape.
+Under the native write fence, it can reuse the point's scheduled receipt
+proof and retain the full owner receipt, asset selector, exact subject,
+evaluation commit and checked-output contract in a dedicated approval.
+Reserve that route from generic submission, discovery, claim and completion;
+use the existing `local-text-check-v1:` identity and verify exact replay
+before opening the CAS. Admitting the dedicated route and enabling ordered
+use need mutually exclusive transactions until the combined recovery graph
+is supported. The checked recovery shape must validate that exact optional
+invocation, retain uncertainty without a repeat, and verify both required
+artifacts for inactive copy. Fresh activation needs a separate authority
+contract. The passive point neither changes either recovery graph nor joins
+an evaluation to sensor eligibility.
+
 ## Verification
 
 ```sh
 cargo test --offline --locked -p flow-cli --test exact_local_text_check
+cargo test --offline --locked -p flow-cli --test schedule_operator native_schedule_batch_then_empty_uses_ordinary_capture_workspace
+cargo test --offline --locked -p flow-store --lib settled_stock_batch_and_later_empty_restore_as_original_history
 cargo test --offline --locked -p flow-cli --bin flow exact_version_check_uses_only_the_selected_acceptance
 cargo test --offline --locked -p flow-store --lib native_task::preview_materialization::tests
 cargo test --offline --locked -p flow-store --lib native_task::preview_recovery::tests

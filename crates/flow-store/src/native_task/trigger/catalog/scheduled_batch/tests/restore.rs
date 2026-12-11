@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_task::CatalogExactCheckSelection;
 use crate::schedule_wake::{DailyWakeStore, PreparedWake};
 use flow_core::schedule::DailyCivilSpec;
 use flow_model::native_selection::CaptureSelectionRequest;
@@ -180,6 +181,62 @@ fn settled_stock_batch_and_later_empty_restore_as_original_history() {
     };
     writer.accept_trigger_evaluation(&evaluation).unwrap();
     assert!(is_conflict(validate_schedule_history(&writer.conn, NS)));
+    let materialization = writer
+        .materializations("scheduled-batch")
+        .unwrap()
+        .remove(0);
+    let check = CatalogExactCheckSelection {
+        subject_commit: batch_receipt.completion.commit.clone(),
+        materialization_id: materialization.id.clone(),
+        evaluation_commit: "absent-check".into(),
+    };
+    let point = writer
+        .read_exact_version_check_point(&check)
+        .unwrap()
+        .unwrap();
+    assert_eq!(point.evidence, (materialization, None));
+    assert_eq!(
+        point.stock_capture,
+        Some((batch_receipt.clone(), slot().asset))
+    );
+    assert!(point.evaluation_materializations.is_empty());
+    let mut crossed = batch_receipt.clone();
+    crossed.completion.fence.attempt = empty_receipt.completion.fence.attempt.clone();
+    let root = cut.invocation(&batch_id.run).unwrap();
+    assert!(is_conflict(scheduled_capture::read_stock_batch_asset(
+        &writer.conn,
+        &crossed,
+        &root,
+    )));
+
+    // A matching receipt and valid bundle are insufficient once the original
+    // schedule's admission commitment no longer verifies.
+    let admission: Vec<u8> = writer
+        .conn
+        .query_row(
+            "SELECT evidence FROM daily_schedule_admission WHERE trigger_key = ?1",
+            [TRIGGER],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let replace_admission = |evidence: &[u8]| {
+        writer
+            .conn
+            .execute(
+                "UPDATE daily_schedule_admission SET evidence = ?2 WHERE trigger_key = ?1",
+                params![TRIGGER, evidence],
+            )
+            .unwrap();
+    };
+    let mut corrupt = admission.clone();
+    corrupt[0] ^= 1;
+    replace_admission(&corrupt);
+    assert!(matches!(
+        writer.read_exact_version_check_point(&check),
+        Err(CommandError::Format)
+    ));
+    replace_admission(&admission);
+
     writer.publish_catalog_task_cut(&ordinary_cut).unwrap();
     let run = writer
         .create_or_get_trigger_run(&evaluation.trigger, &request)

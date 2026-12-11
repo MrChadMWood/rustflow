@@ -15,7 +15,9 @@ pub(super) mod catalog;
 #[cfg(target_os = "linux")]
 pub use catalog::scheduled_capture::ScheduledEmptyCapture;
 #[cfg(target_os = "linux")]
-pub(super) use catalog::scheduled_capture::{has_capture_admission, matches_capture_completion};
+pub(super) use catalog::scheduled_capture::{
+    has_capture_admission, matches_capture_completion, read_stock_batch_asset,
+};
 #[cfg(target_os = "linux")]
 pub(super) use catalog::validate_schedule_history;
 pub(super) mod dispatch;

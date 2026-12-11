@@ -373,6 +373,13 @@ or absent); `checks: []` means the receipt exists but has no matching verdict.
 In particular, an evaluation of an older version does not apply to a later
 one, even when their artifact bytes are identical.
 
+`evaluation_materializations` accounts for the accepted bundle's output
+references when it has matching verdicts, including a local text check's
+diagnostic artifact. The point exposes those references as metadata. For a
+stock scheduled batch it also verifies the original occurrence and landing
+declaration and returns them as `stock_capture.producer` (the complete
+receipt) and `stock_capture.asset`.
+
 This is a point query, not evaluation discovery: it uses the existing
 commit-key lookups and bounded native bundle validation, not a run, lake or
 archive scan. It does not read artifact bytes or change a static generation.
