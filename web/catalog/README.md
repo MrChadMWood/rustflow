@@ -527,12 +527,52 @@ shows its original cut while its immutable generation files remain available.
 This option does not add a release command, release history, or retention
 authority.
 
-### Opt in to acknowledged native history
+### Publish a managed SQLite catalog
 
-For an enrolled local SQLite destination, use the installed
-[`flow catalog publish-managed` lifecycle](../../docs/development/native-history-export.md#installed-managed-catalog-publication)
-instead. It publishes the same reader with a retained expected-root pin and
-an exact selection of acknowledged history batches.
+On Linux, first [export retained SQLite history](../../docs/runbooks/local-preview.md#export-retained-sqlite-history).
+Use the same enrolled history profile and keep the `batch_id` from each
+acknowledged manifest you want to publish.
+
+Create a separate mode-`0600` request file at an absolute path:
+
+```json
+{
+  "generation": "first",
+  "expected": null,
+  "run": "local-preview-v1",
+  "assets": [],
+  "batches": ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]
+}
+```
+
+Replace the example batch ID with your acknowledged batch ID. Select one to
+eight distinct batch IDs in sorted order. Every event in each batch must
+match an accepted receipt of the selected run; a batch spanning multiple
+runs cannot be selected. Use `assets: []` for an ordinary run. An exact
+materialization run can select up to four supported unpartitioned asset keys
+in sorted order.
+
+```sh
+flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
+```
+
+The acknowledged response gives the generation and its `root` pin
+(`path`, `sha256`, `size`). For a successor, choose a fresh generation ID
+and set `expected` to that complete pin. Keep the original request:
+`CATALOG_PUBLICATION_UNKNOWN` or a lost response can mean the head already
+switched. Retry with the **original** request, including its original
+expected pin. A completed retry returns that generation's pin even if a
+successor is now served. `CATALOG_MANAGED_REFUSED` reports refusal of this
+call; it does not establish that an earlier call failed to publish.
+
+Serve the enrolled destination over static HTTP. Include the bundled reader,
+`catalog-v1.json` and `generations/`; exclude dotfiles. Keep the native
+database, archive and control directory outside the document root. The
+detached reader shows run details and exact manifest references after those
+sources are offline. It does not serve Parquet files or assert archive
+completeness. The publisher will not replace different reader bytes.
+
+### Opt in to acknowledged native history
 
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after
 the asset keys and before any `--observation` option. The directory must be

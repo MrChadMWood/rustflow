@@ -337,49 +337,8 @@ inactive-copy handoff, or reclamation.
 
 #### Installed managed catalog publication
 
-On Linux, use the same owner-private profile and scope returned by `flow
-history enroll`. First export the desired history with `flow history
-export-next`. Retain the batch IDs from those acknowledged manifests. Supply a
-separate mode-`0600` request file with an exact native run and sorted unique
-batch IDs (one to eight). Every event in each batch must match an accepted
-receipt of that run; a batch covering multiple runs cannot be selected.
-
-```json
-{
-  "generation": "first",
-  "expected": null,
-  "run": "local-preview-v1",
-  "assets": [],
-  "batches": ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]
-}
-```
-
-Replace the example batch ID with the acknowledged manifest's `batch_id`.
-Use `assets: []` for an ordinary run; an exact materialization run can
-select up to four supported unpartitioned asset keys in sorted order.
-
-```sh
-flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
-```
-
-The acknowledged response names the generation and gives its `root` pin
-(`path`, `sha256`, `size`). For a successor, choose a fresh generation ID
-and set `expected` to that complete pin. Keep each original request file
-until its acknowledgement is known. `CATALOG_PUBLICATION_UNKNOWN` or a
-lost response can mean the head already switched. Retry the **original**
-request without changing the expected pin. An acknowledged retry can return
-an older generation's pin while a successor is being served.
-`CATALOG_MANAGED_REFUSED` reports that this call refused; it does not establish
-that an earlier attempt failed to publish.
-
-The dedicated destination contains the existing static reader, the active
-`catalog-v1.json` and immutable generation files. Serve those public files
-over ordinary static HTTP; exclude dotfiles and keep the native database,
-archive and control directory outside the document root. The detached view
-can inspect run details and exact manifest references after those sources
-are offline. It does not serve the Parquet file or claim archive
-completeness. The publisher installs its bundled reader before the first
-root switch and will not replace different reader bytes.
+See [Publish a managed SQLite catalog](../../web/catalog/README.md#publish-a-managed-sqlite-catalog)
+for the installed command, request and serving instructions.
 
 `ScopeGuard::publish_catalog` takes a retained `CatalogRequest`: a fresh
 generation ID, the expected prior root pin (or `None` on first publication),
