@@ -9,6 +9,7 @@ use crate::native_task::{
     MAX_CATALOG_BATCHES, TransactionBehavior, require,
 };
 use flow_model::{
+    identity::is_event_id,
     native_history::{BatchManifest, OutcomeBatch},
     native_selection::CaptureSelectionRequest,
     native_task::valid_digest,
@@ -57,6 +58,8 @@ pub struct CatalogRequest {
     pub run: String,
     pub assets: Vec<String>,
     pub batches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<CatalogObservationSelection>,
     /// Set by the joined publisher from the authenticated profile bytes.
     /// Omission preserves the retained ordinary request encoding.
     #[doc(hidden)]
@@ -65,6 +68,43 @@ pub struct CatalogRequest {
     #[cfg(test)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) packed_layout: Option<ObjectPin>,
+}
+
+/// Owner-supplied identities for a separately acquired stock observation cut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogObservationSelection {
+    pub workspace: PathBuf,
+    pub workspace_id: String,
+    pub incarnation: String,
+    pub catalog_intent: String,
+    pub source_intent: String,
+    pub source_registration_record_id: String,
+}
+
+impl CatalogObservationSelection {
+    fn is_valid(&self) -> bool {
+        self.workspace.is_absolute()
+            && self.workspace.as_os_str().len() <= 4096
+            && is_event_id("workspace", &self.workspace_id)
+            && is_event_id("incarnation", &self.incarnation)
+            && is_event_id("command", &self.catalog_intent)
+            && is_event_id("command", &self.source_intent)
+            && self.catalog_intent != self.source_intent
+            && self
+                .source_registration_record_id
+                .strip_prefix("observation:")
+                .is_some_and(valid_digest)
+    }
+
+    fn matches_cut(&self, cut: &Value) -> bool {
+        let scope = &cut["scope"];
+        scope["workspace_id"] == self.workspace_id
+            && scope["incarnation"] == self.incarnation
+            && scope["catalog_intent"] == self.catalog_intent
+            && scope["source_intent"] == self.source_intent
+            && scope["source_registration_record_id"] == self.source_registration_record_id
+    }
 }
 
 /// The installed adapter parses the exact owner profile once and supplies
@@ -135,9 +175,21 @@ struct Capture {
     cut: String,
     coverage: Value,
     archives: Vec<Archive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<Value>,
     #[cfg(test)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packed_layout: Option<ObjectPin>,
+}
+
+impl Capture {
+    fn verify_observation(&self, request: &CatalogRequest) -> Result<()> {
+        require(match (&request.observation, &self.observation) {
+            (None, None) => true,
+            (Some(selection), Some(cut)) => selection.matches_cut(cut),
+            _ => false,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -280,6 +332,7 @@ impl ScopeGuard {
         mut boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         request.validate()?;
+        require(request.observation.is_none() || self.opened.format == SidecarFormat::Managed)?;
         #[cfg(test)]
         require(
             request.packed_layout.is_none()
@@ -329,9 +382,15 @@ impl ScopeGuard {
                         .into(),
                     coverage: rendered.root["coverage"].clone(),
                     archives,
+                    observation: rendered
+                        .root
+                        .get("observation")
+                        .filter(|cut| !cut.is_null())
+                        .cloned(),
                     #[cfg(test)]
                     packed_layout: request.packed_layout.clone(),
                 };
+                capture.verify_observation(request)?;
                 verify_root(id, &capture, &rendered.root)?;
                 record(
                     &mut sidecar,
@@ -489,10 +548,14 @@ impl CatalogRequest {
         if let Some(profile) = &self.checked_capture_profile {
             require(valid_digest(profile) && self.assets.is_empty())?;
         }
+        if let Some(selection) = &self.observation {
+            require(self.checked_capture_profile.is_none() && selection.is_valid())?;
+        }
         #[cfg(test)]
         if let Some(layout) = &self.packed_layout {
             require(
                 self.batches.len() == 2
+                    && self.observation.is_none()
                     && crate::native_history::compaction::valid_layout_pin(layout),
             )?;
         }
@@ -575,7 +638,12 @@ fn retained_intent(conn: &Connection, id: &str) -> Result<Option<Intent>> {
         },
     )
     .optional()?
-    .map(|(r, b, i, c)| Ok((decode(&r)?, decode(&b)?, decode(&i)?, c)))
+    .map(|(r, b, i, c)| {
+        let request = decode(&r)?;
+        let capture: Capture = decode(&b)?;
+        capture.verify_observation(&request)?;
+        Ok((request, capture, decode(&i)?, c))
+    })
     .transpose()
 }
 
@@ -649,6 +717,7 @@ impl ScopeGuard {
                     && request.generation == id
                     && request.expected == predecessor
                     && request.checked_capture_profile.is_none()
+                    && request.observation.is_none()
                     && request.packed_layout.is_none()
                     && capture.packed_layout.is_none()
                     && capture.deployment == native.deployment,
@@ -774,7 +843,13 @@ fn verify_root(id: &str, capture: &Capture, root: &Value) -> Result<()> {
             && root["coverage"] == capture.coverage
             && root["coverage"]["archive"] == "partial"
             && root["coverage"]["archive_watermark"].is_null()
-            && root["observation"].is_null()
+            && root.get("observation") == Some(&json!(capture.observation))
+            && (capture.observation.is_none()
+                || (root["coverage"]["observed"] == "partial"
+                    && root["coverage"]["observed_watermark"].is_null()
+                    && root["indexes"]["observed"].is_array()
+                    && (!root["observation"]["applied_progress"].is_null()
+                        || root["indexes"]["observed"] == json!([]))))
             && root["archives"]
                 == json!(capture.archives.iter().map(|a| json!({
             "path":a.copy.path, "sha256":a.copy.sha256.strip_prefix("sha256:"), "size":a.copy.size

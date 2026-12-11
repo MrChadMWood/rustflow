@@ -2,7 +2,10 @@
 #[path = "commands/observation_indexed.rs"]
 mod indexed;
 
-use crate::{observation_local_profile, private_operator_config::read_private_file};
+use crate::{
+    observation_local_profile::{self, supported_registration},
+    private_operator_config::read_private_file,
+};
 use flow_model::{
     Error, observation::indexed::standard_bundle_digest, profile::OperationalProfile,
 };
@@ -17,20 +20,6 @@ const UNSAFE_SOURCE: Error = Error("UNSAFE_OBSERVATION_SOURCE");
 
 fn text(value: &OsString) -> Result<&str, Error> {
     value.to_str().ok_or(INVALID)
-}
-
-fn supported_registration(r: &Value, profile: &OperationalProfile) -> bool {
-    r["source"]["profile"] == "INDEXED_BATCHES/1"
-        && r["source"]["locator_scope"] == "direct-local-files"
-        && r["source"]["operational_profile_id"] == profile.profile_id
-        && matches!(
-            r["framing"].as_str(),
-            Some(
-                "openlineage-2-0-2-json/1"
-                    | "openlineage-2-0-2-jsonl/1"
-                    | "openlineage-2-0-2-envelope/1"
-            )
-        )
 }
 
 fn catalog_pair(

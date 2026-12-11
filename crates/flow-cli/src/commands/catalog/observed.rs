@@ -1,7 +1,9 @@
 //! Project authenticated, allowlisted claim rows without joining native identity.
 use super::{Pages, ranges, seal};
+use crate::observation_local_profile;
 use flow_inspect::catalog::PageKind;
 use flow_model::{Error, identity, value::exact_fields};
+use flow_store::{Snapshot, native_task::history_scope::CatalogObservationSelection};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, fs::File, path::Path};
 
@@ -12,7 +14,7 @@ pub(super) fn capture(args: &[OsString], installed: bool) -> Result<Capture, Err
     let (workspace, profile, catalog, source) = match args {
         [workspace, catalog, source] => (
             workspace,
-            crate::observation_local_profile::load(Path::new(workspace))?,
+            observation_local_profile::load(Path::new(workspace))?,
             catalog,
             source,
         ),
@@ -25,11 +27,30 @@ pub(super) fn capture(args: &[OsString], installed: bool) -> Result<Capture, Err
         }
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
-    let snapshot = flow_store::Snapshot::open(Path::new(workspace), &profile)?;
+    let snapshot = Snapshot::open(Path::new(workspace), &profile)?;
     let value = snapshot.indexed_lineage_snapshot(
         catalog.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
         source.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
     )?;
+    project(&value)
+}
+
+/// Both reads use one held observation cut, with no access to the producer.
+pub(super) fn capture_managed(selection: &CatalogObservationSelection) -> Result<Capture, Error> {
+    let profile = observation_local_profile::load(&selection.workspace)?;
+    let snapshot = Snapshot::open(&selection.workspace, &profile)?;
+    let value =
+        snapshot.indexed_lineage_snapshot(&selection.catalog_intent, &selection.source_intent)?;
+    let registration = snapshot.observation_intent(&selection.source_intent)?;
+    let record = &registration["record"];
+    if record["record_id"] != selection.source_registration_record_id
+        || !observation_local_profile::supported_registration(
+            &record["payload"]["data"]["registration"],
+            &profile,
+        )
+    {
+        return Err(INVALID);
+    }
     project(&value)
 }
 

@@ -4,10 +4,25 @@ use flow_model::{
     profile::{self, OperationalProfile},
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
+use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn load(workspace: &Path) -> Result<OperationalProfile, Error> {
     let uid = rustix::process::geteuid().as_raw();
     trusted_parents(workspace, uid).map_err(|_| Error("UNSAFE_WORKSPACE_PATH"))?;
     profile::parse(include_bytes!("../observation-local-profile.json"), true)
+}
+
+pub(crate) fn supported_registration(r: &Value, profile: &OperationalProfile) -> bool {
+    r["source"]["profile"] == "INDEXED_BATCHES/1"
+        && r["source"]["locator_scope"] == "direct-local-files"
+        && r["source"]["operational_profile_id"] == profile.profile_id
+        && matches!(
+            r["framing"].as_str(),
+            Some(
+                "openlineage-2-0-2-json/1"
+                    | "openlineage-2-0-2-jsonl/1"
+                    | "openlineage-2-0-2-envelope/1"
+            )
+        )
 }

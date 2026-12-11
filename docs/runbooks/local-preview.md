@@ -1168,6 +1168,36 @@ means the pending batch contains an outcome outside the selected run. Rerun
 without `--run` against the same profile to finish that original batch, then
 retry the scoped export. Already acknowledged batches are not repartitioned.
 
+### Include observed lineage in a managed catalog generation
+
+Use the ordinary enrolled `flow catalog publish-managed PROFILE REQUEST`
+path with one retained native run and its selected same-run ACKed history
+batches. To include one source from the stock local OpenLineage journal, add
+an `observation` object to the owner-private generation request:
+
+| Field | Value |
+| --- | --- |
+| `workspace` | Absolute path to the private stock observation workspace |
+| `workspace_id`, `incarnation` | Exact identities from the observation `init` receipt |
+| `catalog_intent`, `source_intent` | Retained intents from observation `catalog` and `register` |
+| `source_registration_record_id` | `record.record_id` returned by `flow observation intent` for that registration |
+
+The publisher verifies the selected registration in the observation journal.
+Keep the ordinary generation and expected-head rules; use a fresh generation
+ID to publish a newer observation cut. The browser labels both independent
+cuts and shows reported upstream claims with their own occurrence IDs. A
+poison diagnostic does not replace the last applied evidence. A crossed
+selection refuses without replacing the registered head. The managed page
+limit still applies, including observed pages.
+
+Keep the original generation request for exact retry. Once registered for
+publication, it reuses the original observation seal without reopening that
+workspace, even after a newer observation or serving head. The enrolled
+native history scope still verifies the retained archive and root pins.
+This selection is available on the ordinary managed path; omit
+`--capture-pins`. After publishing, both databases and the producer can be
+offline for static browsing.
+
 ### Publish a settled owner-PASS delivery for stopped inspection
 
 For the supported local SQLite ordered capture, retain the exact confirmed

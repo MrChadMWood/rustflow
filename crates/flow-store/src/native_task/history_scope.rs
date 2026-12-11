@@ -53,8 +53,8 @@ pub use catalog::retention::{
     CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
 };
 pub use catalog::{
-    CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogPublicationError,
-    CatalogRequest,
+    CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogObservationSelection,
+    CatalogPublicationError, CatalogRequest,
 };
 
 #[cfg(test)]

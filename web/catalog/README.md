@@ -573,6 +573,29 @@ detached reader shows run details and exact manifest references after those
 sources are offline. It does not serve Parquet files or assert archive
 completeness. The publisher will not replace different reader bytes.
 
+#### Include a stock observation source in an ordinary managed generation
+
+Add the [exact observation selector](../../docs/runbooks/local-preview.md#include-observed-lineage-in-a-managed-catalog-generation)
+to the ordinary managed generation request. This uses the stock local
+journal profile and the ordinary same-run ACKed archive selection. The
+generation records the native cut and a separately acquired observation cut,
+including its source registration, latest diagnostic and applied receipt.
+The existing managed limit of 16 pages includes the observed index and
+details. This selector does not combine with `--capture-pins`.
+
+A registered retry verifies the original sealed root, pages and archive pins.
+It does not take a new observation cut or move a successor head. Retention
+inspection checks the observed pages as part of the same root proof without
+opening the observation journal. Browse the sealed pages by GET after both
+stores and the producer have stopped.
+
+Run the exact installed-wheel regression on a private Btrfs `TMPDIR`:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
+  "$INSTALLED_FLOW" --observed
+```
+
 #### Publish a checked ordered delivery with its acknowledged history
 
 For the stock Linux SQLite checked/ordered route, use the same

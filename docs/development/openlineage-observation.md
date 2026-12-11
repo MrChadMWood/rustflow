@@ -408,6 +408,14 @@ inspection. Both use the same fixed local profile. The development
 `indexed-lineage-snapshot` command still takes an explicit workspace/profile
 for the candidate reader fixtures.
 
+The [owner-managed catalog path](../runbooks/local-preview.md#include-observed-lineage-in-a-managed-catalog-generation)
+also accepts one exact stock observation selection in the ordinary generation
+request. The catalog binds the selected workspace, incarnation and registered
+source to the independently acquired observation cut and its sealed pages.
+The existing managed intent retains those bytes with the same-run native
+and ACKed archive cut, so exact replay and retention verification use the
+sealed evidence rather than reopening a live observation workspace.
+
 The CLI opens a new `Snapshot` each time. A native caller can hold one
 `Snapshot` across `indexed_lineage_snapshot(catalog_intent, source_intent)`
 calls; later ingestion does not become visible at its cut. Neither reads the
