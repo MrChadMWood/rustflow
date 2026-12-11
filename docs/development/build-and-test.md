@@ -183,15 +183,22 @@ terminal exhaustion, and a hold after uncertain worker loss.
 ### Paired local workload observations
 
 `tools/ordinary_scalar_measurement.py` measures the same installed DAG on
-SQLite and dedicated Unix-socket PostgreSQL. Use CPython 3.14, a wheel pinned
-by the driver, cached PostgreSQL 16.4, and a short owner-private scratch
-directory outside the checkout. Add `--json-objects` for the format-81
-wheel's built-in JSON producer-to-consumer handoff with the same-host CAS.
+SQLite and dedicated Unix-socket PostgreSQL. Use CPython 3.14, an exact wheel
+and its expected SHA-256 and source commit, cached PostgreSQL 16.4, and a short
+owner-private scratch directory outside the checkout. Supply the expected
+SQLite format for that source. Add `--json-objects` to measure built-in JSON
+producer-to-consumer handoff through the same-host CAS.
 The driver verifies accepted receipts and exact object bytes, then measures
 completed resume and inspection with the source and CAS offline for the
 inspection. The report records the wheel, workload and observed durability
 settings. These observations do not qualify failover, shared storage, or
 production latency bounds.
+
+```sh
+python3.14 -B tools/ordinary_scalar_measurement.py \
+  --wheel "$WHEEL" --wheel-sha256 "$WHEEL_SHA256" --source-commit "$SOURCE_COMMIT" \
+  --sqlite-format "$SQLITE_FORMAT" --temp-parent "$PRIVATE_SCRATCH" --json-objects
+```
 
 To run just that journey with a supplied wheel (no build or full qualification),
 verify the retained artifact manifest before and after. Use the matching ABI:

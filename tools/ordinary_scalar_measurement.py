@@ -21,15 +21,6 @@ from ordinary_object_workload import (
 )
 from ordinary_postgres_microbatch import RETAINED, db_json, fixture_settings, new_database, verify_retained
 
-# Wheel digest -> (source revision, SQLite format).
-PINNED_WHEELS = {
-    "c6f6489f3f6b541e91cd60e0c915fceb4dd685813f749fd64270f494174df28a":
-        ("154b16d905e938f90b962b1f96fd825e2a52bdf8", 79),
-    "adf7326540012b9d42f5235caf385ba9743c44b5f80a740732529038ec96f6f5":
-        ("3017174bae2ed60150a878da76c4caa816029fdc", 80),
-    "545b94a227790a688b85844a7b72ede6b1fb6e7cda96965e219fcbe93df32c81":
-        ("2310fe32c22862d2a5d69653657d88bfe41df67b", 81),
-}
 IMAGE = "postgres:16.4"
 IMAGE_ID = "sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412"
 PAIRS = 5
@@ -232,17 +223,15 @@ def fixed_workload(body_ms, json_objects):
     return source, graph, expected
 
 
-def collect(wheel, parent, *, json_objects=False):
+def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
     require(parent.is_dir() and parent.stat().st_uid == os.getuid() and parent.stat().st_mode & 0o077 == 0
             and not parent.is_relative_to(ROOT), "use a short owner-private scratch parent outside the checkout")
     wheel_digest = file_sha(wheel)
-    require(wheel_digest in PINNED_WHEELS, "wrong retained wheel bytes")
-    cut, sqlite_format = PINNED_WHEELS[wheel_digest]
-    require(not json_objects or sqlite_format == 81,
-            "JSON mode needs the pinned format-81 wheel with local PostgreSQL JSON support")
+    require(wheel_digest == wheel_sha256, "wheel does not match the expected SHA-256")
+    require(sqlite_format > 0, "expected a positive SQLite format")
     docker = shutil.which("docker")
     require(docker is not None, "local Docker with cached postgres:16.4 is required")
     sys.path.insert(0, str(ROOT / "tests/installed"))
@@ -260,7 +249,7 @@ def collect(wheel, parent, *, json_objects=False):
         install_ns = perf_counter_ns() - start
         runtime = json.loads(journey.command("installed runtime", [journey.flow.with_name("python"), "-IB", "-c", PROBE]))
         identity = verify_install(wheel, root / "venv", runtime)
-        require(identity["source_commit"] == cut, "wrong installed source revision")
+        require(identity["source_commit"] == source_commit, "wrong installed source revision")
         del runtime["prefix"], runtime["site"]
         image = journey.command("cached image", [*journey.docker, "image", "inspect", "--format={{.Id}}", IMAGE]).strip()
         require(image == IMAGE_ID, "the retained PostgreSQL 16.4 image is required")
@@ -318,6 +307,7 @@ def collect(wheel, parent, *, json_objects=False):
         "workload": {
             "kind": "json_objects" if json_objects else "scalar",
             "workers": 1, "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
+            "sqlite_format": sqlite_format,
             "dag_sha256": {ms: sha(plan[0]) for ms, plan in workloads.items()},
             "expected": workloads[BODY_MS[0]][2],
             **({"graph_by_body_ms": {ms: plan[1] for ms, plan in workloads.items()}}
@@ -330,12 +320,19 @@ def collect(wheel, parent, *, json_objects=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--wheel", required=True, type=Path)
+    parser.add_argument("--wheel-sha256", required=True, help="expected digest from the artifact manifest")
+    parser.add_argument("--source-commit", required=True, help="expected full Git source commit")
+    parser.add_argument("--sqlite-format", required=True, type=int, help="expected native SQLite user_version")
     parser.add_argument("--temp-parent", required=True, type=Path)
     parser.add_argument("--json-objects", action="store_true",
                         help="measure the same built-in JSON handoff on both local backends")
     args = parser.parse_args()
     try:
-        data = collect(args.wheel.resolve(), args.temp_parent.resolve(), json_objects=args.json_objects)
+        data = collect(
+            args.wheel.resolve(), args.temp_parent.resolve(),
+            wheel_sha256=args.wheel_sha256, source_commit=args.source_commit,
+            sqlite_format=args.sqlite_format, json_objects=args.json_objects,
+        )
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar measurement: {error}\n")
     print(json.dumps(data, indent=2, sort_keys=True))
