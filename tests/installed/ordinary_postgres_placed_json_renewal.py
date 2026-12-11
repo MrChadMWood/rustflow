@@ -18,6 +18,7 @@ from ordinary_renewal import wait_for
 from ordinary_rerun import check_effects
 from ordinary_retry import now_ms, wait_until_eligible
 from postgres_preview import ROOT, Journey, _hold_worker_commit_ready, require
+from preview_matrix import POSTGRES_IMAGE
 
 LONG = """\
     if count == 1:
@@ -173,16 +174,20 @@ def check_bad_bytes(case, corrupt):
     check_effects(case.cwd, {"producer": 1})
 
 
-def check_unconfirmed(case):
+def block_producer(case, seconds):
     case.text = case.text.replace('    record("producer")', '''\
     record("producer")
     from time import monotonic, sleep
-    until = monotonic() + 15
+    until = monotonic() + %d
     while not Path("release").exists():
         assert monotonic() < until
         sleep(0.02)
-''', 1)
+''' % seconds, 1)
     case.source.write_text(case.text, encoding="utf-8")
+
+
+def check_unconfirmed(case):
+    block_producer(case, 15)
     case.place()
     with subprocess.Popen(case.args("run"), cwd=case.cwd, env=case.env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as old:
@@ -224,19 +229,61 @@ def check_unconfirmed(case):
     print("Unconfirmed object completion with no exact receipt expired into the original hold.", flush=True)
 
 
+def check_lost_renewal(case):
+    block_producer(case, 25)
+    case.place()
+    with _hold_worker_commit_ready(case.journey, "renewal", route="json") as (address, ready, retired):
+        with subprocess.Popen(
+            case.args("run"), cwd=case.cwd,
+            env=case.journey.flow_env(case.name, address=f"host='{address}'"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as old:
+            try:
+                wait_for((case.cwd / "producer.effect").exists, old, "JSON body", 8)
+                original = fence(case, "producer", 1)
+                wait_for(ready.is_set, old, "committed renewal", 13)
+                (case.cwd / "release").touch()
+                stdout, stderr = old.communicate(timeout=5)
+                require(not stdout and old.returncode == 2
+                        and b"worker authority could not be confirmed" in stderr
+                        and retired.wait(1), "lost renewal ACK published a result")
+            finally:
+                if old.poll() is None:
+                    old.kill()
+                    old.communicate(timeout=5)
+    renewed = fence(case, "producer", 1)
+    require(renewed[:4] == original[:4] and renewed[-2] > original[-2]
+            and renewed[-1] == "active" and not case.native()["accepted"],
+            "lost reply changed the original fence or accepted a result")
+    wait_past(renewed[-2])
+    case.place(1)
+    report = case.report("resume", code=1)
+    retained = case.native()
+    require(report["tasks"]["producer"] == {"status": "held"}
+            and report["tasks"]["recover"] == {"status": "blocked"}
+            and fence(case, "producer", 1) == [*renewed[:-1], "held"]
+            and len(retained["attempts"]) == 1 and not retained["accepted"],
+            "replacement repeated an attempt with unconfirmed renewal authority")
+    check_effects(case.cwd, {"producer": 1})
+    print("Unconfirmed renewal stopped publication and preserved the original hold.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    wheel = parser.parse_args().wheel.resolve(strict=True)
+    parser.add_argument("--image", default=POSTGRES_IMAGE)
+    args = parser.parse_args()
+    wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
     require(docker and sys.platform == "linux" and sys.implementation.name == "cpython"
             and wheel.suffix == ".whl" and not wheel.is_relative_to(ROOT),
             "use a compatible external wheel and cached local Docker image")
     with tempfile.TemporaryDirectory(prefix="rf-pg-json-renew-") as tmp:
-        journey = Journey(Path(tmp), Path(docker).resolve())
+        root = Path(tmp).resolve()
+        require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+        journey = Journey(root, Path(docker).resolve())
         journey.install(wheel)
-        with journey.server("postgres:16.4", expected_major=16) as version:
-            require(version == "160004", "expected exact PostgreSQL 16.4")
+        with journey.server(args.image) as version:
             with ThreadPoolExecutor(max_workers=2) as workers:
                 long = workers.submit(check_long, Case(journey, "json_long", LONG))
                 unknown = workers.submit(check_unconfirmed, Case(journey, "json_unknown", ""))
@@ -245,7 +292,8 @@ def main():
                 check_bad_bytes(Case(journey, "json_corrupt", "", retry=None), True)
                 unknown.result()
                 long.result()
-    print(f"PASS installed placed PostgreSQL JSON renewal and readback (16.4): {wheel}")
+                check_lost_renewal(Case(journey, "json_lost_renewal", "", retry=None))
+    print(f"PASS installed placed PostgreSQL JSON renewal and readback (server_version_num={version}): {wheel}")
 
 
 if __name__ == "__main__":
