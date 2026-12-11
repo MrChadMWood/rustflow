@@ -418,9 +418,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "cargo test --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay && bash tools/test-native-postgres.sh --with-minio",
-        "covers": "For native checked required materializations, the accepted commit replays only the exact original fenced bundle without object I/O or another outbox event; a changed verdict conflicts. Both backends exercise deferred acceptance rollback and retained checked evidence after inactive restore.",
-        "limitations": "SQLite uses Linux local CAS; PostgreSQL uses the native trusted versioned-object reader with MinIO. The subject is a prior accepted same-workspace materialization; no public check authoring, gate or protected operation is exercised.",
+        "command": "cargo test --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay && cargo test --locked -p flow-cli --test exact_local_text_check && bash tools/test-native-postgres.sh --with-minio",
+        "covers": "For native checked required materializations, only the exact original fenced bundle replays without object I/O or another outbox event; a changed verdict conflicts. Both backends exercise deferred acceptance rollback and retained checked evidence after inactive restore. A bounded standalone local evaluator verifies the approved artifact, derives PASS or FAIL, refuses a same-byte correction, and makes the original result readable through the native console without the CAS.",
+        "limitations": "SQLite uses Linux local CAS; PostgreSQL uses the native trusted versioned-object reader with MinIO. The bounded evaluator uses a prior accepted materialization in a standalone native store. Installed check authoring and protected operations remain outside this check.",
         "inputs": "Linux development environment and locked Cargo dependencies; PostgreSQL driver requires Docker with cached PostgreSQL 16.4 and MinIO images."
       },
       "adjustments": [
