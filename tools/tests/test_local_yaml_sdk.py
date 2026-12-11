@@ -399,7 +399,8 @@ class LocalYamlSDK(unittest.TestCase):
                 self.assertNotIn("secret", str(error.exception))
                 self.assertFalse(self.db.exists())
 
-    def test_bounds_and_unsupported_options_refuse_before_subprocess(self):
+    def test_bounds_and_unsupported_options_refuse_before_execution(self):
+        artifact_error = "YAML requires --artifact-root exactly when output_codec is declared"
         for execute in (local.run, local.resume):
             for args in (
                 {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},
@@ -413,19 +414,22 @@ class LocalYamlSDK(unittest.TestCase):
                 "--asset", "key", "--dry-run",
             ])
         self.assertEqual(error.exception.code, 2)
-        for args in ({"repair_source": "repair.py"}, {"artifact_root": "ignored"}):
-            with self.subTest(linked=args), self.assertRaisesRegex(ValueError, "YAML execution"):
+        for args, diagnostic in (
+            ({"repair_source": "repair.py"}, "YAML execution does not support repair"),
+            ({"artifact_root": "ignored"}, artifact_error),
+        ):
+            with self.subTest(linked=args), self.assertRaisesRegex(ValueError, diagnostic):
                 local.resume_linked(self.source, self.db, yaml=self.yaml, **args)
         for args, diagnostic in (
             ({"repair_source": "repair.py", "repair_task": "root"}, "YAML execution"),
-            ({"artifact_root": "ignored"}, "YAML execution"),
+            ({"artifact_root": "ignored"}, artifact_error),
             ({"assets": ["sales:daily"]}, "YAML rerun supports task selection only"),
         ):
             with self.subTest(rerun=args), self.assertRaisesRegex(ValueError, diagnostic):
                 local.rerun(self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, **args)
         for verb in ("run", "resume"):
             for extras, diagnostic in (
-                (["--artifact-root", "private-path-not-in-output"], "YAML execution"),
+                (["--artifact-root", "private-path-not-in-output"], artifact_error),
                 (["--placement", "private-path-not-in-output"], "cannot read placement file"),
             ):
                 with self.subTest(verb=verb, extras=extras), redirect_stderr(io.StringIO()) as error:
@@ -435,6 +439,9 @@ class LocalYamlSDK(unittest.TestCase):
                     ]), 2)
                 self.assertIn(diagnostic, error.getvalue())
                 self.assertNotIn("private-path-not-in-output", error.getvalue())
+        # A bounded authoring projection may have run to detect whether the
+        # manifest declares a codec. Invalid file shapes must stop before it.
+        self.native.reset_mock()
         self.yaml.write_bytes(b"#" * (local._SOURCE_LIMIT + 1))
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             local.plan(self.source, yaml=self.yaml)
