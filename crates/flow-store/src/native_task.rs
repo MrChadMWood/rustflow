@@ -46,9 +46,9 @@ pub use catalog_read::{
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
     CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExactCheckSelection, CatalogExportCaptureDelivery, CatalogExportConsumption,
-    CatalogExportExactCheck, CatalogInvocationEvidence, CatalogRecoveryHold,
-    CatalogVersionCheckEvidence, CatalogVersionCheckPoint, MAX_CATALOG_BATCHES,
-    MAX_CATALOG_INVOCATIONS,
+    CatalogExportExactCheck, CatalogInvocationEvidence, CatalogOrderedPass,
+    CatalogOrderedPassSelection, CatalogRecoveryHold, CatalogVersionCheckEvidence,
+    CatalogVersionCheckPoint, MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS,
 };
 #[cfg(target_os = "linux")]
 mod local_named_attempt;

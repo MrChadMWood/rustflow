@@ -19,12 +19,12 @@ pub use daily::{DailyDecision, DailyDisposition, DailyPredecessorPolicy, DailySc
 mod sensor;
 #[cfg(target_os = "linux")]
 pub(super) use sensor::validate_settled_history;
-#[cfg(target_os = "linux")]
-pub(super) use sensor::verify_catalog_sensor_admission;
 pub use sensor::{
     OrderedCaptureWake, OrderedSensorDecision, OrderedSensorRequest, ordered_sensor_run_id,
 };
 pub(super) use sensor::{SENSOR_TRIGGER_PREFIX, is_sensor_trigger};
+#[cfg(target_os = "linux")]
+pub(super) use sensor::{verify_catalog_pass_admission, verify_catalog_sensor_admission};
 
 /// A separately approved exact check slot and acceptance commit for an ordered sensor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1631,6 +1631,35 @@ fn check_pair_with_policy(
         );
         assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
         assert_eq!(fs::read(&dest).unwrap(), before);
+        if let Some(catalog) = std::env::var_os("RUSTFLOW_TEST_ORDERED_PASS_CATALOG") {
+            if lose_ack {
+                let pins = json!({
+                    "format": "rustflow.catalog-ordered-pass-pins/1",
+                    "workspace": deployment.namespace, "incarnation": deployment.incarnation,
+                    "run": original.id.run,
+                    "confirmation_commit": commit,
+                    "evaluation_commit": ordered_restore::CheckedLanding::EVALUATION,
+                    "sensor_evaluation": resolved["admission"]["evaluation"],
+                    "confirmed": {
+                        "revision": original.id.revision, "task": original.id.task,
+                        "operation": original.intent.operation(),
+                        "producer_commit": first_commit, "recipe": original.exact.canonical_json(),
+                    },
+                });
+                // Refuse any accidental live observation: neither target nor
+                // artifact root is at its configured path during publication.
+                fs::rename(&dest, dest.with_extension("offline")).unwrap();
+                fs::rename(&cas, cas.with_extension("offline")).unwrap();
+                managed_capture_catalog::publish_pass(
+                    capture_engine.unwrap(),
+                    &native,
+                    Path::new(&catalog),
+                    &pins,
+                    &third_commit,
+                );
+            }
+            return;
+        }
         let restorer = ordered_restore::Restore {
             engine: capture_engine.unwrap(),
             native: &native,

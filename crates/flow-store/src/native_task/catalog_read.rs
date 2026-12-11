@@ -11,7 +11,7 @@ pub use capture_window::{
     CatalogBoundCaptureCheck, CatalogCaptureWindow, CatalogCaptureWindowCheck,
     CatalogCaptureWindowCheckSelection, CatalogCaptureWindowDeliverySelection,
     CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
-    CatalogExportCaptureDelivery,
+    CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
 };
 mod exact_check;
 pub use exact_check::{

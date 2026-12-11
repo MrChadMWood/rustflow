@@ -241,6 +241,7 @@ struct Details {
     invocations: Option<Value>,
     exact_check: Option<exact_check::Projection>,
     consumption: Option<Value>,
+    ordered_pass: Option<Value>,
     #[cfg(target_os = "linux")]
     capture_window: Option<capture_window::Projection>,
     cross_run_delivery: Option<Value>,
@@ -400,6 +401,9 @@ fn project_with_invocations(
     let exact_consumption = details.consumption.is_some();
     if let Some(evidence) = details.consumption {
         run_detail["consumption_evidence"] = evidence;
+    }
+    if let Some(evidence) = details.ordered_pass {
+        run_detail["ordered_pass"] = evidence;
     }
     #[cfg(target_os = "linux")]
     if let Some(point) = details.capture_window {

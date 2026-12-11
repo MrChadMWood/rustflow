@@ -124,7 +124,8 @@ def check_generation(directory, pins, case):
     return root, point, paths
 
 
-def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True, joined=None, cross_run=False):
+def browse(browser, url, run, root, point, paths, *,
+           mixed=False, credential_probe=True, joined=None, cross_run=False, ordered_pass=None):
     page = browser.new_page()
     reads = []
     manifests = [ref["path"] for ref in root["archives"]]
@@ -154,6 +155,7 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
         if mixed:
             expect(page.locator("#status")).to_have_text(UNAVAILABLE)
             expect(evidence).to_have_count(0)
+            expect(page.get_by_role("region", name="Owner-required PASS")).to_have_count(0)
         else:
             expect(page.locator("#status")).to_have_text(f'Showing run {run} in generation {root["generation"]}.')
             expect(evidence.get_by_role("button")).to_have_count(0)
@@ -182,6 +184,26 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                 expect(field("Accepted consumer commit")).to_have_count(0)
                 expect(field("Accepted outcome digest")).to_have_count(0)
                 expect(evidence).to_contain_text("This does not prove non-consumption or permission to retry.")
+            if ordered_pass:
+                region = page.get_by_role("region", name="Owner-required PASS")
+                check = ordered_pass["check"]
+                for label, value in (
+                    ("Verdict", "PASS"),
+                    ("Gate role", "Required for the original ordered admission"),
+                    ("Checked producer commit", point["producer_commit"]),
+                    ("Checked materialization", point["materialization"]),
+                    ("Checked result", check["subject"]["result_id"]),
+                    ("Accepted evaluation commit", check["evaluation_commit"]),
+                    ("Original sensor evaluation", ordered_pass["admission"]["evaluation"]),
+                    ("Original admission request", point["operation"]),
+                    ("Completed-empty evidence", "Not selected"),
+                    ("Pending delivery evidence", "Not selected"),
+                    ("Independent destination observation", "Not observed"),
+                ):
+                    expect(region.locator(f"dt:text-is('{label}') + dd")).to_have_text(value)
+                expect(region.get_by_role("button")).to_have_count(0)
+                expect(region.get_by_role("link")).to_have_count(0)
+                expect(page.get_by_role("region", name="Exact cross-run delivery")).to_have_count(0)
             if joined:
                 capture = page.get_by_role("region", name="Exact source capture window")
                 for shown in ("Completed-empty", joined["empty_schema"], joined["held_input"]):
@@ -471,7 +493,48 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
     print(f"{route}: detached SQLite capture, confirmation and hold over GET-only HTTP.")
 
 
+def browse_ordered_pass(directory):
+    root, detail, paths = read_generation(directory, publisher_lock=False, archived=True)
+    point = detail["consumption_evidence"]
+    gate = detail["ordered_pass"]
+    assert root["generation"] == "ordered-pass"
+    assert point["retained_confirmation"] and gate["check"]["subject_commit"] == point["producer_commit"]
+    assert gate["check"]["subject"]["materialization_id"] == point["materialization"]
+    assert gate["admission"]["request"] == point["operation"]
+    assert detail["id"] == native_trigger_run(root["native"]["workspace"], gate["trigger"], point["operation"])
+    assert not {"capture_window", "cross_run_delivery", "capture_lineage"} & detail.keys()
+
+    def cross_version(row):
+        row["ordered_pass"]["check"]["subject_commit"] = point["retained_confirmation"]["commit"]
+
+    def cross_admission(row):
+        row["ordered_pass"]["admission"]["invocation"]["run"] = "different-run"
+
+    def remove_gate_role(row):
+        row["ordered_pass"]["role"] = "passive"
+
+    with sync_playwright() as pw, server(directory.parent) as url:
+        browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+        try:
+            browse(browser, url, detail["id"], root, point, paths, ordered_pass=gate)
+            for mutate in (cross_version, cross_admission, remove_gate_role):
+                with tempfile.TemporaryDirectory(prefix="rf-crossed-pass-") as temp:
+                    forged = Path(temp) / "catalog"
+                    shutil.copytree(directory, forged)
+                    bad_root, _, bad_paths = reseal_run_detail(
+                        forged, mutate, publisher_lock=False, archived=True,
+                    )
+                    with server(forged.parent) as bad_url:
+                        browse(browser, bad_url, detail["id"], bad_root, point, bad_paths, mixed=True)
+        finally:
+            browser.close()
+    print("Ordered owner PASS: exact native confirmation and gate over detached GET-only HTTP.")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--published-exact-pass":
+        browse_ordered_pass(Path(sys.argv[2]).resolve(strict=True))
+        return
     if len(sys.argv) == 3 and sys.argv[1] in {
         "--published-inbox", "--published-scheduled-merge", "--published-scheduled-sensor-merge",
         "--published-checked-ordered", "--published-checked-ordered-archive",

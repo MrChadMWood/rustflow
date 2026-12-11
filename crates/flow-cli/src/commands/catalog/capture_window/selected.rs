@@ -12,7 +12,7 @@ use flow_store::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindow, CatalogCaptureWindowCheckSelection,
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
     CatalogCrossRunCaptureDeliverySelection, CatalogExactCheckSelection,
-    CatalogExportCaptureDelivery, CommandError, SqliteTaskStore,
+    CatalogExportCaptureDelivery, CatalogOrderedPassSelection, CommandError, SqliteTaskStore,
     history_scope::{CatalogCapturePublication, CatalogRequest, ScopeGuard},
 };
 use serde_json::{Value, json};
@@ -259,6 +259,52 @@ fn publish_managed_delivery(
         .map_err(|_| CommandError::Format)?;
         managed::candidate(&request.generation, projection)
     });
+    managed::acknowledgment(request, result)
+}
+
+fn publish_ordered_pass(
+    guard: &mut ScopeGuard,
+    request: &CatalogRequest,
+    profile_digest: &str,
+    pins: &CatalogOrderedPassSelection<'_>,
+) -> Result<Value, Error> {
+    let result = guard.publish_ordered_pass_catalog(
+        request,
+        profile_digest,
+        pins,
+        |read, point, manifests| {
+            let details = Details {
+                consumption: Some(
+                    exact_consumption::project(&point.consumption)
+                        .map_err(|_| CommandError::Format)?,
+                ),
+                ordered_pass: Some(json!({
+                    "format": "rustflow.catalog-ordered-pass/1",
+                    "role": "required_for_admission",
+                    "check": point.check,
+                    "trigger": point.trigger,
+                    "admission": point.admission,
+                    "observations": {
+                        "completed_empty": "not_selected",
+                        "pending": "not_selected",
+                        "destination": "not_observed",
+                    },
+                })),
+                ..Details::default()
+            };
+            let projection = project_with_invocations(
+                NativeBackend::Sqlite,
+                &request.generation,
+                &request.run,
+                &read,
+                manifests.to_vec(),
+                None,
+                details,
+            )
+            .map_err(|_| CommandError::Format)?;
+            managed::candidate(&request.generation, projection)
+        },
+    );
     managed::acknowledgment(request, result)
 }
 

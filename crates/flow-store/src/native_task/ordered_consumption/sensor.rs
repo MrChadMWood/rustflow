@@ -346,6 +346,77 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
         None,
     )?;
     require(prepared.raw == raw)?;
+    Ok(catalog_evaluation(
+        tx,
+        deployment,
+        exact,
+        &prepared,
+        if initial { 0 } else { 1 },
+        None,
+    )?
+    .0)
+}
+
+/// Authenticate one settled initial PASS-gated admission. The caller has
+/// already verified the accepted confirmation and its exact capture plan.
+#[cfg(target_os = "linux")]
+pub(in crate::native_task) fn verify_catalog_pass_admission(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    exact: &ExactCaptureRequest,
+    scope: &ConsumptionScope,
+    checked: &PreviewLocalTextCheckBinding,
+) -> Result<(String, OrderedSensorRequest)> {
+    let active = binding(tx, scope)?.ok_or(CommandError::Format)?;
+    let required = scope_pass(tx, scope, Some(checked))?.ok_or(CommandError::Format)?;
+    let raw = consumption::read_gated_recipe(tx, id)?.ok_or(CommandError::Format)?;
+    let recipe = Recipe::parse(&raw)?;
+    require(recipe.edge.is_none() && recipe.after_empty.is_none())?;
+    let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
+    require(stored.epoch == 1)?;
+    let writes = hold::read_writes(tx, id, &deployment.namespace, 1)?;
+    require(matches!(
+        writes.scopes(),
+        [flow_model::protected_admission::WriteScope::Resource(_)]
+    ))?;
+    let prepared = prepare(
+        tx,
+        &deployment.namespace,
+        OrderedCaptureLoad {
+            id,
+            definition: &stored.invocation.definition,
+            scope,
+            exact,
+            boundary: OrderedCaptureBoundary::Initial,
+            writes: &writes,
+        },
+        Some(required.0.clone()),
+    )?;
+    require(
+        prepared.raw == raw
+            && matches_recipe_pass(tx, deployment, &prepared.intent, &recipe, Some(&required))?
+            && check(
+                tx,
+                &deployment.namespace,
+                &active,
+                &prepared.intent,
+                exact,
+                &recipe,
+            )?,
+    )?;
+    catalog_evaluation(tx, deployment, exact, &prepared, 0, Some(&required.1))
+}
+
+#[cfg(target_os = "linux")]
+fn catalog_evaluation(
+    tx: &Connection,
+    deployment: &Deployment,
+    exact: &ExactCaptureRequest,
+    prepared: &OrderedSubmission,
+    expected_revision: i64,
+    required_pass: Option<&OrderedCapturePass>,
+) -> Result<(String, OrderedSensorRequest)> {
     let mut query = tx.prepare(
         "SELECT e.trigger_key, e.evaluation_id
          FROM trigger_evaluation e
@@ -355,7 +426,7 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
            AND substr(e.trigger_key, 1, length(?3)) = ?3 LIMIT 2",
     )?;
     let mut rows = query.query(params![
-        id.run,
+        prepared.invocation.id.run,
         prepared.intent.operation(),
         SENSOR_TRIGGER_PREFIX
     ])?;
@@ -366,7 +437,7 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
     let retained = read_evaluation(tx, &trigger, &evaluation_id)?.ok_or(CommandError::Format)?;
     let cursor: Cursor =
         serde_json::from_slice(&retained.next_cursor).map_err(|_| CommandError::Format)?;
-    require(retained.expected_revision == if initial { 0 } else { 1 })?;
+    require(retained.expected_revision == expected_revision)?;
     let evaluation = Evaluation::new(
         deployment,
         &OrderedCaptureWake {
@@ -374,19 +445,18 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
             expected_revision: retained.expected_revision,
             source_cut: cursor.cut,
             daily: None,
-            required_pass: None,
+            required_pass,
         },
         exact,
-        &prepared,
+        prepared,
     )?;
-    require(
-        retained == evaluation.record
-            && matches!(
-                evaluation.resolve(tx, &deployment.namespace, &prepared)?,
-                Some(OrderedSensorDecision::Admit(_, None))
-            ),
-    )?;
-    Ok(trigger)
+    require(retained == evaluation.record)?;
+    let Some(OrderedSensorDecision::Admit(admission, None)) =
+        evaluation.resolve(tx, &deployment.namespace, prepared)?
+    else {
+        return Err(CommandError::Format);
+    };
+    Ok((trigger, admission))
 }
 
 impl SqliteTaskStore {

@@ -14,6 +14,7 @@ use flow_model::{
 };
 use flow_store::native_task::{
     CatalogCaptureWindowDeliverySelection, CatalogConsumptionSelection,
+    CatalogOrderedPassSelection,
     history_scope::{CatalogRequest, ScopeGuard},
 };
 use serde::{Deserialize, Deserializer};
@@ -29,6 +30,7 @@ const FORMAT: &str = "rustflow.catalog-capture-window-pins/1";
 const CHECK_FORMAT: &str = "rustflow.catalog-capture-window-check-pins/1";
 const DELIVERY_FORMAT: &str = "rustflow.catalog-capture-window-delivery-pins/1";
 const CROSS_RUN_DELIVERY_FORMAT: &str = "rustflow.catalog-cross-run-capture-window-delivery-pins/1";
+const ORDERED_PASS_FORMAT: &str = "rustflow.catalog-ordered-pass-pins/1";
 const MAX_BYTES: u64 = 48 * 1024;
 
 #[derive(Deserialize)]
@@ -91,6 +93,59 @@ struct Consumer {
     operation: String,
     producer_commit: String,
     recipe: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderedPassPins {
+    format: String,
+    workspace: String,
+    incarnation: String,
+    run: String,
+    confirmed: Consumer,
+    confirmation_commit: String,
+    evaluation_commit: String,
+    sensor_evaluation: String,
+}
+
+impl OrderedPassPins {
+    fn publish(
+        self,
+        raw: &[u8],
+        guard: &mut ScopeGuard,
+        request: &CatalogRequest,
+    ) -> Result<Value, Error> {
+        if self.format != ORDERED_PASS_FORMAT
+            || self.run != request.run
+            || ![
+                &self.workspace,
+                &self.incarnation,
+                &self.confirmation_commit,
+                &self.evaluation_commit,
+            ]
+            .into_iter()
+            .all(|key| valid_key(key))
+            || !valid_digest(&self.sensor_evaluation)
+        {
+            return Err(INVALID);
+        }
+        let deployment = Deployment {
+            namespace: self.workspace,
+            incarnation: self.incarnation,
+        };
+        let confirmed = self.confirmed.selection(&deployment, &request.run)?;
+        super::publish_ordered_pass(
+            guard,
+            request,
+            &blob_digest(raw),
+            &CatalogOrderedPassSelection {
+                delivery: &confirmed,
+                confirmation_commit: &self.confirmation_commit,
+                evaluation_commit: &self.evaluation_commit,
+                sensor_evaluation: &self.sensor_evaluation,
+            },
+        )
+    }
 }
 
 impl Consumer {
@@ -230,7 +285,7 @@ pub(crate) fn publish_managed(
 
 fn export(
     db: &Path,
-    publisher: Publisher<'_>,
+    mut publisher: Publisher<'_>,
     run: &OsStr,
     path: &Path,
     format: &str,
@@ -240,6 +295,11 @@ fn export(
     let raw = read_private_file(path, uid, MAX_BYTES).map_err(|_| INVALID)?;
     if raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(INVALID);
+    }
+    if let Publisher::Managed { guard, request } = &mut publisher
+        && let Ok(pins) = serde_json::from_slice::<OrderedPassPins>(&raw)
+    {
+        return pins.publish(&raw, guard, request);
     }
     let pins: Pins = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
     let format = match pins.format.as_str() {

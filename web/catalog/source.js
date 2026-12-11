@@ -229,8 +229,8 @@ async function captureWindow(v, root) {
     return scope.digest === `sha256:${await sha256(bytes)}`;
 }
 
-function boundCaptureCheck(c, window, confirmation, delivery) {
-    if (!(shape(c, "scope_digest", "subject_commit", "subject", "evaluator", "evaluation_commit",
+function captureCheck(c, confirmation) {
+    return shape(c, "scope_digest", "subject_commit", "subject", "evaluator", "evaluation_commit",
         "contract", "verdict", "outcome_digest", "report_digest", "scope_check_pin")
         && c.scope_digest === confirmation.scope_digest
         && nativeKey(c.subject_commit)
@@ -242,11 +242,35 @@ function boundCaptureCheck(c, window, confirmation, delivery) {
         && nativeKey(c.evaluation_commit)
         && c.evaluation_commit !== confirmation.retained_confirmation.commit
         && contentRef(c.contract, "contract") && ["PASS", "FAIL"].includes(c.verdict)
-        && [c.outcome_digest, c.report_digest, c.scope_check_pin].every(digest))) return false;
-    return [window.original.batch, ...window.pending.batches].some(b =>
+        && [c.outcome_digest, c.report_digest, c.scope_check_pin].every(digest);
+}
+
+function boundCaptureCheck(c, window, confirmation, delivery) {
+    return captureCheck(c, confirmation) && [window.original.batch, ...window.pending.batches].some(b =>
         b.commit === c.subject_commit && b.materializations.includes(c.subject.materialization_id))
         && ![window.original.batch.commit, window.completed_empty.commit, delivery.held_producer_commit]
             .includes(c.evaluation_commit);
+}
+
+function orderedPass(v, point, run, root) {
+    if (!(point.retained_confirmation !== null && point.consumer_invocation.run === run
+        && root.archives.length === 1
+        && shape(v, "format", "role", "check", "trigger", "admission", "observations")
+        && v.format === "rustflow.catalog-ordered-pass/1" && v.role === "required_for_admission"
+        && captureCheck(v.check, point) && v.check.verdict === "PASS"
+        && v.check.subject_commit === point.producer_commit
+        && v.check.subject.materialization_id === point.materialization
+        && v.check.evaluation_commit !== point.producer_commit
+        && nativeKey(v.trigger) && v.trigger.startsWith("ordered-capture-sensor:")
+        && v.trigger !== "ordered-capture-sensor:"
+        && shape(v.admission, "invocation", "evaluation", "request", "revision")
+        && invocationId(v.admission.invocation)
+        && ["run", "revision", "task"].every(k => v.admission.invocation[k] === point.consumer_invocation[k])
+        && digest(v.admission.evaluation) && v.admission.request === point.operation
+        && v.admission.revision === 1)) return false;
+    const o = v.observations;
+    return shape(o, "completed_empty", "pending", "destination")
+        && o.completed_empty === "not_selected" && o.pending === "not_selected" && o.destination === "not_observed";
 }
 
 // A sealed delivery join may carry one hold from another run. The ordinary
@@ -445,6 +469,7 @@ export async function openCatalog() {
             const hasCrossRunDelivery = runField("cross_run_delivery");
             const hasCaptureLineage = runField("capture_lineage");
             const hasReconciledSensor = runField("reconciled_sensor");
+            const hasOrderedPass = runField("ordered_pass");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
@@ -452,6 +477,7 @@ export async function openCatalog() {
             if (hasCrossRunDelivery) fields.push("cross_run_delivery");
             if (hasCaptureLineage) fields.push("capture_lineage");
             if (hasReconciledSensor) fields.push("reconciled_sensor");
+            if (hasOrderedPass) fields.push("ordered_pass");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
@@ -469,6 +495,9 @@ export async function openCatalog() {
                 && await captureLineage(v.capture_lineage, v.consumption_evidence, v.capture_window, v.cross_run_delivery, root));
             if (hasReconciledSensor) check(!hasInvocationEvidence && !hasConsumptionEvidence && !hasCaptureWindow
                 && !hasCrossRunDelivery && await reconciledSensor(v, id, root), "Invalid reconciled sensor detail");
+            if (hasOrderedPass) check(hasConsumptionEvidence && !hasCaptureWindow && !hasCrossRunDelivery
+                && !hasInvocationEvidence && !hasCaptureLineage && !hasReconciledSensor
+                && orderedPass(v.ordered_pass, v.consumption_evidence, id, root), "Invalid ordered PASS detail");
             return v;
         },
     });

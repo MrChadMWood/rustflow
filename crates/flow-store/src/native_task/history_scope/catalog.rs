@@ -5,7 +5,8 @@ use super::*;
 use crate::native_task::outbox::load_batch;
 use crate::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
-    CatalogExportCaptureDelivery, MAX_CATALOG_BATCHES, TransactionBehavior, require,
+    CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
+    MAX_CATALOG_BATCHES, TransactionBehavior, require,
 };
 use flow_model::{
     native_history::{BatchManifest, OutcomeBatch},
@@ -233,6 +234,40 @@ impl ScopeGuard {
             |read, (window, confirmation, hold), manifests| {
                 render((read, window, confirmation, hold), manifests)
             },
+            |_| Ok(()),
+        )
+    }
+
+    /// Publish a passive point for one verified initial PASS-gated delivery.
+    pub fn publish_ordered_pass_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        profile_digest: &str,
+        selection: &CatalogOrderedPassSelection<'_>,
+        render: impl FnOnce(
+            CatalogAcceptedRun,
+            CatalogOrderedPass,
+            &[Vec<u8>],
+        ) -> Result<CatalogCandidate>,
+    ) -> Publication {
+        require(
+            self.opened.format == SidecarFormat::Managed
+                && request.checked_capture_profile.is_none()
+                && request.assets.is_empty()
+                && request.batches.len() == 1
+                && selection.delivery.deployment == self.deployment
+                && selection.delivery.consumer_invocation.run == request.run,
+        )?;
+        #[cfg(test)]
+        require(request.packed_layout.is_none())?;
+        let request = CatalogRequest {
+            checked_capture_profile: Some(profile_digest.into()),
+            ..request.clone()
+        };
+        self.catalog_with(
+            &request,
+            |reader| reader.read_catalog_ordered_pass(&request.run, &request.batches, selection),
+            render,
             |_| Ok(()),
         )
     }

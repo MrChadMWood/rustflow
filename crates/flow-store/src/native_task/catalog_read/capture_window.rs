@@ -55,6 +55,22 @@ pub struct CatalogBoundCaptureCheck {
     scope_check_pin: String,
 }
 
+#[doc(hidden)]
+pub struct CatalogOrderedPassSelection<'a> {
+    pub delivery: &'a CatalogConsumptionSelection,
+    pub confirmation_commit: &'a str,
+    pub evaluation_commit: &'a str,
+    pub sensor_evaluation: &'a str,
+}
+
+#[doc(hidden)]
+pub struct CatalogOrderedPass {
+    pub consumption: CatalogConsumptionPoint,
+    pub check: CatalogBoundCaptureCheck,
+    pub trigger: String,
+    pub admission: super::ordered_consumption::OrderedSensorRequest,
+}
+
 /// Additional pins from the trusted owner of a joined selection, not proof of
 /// that owner's authority. The evaluator invocation must have selected the
 /// original input at this exact capture cut, not just the same subject.
@@ -109,6 +125,70 @@ pub type CatalogExportCaptureDelivery = (
 );
 
 impl SqliteTaskStore {
+    /// Read a single settled initial PASS-gated delivery, its original
+    /// admission, and the exact accepted check in the same native snapshot.
+    pub(in crate::native_task) fn read_catalog_ordered_pass(
+        &self,
+        run: &str,
+        batches: &[String],
+        pins: &CatalogOrderedPassSelection<'_>,
+    ) -> Result<(CatalogAcceptedRun, CatalogOrderedPass)> {
+        use super::super::materialization::local_text_check::capture;
+
+        let delivery = pins.delivery;
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && delivery.consumer_invocation.run == run
+                && self.deployment.namespace != local_preview::NAMESPACE
+                && valid_key(pins.confirmation_commit)
+                && valid_key(pins.evaluation_commit)
+                && valid_digest(pins.sensor_evaluation)
+                && batches.len() == 1,
+        )?;
+        let (read, _, selected) =
+            self.read_catalog_run_selection(run, &[], batches, &[], |tx, read| {
+                let (point, plan) = self.read_catalog_consumption_plan_at(tx, delivery)?;
+                let CatalogConsumptionEvidence::Confirmed(accepted) = &point.evidence else {
+                    return Err(Rejection::Conflict.into());
+                };
+                require_run_receipt(read, &accepted.consumer_receipt)?;
+                require(
+                    accepted.consumer_receipt.completion.commit == pins.confirmation_commit
+                        && read
+                            .archives
+                            .iter()
+                            .flat_map(|batch| &batch.events)
+                            .any(|event| event.event_id == pins.confirmation_commit),
+                )?;
+                let check =
+                    capture::read_bound_check(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
+                require(check.subject == point.materialization)?;
+                let scope = plan.scope();
+                let (trigger, admission) = ordered_consumption::verify_catalog_pass_admission(
+                    tx,
+                    &self.deployment,
+                    &delivery.consumer_invocation,
+                    &delivery.capture,
+                    scope,
+                    &check,
+                )?;
+                let check = project_bound_check(check, scope)?;
+                require(
+                    check.evaluation_commit == pins.evaluation_commit
+                        && check.verdict == flow_model::check::Verdict::Pass
+                        && admission.evaluation == pins.sensor_evaluation
+                        && admission.request == accepted.confirmation.operation(),
+                )?;
+                Ok(CatalogOrderedPass {
+                    consumption: point,
+                    check,
+                    trigger,
+                    admission,
+                })
+            })?;
+        Ok((read, selected))
+    }
+
     /// Read one capture window under the existing deployment-checked catalog
     /// transaction. Scope, reader and policy come from the independent pending
     /// selector; none is inferred from the producer or from empty completion.
@@ -470,7 +550,16 @@ fn read_bound_delivery_check(
             .chain(window.pending.selection.batches())
             .any(|selected| selected.batch.materializations.contains(&check.subject)),
     )?;
-    let (_, scope_check_pin) = capture::accepted_pin(&check)?;
+    Ok(Some(project_bound_check(check, scope)?))
+}
+
+#[cfg(target_os = "linux")]
+fn project_bound_check(
+    check: PreviewLocalTextCheckBinding,
+    scope: &flow_model::native_consumption::ConsumptionScope,
+) -> Result<CatalogBoundCaptureCheck> {
+    let (_, scope_check_pin) =
+        super::super::materialization::local_text_check::capture::accepted_pin(&check)?;
     let PreviewTextCheckState::Accepted {
         receipt,
         report,
@@ -482,7 +571,7 @@ fn read_bound_delivery_check(
     let [slot] = check.contract.check_slots() else {
         return Err(CommandError::Format);
     };
-    Ok(Some(CatalogBoundCaptureCheck {
+    Ok(CatalogBoundCaptureCheck {
         scope_digest: scope.digest(),
         subject_commit: check.subject.commit,
         subject: slot.subject.clone(),
@@ -493,7 +582,7 @@ fn read_bound_delivery_check(
         outcome_digest: receipt.completion.outcome,
         report_digest: report.blob_digest().into(),
         scope_check_pin,
-    }))
+    })
 }
 
 fn validate_window(

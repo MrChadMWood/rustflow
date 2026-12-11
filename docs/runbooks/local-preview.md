@@ -1030,6 +1030,36 @@ means the pending batch contains an outcome outside the selected run. Rerun
 without `--run` against the same profile to finish that original batch, then
 retry the scoped export. Already acknowledged batches are not repartitioned.
 
+### Publish a settled owner-PASS delivery for stopped inspection
+
+For the supported local SQLite ordered capture, retain the exact confirmed
+delivery, its original sensor evaluation ID, and the acceptance commit of
+the same-version check required by the owner. Export the confirmed consumer
+run's history. Set `run` in the ordinary managed request to the confirmed
+consumer run, leave `assets` empty, and select the one acknowledged batch
+containing its confirmation commit.
+
+Save a mode-`0600` JSON object with these fields as `ordered-pass.json`:
+
+| Field | Value to retain |
+| --- | --- |
+| `format` | `rustflow.catalog-ordered-pass-pins/1` |
+| `workspace`, `incarnation`, `run` | Enrolled deployment and exact confirmed consumer run |
+| `confirmed` | `revision`, `task`, `operation`, `producer_commit`, and `recipe`; use the original canonical `exact_selection` string as `recipe` |
+| `confirmation_commit` | Accepted consumer commit |
+| `evaluation_commit` | Acceptance commit of the required same-version check |
+| `sensor_evaluation` | Original sensor admission's `evaluation` ID |
+
+```sh
+flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json \
+  --capture-pins /srv/rustflow/ordered-pass.json
+```
+
+The publisher verifies the pins against retained native evidence. The static
+page shows the confirmation and the PASS's original gate role. It labels
+pending work and completed-empty evidence as not selected, and the independent
+destination as not observed. Keep both original request files for exact retry.
+
 ### Inspect retained history after a catalog switch
 
 After publishing a managed SQLite catalog and its successor with

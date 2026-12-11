@@ -614,6 +614,34 @@ in place of `--checked-ordered-static`. Browse the detached result with:
   --published-checked-ordered-archive "$detached/catalog"
 ```
 
+#### Publish one settled owner-PASS delivery
+
+The stock Linux SQLite publisher can seal one initial ordered delivery
+whose admission required the deployment owner's exact accepted PASS.
+See the [ordered PASS request format](../../docs/runbooks/local-preview.md#publish-a-settled-owner-pass-delivery-for-stopped-inspection).
+
+The native read verifies the confirmation and archive membership, the
+owner-bound check and its exact subject, and the original sensor request and
+evaluation in one read-only SQLite transaction. The browser shows the
+retained confirmation alongside the PASS required for that admission. This
+shape has no successor or live target observation. It does not select a
+pending page or a completed-empty receipt; those labels do not imply absence.
+A crossed proof cannot change the serving generation. Keep both original
+request files for exact retry.
+
+After publication, serve only the sealed generation and reader over static
+HTTP. The database, capture source, destination and artifact store can be
+offline. Exercise the mapped sidecar and the public wheel console with:
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --exact-pass-static "$INSTALLED_FLOW" "$detached"
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/native_consumption_browser_test.py \
+  --published-exact-pass "$detached/catalog"
+```
+
 ### Opt in to acknowledged native history
 
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after

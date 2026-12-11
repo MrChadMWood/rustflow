@@ -111,6 +111,28 @@ function showConsumption(parent, point) {
     add(section, "p", "Retained native evidence only; independent destination finality was not checked.");
 }
 
+function showOrderedPass(parent, point) {
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", "Owner-required PASS");
+    add(section, "h3", "Owner-required PASS");
+    const dl = add(section, "dl", "");
+    const {check, admission} = point;
+    field(dl, "Gate role", "Required for the original ordered admission");
+    field(dl, "Verdict", check.verdict);
+    field(dl, "Checked producer commit", check.subject_commit);
+    field(dl, "Checked materialization", check.subject.materialization_id);
+    field(dl, "Checked result", check.subject.result_id);
+    field(dl, "Check contract", check.contract);
+    field(dl, "Evaluator", `${check.evaluator.run} / ${check.evaluator.revision} / ${check.evaluator.task}`);
+    field(dl, "Accepted evaluation commit", check.evaluation_commit);
+    field(dl, "Original sensor", point.trigger);
+    field(dl, "Original sensor evaluation", admission.evaluation);
+    field(dl, "Original admission request", admission.request);
+    field(dl, "Completed-empty evidence", "Not selected");
+    field(dl, "Pending delivery evidence", "Not selected");
+    field(dl, "Independent destination observation", "Not observed");
+}
+
 function showCrossRunDelivery(parent, point) {
     if (!point) return;
     const section = add(parent, "section", "");
@@ -383,6 +405,7 @@ async function start() {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
+                if (v.ordered_pass) showOrderedPass(detail, v.ordered_pass);
                 showCaptureWindow(detail, v.capture_window);
                 showCrossRunDelivery(detail, v.cross_run_delivery);
                 if (v.capture_window?.bound_check)

@@ -2,7 +2,19 @@
 use super::*;
 use flow_model::native_history::{BatchManifest, ObjectPin};
 
-pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value) {
+struct Owner<'a> {
+    engine: &'a Path,
+    root: &'a Path,
+    archive: PathBuf,
+    profile: PathBuf,
+}
+
+fn configure(path: &Path, value: &Value) {
+    write_config(path, value);
+    assign_role(path, OPERATOR);
+}
+
+fn enroll<'a>(engine: &'a Path, native: &'a Path, catalog: &Path, pins: &Value) -> Owner<'a> {
     let root = native.parent().unwrap().parent().unwrap();
     let [archive, control] = ["history-archive", "history-control"].map(|name| {
         let path = root.join(name);
@@ -10,24 +22,14 @@ pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value
         assign_role(&path, OPERATOR);
         path
     });
-    let [profile, request, capture] = [
-        "history-owner.json",
-        "generation.json",
-        "managed-capture.json",
-    ]
-    .map(|n| root.join(n));
-    let configure = |path: &Path, value: &Value| {
-        write_config(path, value);
-        assign_role(path, OPERATOR);
-    };
+    let profile = root.join("history-owner.json");
     let mut owner = json!({
         "version":1, "namespace":pins["workspace"], "incarnation":pins["incarnation"],
         "native_db":native, "archive":archive, "destination":catalog, "control":control,
     });
     configure(&profile, &owner);
-    let command = || command_as(engine, root, Some(OPERATOR));
     let enrolled = json_reply(
-        command()
+        command_as(engine, root, Some(OPERATOR))
             .args(["history", "enroll"])
             .arg(&profile)
             .output()
@@ -36,18 +38,63 @@ pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value
     assert_eq!(enrolled["status"], "enrolled");
     owner["scope"] = enrolled["scope"].clone();
     configure(&profile, &owner);
+    Owner {
+        engine,
+        root,
+        archive,
+        profile,
+    }
+}
 
-    let confirmation = pins["delivery"]["confirmation_commit"].as_str().unwrap();
-    let export_run = |run: &str| {
+impl Owner<'_> {
+    fn export_run(&self, run: &str) -> Value {
         json_reply(
-            command()
+            command_as(self.engine, self.root, Some(OPERATOR))
                 .args(["history", "export-next"])
-                .arg(&profile)
+                .arg(&self.profile)
                 .args(["--limit", "256", "--run", run])
                 .output()
                 .unwrap(),
         )
-    };
+    }
+
+    fn publish(&self, request: &Value, pins: Option<&Value>) -> std::process::Output {
+        let request_path = self.root.join("generation.json");
+        configure(&request_path, request);
+        let mut command =
+            if let Some(console) = std::env::var_os("RUSTFLOW_TEST_ORDERED_PASS_CONSOLE") {
+                let mut command = command_as(
+                    Path::new("/daily-venv/bin/python"),
+                    self.root,
+                    Some(OPERATOR),
+                );
+                command
+                    .args(["-I", "-B"])
+                    .arg(console)
+                    .args(["catalog", "publish-managed"]);
+                command
+            } else {
+                let mut command = command_as(self.engine, self.root, Some(OPERATOR));
+                command.arg("__catalog_publish_managed");
+                command
+            };
+        command.arg(&self.profile).arg(&request_path);
+        if let Some(pins) = pins {
+            let path = self.root.join("managed-capture.json");
+            configure(&path, pins);
+            command.arg("--capture-pins").arg(path);
+        }
+        command.output().unwrap()
+    }
+}
+
+pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value) {
+    let owner = enroll(engine, native, catalog, pins);
+    let owner_config: Value = serde_json::from_slice(&fs::read(&owner.profile).unwrap()).unwrap();
+    let archive = &owner.archive;
+
+    let confirmation = pins["delivery"]["confirmation_commit"].as_str().unwrap();
+    let export_run = |run: &str| owner.export_run(run);
     let read_manifest = |run: &str| {
         let response = export_run(run);
         assert_eq!(response["status"], "acknowledged");
@@ -68,17 +115,7 @@ pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value
         [pins["producer_commit"].as_str().unwrap()]
     );
     let publish = |request_pins: &Value, capture_pins: Option<&Value>| {
-        configure(&request, request_pins);
-        let mut command = command();
-        command
-            .arg("__catalog_publish_managed")
-            .arg(&profile)
-            .arg(&request);
-        if let Some(pins) = capture_pins {
-            configure(&capture, pins);
-            command.arg("--capture-pins").arg(&capture);
-        }
-        command.output().unwrap()
+        owner.publish(request_pins, capture_pins)
     };
     let first = json!({
         "generation":"checked-first", "expected":null, "run":pins["run"],
@@ -136,11 +173,11 @@ pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value
     refused(publish(&requested, Some(&wrong)), "CATALOG_MANAGED_REFUSED");
     refused(publish(&first, Some(&wrong)), "CATALOG_MANAGED_REFUSED");
     refused(publish(&first, None), "CATALOG_MANAGED_REFUSED");
-    let mut wrong_owner = owner.clone();
+    let mut wrong_owner = owner_config.clone();
     wrong_owner["incarnation"] = json!("stale-incarnation");
-    configure(&profile, &wrong_owner);
+    configure(&owner.profile, &wrong_owner);
     refused(publish(&next, Some(pins)), "HISTORY_SCOPE_UNAVAILABLE");
-    configure(&profile, &owner);
+    configure(&owner.profile, &owner_config);
     assert_eq!(fs::read(&active).unwrap(), first_seal);
 
     let mut ordinary = next.clone();
@@ -167,5 +204,88 @@ pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value
     assert_eq!(
         fs::read(catalog.join(copy["path"].as_str().unwrap())).unwrap(),
         bytes
+    );
+}
+
+pub(super) fn publish_pass(
+    engine: &Path,
+    native: &Path,
+    catalog: &Path,
+    pins: &Value,
+    crossed_producer: &str,
+) {
+    let owner = enroll(engine, native, catalog, pins);
+    let run = pins["run"].as_str().unwrap();
+    let response = owner.export_run(run);
+    let pin: ObjectPin = serde_json::from_value(response["manifest"].clone()).unwrap();
+    let bytes = fs::read(owner.archive.join(&pin.path)).unwrap();
+    let manifest = BatchManifest::decode_pinned(&pin, &bytes).unwrap();
+    assert_eq!(
+        manifest.member_ids,
+        [pins["confirmation_commit"].as_str().unwrap()]
+    );
+    let request = json!({
+        "generation":"ordered-pass", "expected":null, "run":run,
+        "assets":[], "batches":[manifest.batch_id],
+    });
+    let published = json_reply(owner.publish(&request, Some(pins)));
+    let active = catalog.join("catalog-v1.json");
+    let seal = fs::read(&active).unwrap();
+    assert_eq!(published["root"]["sha256"], blob_digest(&seal));
+    assert_eq!(json_reply(owner.publish(&request, Some(pins))), published);
+    let detail = run_detail(catalog, &seal);
+    let gate = &detail["ordered_pass"];
+    let check = &gate["check"];
+    let point = &detail["consumption_evidence"];
+    assert_eq!(
+        check["subject_commit"],
+        pins["confirmed"]["producer_commit"]
+    );
+    assert_eq!(
+        check["subject"]["materialization_id"],
+        point["materialization"]
+    );
+    assert_eq!(check["evaluation_commit"], pins["evaluation_commit"]);
+    assert_eq!(check["verdict"], "PASS");
+    assert_eq!(gate["role"], "required_for_admission");
+    assert_eq!(gate["admission"]["evaluation"], pins["sensor_evaluation"]);
+    assert_eq!(
+        point["retained_confirmation"]["commit"],
+        pins["confirmation_commit"]
+    );
+    assert!(detail.get("capture_window").is_none() && detail.get("cross_run_delivery").is_none());
+
+    let head = published["root"].clone();
+    let mut successor = request.clone();
+    successor["expected"] = head;
+    for (field, wrong) in [
+        ("evaluation_commit", json!(crossed_producer)),
+        ("confirmation_commit", pins["evaluation_commit"].clone()),
+        ("sensor_evaluation", json!(manifest.batch_id)),
+    ] {
+        let mut crossed = pins.clone();
+        crossed[field] = wrong;
+        refused(
+            owner.publish(&request, Some(&crossed)),
+            "CATALOG_MANAGED_REFUSED",
+        );
+        successor["generation"] = json!(format!("crossed-{field}").replace('_', "-"));
+        refused(
+            owner.publish(&successor, Some(&crossed)),
+            "CATALOG_MANAGED_REFUSED",
+        );
+        assert_eq!(fs::read(&active).unwrap(), seal);
+    }
+    let mut crossed = pins.clone();
+    crossed["confirmed"]["producer_commit"] = json!(crossed_producer);
+    successor["generation"] = json!("crossed-producer");
+    refused(
+        owner.publish(&successor, Some(&crossed)),
+        "CATALOG_MANAGED_REFUSED",
+    );
+    assert_eq!(fs::read(&active).unwrap(), seal);
+    assert_eq!(
+        fs::read_dir(catalog.join("generations")).unwrap().count(),
+        1
     );
 }
