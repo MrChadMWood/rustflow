@@ -199,6 +199,9 @@ pub(crate) fn project(
         if let Some(retry) = producer.get("retry") {
             task["retry"] = retry.clone();
         }
+        if let Some(loss_policy) = producer.get("loss_policy") {
+            task["loss_policy"] = loss_policy.clone();
+        }
         if let Some(deadline) = producer.get("deadline_at_ms") {
             task["deadline_at_ms"] = deadline.clone();
         }

@@ -264,6 +264,7 @@ JOURNEYS = (
             journey("ordinary_objects"),
             journey("ordinary_placed_json_retry"),
             journey("ordinary_renewal"),
+            journey("ordinary_renewal", "--yaml-retry-safe-loss", name="yaml-sqlite-retry-safe-loss"),
             *(
                 item
                 for script in (
@@ -356,6 +357,7 @@ JOURNEYS = (
                 ),
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
+            journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
             *map(
                 postgres,
                 (

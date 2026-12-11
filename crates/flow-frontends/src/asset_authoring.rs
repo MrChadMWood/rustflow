@@ -262,6 +262,7 @@ pub(crate) fn render(
     let mut lowered = Vec::new();
     let mut scalar_all_done = false;
     let mut scalar_deadline = None;
+    let mut scalar_loss_policy = None;
     let mut logical_keys = BTreeSet::new();
     let mut external = Vec::new();
     let mut aliases = Vec::new();
@@ -423,6 +424,7 @@ pub(crate) fn render(
                     "after",
                     "trigger_rule",
                     "retry",
+                    "loss_policy",
                     "deadline_at_ms",
                 ]
             } else {
@@ -709,6 +711,17 @@ pub(crate) fn render(
         if let Some(retry) = properties.get("retry") {
             producer["retry"] = crate::ordinary_yaml::retry_policy(&retry.node)?;
         }
+        if let Some(loss_policy) = properties.get("loss_policy") {
+            let policy = &loss_policy.node;
+            if text(policy).ok() != Some("retry_safe")
+                || properties.contains_key("retry")
+                || properties.contains_key("deadline_at_ms")
+            {
+                return Err(fail(policy, "YAML_INVALID_LOSS_POLICY"));
+            }
+            producer["loss_policy"] = "retry_safe".into();
+            scalar_loss_policy.get_or_insert(policy);
+        }
         if let Some(deadline) = properties.get("deadline_at_ms") {
             producer["deadline_at_ms"] =
                 crate::ordinary_yaml::deadline_at_ms(&deadline.node)?.into();
@@ -778,6 +791,9 @@ pub(crate) fn render(
     if let Some(Projection::Scalar(source)) = projection {
         if scalar_all_done && let Some(deadline) = scalar_deadline {
             return Err(fail(deadline, "YAML_ALL_DONE_WITH_DEADLINE"));
+        }
+        if scalar_all_done && let Some(policy) = scalar_loss_policy {
+            return Err(fail(policy, "YAML_ALL_DONE_WITH_LOSS_POLICY"));
         }
         return crate::ordinary_yaml::project(
             node,

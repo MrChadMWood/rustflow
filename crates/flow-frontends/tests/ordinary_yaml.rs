@@ -90,6 +90,46 @@ fn projects_retry_only_on_the_ordinary_scalar_profile() {
 }
 
 #[test]
+fn projects_only_an_explicit_scalar_loss_policy() {
+    let source = format!(
+        "{HEADER}{SEED}  finish: {{callable: tasks.finish, after: [seed], loss_policy: retry_safe}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name": "finish", "inputs": {}, "after": ["seed"], "loss_policy": "retry_safe"},
+            {"name": "seed", "inputs": {}}
+        ])
+    );
+    for (declaration, token) in [
+        ("loss_policy: hold", "hold"),
+        ("loss_policy: true", "true"),
+        (
+            "loss_policy: retry_safe, retry: {delay_ms: 1}",
+            "retry_safe",
+        ),
+        ("loss_policy: retry_safe, deadline_at_ms: 250", "retry_safe"),
+    ] {
+        assert_rejected(
+            &format!("{HEADER}  seed: {{callable: tasks.seed, {declaration}}}\n"),
+            "YAML_INVALID_LOSS_POLICY",
+            "/producers/seed/loss_policy",
+            token,
+        );
+    }
+    assert_rejected(
+        &source.replace(
+            "loss_policy: retry_safe",
+            "trigger_rule: all_done, loss_policy: retry_safe",
+        ),
+        "YAML_ALL_DONE_WITH_LOSS_POLICY",
+        "/producers/finish/loss_policy",
+        "retry_safe",
+    );
+}
+
+#[test]
 fn rejects_malformed_retry_at_the_policy_field() {
     for (policy, code, suffix, token) in [
         ("false", "YAML_EXPECTED_MAPPING", "", "false"),

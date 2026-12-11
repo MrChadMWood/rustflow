@@ -49,6 +49,14 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_retry_safe_loss"), journeys)
         self.assertIn(qualify.journey("ordinary_renewal"), journeys)
+        self.assertIn(
+            qualify.journey("ordinary_renewal", "--yaml-retry-safe-loss", name="yaml-sqlite-retry-safe-loss"),
+            journeys,
+        )
+        self.assertIn(
+            qualify.journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
+            journeys,
+        )
         self.assertIn(qualify.journey("ordinary_deferral"), journeys)
         self.assertIn(qualify.journey("ordinary_explain"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)

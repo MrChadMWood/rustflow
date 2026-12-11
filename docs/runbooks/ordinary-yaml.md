@@ -148,6 +148,27 @@ consume a retry or reset eligibility. The retry receives the original accepted
 predecessor value, not a fresh execution. See the
 [ordinary retry walkthrough](ordinary-retry.md) for exit statuses and timing.
 
+### Opt in to recovery after losing a running task
+
+For an unconfigured scalar run on SQLite or dedicated Unix-socket PostgreSQL,
+declare `loss_policy: retry_safe` on a producer only if repeating its body is
+safe even when the original process may still act:
+
+```yaml
+  summarize:
+    callable: tasks.summarize
+    inputs:
+      flag: {task: read_flag, output: result}
+    loss_policy: retry_safe
+```
+
+This uses the same [runner-loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss)
+as Python authoring. After the lease expires, exact `flow resume` with both
+original files can take a fresh attempt of the same invocation. Omit the
+policy to keep the default hold. Do not combine the policy with `retry` or
+`deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
+This option does not apply to configured placement or linked reruns.
+
 ### Set an absolute task deadline on SQLite
 
 For unconfigured scalar SQLite `run` and exact `resume`, add
@@ -177,7 +198,7 @@ are not supported on PostgreSQL or on linked routes.
 
 To create a separate [selected revision](ordinary-rerun.md) rather than
 continue the original, use the same two files from a run **without any retry,
-deadline or `all_done` declarations**:
+loss policy, deadline or `all_done` declarations**:
 
 ```sh
 flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task summarize --dry-run

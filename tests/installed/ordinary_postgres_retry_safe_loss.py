@@ -8,13 +8,10 @@ from pathlib import Path
 
 from local_preview import NO_VALUE, ROOT, check_report, require
 from ordinary_recovery import copy_postgres
-from ordinary_renewal import LOSS, now_ms
+from ordinary_renewal import loss_authoring, now_ms
 from ordinary_resume import lose_runner
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
-
-OPT_IN = ', loss_policy="retry_safe"'
-
 
 def snapshot(pg, db):
     return json.loads(pg.sql(db, """
@@ -34,16 +31,15 @@ def snapshot(pg, db):
     """))
 
 
-def loss_journey(pg, *, opted_in):
+def loss_journey(pg, *, opted_in, yaml):
     db = "retry_safe_loss" if opted_in else "default_hold"
     pg.sql("postgres", f"CREATE DATABASE {db}")
     cwd = pg.root / db
     cwd.mkdir()
-    source = cwd / "dag.py"
-    authored = LOSS.format(producer_options=OPT_IN if opted_in else "", independent_options="")
-    source.write_text(authored, encoding="utf-8")
+    source = cwd / "tasks.py"
+    authoring_file, authored, changed, options = loss_authoring(source, opted_in=opted_in, yaml=yaml)
     env = pg.flow_env(db)
-    args = [source, "--postgres", "--workers", "1"]
+    args = [source, "--postgres", "--workers", "1", *options]
 
     def call(*argv, code=0):
         return pg.command(str(argv[0]), [pg.flow, *argv], cwd=cwd, env=env, code=code, timeout=55)
@@ -68,15 +64,10 @@ def loss_journey(pg, *, opted_in):
         "a_seed": seed, "producer": pending, "consumer": pending, "z_independent": pending,
     })
     # Flip only the immutable loss declaration, under both initial policies.
-    changed = authored.replace(OPT_IN, "") if opted_in else authored.replace(
-        '@task(inputs={"flag": "a_seed"})\ndef producer',
-        '@task(inputs={"flag": "a_seed"}' + OPT_IN + ')\ndef producer',
-    )
-    assert changed != authored
-    source.write_text(changed, encoding="utf-8")
+    authoring_file.write_text(changed, encoding="utf-8")
     call("resume", *args, code=2)
     assert snapshot(pg, db) == lost
-    source.write_text(authored, encoding="utf-8")
+    authoring_file.write_text(authored, encoding="utf-8")
 
     reopened_at = now_ms()
     assert reopened_at < deadline
@@ -152,6 +143,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default=POSTGRES_IMAGE)
+    parser.add_argument("--yaml", action="store_true", help="declare the same policy in YAML")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
@@ -162,8 +154,8 @@ def main():
         pg.install(wheel)
         with pg.server(args.image) as version:
             for opted_in in (True, False):
-                loss_journey(pg, opted_in=opted_in)
-    print(f"PASS installed PostgreSQL {version} runner loss: {wheel}")
+                loss_journey(pg, opted_in=opted_in, yaml=args.yaml)
+    print(f"PASS installed PostgreSQL {version} {'YAML' if args.yaml else 'Python'} runner loss: {wheel}")
 
 
 if __name__ == "__main__":

@@ -85,7 +85,7 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
-_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite or PostgreSQL run or resume"
+_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
@@ -931,7 +931,7 @@ def _yaml_projection(report, raw, digest):
         if (
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
-                "name", "inputs", "after", "retry", "deadline_at_ms", "trigger_rule",
+                "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
             }
         ):
             raise invalid
@@ -953,6 +953,10 @@ def _yaml_projection(report, raw, digest):
             if retry is None or retry != entry["retry"]:
                 raise invalid
             tasks[name]["retry"] = retry
+        if "loss_policy" in entry:
+            if entry["loss_policy"] != "retry_safe" or "retry" in entry or "deadline_at_ms" in entry:
+                raise invalid
+            tasks[name]["loss_policy"] = entry["loss_policy"]
         if "deadline_at_ms" in entry:
             deadline = entry["deadline_at_ms"]
             if not _positive_i64(deadline):
@@ -965,7 +969,7 @@ def _yaml_projection(report, raw, digest):
                 raise invalid
             tasks[name]["trigger_rule"] = "all_done"
     if any("trigger_rule" in task for task in tasks.values()) and any(
-        "deadline_at_ms" in task for task in tasks.values()
+        "deadline_at_ms" in task or "loss_policy" in task for task in tasks.values()
     ):
         raise invalid
     for task in tasks.values():
@@ -1111,6 +1115,8 @@ def _yaml_execution_plan(source, yaml):
                 arguments.append('trigger_rule="all_done"')
             if "retry" in options:
                 arguments.append(f"retry={options['retry']!r}")
+            if "loss_policy" in options:
+                arguments.append(f"loss_policy={options['loss_policy']!r}")
             if "deadline_at_ms" in options:
                 arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
@@ -1520,7 +1526,7 @@ def _execution_request(
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
             raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
         attempt_args = ["--max-attempts", "1"]
-    if not ((unconfigured_scalar_sqlite or unconfigured_scalar_postgres) and yaml is None):
+    if not (unconfigured_scalar_sqlite or unconfigured_scalar_postgres):
         _reject_loss_policy(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
