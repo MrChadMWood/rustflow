@@ -296,6 +296,7 @@ JOURNEYS = (
                     "ordinary_artifact_recompute",
                     "ordinary_artifact_restore",
                     "ordinary_artifact",
+                    "ordinary_yaml_json",
                     "ordinary_linked_json",
                     "ordinary_linked_resume",
                     "ordinary_repair",
@@ -340,6 +341,7 @@ JOURNEYS = (
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_placement",
+                    "ordinary_yaml_json",
                 ),
             ),
             *map(

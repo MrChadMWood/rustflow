@@ -62,8 +62,10 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_explain"), journeys)
         self.assertIn(qualify.journey("ordinary_yaml"), journeys)
         self.assertIn(qualify.postgres("ordinary_yaml"), journeys)
+        self.assertIn(qualify.postgres("ordinary_yaml_json"), journeys)
         pool = dict(qualify.JOURNEYS)["sqlite-pool"]
         self.assertIn(qualify.journey("ordinary_materialization_dag"), pool)
+        self.assertIn(qualify.journey("ordinary_yaml_json"), pool)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
 
     def test_fixture_scratch_uses_system_default_or_explicit_path(self):
