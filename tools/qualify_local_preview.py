@@ -291,6 +291,7 @@ JOURNEYS = (
                     "ordinary_asset_selection",
                     "ordinary_multi_repair",
                     "ordinary_recovery",
+                    "ordinary_placed_json_recovery",
                     "ordinary_artifact_recompute",
                     "ordinary_artifact_restore",
                     "ordinary_artifact",
