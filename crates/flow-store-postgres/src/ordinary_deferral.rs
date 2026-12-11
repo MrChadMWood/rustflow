@@ -2,11 +2,11 @@
 
 use super::*;
 use flow_model::{identity::blob_digest, preview_submission::PreviewSubmission};
+#[cfg(all(unix, feature = "unix-control"))]
+use flow_store::native_task::local_preview::{DeferralWork, MAX_TASKS};
 use flow_store::native_task::{
     DeferredOrdinary,
-    local_preview::{
-        DeferralWork, MAX_TASKS, NAMESPACE, output_contract, valid_authored_checkpoint,
-    },
+    local_preview::{NAMESPACE, output_contract, valid_authored_checkpoint},
 };
 use std::collections::BTreeMap;
 
@@ -192,6 +192,7 @@ pub(super) fn wake(
     Ok(read(tx, deployment, &invocation)?.map(|r| r.ack.eligible_at_ms))
 }
 
+#[cfg(all(unix, feature = "unix-control"))]
 pub(super) fn work(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,

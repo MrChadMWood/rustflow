@@ -47,6 +47,11 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_linked_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_deferral"), journeys)
+        loss_policy = next(
+            spec for spec in dict(qualify.NATIVE)["native-postgres"]
+            if spec.name == "preview-retained-loss-policy"
+        )
+        self.assertIn("unix-control", loss_policy.args)
         self.assertIn(qualify.journey("ordinary_placed_json_cancel"), journeys)
         self.assertIn(qualify.postgres("ordinary_placed_json_cancel"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
