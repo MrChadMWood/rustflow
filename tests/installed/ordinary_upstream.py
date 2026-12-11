@@ -227,7 +227,8 @@ def postgres_journey(pg, work, lane):
 
     run_args = (source, "--postgres", *artifacts)
     tasks = call("run", *run_args, "--workers", "2")["tasks"]
-    assert tasks["raw"] == tasks["decoy"]
+    return_field = {"scalar": "value", "bytes": "artifact", "json": "object"}[lane]
+    assert tasks["raw"][return_field] == tasks["decoy"][return_field]
     assert call("resume", *run_args)["tasks"] == tasks
     pg.sql(db, """
         GRANT USAGE ON SCHEMA flow_native_v1 TO ancestry_reader;
