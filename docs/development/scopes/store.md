@@ -91,8 +91,10 @@ the linked revision at admission. Validation checks the source input digest,
 the selected/retained predecessor split, and the direct parent receipt against
 the corresponding retained commit and outcome. The reader reuses the target
 graph check, follows recomputed receipts in that revision, and stops at the
-sealed direct parent pins. The parent database is not needed. Repair links and
-links lacking this evidence are outside the linked reader.
+sealed direct parent pins. Python body repairs preserve the named input maps
+and use the same read path; the repaired task's receipt belongs to the target
+revision. The parent database, source and CAS are not needed. Links lacking
+the sealed input evidence cannot supply ancestry.
 
 Control-only names are computed from the retained required predecessors
 minus verified DATA producers. This cannot distinguish a redundant `after`

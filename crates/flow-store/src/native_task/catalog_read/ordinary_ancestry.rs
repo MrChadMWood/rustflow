@@ -80,7 +80,9 @@ impl SqliteTaskStore {
         let revision = read.revision.ok_or(Rejection::Conflict)?;
         let bindings = match &link {
             Some(link) => {
-                require(link.repair.is_none() && read.inputs.is_none())?;
+                // Body repair preserves the named inputs and predecessor split.
+                // Use the map sealed into the linked revision, including for repairs.
+                require(read.inputs.is_none())?;
                 &link
                     .supplied_inputs
                     .as_ref()

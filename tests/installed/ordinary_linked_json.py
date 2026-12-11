@@ -130,37 +130,39 @@ def corrupt(path, original):
     path.chmod(0o400)
 
 
-def accepted_attempt(db, task):
+def accepted_attempt(db, task, *, succeeded=True):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         [attempt] = conn.execute(
             "SELECT id FROM attempt JOIN accepted USING (run, revision, task, epoch) "
-            "WHERE task = ? AND succeeded", (task,),
+            "WHERE task = ? AND succeeded = ?", (task, succeeded),
         ).fetchone()
     return attempt
 
 
-def check_ancestry(invoke, flow, target, parent_facts, a_attempt):
+def check_ancestry(invoke, flow, target, parent_facts, a_attempt, *, tasks, inputs, retained_control):
+    a, b, c = tasks
+    b_input, c_input = inputs
     identity, run, revision, parent_receipts = parent_facts
     target_identity, target_run, target_revision, receipts = facts(target)
-    c_attempt = accepted_attempt(target, "c")
-    selector = [flow, "catalog", "ordinary-upstream", target, "c"]
+    c_attempt = accepted_attempt(target, c)
+    selector = [flow, "catalog", "ordinary-upstream", target, c]
     reply = invoke("offline linked DATA ancestry", [*selector, c_attempt])
     ancestry = reply["ancestry"]
     require(reply["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"
             and ancestry["deployment"] == target_identity
-            and ancestry["root"] == dict(run=target_run, revision=target_revision, task="c"),
+            and ancestry["root"] == dict(run=target_run, revision=target_revision, task=c),
             "ancestry lost the exact target")
     require(ancestry["edges"] == [
-        dict(consumer="c", input="upstream", upstream="b", upstream_scope="target"),
-        dict(consumer="b", input="upstream", upstream="a", upstream_scope="retained-parent"),
+        dict(consumer=c, input=c_input, upstream=b, upstream_scope="target"),
+        dict(consumer=b, input=b_input, upstream=a, upstream_scope="retained-parent"),
     ], "wrong named DATA edges")
     require(ancestry["parent"] == dict(
         deployment=identity, revision=revision,
-        nodes=[dict(invocation=dict(run=run, revision=revision, task="a"),
-                    deployment=identity, attempt=a_attempt, epoch=1, **parent_receipts["a"])],
+        nodes=[dict(invocation=dict(run=run, revision=revision, task=a),
+                    deployment=identity, attempt=a_attempt, epoch=1, **parent_receipts[a])],
     ), "ancestry replaced the original A pin")
-    require([node["task"] for node in ancestry["nodes"]] == ["c", "b"]
-            and ancestry["nodes"][0]["retained_control_only"] == ["a"],
+    require([node["task"] for node in ancestry["nodes"]] == [c, b]
+            and ancestry["nodes"][0].get("retained_control_only", []) == retained_control,
             "ancestry traversed a control-only dependency")
     for node in ancestry["nodes"]:
         task = node["task"]
@@ -326,7 +328,8 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
         manifest.unlink()
         cas.rename(root / "cas-offline")
         settled = snapshot(target)
-        check_ancestry(invoke, flow, target, parent_facts, a_attempt)
+        check_ancestry(invoke, flow, target, parent_facts, a_attempt,
+                       tasks=("a", "b", "c"), inputs=("upstream", "upstream"), retained_control=["a"])
         require(snapshot(target) == settled, "ancestry changed the target")
 
 
@@ -366,7 +369,8 @@ def repaired_selection(root, flow, python, env):
         and json.loads(a_bytes) == {"key": "original", "padding": "q" * 300000},
         "original artifact is not the accepted object",
     )
-    identity, run, revision, receipts = facts(parent)
+    parent_facts = facts(parent)
+    identity, run, revision, receipts = parent_facts
     require(set(receipts) == {"A", "D"}, "wrong original success receipts")
     before = snapshot(parent)
     initial_imports = imports.read_bytes()
@@ -476,6 +480,46 @@ def repaired_selection(root, flow, python, env):
                 "history is no longer passively readable")
     require(snapshot(parent) == before and facts(parent)[3] == receipts
             and a_blob.read_bytes() == a_bytes, "original receipts or bytes changed")
+
+    a_attempt = accepted_attempt(parent, "A")
+    crossed_attempt = accepted_attempt(parent, "D")
+    old_b_attempt = accepted_attempt(parent, "B", succeeded=False)
+    repaired_b_attempt = accepted_attempt(target, "B")
+    c_attempt = accepted_attempt(target, "C")
+    parent.rename(offline)
+    cas.rename(root / "cas-offline")
+    settled = snapshot(target)
+    check_ancestry(invoke, flow, target, parent_facts, a_attempt,
+                   tasks=("A", "B", "C"), inputs=("a", "b"), retained_control=[])
+    selector = [flow, "catalog", "ordinary-upstream"]
+    invoke("refuse original failed B attempt on repaired B", [*selector, target, "B", old_b_attempt], code=2)
+    invoke("refuse repaired B attempt on target C", [*selector, target, "C", repaired_b_attempt], code=2)
+
+    # Change only fixture copies. Recompute the outer checksum so refusal
+    # depends on the sealed evidence and the independently pinned target graph.
+    for case in ("crossed parent attempt", "missing input map", "damaged target bundle"):
+        damaged = root / f"{case}.db"
+        with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
+            with closing(sqlite3.connect(damaged)) as copy:
+                db.backup(copy)
+                if case == "damaged target bundle":
+                    copy.execute("UPDATE accepted SET bundle = ? WHERE task = 'B'", (b"{}",))
+                else:
+                    [(raw,)] = copy.execute("SELECT plan FROM preview_rerun_link")
+                    link = json.loads(raw)
+                    if case == "crossed parent attempt":
+                        link["supplied_inputs"]["parent_receipts"]["A"]["fence"]["attempt"] = crossed_attempt
+                    else:
+                        link.pop("supplied_inputs")
+                    changed = json.dumps(link, ensure_ascii=False, separators=(",", ":")).encode()
+                    copy.execute("UPDATE preview_rerun_link SET plan = ?", (changed,))
+                    copy.execute("UPDATE deployment SET preview_rerun_digest = ?",
+                                 ("sha256:" + hashlib.sha256(changed).hexdigest(),))
+                copy.commit()
+        damaged.chmod(0o600)
+        invoke(f"refuse {case}", [*selector, damaged, "C", c_attempt], code=2)
+    require(snapshot(target) == settled and snapshot(offline) == before,
+            "offline ancestry changed the original or repaired receipts")
     check_effects(root, dict(A=1, B=2, C=1, D=1))
 
 

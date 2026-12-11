@@ -110,16 +110,17 @@ an unconfigured SQLite parent and its original `--artifact-root`.
 
 ## Trace a linked target's supplied inputs
 
-For a newly admitted, unconfigured SQLite linked rerun without source
-repairs, select the exact accepted target task and attempt:
+For an unconfigured SQLite linked rerun with sealed input evidence, including
+a Python body repair, select the exact accepted target task and attempt:
 
 ```sh
 flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
 ```
 
 The query opens only the target database, read-only. The parent database,
-source and CAS can all be offline. A `target` edge follows a recomputed
-task in the linked revision. A `retained-parent` edge stops at the direct
+the original and repaired source files, and CAS can all be offline.
+A `target` edge follows the exact accepted recomputed task in the linked
+revision, including a repaired producer. A `retained-parent` edge stops at the direct
 parent receipt sealed when the target was admitted. The `parent` section
 gives its revision and deployment; each receipt gives the original attempt,
 commit and outcome digest. After a supported restore, the attached target
