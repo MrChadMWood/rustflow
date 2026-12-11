@@ -1703,36 +1703,29 @@ reclamation and joining the archive to a live catalog are outside its scope.
 
 ```sh
 flow history read-ack-postgres /srv/rustflow/pg-history.json "$BATCH_ID"
+flow history read-ack-postgres /srv/rustflow/pg-history.json --commit "$COMMIT_ID"
 ```
 
-Use the original owner profile and an exact `sha256:<64 hex digits>` batch
-ID. The command returns `acknowledged` and the retained `manifest` pin only
-after checking the native ACK and verifying the manifest and typed Parquet
-rows in the enrolled archive. It does not reserve or acknowledge anything.
-An error, including `HISTORY_ACK_UNCONFIRMED`, leaves the outcome unconfirmed.
-Missing, pending, damaged or mismatched evidence does not prove rollback or
-authorize repeating the operation.
+Use the original owner profile for the same active incarnation and exactly
+one selector: the retained `sha256:<64 hex digits>` batch ID, or a known
+native commit ID of one of its members. Both forms return `acknowledged`,
+the exact `batch_id` and the retained `manifest` pin. For `--commit`, the
+operator resolves retained membership and checks the native ACK in the same
+read-only PostgreSQL snapshot. Both forms verify the pinned manifest and
+typed Parquet rows in the enrolled archive.
 
 Retain the batch ID with your export records. A successful export's retained
 manifest pin names `batch-<64 hex digits>.json`; prefix those digits with
-`sha256:` to recover its locator. If the export reply was lost, the owner can
-obtain the locator from a **known member's exact native commit ID**. On the
-same dedicated database and owner login from the profile, use a read-only
-`psql` session with `commit_id` and `incarnation` set to those exact values:
+`sha256:` to recover its locator. If the export reply was lost and the batch
+ID is unknown, use `--commit` with a commit ID known to belong to that export.
+The command cannot identify the lost batch without an exact locator or a
+known member. Directory contents and the newest batch do not establish which
+export acknowledged.
 
-```sql
-BEGIN READ ONLY;
-SELECT b.id
-FROM flow_native_v1.outcome_outbox AS o
-JOIN flow_native_v1.history_batch AS b ON b.id = o.history_batch
-WHERE o.commit_id = :'commit_id' AND b.incarnation = :'incarnation';
-COMMIT;
-```
-
-This query supplies a locator even for a pending reservation. Run
-`read-ack-postgres` with that exact ID to verify acknowledgment. It cannot
-identify the lost batch without an exact locator or a known member. Directory
-contents and the newest batch are not evidence of which export acknowledged.
+The command does not reserve or acknowledge anything. An error, including
+`HISTORY_ACK_UNCONFIRMED`, leaves the outcome unconfirmed. Missing, pending,
+damaged or mismatched evidence does not prove rollback or authorize repeating
+the operation.
 
 ### Inspect one detached history batch
 

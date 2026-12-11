@@ -86,6 +86,13 @@ fn installed_history_restarts_the_original_bound_batch() {
         incarnation: row.get(1),
     };
     let mut native = PostgresTasks::attach(connect(), deployment.clone()).unwrap();
+    // These exact commit IDs are known before any history reservation.
+    let commits = native.pending_outcomes(3).unwrap();
+    let [member, another_member, unrelated] = commits.as_slice() else {
+        panic!("expected three native outcomes, got {commits:?}");
+    };
+    // Delivery acknowledgement is independent of archive membership and ACK.
+    assert!(native.acknowledge_outcome(member).unwrap());
     let archive = work.join("history-archive");
     let away = work.join("history-away");
     let detached = work.join("history-detached");
@@ -125,6 +132,11 @@ fn installed_history_restarts_the_original_bound_batch() {
         command.arg(id);
         command
     };
+    let read_member = |commit: &str| {
+        let mut command = history("read-ack-postgres");
+        command.args(["--commit", commit]);
+        command
+    };
     let checked = |output: std::process::Output| {
         assert!(
             output.status.success() && output.stderr.is_empty(),
@@ -145,6 +157,11 @@ fn installed_history_restarts_the_original_bound_batch() {
         json!({"status":"enrolled"})
     );
     assert!(native.reserve_history(2).is_err());
+    let refused_ack = |output: std::process::Output| {
+        assert_eq!(output.stderr, b"flow-local: HISTORY_ACK_UNCONFIRMED\n");
+        refused(output);
+    };
+    refused_ack(read_member(member).output().unwrap());
     let recovery = command()
         .env(
             "RUSTFLOW_POSTGRES_DSN",
@@ -209,18 +226,12 @@ fn installed_history_restarts_the_original_bound_batch() {
         .unwrap()
         .get(0);
     let reserved = native.history_batch(&id).unwrap().unwrap();
-    assert_eq!(reserved.events.len(), 2);
-    let locator: String = admin
-        .query_one(
-            "SELECT b.id FROM flow_native_v1.outcome_outbox o
-         JOIN flow_native_v1.history_batch b ON b.id = o.history_batch
-         WHERE o.commit_id = $1 AND b.incarnation = $2",
-            &[&reserved.events[0].event_id, &deployment.incarnation],
-        )
-        .unwrap()
-        .get(0);
-    assert_eq!(locator, id);
-    refused(read_ack(&id).output().unwrap());
+    assert_eq!(
+        reserved.member_ids(),
+        [member.clone(), another_member.clone()]
+    );
+    refused_ack(read_ack(&id).output().unwrap());
+    refused_ack(read_member(member).output().unwrap());
     let files = HistoryArchive::open(&archive)
         .unwrap()
         .read_batch_references(&reserved)
@@ -296,7 +307,7 @@ fn installed_history_restarts_the_original_bound_batch() {
             relay::at_commit(listener, &upstream, 3, closed, |_, _| {
                 let ack = admin.query_one(
                     "SELECT manifest_hash, manifest_size FROM flow_native_v1.history_batch WHERE id = $1",
-                    &[&locator],
+                    &[&id],
                 ).unwrap();
                 assert_eq!(ack.get::<_, String>(0), files.manifest.sha256);
                 assert_eq!(ack.get::<_, i64>(1), files.manifest.size as i64);
@@ -311,36 +322,57 @@ fn installed_history_restarts_the_original_bound_batch() {
     });
     configured["socket_dir"] = json!(socket);
     write_profile(&configured);
-    let result = checked(read_ack(&locator).output().unwrap());
+    // Recover with only the original commit ID, then retain its verified pin.
+    let result = checked(read_member(member).output().unwrap());
     assert_eq!(
         result,
         json!({"status":"acknowledged","batch_id":id,"manifest":files.manifest})
     );
     assert_eq!(checked(read_ack(&id).output().unwrap()), result);
+    assert_eq!(
+        checked(read_member(another_member).output().unwrap()),
+        result
+    );
+    refused_ack(read_member(unrelated).output().unwrap());
+    refused_ack(read_member("unknown-commit").output().unwrap());
+    refused(read_member("invalid commit").output().unwrap());
+    refused(read_ack(&id).args(["--commit", member]).output().unwrap());
+    refused(
+        read_member(member)
+            .args(["--commit", unrelated])
+            .output()
+            .unwrap(),
+    );
+    refused(history("read-ack-postgres").output().unwrap());
     let unknown = format!("sha256:{}", "0".repeat(64));
     refused(read_ack(&unknown).output().unwrap());
     refused(read_ack("latest").output().unwrap());
     configured["incarnation"] = json!("wrong-incarnation");
     write_profile(&configured);
     refused(read_ack(&id).output().unwrap());
+    refused(read_member(member).output().unwrap());
     configured["incarnation"] = json!(deployment.incarnation);
     fs::rename(&archive, &away).unwrap();
     configured["archive"] = json!(away);
     write_profile(&configured);
     refused(read_ack(&id).output().unwrap());
+    refused(read_member(member).output().unwrap());
     fs::rename(&away, &archive).unwrap();
     configured["archive"] = json!(archive);
     write_profile(&configured);
     let saved = archive.join("fixture-saved-manifest");
     fs::rename(&manifest, &saved).unwrap();
     refused(read_ack(&id).output().unwrap());
+    refused_ack(read_member(member).output().unwrap());
     fs::write(&manifest, b"damaged manifest").unwrap();
     refused(read_ack(&id).output().unwrap());
+    refused_ack(read_member(member).output().unwrap());
     assert_eq!(fs::read(&manifest).unwrap(), b"damaged manifest");
     fs::rename(saved, &manifest).unwrap();
     fs::rename(&parquet, &original).unwrap();
     fs::write(&parquet, b"damaged parquet").unwrap();
     refused(read_ack(&id).output().unwrap());
+    refused_ack(read_member(member).output().unwrap());
     assert_eq!(fs::read(&parquet).unwrap(), b"damaged parquet");
     fs::rename(original, &parquet).unwrap();
     assert_eq!(snapshot(&mut admin), before_read);
@@ -351,6 +383,10 @@ fn installed_history_restarts_the_original_bound_batch() {
     let second = checked(export("1").output().unwrap());
     assert_eq!(second["status"], "acknowledged");
     assert_ne!(second["manifest"], result["manifest"]);
+    assert_eq!(checked(read_member(member).output().unwrap()), result);
+    let later = checked(read_member(unrelated).output().unwrap());
+    assert_eq!(later["manifest"], second["manifest"]);
+    assert_ne!(later["batch_id"], result["batch_id"]);
     assert_eq!(
         checked(export("1").output().unwrap()),
         json!({"status":"no_work"})

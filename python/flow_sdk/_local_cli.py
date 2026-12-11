@@ -630,7 +630,14 @@ def main(argv=None):
                 "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
             )
         elif verb == "read-ack-postgres":
-            operation.add_argument("batch_id", metavar="BATCH_ID", help="exact retained sha256 batch ID")
+            selector = operation.add_mutually_exclusive_group(required=True)
+            selector.add_argument(
+                "batch_id", nargs="?", metavar="BATCH_ID", help="exact retained sha256 batch ID"
+            )
+            selector.add_argument(
+                "--commit", action="append", metavar="COMMIT_ID",
+                help="exact native commit ID of a batch member",
+            )
         elif verb in ("pack", "pack-two"):
             operation.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with manifest pins")
     inspect_batch = history_commands.add_parser(
@@ -886,7 +893,12 @@ def main(argv=None):
             elif options.operation == "inspect-retention":
                 args.append(options.previous_root_pin)
             elif options.operation == "read-ack-postgres":
-                args.append(options.batch_id)
+                if options.commit is not None:
+                    if len(options.commit) != 1:
+                        parser.error("--commit must select exactly one native commit ID")
+                    args.extend(("--commit", options.commit[0]))
+                else:
+                    args.append(options.batch_id)
             elif options.operation in ("pack", "pack-two"):
                 args.append(options.ack_pins)
             request = args, None

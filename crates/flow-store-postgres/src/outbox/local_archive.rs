@@ -4,6 +4,11 @@ use crate::{Rejection, local_preview};
 use flow_store::native_task::{CommandError, history_scope::LocalHistoryArchive};
 use std::path::Path;
 
+enum AckSelection<'a> {
+    Batch(&'a str),
+    Commit(&'a str),
+}
+
 impl PostgresTasks {
     pub fn enroll_local_history(&self, root: &Path) -> Result<(), Error> {
         self.command(|tx| {
@@ -88,18 +93,52 @@ impl PostgresTasks {
     /// Resolve only a positive, fully verified ACK for this exact batch.
     pub fn read_local_history_ack(&self, root: &Path, id: &str) -> Result<ObjectPin, Error> {
         validate(valid_digest(id))?;
+        let (_, pin) = self.read_local_history_ack_selected(root, AckSelection::Batch(id))?;
+        Ok(pin)
+    }
+
+    /// Resolve an ACK by exact native commit membership in the active,
+    /// owner-bound archive. A missing or pending batch is inconclusive.
+    pub fn read_local_history_ack_by_commit(
+        &self,
+        root: &Path,
+        commit: &str,
+    ) -> Result<(String, ObjectPin), Error> {
+        validate(valid_key(commit))?;
+        self.read_local_history_ack_selected(root, AckSelection::Commit(commit))
+    }
+
+    fn read_local_history_ack_selected(
+        &self,
+        root: &Path,
+        selection: AckSelection<'_>,
+    ) -> Result<(String, ObjectPin), Error> {
         let archive = LocalHistoryArchive::acquire(root, false).map_err(|_| Error::Invariant)?;
         self.inspect(|tx| {
             let binding = require_bound_archive(tx, &self.deployment, &archive)?;
-            let batch = load_batch(tx, &self.deployment.namespace, id)?.ok_or(Error::Invariant)?;
-            if batch.source != self.deployment || batch.manifest.is_none() {
+            let id: String = match selection {
+                AckSelection::Batch(id) => id.into(),
+                AckSelection::Commit(commit) => tx
+                    .query_opt(
+                        "SELECT history_batch FROM flow_native_v1.outcome_outbox
+                         WHERE commit_id = $1 AND history_batch IS NOT NULL",
+                        &[&commit],
+                    )?
+                    .ok_or(Error::Invariant)?
+                    .try_get(0)?,
+            };
+            let batch = load_batch(tx, &self.deployment.namespace, &id)?.ok_or(Error::Invariant)?;
+            if batch.source != self.deployment
+                || matches!(selection, AckSelection::Commit(commit)
+                    if !batch.events.iter().any(|event| event.event_id == commit))
+            {
                 return Err(Error::Invariant);
             }
             archive
                 .read_acknowledged_manifest(&batch)
                 .map_err(|_| Error::Invariant)?;
             validate(archive.binding().map_err(|_| Error::Invariant)? == binding)?;
-            batch.manifest.ok_or(Error::Invariant)
+            Ok((id, batch.manifest.ok_or(Error::Invariant)?))
         })
     }
 }

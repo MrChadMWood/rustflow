@@ -45,12 +45,15 @@ database. It kills the installed exporter after durable publication, before
 ACK, then retries with a smaller limit through the test-only Unix socket
 relay. The relay sees the ACK `CommandComplete(COMMIT)` and idle
 `ReadyForQuery`, verifies the committed pin through a separate session, and
-disconnects without delivering either reply. Installed exact ACK readback
-verifies the original pin and typed rows. The fixture compares SQL membership
-and row versions before and after readback and checks that the archive files
-were reused. Pending, unknown, wrong-root, wrong-incarnation and damaged
-readback evidence refuse. After stopping PostgreSQL the fixture verifies
-detached rows using the readback pin.
+disconnects without delivering either reply. Installed exact ACK readback by
+a known member commit ID recovers the original batch and verifies the pin
+and typed rows. The original batch-ID form returns the same result. The
+fixture compares SQL membership and row versions before and after readback
+and checks that the archive files were reused. Pending, unrelated, unknown,
+wrong-root, wrong-incarnation and damaged readback evidence refuse. The first
+commit still selects the original batch after a second batch acknowledges.
+After stopping PostgreSQL the fixture verifies detached rows using the
+member readback pin.
 
 ## Standalone real-server verification
 

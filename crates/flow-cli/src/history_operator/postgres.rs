@@ -20,7 +20,12 @@ struct Profile {
 enum Operation<'a> {
     Enroll,
     Export(u32),
-    ReadAck(&'a str),
+    ReadAck(AckSelector<'a>),
+}
+
+enum AckSelector<'a> {
+    Batch(&'a str),
+    Commit(&'a str),
 }
 
 pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value, Error> {
@@ -36,11 +41,20 @@ pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value
         }
         (Some("read-ack-postgres"), [profile, id]) => (
             profile,
-            Operation::ReadAck(
+            Operation::ReadAck(AckSelector::Batch(
                 id.to_str()
                     .filter(|id| flow_model::native_task::valid_digest(id))
                     .ok_or(Error("INVALID_HISTORY_BATCH_SELECTION"))?,
-            ),
+            )),
+        ),
+        (Some("read-ack-postgres"), [profile, flag, commit]) if flag == "--commit" => (
+            profile,
+            Operation::ReadAck(AckSelector::Commit(
+                commit
+                    .to_str()
+                    .filter(|id| valid_key(id))
+                    .ok_or(Error("INVALID_HISTORY_COMMIT_SELECTION"))?,
+            )),
         ),
         _ => return Err(CONFIG),
     };
@@ -77,10 +91,16 @@ pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value
                 .map_err(|_| Error("HISTORY_ENROLL_UNCONFIRMED"))?;
             Ok(json!({"status":"enrolled"}))
         }
-        Operation::ReadAck(id) => {
-            let manifest = store
-                .read_local_history_ack(&profile.archive, id)
-                .map_err(|_| Error("HISTORY_ACK_UNCONFIRMED"))?;
+        Operation::ReadAck(selector) => {
+            let (id, manifest) = match selector {
+                AckSelector::Batch(id) => store
+                    .read_local_history_ack(&profile.archive, id)
+                    .map(|manifest| (id.to_owned(), manifest)),
+                AckSelector::Commit(commit) => {
+                    store.read_local_history_ack_by_commit(&profile.archive, commit)
+                }
+            }
+            .map_err(|_| Error("HISTORY_ACK_UNCONFIRMED"))?;
             Ok(json!({"status":"acknowledged","batch_id":id,"manifest":manifest}))
         }
     }
