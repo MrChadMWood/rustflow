@@ -189,6 +189,10 @@ fn placed_deferral_keeps_the_admitted_writer_and_checks_current_continuation_aut
         .defer_ordinary_preview(&first.fence, 1_000, CHECKPOINT)
         .unwrap();
     assert_eq!(ack.writer, first.fence);
+    assert!(matches!(
+        store.configure_local_preview(&tasks, &bindings, Some(replacement), &policy("omitted")),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     assert!(
         store
             .claim_deferred_ordinary_preview(&source.id, &enrolled["replacement"], MAX_LEASE_MS)

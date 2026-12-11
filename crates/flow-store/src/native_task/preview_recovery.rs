@@ -169,11 +169,15 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<Ar
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
-    require(!super::named_returns::local_graph(conn)?)?;
+    if super::named_returns::local_graph(conn)? {
+        return Err(Rejection::Conflict.into());
+    }
     if let Some((installed, head)) = super::preview_placement::mode(conn)? {
         return placed_json::validate(conn, deployment, &installed, head);
     }
-    require(!predecessors::object_graph(conn)?)?;
+    if predecessors::object_graph(conn)? {
+        return Err(Rejection::Conflict.into());
+    }
     if deployment.namespace != NAMESPACE {
         return validate_capture_preview(conn, deployment);
     }

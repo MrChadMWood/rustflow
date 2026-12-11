@@ -247,10 +247,10 @@ fn verify_replacement(
             Some(placement),
         )?;
     }
+    if super::ordinary_deferral::placed_root(tx)?.as_ref() != deferral.map(|(_, root)| root) {
+        return Err(Rejection::Conflict.into());
+    }
     let cut = if let Some((deployment, root)) = deferral {
-        if super::ordinary_deferral::placed_root(tx)?.as_ref() != Some(root) {
-            return Err(Rejection::Conflict.into());
-        }
         SqliteTaskStore::read_preview(tx, Some((deployment, Some(root))), now(tx)?)?.1
     } else {
         SqliteTaskStore::read_local_preview(tx)?.1
