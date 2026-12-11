@@ -20,7 +20,7 @@ class QualificationTests(unittest.TestCase):
         self.cut = "a" * 40
         self.gate = qualify.Gate(
             SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
-                            tmp_dir=self.root, release=False,
+                            tmp_dir=self.root, release=False, local_hij_browser=None,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
@@ -314,11 +314,13 @@ class QualificationTests(unittest.TestCase):
 
     def test_parallel_python_lanes_isolate_scratch_and_join_before_workspace(self):
         interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
+        self.gate.args.local_hij_browser = Path("/mock/playwright")
         for failing_minor in (None, "3.13"):
             with self.subTest(failing_minor=failing_minor):
                 both_started = threading.Barrier(2, timeout=5)
                 roots = {}
                 finished = set()
+                workspace_finished = set()
                 self.gate.env["TMPDIR"] = str(self.root)
 
                 def lane(gate, minor, interpreter):
@@ -337,7 +339,12 @@ class QualificationTests(unittest.TestCase):
                 def workspace(phase, check):
                     self.assertEqual(finished, {"3.13", "3.14"})
                     self.assertTrue(all(not root.exists() for root in roots.values()))
+                    workspace_finished.add(phase)
                     return [(1, 0, 0)]
+
+                def local_hij(lanes):
+                    self.assertEqual(lanes, interpreters)
+                    self.assertEqual(workspace_finished, {"workspace"})
 
                 with (
                     patch.object(qualify, "NATIVE", ()),
@@ -345,17 +352,31 @@ class QualificationTests(unittest.TestCase):
                     patch.object(qualify, "workspace_summary"),
                     patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
                     patch.object(self.gate, "check", side_effect=workspace) as check,
+                    patch.object(self.gate, "local_hij", side_effect=local_hij) as hij,
                 ):
                     if failing_minor is None:
                         self.gate.run(interpreters)
                         check.assert_called_once_with("workspace", qualify.WORKSPACE)
+                        hij.assert_called_once_with(interpreters)
                     else:
                         with self.assertRaisesRegex(ValueError, "Python lane failed"):
                             self.gate.run(interpreters)
                         check.assert_not_called()
+                        hij.assert_not_called()
                     self.assertEqual(finished, {"3.13", "3.14"})
                     self.assertTrue(all(not root.exists() for root in roots.values()))
                     self.assertEqual(self.gate.env["TMPDIR"], str(self.root))
+
+    def test_local_hij_hashes_refuse_an_artifact_changed_after_the_maintained_lane(self):
+        wheel = self.root / "preview.whl"
+        archive = self.root / "source.tar.gz"
+        wheel.write_bytes(b"wheel")
+        archive.write_bytes(b"source")
+        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive))
+        qualify.verify_lane_hashes(wheel, archive, hashes)
+        archive.write_bytes(b"changed after the maintained lane")
+        with self.assertRaisesRegex(ValueError, "differs from the maintained lane"):
+            qualify.verify_lane_hashes(wheel, archive, hashes)
 
     def fake_build(self, argv, log):
         lane = argv[-1]

@@ -32,6 +32,10 @@ finally:
     sys.path.pop(0)
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
+MAPPED_ROLES = (
+    "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
+    "--propagation", "private", "--pid", "--fork", "--kill-child", "--net", "--",
+)
 
 
 @dataclass(frozen=True)
@@ -893,6 +897,105 @@ class Gate:
             }
             Gate(self.args, self.out, env).wheel_lane(minor, interpreter)
 
+    def local_hij(self, interpreters):
+        """Run the stopped inspection and ordered recovery journey on the built wheels."""
+        log = self.out / "local-hij-build.log"
+        self.command(
+            ("cargo", "build", "--offline", "--locked", "-p", "flow-cli", "-p", "flow-runtime",
+             "--bin", "flow", "--example", "orders_merge_operator"),
+            log,
+        )
+        target = Path(self.env["CARGO_TARGET_DIR"])
+        messages = self.command(
+            ("cargo", "test", "--offline", "--locked", "-p", "flow-runtime",
+             "--test", "local_merge_binding", "--no-run", "--message-format=json"),
+            log,
+            capture=True,
+        ).stdout
+        fixtures = [
+            Path(event["executable"]).resolve(strict=True)
+            for event in map(json.loads, messages.splitlines())
+            if event["reason"] == "compiler-artifact"
+            and event["target"]["kind"] == ["test"]
+            and event["target"]["name"] == "local_merge_binding"
+            and event.get("executable")
+        ]
+        require(len(fixtures) == 1, "expected one source-built local_merge_binding")
+        (fixture,) = fixtures
+        build = Path(self.env["CARGO_BUILD_BUILD_DIR"])
+        sidecar = target / "debug/examples/orders_merge_operator"
+        recovery_cli = target / "debug/flow"
+        require(
+            fixture.is_relative_to(build) and all(
+                binary.is_file() and os.access(binary, os.X_OK)
+                for binary in (fixture, sidecar, recovery_cli)
+            ),
+            "same-wheel H/I/J requires native executables from the cut-specific build",
+        )
+        with log.open("a") as output:
+            for binary in (fixture, sidecar, recovery_cli):
+                print(f"{sha256(binary)}  {binary}", file=output)
+        release = (
+            build_local_preview.release_versions(ROOT, self.args.commit)
+            if self.args.release else None
+        )
+        browser = self.args.local_hij_browser
+        catalog = ROOT / "web/catalog"
+        for minor, interpreter in interpreters:
+            lane = self.out / f"python{minor}"
+            wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
+            hashes = (lane / "SHA256SUMS").read_text()
+            log = lane / "local-hij.log"
+            verify_lane_hashes(wheel, archive, hashes)
+            try:
+                with (
+                    timed(f"{lane.name}/local-hij ({log})"),
+                    tempfile.TemporaryDirectory(prefix="rf-hij-", dir=self.args.tmp_dir) as scratch,
+                ):
+                    work = Path(scratch)
+                    # A regular venv is needed for system wrapper interpreters in mapped roles.
+                    self.command((interpreter, "-I", "-m", "venv", work / "venv"), log)
+                    python = work / "venv/bin/python"
+                    flow = python.with_name("flow")
+                    self.command(
+                        (python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+                         "install", "--no-index", wheel),
+                        log,
+                    )
+                    engine = Path(self.command(
+                        (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
+                        log, capture=True,
+                    ).stdout.strip()).resolve(strict=True)
+                    require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
+                    mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
+                    ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
+                    self.command((*ordered, "--two-ordered-consumers", engine), log)
+                    self.command((*ordered, "--two-ordered-consumers", flow), log)
+                    for mode in ("--ordered-daily-policy", "--ordered-sensor-race"):
+                        self.command((*ordered, mode, engine, python), log)
+                    self.command(
+                        (*mapped, "tools.tests.ordered_hold_audit", "--restore",
+                         fixture, sidecar, engine, recovery_cli),
+                        log,
+                    )
+                    detached = lane / "ordered-detached"
+                    self.command((*ordered, "--exact-pass-static", flow, detached), log)
+                    self.command(
+                        (browser, "-B", catalog / "native_consumption_browser_test.py",
+                         "--published-exact-pass", detached / "catalog"),
+                        log,
+                    )
+                    env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
+                    self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
+                    self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
+                    if minor == "3.14":
+                        self.command(
+                            (browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel),
+                            log,
+                        )
+            finally:
+                verify_lane_hashes(wheel, archive, hashes)
+
     def run(self, interpreters):
         for phase, checks in NATIVE:
             with timed(phase):
@@ -918,11 +1021,19 @@ class Gate:
         reports = self.check("workspace", WORKSPACE)
         print(workspace_summary(reports), flush=True)
         clean_cut(self.args.commit)
+        if self.args.local_hij_browser:
+            self.local_hij(interpreters)
+            clean_cut(self.args.commit)
 
 
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_lane_hashes(wheel, archive, hashes):
+    observed = "".join(f"{sha256(path)}  {path.name}\n" for path in (wheel, archive))
+    require(observed == hashes, "wheel/source hash differs from the maintained lane")
 
 
 def wheel_artifacts(lane, cut, minor, release=None):
@@ -1022,6 +1133,15 @@ def preflight(args, env):
             env=env,
             check=True,
         )
+    if args.local_hij_browser:
+        require(args.local_hij_browser.is_absolute(), "provide an absolute Playwright interpreter")
+        subprocess.run(
+            [args.local_hij_browser, "-I", "-c",
+             "import sys; import playwright.sync_api; assert sys.version_info[:2] == (3, 14)"],
+            env=env,
+            check=True,
+        )
+        subprocess.run([*MAPPED_ROLES, "true"], env=env, check=True)
     return interpreters
 
 
@@ -1049,6 +1169,10 @@ def main(argv=None):
     )
     parser.add_argument("--python313", default=os.environ.get("RUSTFLOW_QUALIFY_PY313"))
     parser.add_argument("--python314", default=shutil.which("python3.14"))
+    parser.add_argument(
+        "--local-hij-browser", type=Path,
+        help="also run exact-wheel local H/I/J with a provisioned CPython 3.14 Playwright interpreter",
+    )
     parser.add_argument("--release", action="store_true",
                         help="build and qualify the versioned alpha release artifacts")
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE, help="cached PostgreSQL fixture image")

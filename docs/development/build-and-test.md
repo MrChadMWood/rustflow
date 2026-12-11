@@ -126,8 +126,21 @@ The paths for evidence, native Cargo cache parent and short fixture scratch must
 outside the checkout; the `tee` destination's parent must already exist.
 The native cache uses a child directory named for the full source commit to
 keep test binaries and intermediate build output from other cuts out of the
-run. Use this same cut-specific target when building follow-on native
-fixtures; use a fresh target when moving to an older cut with a shared cache.
+run.
+
+For exact-wheel local H/I/J, add
+`--local-hij-browser /absolute/path/to/python3.14-with-playwright`. After the
+maintained matrix passes, the gate builds the ordered fixture and its native
+sidecar from the same cut, reinstalls both wheels offline, and checks their
+original hashes before and after. It exercises independently scoped consumers,
+stock backfill, daily policy, lost replies, inactive restore, and stopped
+GET-only browsing. The same wheels also verify original PostgreSQL archive
+acknowledgements and stopped catalog evidence; the 3.14 lane includes exact
+configured input ancestry. This option needs mapped Linux user namespaces,
+Chromium provisioned for Playwright and the cached `postgres:16.4` fixture
+image. Local H/I/J verifies the supported same-host subsets; it does not qualify
+independently provisioned workers or the full A–K release.
+
 Omit `--tmp-dir` to use the system temporary directory (normally honoring
 `TMPDIR`); use an existing short external path when socket path limits require it. Use a
 trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython
