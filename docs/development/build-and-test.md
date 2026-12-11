@@ -174,6 +174,12 @@ producer.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 
+The serial `ordinary_postgres_placed_json_retry` journey checks that configured
+Python JSON tasks may schedule one fixed-delay retry after raising `RetryTask`.
+It exercises replacement while an old worker holds an admitted attempt,
+refusal to dispatch before the retained eligibility time, exact input reuse,
+terminal exhaustion, and a hold after uncertain worker loss.
+
 ### Paired local workload observations
 
 `tools/ordinary_scalar_measurement.py` measures the same installed DAG on

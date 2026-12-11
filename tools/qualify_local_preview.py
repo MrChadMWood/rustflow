@@ -344,6 +344,7 @@ JOURNEYS = (
                 (
                     "ordinary_postgres_artifact",
                     "ordinary_postgres_json",
+                    "ordinary_postgres_placed_json_retry",
                     "ordinary_postgres_lifecycle",
                     "ordinary_postgres_rerun",
                     "postgres_preview",
