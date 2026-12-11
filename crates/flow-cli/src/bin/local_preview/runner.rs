@@ -172,7 +172,7 @@ impl Error {
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement requires ordinary scalar/control or SQLite built-in JSON run or resume",
+            Self::PlacementUnsupported => "configured placement is supported for ordinary scalar/control or built-in JSON run and resume on local SQLite or dedicated-socket PostgreSQL with local artifacts",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
