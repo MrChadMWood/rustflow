@@ -1078,6 +1078,41 @@ The reader needs no database, task source, service or enrollment sidecar.
 It verifies evidence against your retained pin; neither a manifest on disk
 nor a pin generated from an arbitrary copy can establish acknowledgement.
 
+### Pack and inspect two acknowledged history batches
+
+On stock Linux, keep two distinct `manifest` pins from acknowledged
+exports in the same enrolled archive. Save both `path`, `sha256` and
+`size` objects in a mode-`0600` JSON file under the `manifests` key:
+`{"manifests": [FIRST_PIN, SECOND_PIN]}`. The batches can belong to
+different runs. Pass the enrolled profile used to export them:
+
+```sh
+flow history pack-two /srv/rustflow/history.json /srv/rustflow/ack-pins.json
+```
+
+The reply contains a `layout` pin and a `parquet` pin. The pack has one
+group per batch in batch-ID order. The command verifies the current
+native ACKs and original rows before publishing either object. If the
+result is unconfirmed or lost, repeat with the same profile, pins and
+wheel; the same immutable objects are verified and reused. Original
+batches, pending exports and catalog roots remain in place.
+
+Save just the reply's `layout` object in a mode-`0600` `layout-pin.json` file.
+Copy only the layout and its packed Parquet file to a detached directory,
+keeping their original names. Keep the independently retained ACK pins:
+
+```sh
+flow history inspect-pack /srv/rustflow/detached-pack /srv/rustflow/layout-pin.json \
+  /srv/rustflow/ack-pins.json --run "$RUN"
+```
+
+The reader verifies the retained layout pin and both embedded ACK
+manifests before returning exact-run rows, ordered by event ID within each
+batch. `no_match` applies only to this pack. It needs no SQLite database,
+original archive files, sidecar, or catalog. Use a layout pin from a
+successful `pack-two` response: a self-generated layout pin does not
+prove that the packed rows were verified against the original ACKs.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

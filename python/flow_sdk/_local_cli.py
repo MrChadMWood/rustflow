@@ -569,6 +569,7 @@ def main(argv=None):
         ("enroll", "enroll a fresh history destination for an exact active deployment"),
         ("export-next", "resume or export one durable Parquet batch"),
         ("inspect-retention", "verify the immediately previous and current managed roots"),
+        ("pack-two", "pack exactly two acknowledged batches in an enrolled archive"),
     ):
         operation = history_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
@@ -583,6 +584,8 @@ def main(argv=None):
             operation.add_argument(
                 "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
             )
+        elif verb == "pack-two":
+            operation.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with two manifest pins")
     inspect_batch = history_commands.add_parser(
         "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
     )
@@ -593,6 +596,13 @@ def main(argv=None):
         "ack_pin", metavar="ACK_PIN", help="absolute owner-private manifest pin file"
     )
     inspect_batch.add_argument("--run", metavar="RUN", help="show only events for one exact run")
+    inspect_pack = history_commands.add_parser(
+        "inspect-pack", help="verify a detached pack and inspect one exact run", allow_abbrev=False
+    )
+    inspect_pack.add_argument("archive", metavar="ARCHIVE", help="absolute detached archive directory")
+    inspect_pack.add_argument("layout_pin", metavar="LAYOUT_PIN", help="owner-private packed layout pin file")
+    inspect_pack.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with two manifest pins")
+    inspect_pack.add_argument("--run", required=True, metavar="RUN", help="exact run to inspect")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -774,6 +784,11 @@ def main(argv=None):
             if options.run is not None:
                 args.extend(("--run", options.run))
             request = args, None
+        elif options.command == "history" and options.operation == "inspect-pack":
+            request = [
+                "history", "inspect-pack", options.archive, options.layout_pin,
+                options.ack_pins, "--run", options.run,
+            ], None
         elif options.command == "history":
             args = ["history", options.operation, options.profile]
             if options.operation == "export-next":
@@ -782,6 +797,8 @@ def main(argv=None):
                     args.extend(("--run", options.run))
             elif options.operation == "inspect-retention":
                 args.append(options.previous_root_pin)
+            elif options.operation == "pack-two":
+                args.append(options.ack_pins)
             request = args, None
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None

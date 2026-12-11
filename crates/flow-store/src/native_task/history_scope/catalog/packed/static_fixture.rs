@@ -3,7 +3,7 @@
 //! wire. The closed v1 browser contract does not accept packed history.
 
 use super::*;
-use crate::native_history::compaction_fixture::valid_layout_pin;
+use crate::native_history::compaction::valid_layout_pin;
 use flow_model::native_task::InvocationId;
 use std::collections::BTreeSet;
 

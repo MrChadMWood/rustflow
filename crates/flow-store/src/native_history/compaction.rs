@@ -1,16 +1,26 @@
-//! Test-only two-file packing and pinned layout reopen, with no batch ACK or
-//! generation authority.
+//! Two-batch packing and exact detached layout reads. A layout has no batch
+//! ACK or catalog generation authority.
 
 use super::*;
-use flow_model::{
-    native_history::OutcomeEvent,
-    native_task::{InvocationId, valid_digest},
-};
 use parquet::column::writer::ColumnCloseResult;
 use serde::{Deserialize, Serialize};
 
-const LAYOUT_FORMAT: &str = "rustflow.native-history-layout-fixture.v1";
+const LAYOUT_FORMAT: &str = "rustflow.native-history-layout.v1";
+#[cfg(test)]
+const FIXTURE_LAYOUT_FORMAT: &str = "rustflow.native-history-layout-fixture.v1";
 const MAX_LAYOUT_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PackedHistoryReferences {
+    pub layout: ObjectPin,
+    pub parquet: ObjectPin,
+}
+
+#[derive(Debug)]
+pub struct PackedHistoryBatch {
+    pub manifest: BatchManifest,
+    pub events: Vec<OutcomeEvent>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,8 +46,21 @@ pub(crate) fn layout_path(digest: &str) -> Option<String> {
     valid_digest(digest).then(|| format!("layout-{}.json", &digest[7..]))
 }
 
+#[cfg(test)]
 pub(crate) fn valid_layout_pin(reference: &ObjectPin) -> bool {
     check_pin(reference, MAX_LAYOUT_BYTES, layout_path).is_ok()
+}
+
+pub(crate) fn ordered_acks(pins: &[ObjectPin; 2]) -> io::Result<[(String, &ObjectPin); 2]> {
+    let [first, second] = pins
+        .each_ref()
+        .map(|pin| manifest_batch_id(pin).map(|batch| (batch, pin)));
+    let mut ordered = [first?, second?];
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    if ordered[0].0 == ordered[1].0 {
+        return Err(invalid());
+    }
+    Ok(ordered)
 }
 
 fn check_pin(expected: &ObjectPin, max: u64, path: fn(&str) -> Option<String>) -> io::Result<()> {
@@ -65,11 +88,30 @@ fn valid_inputs([first, second]: &[OutcomeBatch; 2]) -> bool {
 }
 
 impl HistoryArchive {
+    #[cfg(test)]
     pub(crate) fn pack_two<E: From<io::Error>>(
         &self,
         batches: &[OutcomeBatch; 2],
-        mut finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
+        finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
     ) -> Result<ObjectPin, E> {
+        self.pack(batches, FIXTURE_LAYOUT_FORMAT, finalize)
+            .map(|p| p.layout)
+    }
+
+    pub(crate) fn pack_enrolled<E: From<io::Error>>(
+        &self,
+        batches: &[OutcomeBatch; 2],
+        finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
+    ) -> Result<PackedHistoryReferences, E> {
+        self.pack(batches, LAYOUT_FORMAT, finalize)
+    }
+
+    fn pack<E: From<io::Error>>(
+        &self,
+        batches: &[OutcomeBatch; 2],
+        format: &str,
+        mut finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<(), E>,
+    ) -> Result<PackedHistoryReferences, E> {
         if !valid_inputs(batches) {
             return Err(invalid().into());
         }
@@ -92,7 +134,7 @@ impl HistoryArchive {
         }
         let path = BatchManifest::parquet_path(&blob_digest(&bytes)).ok_or_else(invalid)?;
         let layout = Layout {
-            format: LAYOUT_FORMAT.into(),
+            format: format.into(),
             data: pin(&path, &bytes),
             groups: [first, second],
         };
@@ -100,7 +142,10 @@ impl HistoryArchive {
         self.verify_file(&layout.data)?;
         // Durably name the packed object before installing a reference to it.
         self.0.sync_all()?;
-        self.read_layout_rows(&layout, batches)?;
+        let acks = batches
+            .each_ref()
+            .map(|batch| batch.manifest.as_ref().expect("validated ACK"));
+        check_sql_rows(&self.read_layout_rows(&layout, acks, format)?, batches)?;
         let bytes = serde_json::to_vec(&layout).map_err(|_| invalid())?;
         let path = layout_path(&blob_digest(&bytes)).ok_or_else(invalid)?;
         let reference = pin(&path, &bytes);
@@ -108,7 +153,10 @@ impl HistoryArchive {
         self.install_checked(&path, &bytes, &mut finalize)?;
         self.verify_file(&reference)?;
         self.0.sync_all()?;
-        Ok(reference)
+        Ok(PackedHistoryReferences {
+            layout: reference,
+            parquet: layout.data,
+        })
     }
 
     fn pack_group(
@@ -117,18 +165,24 @@ impl HistoryArchive {
         row_group: usize,
         batch: &OutcomeBatch,
     ) -> io::Result<PackedGroup> {
-        let (manifest_bytes, original) = self.read_batch_objects(batch)?.ok_or_else(invalid)?;
-        let file = self.verify_file(&original.parquet)?;
+        let manifest_pin = batch.manifest.as_ref().ok_or_else(invalid)?;
+        let manifest_bytes = self.read_pinned(manifest_pin)?;
+        let manifest = BatchManifest::decode_pinned(manifest_pin, &manifest_bytes)
+            .filter(|manifest| manifest.matches(batch))
+            .ok_or_else(invalid)?;
+        let data = Bytes::from(self.read_pinned(&manifest.parquet)?);
         // Use the exporter’s full v1 schema and row check before copying any
         // column chunks. A matching file hash alone is insufficient.
-        verify_rows(file.try_clone()?, batch).map_err(|_| invalid())?;
-        let input = SerializedFileReader::new(file.try_clone()?).map_err(|_| invalid())?;
+        if read_rows(data.clone(), batch.events.len()).map_err(|_| invalid())? != batch.events {
+            return Err(invalid());
+        }
+        let input = SerializedFileReader::new(data.clone()).map_err(|_| invalid())?;
         let metadata = input.metadata().row_group(0);
         let mut group = writer.next_row_group().map_err(|_| invalid())?;
         for column in metadata.columns() {
             group
                 .append_column(
-                    &file,
+                    &data,
                     ColumnCloseResult {
                         bytes_written: column.compressed_size() as u64,
                         rows_written: metadata.num_rows() as u64,
@@ -144,7 +198,7 @@ impl HistoryArchive {
         Ok(PackedGroup {
             row_group,
             row_count: batch.events.len(),
-            manifest: original.manifest,
+            manifest: manifest_pin.clone(),
             manifest_bytes: String::from_utf8(manifest_bytes).map_err(|_| invalid())?,
         })
     }
@@ -152,96 +206,109 @@ impl HistoryArchive {
     /// Reopen exactly the checked publication pin supplied by the caller.
     /// The original trusted SQL batches are independent of the layout; no
     /// original Parquet, original manifest file or catalog lookup is needed.
+    #[cfg(test)]
     pub(crate) fn read_packed(
         &self,
         reference: &ObjectPin,
         batches: &[OutcomeBatch; 2],
     ) -> io::Result<[Vec<OutcomeEvent>; 2]> {
-        check_pin(reference, MAX_LAYOUT_BYTES, layout_path)?;
-        let (_, bytes) = self.read_pinned(reference)?;
-        let layout = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        self.read_layout_rows(&layout, batches)
-    }
-
-    fn read_pinned(&self, expected: &ObjectPin) -> io::Result<(File, Vec<u8>)> {
-        let (file, bytes) = self
-            .read_file(&expected.path, expected.size)?
-            .ok_or_else(invalid)?;
-        if pin(&expected.path, &bytes) != *expected {
+        if !valid_inputs(batches) {
             return Err(invalid());
         }
-        Ok((file, bytes))
+        let acks = batches
+            .each_ref()
+            .map(|batch| batch.manifest.as_ref().expect("validated ACK"));
+        let rows = self.read_pack(reference, acks, FIXTURE_LAYOUT_FORMAT)?;
+        check_sql_rows(&rows, batches)?;
+        Ok(rows.map(|group| group.events))
+    }
+
+    /// Read the trusted stock layout and compare both embedded original
+    /// manifests to independently retained ACK pins. The layout pin is the
+    /// caller's evidence that the pack was produced from the original rows.
+    /// No original files, native database or catalog are opened.
+    pub fn read_pinned_pack(
+        &self,
+        reference: &ObjectPin,
+        acks: &[ObjectPin; 2],
+    ) -> io::Result<[PackedHistoryBatch; 2]> {
+        let ordered = ordered_acks(acks)?;
+        self.read_pack(reference, ordered.map(|(_, pin)| pin), LAYOUT_FORMAT)
+    }
+
+    fn read_pack(
+        &self,
+        reference: &ObjectPin,
+        acks: [&ObjectPin; 2],
+        format: &str,
+    ) -> io::Result<[PackedHistoryBatch; 2]> {
+        check_pin(reference, MAX_LAYOUT_BYTES, layout_path)?;
+        let bytes = self.read_pinned(reference)?;
+        let layout = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        self.read_layout_rows(&layout, acks, format)
     }
 
     fn read_layout_rows(
         &self,
         layout: &Layout,
-        batches: &[OutcomeBatch; 2],
-    ) -> io::Result<[Vec<OutcomeEvent>; 2]> {
-        if layout.format != LAYOUT_FORMAT || !valid_inputs(batches) {
+        acks: [&ObjectPin; 2],
+        format: &str,
+    ) -> io::Result<[PackedHistoryBatch; 2]> {
+        if layout.format != format {
             return Err(invalid());
         }
         // V1 assigns groups by batch ID order. Require both one-to-one
         // bindings before scanning, with the exact ACK and its membership.
-        for (index, (mapping, batch)) in layout.groups.iter().zip(batches).enumerate() {
-            if mapping.row_group != index
-                || mapping.row_count != batch.events.len()
-                || batch.manifest.as_ref() != Some(&mapping.manifest)
-                || !BatchManifest::decode_pinned(
-                    &mapping.manifest,
-                    mapping.manifest_bytes.as_bytes(),
-                )
-                .is_some_and(|manifest| manifest.matches(batch))
-            {
+        let manifest = |index: usize| {
+            let mapping = &layout.groups[index];
+            if mapping.row_group != index || &mapping.manifest != acks[index] {
                 return Err(invalid());
             }
+            BatchManifest::decode_pinned(acks[index], mapping.manifest_bytes.as_bytes())
+                .filter(|manifest| manifest.member_ids.len() == mapping.row_count)
+                .ok_or_else(invalid)
+        };
+        let [first, second] = [manifest(0)?, manifest(1)?];
+        if first.namespace != second.namespace
+            || first.batch_id >= second.batch_id
+            || first
+                .member_ids
+                .iter()
+                .any(|id| second.member_ids.binary_search(id).is_ok())
+        {
+            return Err(invalid());
         }
         check_pin(&layout.data, MAX_PARQUET_BYTES, BatchManifest::parquet_path)?;
-        let (file, _) = self.read_pinned(&layout.data)?;
-        let reader = SerializedFileReader::new(file).map_err(|_| invalid())?;
+        let data = Bytes::from(self.read_pinned(&layout.data)?);
+        let size = data.len() as u64;
+        let reader = SerializedFileReader::new(data).map_err(|_| invalid())?;
         if reader.num_row_groups() != layout.groups.len()
             || reader.metadata().file_metadata().schema()
                 != &parse_message_type(SCHEMA).map_err(|_| invalid())?
             || reader.metadata().file_metadata().num_rows()
-                != batches.iter().map(|b| b.events.len() as i64).sum::<i64>()
+                != (first.member_ids.len() + second.member_ids.len()) as i64
         {
             return Err(invalid());
         }
 
-        let mut result = [Vec::new(), Vec::new()];
-        for ((mapping, batch), events) in layout.groups.iter().zip(batches).zip(&mut result) {
-            let group = reader
-                .get_row_group(mapping.row_group)
+        let read_group = |index, manifest: BatchManifest| {
+            let group = reader.get_row_group(index).map_err(|_| invalid())?;
+            let events = read_group_rows(group.as_ref(), manifest.member_ids.len(), size)
                 .map_err(|_| invalid())?;
-            if group.metadata().num_rows() != mapping.row_count as i64 {
-                return Err(invalid());
-            }
-            let mut rows = group.get_row_iter(None).map_err(|_| invalid())?;
-            for expected in &batch.events {
-                let row = rows.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
-                let event = (|| -> parquet::errors::Result<_> {
-                    Ok(OutcomeEvent {
-                        event_id: row.get_string(0)?.clone(),
-                        invocation: InvocationId {
-                            run: row.get_string(1)?.clone(),
-                            revision: row.get_string(2)?.clone(),
-                            task: row.get_string(3)?.clone(),
-                        },
-                        epoch: row.get_long(4)?,
-                        succeeded: row.get_bool(5)?,
-                        outcome_digest: row.get_string(6)?.clone(),
-                    })
-                })()
-                .map_err(|_| invalid())?;
-                if &event != expected {
-                    return Err(invalid());
-                }
-                events.push(event);
-            }
-            if rows.next().is_some() {
-                return Err(invalid());
-            }
-        }
-        Ok(result)
+            verify_manifest_rows(&manifest, &events)?;
+            Ok::<_, io::Error>(PackedHistoryBatch { manifest, events })
+        };
+        Ok([read_group(0, first)?, read_group(1, second)?])
     }
+}
+
+fn check_sql_rows(rows: &[PackedHistoryBatch; 2], batches: &[OutcomeBatch; 2]) -> io::Result<()> {
+    if rows
+        .iter()
+        .zip(batches)
+        .any(|(group, batch)| group.events != batch.events)
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }

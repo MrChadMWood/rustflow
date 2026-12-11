@@ -24,7 +24,7 @@ use parquet::{
     data_type::{BoolType, ByteArray, ByteArrayType, Int64Type},
     file::{
         properties::WriterProperties,
-        reader::{ChunkReader, FileReader, SerializedFileReader},
+        reader::{ChunkReader, FileReader, RowGroupReader, SerializedFileReader},
         writer::SerializedFileWriter,
     },
     record::RowAccessor,
@@ -92,8 +92,10 @@ pub struct HistoryArchive(File);
 #[cfg(target_os = "linux")]
 pub(crate) const MANAGED_MARKER: &str = ".rustflow-history.managed";
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod compaction_fixture;
+#[cfg(target_os = "linux")]
+pub(crate) mod compaction;
+#[cfg(target_os = "linux")]
+pub use compaction::{PackedHistoryBatch, PackedHistoryReferences};
 
 impl HistoryArchive {
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -240,38 +242,14 @@ impl HistoryArchive {
         &self,
         expected: &ObjectPin,
     ) -> io::Result<(BatchManifest, Vec<OutcomeEvent>)> {
-        let hex = expected
-            .path
-            .strip_prefix("batch-")
-            .and_then(|path| path.strip_suffix(".json"))
-            .filter(|hex| hex.len() == 64)
-            .ok_or_else(invalid)?;
-        if !valid_digest(&format!("sha256:{hex}"))
-            || !valid_digest(&expected.sha256)
-            || !(1..=MAX_MANIFEST_BYTES).contains(&expected.size)
-        {
-            return Err(invalid());
-        }
-        let (_, bytes) = self
-            .read_file(&expected.path, expected.size)?
-            .ok_or_else(invalid)?;
+        manifest_batch_id(expected)?;
+        let bytes = self.read_pinned(expected)?;
         let manifest = BatchManifest::decode_pinned(expected, &bytes).ok_or_else(invalid)?;
-        let parquet = self.read_pinned_parquet(&manifest.parquet)?;
+        let parquet = self.read_pinned(&manifest.parquet)?;
         let events =
             read_rows(Bytes::from(parquet), manifest.member_ids.len()).map_err(|_| invalid())?;
-        let batch = OutcomeBatch {
-            batch_id: manifest.batch_id.clone(),
-            source: Deployment {
-                namespace: manifest.namespace.clone(),
-                incarnation: manifest.reserved_incarnation.clone(),
-            },
-            events,
-            manifest: None,
-        };
-        if !batch.is_valid() || !manifest.matches(&batch) {
-            return Err(invalid());
-        }
-        Ok((manifest, batch.events))
+        verify_manifest_rows(&manifest, &events)?;
+        Ok((manifest, events))
     }
 
     fn read_batch_objects(
@@ -297,7 +275,7 @@ impl HistoryArchive {
         let manifest = BatchManifest::decode_pinned(&manifest_pin, &bytes)
             .filter(|m| m.matches(batch))
             .ok_or_else(invalid)?;
-        self.read_pinned_parquet(&manifest.parquet)?;
+        self.read_pinned(&manifest.parquet)?;
         Ok(Some((
             bytes,
             BatchArchiveReferences {
@@ -307,7 +285,7 @@ impl HistoryArchive {
         )))
     }
 
-    fn read_pinned_parquet(&self, expected: &ObjectPin) -> io::Result<Vec<u8>> {
+    fn read_pinned(&self, expected: &ObjectPin) -> io::Result<Vec<u8>> {
         let (_, bytes) = self
             .read_file(&expected.path, expected.size)?
             .ok_or_else(invalid)?;
@@ -426,6 +404,40 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid native history archive")
 }
 
+fn manifest_batch_id(expected: &ObjectPin) -> io::Result<String> {
+    let hex = expected
+        .path
+        .strip_prefix("batch-")
+        .and_then(|path| path.strip_suffix(".json"))
+        .filter(|hex| hex.len() == 64)
+        .ok_or_else(invalid)?;
+    let id = format!("sha256:{hex}");
+    if !valid_digest(&id)
+        || !valid_digest(&expected.sha256)
+        || !(1..=MAX_MANIFEST_BYTES).contains(&expected.size)
+    {
+        return Err(invalid());
+    }
+    Ok(id)
+}
+
+fn verify_manifest_rows(manifest: &BatchManifest, events: &[OutcomeEvent]) -> io::Result<()> {
+    let source = Deployment {
+        namespace: manifest.namespace.clone(),
+        incarnation: manifest.reserved_incarnation.clone(),
+    };
+    if OutcomeBatch::identity(&source, events).as_ref() != Some(&manifest.batch_id)
+        || !manifest
+            .member_ids
+            .iter()
+            .map(String::as_str)
+            .eq(events.iter().map(|event| event.event_id.as_str()))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn pin(path: &str, bytes: &[u8]) -> ObjectPin {
     ObjectPin {
         path: path.into(),
@@ -509,11 +521,20 @@ fn read_rows(
     {
         return Err(mismatch());
     }
-    let group = reader.metadata().row_group(0);
-    if group.num_rows() != count as i64 {
+    read_group_rows(reader.get_row_group(0)?.as_ref(), count, size)
+}
+
+fn read_group_rows(
+    group: &dyn RowGroupReader,
+    count: usize,
+    size: u64,
+) -> parquet::errors::Result<Vec<OutcomeEvent>> {
+    let mismatch = || parquet::errors::ParquetError::General("native history row mismatch".into());
+    let metadata = group.metadata();
+    if !(1..=MAX_DISCOVERY_PAGE as usize).contains(&count) || metadata.num_rows() != count as i64 {
         return Err(mismatch());
     }
-    for column in group.columns() {
+    for column in metadata.columns() {
         let data_start = column.data_page_offset();
         let start = column.dictionary_page_offset().unwrap_or(data_start);
         let length = column.compressed_size();
@@ -531,7 +552,7 @@ fn read_rows(
             return Err(mismatch());
         }
     }
-    let mut rows = reader.get_row_iter(None)?;
+    let mut rows = group.get_row_iter(None)?;
     let mut events = Vec::with_capacity(count);
     for _ in 0..count {
         let row = rows.next().ok_or_else(mismatch)??;

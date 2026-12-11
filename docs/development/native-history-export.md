@@ -469,6 +469,41 @@ API. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 
+#### Installed two-batch archive compaction (R32-H, R32-P19)
+
+[`flow history pack-two` and `inspect-pack`](../runbooks/local-preview.md#pack-and-inspect-two-acknowledged-history-batches)
+use the two-group layout with the stock `rustflow.native-history-layout.v1`
+marker. `ScopeGuard` resolves and verifies both exact SQL ACKs in the
+enrolled archive. It rechecks them under the active native fence at each
+no-replace link. The packed Parquet is synced before naming the layout.
+Both objects have deterministic content pins, so retry verifies the same
+files even when a response is lost after the layout link.
+
+Detached inspection needs the pack's retained layout pin and both original
+ACK pins as independent inputs. It verifies the embedded manifest bytes,
+the packed Parquet pin, schema, groups, and typed ordered membership before
+filtering. The owner-retained layout pin comes from SQL-checked compaction;
+the original manifests only attest to their own original Parquet pins and
+membership. This is an additional archive representation. There is no
+sidecar schema change, new ACK, catalog switch, or reclamation.
+
+The reader opens only the content-addressed layout (up to 256 KiB) and
+packed Parquet (up to 1 MiB). Each of its two groups has at most 256
+events. Either group's failure refuses the entire read, including when the
+requested run has no matching rows.
+
+To exercise the stock wheel and crash recovery with the installed CLI:
+
+```sh
+python3.14 -B tools/tests/packed_history.py "$INSTALLED_FLOW"
+RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
+  -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored
+```
+
+The restart fixture kills a subprocess immediately before or after the
+layout link and retries with the installed CLI. It checks original links,
+the prior catalog head, and a pending export across both boundaries.
+
 #### Private two-batch compaction and guarded generation switch (R32-H, R32-P19)
 
 The Linux SQLite fixture now packs two SQL-ACKed batches from the same
@@ -495,10 +530,11 @@ The existing managed `archives` entries cannot represent either change:
 the owner derives and verifies them from exact SQL ACKs, not from writer
 proposals or a directory listing.
 
-The test-only **history layout reference** is separate from the ACK list.
+The private fixture's **history layout reference** is separate from the ACK list.
 It pins `layout-<sha256>.json` by exact path, SHA-256 and length. The
 layout is bounded to 256 KiB and versioned as
-`rustflow.native-history-layout-fixture.v1`. It pins the single packed
+`rustflow.native-history-layout-fixture.v1`, which the installed reader
+does not accept. It pins the single packed
 Parquet object and maps each of two original ACKed manifest pins to its
 row group and row count. Each mapping carries the exact original manifest
 bytes, which bind the namespace, reservation incarnation, batch ID,
@@ -507,7 +543,7 @@ for the packed scan.
 
 The fixture enrolls an isolated scope with explicit Linux unit-test sidecar
 format **5**. The ordinary managed sidecar (format 2) cannot open it or
-accept a packed request. The fixture first publishes a normal v1 root
+accept a packed catalog request. The fixture first publishes a normal v1 root
 selecting both original ACKs. The successor's request names that exact
 predecessor and the producer's exact layout pin. Capture binds the same
 pin alongside the original SQL/manifest evidence; the intent seals a

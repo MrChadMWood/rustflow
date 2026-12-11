@@ -17,6 +17,8 @@ const CONFIG: Error = Error("INVALID_HISTORY_PROFILE");
 
 #[path = "history_operator/detached_batch.rs"]
 mod detached_batch;
+#[path = "history_operator/packed.rs"]
+mod packed;
 #[path = "history_operator/retention.rs"]
 mod retention;
 
@@ -74,6 +76,14 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         && mode == "inspect-batch"
     {
         return detached_batch::inspect(operands);
+    }
+    if let [mode, operands @ ..] = args {
+        if mode == "pack-two" {
+            return packed::pack(operands);
+        }
+        if mode == "inspect-pack" {
+            return packed::inspect(operands);
+        }
     }
     if let [mode, profile, previous] = args
         && mode == "inspect-retention"

@@ -458,7 +458,7 @@ impl CatalogRequest {
         if let Some(layout) = &self.packed_layout {
             require(
                 self.batches.len() == 2
-                    && crate::native_history::compaction_fixture::valid_layout_pin(layout),
+                    && crate::native_history::compaction::valid_layout_pin(layout),
             )?;
         }
         Ok(())

@@ -1,5 +1,5 @@
 use super::*;
-use crate::native_history::compaction_fixture::layout_path;
+use crate::native_history::compaction::layout_path;
 use crate::native_task::{history_scope::restore_handoff, restore};
 use catalog::packed::{ROOT_FORMAT, inactive_fixture, read_head, static_fixture};
 use restore_handoff::packed_seal::CopyPaths;

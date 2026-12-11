@@ -13,9 +13,12 @@ use rustix::{
 };
 use serde::Serialize;
 
-use super::outbox::HistoryReservation;
+use super::outbox::{HistoryReservation, load_batch};
 use super::{CommandError, Connection, Deployment, OpenFlags, Result, SqliteTaskStore, valid_key};
-use crate::native_history::{HistoryArchive, HistoryOutbox, MANAGED_MARKER as MARKER};
+use crate::native_history::{
+    HistoryArchive, HistoryOutbox, MANAGED_MARKER as MARKER, PackedHistoryReferences,
+    compaction::ordered_acks,
+};
 use flow_model::{identity::blob_digest, native_history::ObjectPin};
 
 const LOCK: &str = ".rustflow-history.lock";
@@ -705,15 +708,7 @@ impl ScopeGuard {
         let durable = self
             .archive
             .publish_checked::<CommandError>(&batch, |link| {
-                boundary(ExportBoundary::BeforeLink)?;
-                store.write(|_, _| {
-                    self.verify_authority()?;
-                    boundary(ExportBoundary::LinkFenced)?;
-                    link()?;
-                    #[cfg(test)]
-                    boundary(ExportBoundary::LinkInstalled)?;
-                    Ok(())
-                })
+                self.fenced_archive_link(&mut store, link, &mut boundary, |_, _| Ok(()))
             })?;
         boundary(ExportBoundary::BeforeAck)?;
         self.verify_authority()?;
@@ -724,6 +719,62 @@ impl ScopeGuard {
             .clone()
             .ok_or(CommandError::Format)?;
         Ok(RunHistoryExport::Acknowledged(pin))
+    }
+
+    /// Pack exactly two retained ACKs as an additional immutable archive
+    /// layout. Neither the outbox nor the managed serving head is changed.
+    pub fn pack_history(&mut self, acks: &[ObjectPin; 2]) -> Result<PackedHistoryReferences> {
+        self.pack_history_with(acks, |_| Ok(()))
+    }
+
+    fn pack_history_with(
+        &self,
+        acks: &[ObjectPin; 2],
+        mut boundary: impl FnMut(ExportBoundary) -> Result<()>,
+    ) -> Result<PackedHistoryReferences> {
+        super::require(self.opened.format == SidecarFormat::Managed)?;
+        let ordered = ordered_acks(acks)?;
+        let load = |tx: &Connection, deployment: &Deployment| {
+            let [first, second] = ordered.each_ref().map(|(id, ack)| {
+                let batch =
+                    load_batch(tx, &deployment.namespace, id)?.ok_or(CommandError::Format)?;
+                super::require(batch.manifest.as_ref() == Some(*ack))?;
+                Ok::<_, CommandError>(batch)
+            });
+            Ok::<_, CommandError>([first?, second?])
+        };
+        let mut store = self.open_active_native(false)?;
+        let batches = store.write(|tx, deployment| load(tx, deployment))?;
+        let unchanged = |tx: &Connection, deployment: &Deployment| {
+            super::require(load(tx, deployment)? == batches)
+        };
+        let packed = self.archive.pack_enrolled(&batches, |link| {
+            self.fenced_archive_link(&mut store, link, &mut boundary, unchanged)
+        })?;
+        store.write(|tx, deployment| {
+            self.verify_authority()?;
+            unchanged(tx, deployment)
+        })?;
+        Ok(packed)
+    }
+
+    fn fenced_archive_link(
+        &self,
+        store: &mut SqliteTaskStore,
+        link: &dyn Fn() -> io::Result<()>,
+        boundary: &mut impl FnMut(ExportBoundary) -> Result<()>,
+        check: impl FnOnce(&Connection, &Deployment) -> Result<()>,
+    ) -> Result<()> {
+        boundary(ExportBoundary::BeforeLink)?;
+        store.write(|tx, deployment| {
+            self.verify_authority()?;
+            check(tx, deployment)?;
+            boundary(ExportBoundary::LinkFenced)?;
+            link()?;
+            #[cfg(test)]
+            boundary(ExportBoundary::LinkInstalled)?;
+            Ok(())
+        })
     }
 }
 
