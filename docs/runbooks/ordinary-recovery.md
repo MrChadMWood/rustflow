@@ -2,8 +2,9 @@
 
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
-targets and bounded local artifacts. It does not cover configured placement,
-remote workers, S3, high availability or protected-operation reconciliation.
+targets and bounded local artifacts. Settled configured SQLite JSON graphs
+support passive copy and validation. Remote workers, S3, high availability
+and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
 and isolate any old workers. Deactivation fences database writes; it does not
@@ -65,6 +66,30 @@ flow recovery-activate --db recovered.sqlite --expect-incarnation "$old"
 flow recovery-status --db recovered.sqlite
 ```
 
+### Passive copy of configured SQLite JSON
+
+For a stock Python graph with configured placement and built-in JSON v1,
+every invocation must have a terminal accepted receipt. Stop the runner
+before fencing the source. A live or uncertain attempt, waiting retry, or
+queued task makes this recovery route refuse. Completed retry history is
+retained, including its original eligibility and attempt identities.
+
+```sh
+flow recovery-status --db original.sqlite
+flow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
+flow recovery-copy --db original.sqlite --target-db retained.sqlite \
+  --expect-incarnation "$old" --artifact-root /absolute/private/cas
+flow recovery-validate --db retained.sqlite --expect-incarnation "$old" \
+  --artifact-root /absolute/private/cas
+flow inspect --db retained.sqlite
+```
+
+Status and deactivation validate metadata without the CAS. Copy and validation
+check accepted JSON bytes against the pinned codec and artifact references.
+A missing or corrupt object prevents publication. The copied database retains
+the original incarnation and placement history and stays inactive;
+`recovery-activate` refuses it. The CAS is retained separately.
+
 ## PostgreSQL
 
 Keep the source DSN selected while running `recovery-status` and
@@ -113,6 +138,7 @@ Run both journeys with the CPython version matching the wheel:
 ```sh
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 ```
 

@@ -1,6 +1,6 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
-//! passive-only copy and validation for bounded ordered sensor and checked
-//! materialization history.
+//! passive-only copy and validation for bounded ordered sensor, checked
+//! materialization and configured JSON history.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -14,7 +14,9 @@ use super::{
 };
 use crate::native_artifacts::LocalArtifacts;
 use flow_model::artifact_ref::ArtifactRef;
-use std::time::Instant;
+use std::{io, time::Instant};
+
+mod placed_json;
 
 impl SqliteTaskStore {
     /// Read the current attached authority and active flag for a supported
@@ -105,6 +107,8 @@ impl SqliteTaskStore {
         if super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
+            || super::preview_placement::mode(&tx)?.is_some()
+            || predecessors::object_graph(&tx)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -126,15 +130,7 @@ fn check_authority(conn: &Connection, attached: &Deployment, expected: &str) -> 
         params![attached.namespace, expected],
         |row| row.get(0),
     ).optional()?;
-    let active = active.ok_or(Rejection::Conflict)?;
-    if predecessors::object_graph(conn)? || super::named_returns::local_graph(conn)? || conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM preview_placement) OR EXISTS (SELECT 1 FROM placement_policy)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )? {
-        return Err(Rejection::Conflict.into());
-    }
-    Ok(active)
+    active.ok_or_else(|| Rejection::Conflict.into())
 }
 
 fn require_inactive(conn: &Connection, attached: &Deployment, expected: &str) -> Result<()> {
@@ -158,9 +154,8 @@ fn validate_inactive(
         )))?;
         let deadline = Instant::now() + Duration::from_secs(30);
         for reference in references {
-            // Each supported projection bounds the retained reference before
-            // this read (ordinary preview values or scheduled landing bytes).
-            cas.read_verified(&reference, reference.byte_count(), deadline)
+            // Each supported projection bounds the reference before this read.
+            cas.copy_verified(&reference, io::sink(), reference.byte_count(), deadline)
                 .map_err(CommandError::Artifact)?;
         }
     }
@@ -174,6 +169,11 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<Ar
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
+    require(!super::named_returns::local_graph(conn)?)?;
+    if let Some((installed, head)) = super::preview_placement::mode(conn)? {
+        return placed_json::validate(conn, deployment, &installed, head);
+    }
+    require(!predecessors::object_graph(conn)?)?;
     if deployment.namespace != NAMESPACE {
         return validate_capture_preview(conn, deployment);
     }
@@ -305,7 +305,7 @@ pub(super) fn require_settled_capture_source(
     deployment: &Deployment,
 ) -> Result<()> {
     require(check_authority(conn, deployment, &deployment.incarnation)?)?;
-    if super::ordered_consumption::present(conn)? {
+    if deployment.namespace == NAMESPACE || super::ordered_consumption::present(conn)? {
         return Err(Rejection::Conflict.into());
     }
     validate_preview(conn, deployment).map(|_| ())
@@ -316,8 +316,16 @@ pub(super) fn require_settled_capture_source(
 pub(super) fn read_unconfigured_graph(
     conn: &Connection,
 ) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
-    let invalid: bool =
-        conn.query_row(include_str!("preview_recovery.sql"), [], |row| row.get(0))?;
+    read_ordinary_graph(conn, false)
+}
+
+fn read_ordinary_graph(
+    conn: &Connection,
+    placed: bool,
+) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
+    let invalid: bool = conn.query_row(include_str!("preview_recovery.sql"), [placed], |row| {
+        row.get(0)
+    })?;
     if invalid {
         return Err(CommandError::Format);
     }

@@ -767,6 +767,22 @@ bytes. Recovery does not copy or modify the CAS. Status and deactivation check
 metadata without requiring artifact availability. The generic native restore
 APIs retain their existing metadata-only contract.
 
+#### Passive recovery of configured SQLite JSON
+
+The stock local preview recovery commands can fence, copy, and validate a
+configured built-in JSON v1 graph when every invocation has a terminal
+receipt. They preserve the installed graph, canonical codec map, original
+incarnation, receipts, and settled retry records. Validation uses each
+attempt's historical placement revision and original worker registration;
+the current placement head does not stand in for past admission.
+
+Queued work, waiting retries, live dispatches, and unresolved holds are
+outside this cut. Copy and validation stream-verify every retained object
+against the original CAS reference before accepting the inactive metadata.
+The CAS is neither copied nor changed. Both generic native restore and fresh
+activation refuse these configured workspaces. See
+[passive copy of configured SQLite JSON](../../runbooks/ordinary-recovery.md#passive-copy-of-configured-sqlite-json).
+
 #### Settled scheduled captures (native Linux SQLite)
 
 A trusted owner can `deactivate` a scheduled source database, use

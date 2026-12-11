@@ -139,9 +139,12 @@ policy, failure history, and eligibility timestamp. New attempts use current
 placement; an already admitted attempt can still record its classified failure
 through its original fence. Configured PostgreSQL JSON supports only a single
 fixed-delay retry; configured SQLite JSON also supports extended policies.
-Other artifact modes, linked execution, restore, cross-host workers and soft
-ranking are outside configured placement. A configured run cannot be resumed
-without a placement configuration. [Ordinary unconfigured execution](ordinary-resume.md)
+Settled SQLite JSON placement supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-json).
+Other artifact modes, linked execution, activation of a copied configured
+run, cross-host workers and soft ranking are outside configured placement.
+A configured run cannot be resumed without a placement configuration.
+[Ordinary unconfigured execution](ordinary-resume.md)
 retains its existing behavior.
 
 Installed verification: `python3 -B tests/installed/ordinary_placement.py

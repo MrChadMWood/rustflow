@@ -43,6 +43,106 @@ fn claim(store: &mut SqliteTaskStore, task: &Invocation, worker: &str) -> Fence 
 }
 
 #[test]
+fn configured_json_copy_requires_terminal_receipts_and_grants_no_native_authority() {
+    use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
+    use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectPlan};
+
+    for settled in [false, true] {
+        let scratch = Scratch::new("preview-recovery-placed");
+        let source = scratch.path().join("source");
+        let target = scratch.path().join("target");
+        let mut store = SqliteTaskStore::initialize(&source, NAMESPACE).unwrap();
+        let deployment = store.deployment().clone();
+        let expected = &deployment.incarnation;
+        let mut invocation = task("load");
+        let objects = ObjectPlan {
+            outputs: BTreeMap::from([(
+                "load".into(),
+                ObjectCodec {
+                    id: CodecId::Json,
+                    version: 1,
+                    max_bytes: 1024,
+                    module: None,
+                },
+            )]),
+        };
+        invocation.output_contract = objects.digest();
+        let (_, workers) = store
+            .configure_local_json_placement(
+                &[PreviewSubmission {
+                    invocation: &invocation,
+                    predecessors: &[],
+                    retry: None,
+                }],
+                &BTreeMap::from([(
+                    "load".into(),
+                    TaskPlacement {
+                        task: "load".into(),
+                        capabilities: Default::default(),
+                    },
+                )]),
+                None,
+                &PolicySnapshot {
+                    tasks: ["load".into()].into(),
+                    workers: BTreeMap::from([(
+                        "runner".into(),
+                        WorkerFacts {
+                            slot: "runner".into(),
+                            supported: [DefinitionRevision {
+                                task: "load".into(),
+                                revision: invocation.definition.clone(),
+                            }]
+                            .into(),
+                            ..WorkerFacts::default()
+                        },
+                    )]),
+                    ..PolicySnapshot::default()
+                },
+                &objects,
+            )
+            .unwrap();
+        let fence = claim(&mut store, &invocation, &workers["runner"]);
+        assert!(store.deactivate_local_preview(expected).is_err());
+        if settled {
+            let completion = Completion {
+                commit: format!("local:{}", fence.attempt),
+                fence,
+                status: OutcomeStatus::Failed,
+                outcome: local_preview::failed_outcome(),
+            };
+            let receipt = store.complete(&completion).unwrap();
+            assert_eq!(
+                store.deactivate_local_preview(expected).unwrap(),
+                deployment
+            );
+            assert!(SqliteTaskStore::restore_inactive(&source, &target).is_err());
+            SqliteTaskStore::copy_local_preview(&source, &target, expected, None).unwrap();
+            let mut copy = SqliteTaskStore::open(&target).unwrap();
+            assert_eq!(copy.lookup(&completion.commit).unwrap(), Some(receipt));
+            assert!(copy.activate_restored().is_err());
+            assert!(copy.activate_local_preview_restore(expected, None).is_err());
+            assert!(matches!(
+                copy.register_worker("fresh"),
+                Err(CommandError::Rejected(Rejection::Inactive))
+            ));
+            assert!(matches!(
+                copy.claim(&invocation.id, &workers["runner"], MAX_LEASE_MS),
+                Err(CommandError::Rejected(Rejection::Inactive))
+            ));
+        } else {
+            assert_eq!(
+                store.cancel(&invocation.id).unwrap(),
+                Cancellation::HeldForRecovery
+            );
+            assert!(store.deactivate_local_preview(expected).is_err());
+            store.deactivate().unwrap();
+            assert!(SqliteTaskStore::copy_local_preview(&source, &target, expected, None).is_err());
+            assert!(!target.exists());
+        }
+    }
+}
+
+#[test]
 fn scalar_copy_preserves_retry_schedule_receipt_and_hold_and_fences_old_authority() {
     let scratch = Scratch::new("preview-recovery-scalar");
     let source = scratch.path().join("source");
