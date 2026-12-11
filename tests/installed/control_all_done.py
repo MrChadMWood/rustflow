@@ -528,7 +528,10 @@ def check_yaml_preflight(journey):
             cfg["expected_revision"] = 1
         placement.write_text(json.dumps(cfg), encoding="utf-8")
         refuse(f"placement {verb}", verb, *storage, "--placement", placement, error=UNSUPPORTED)
-        refuse(f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root, error="YAML execution")
+        refuse(
+            f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root,
+            error="YAML requires --artifact-root exactly when output_codec is declared",
+        )
 
 
 def main():
