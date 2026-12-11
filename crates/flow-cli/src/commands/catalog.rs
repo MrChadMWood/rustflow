@@ -21,6 +21,7 @@ const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 #[cfg(target_os = "linux")]
 mod capture_window;
 mod checked;
+pub(crate) use checked::execute as check_sqlite;
 #[cfg(test)]
 mod composition;
 mod exact_check;
@@ -95,7 +96,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if let [verb, keys @ ..] = args
         && verb == "check-sqlite"
     {
-        return checked::execute(keys);
+        return check_sqlite(keys);
     }
     if let [verb, keys @ ..] = args
         && verb == "invocation-sqlite"

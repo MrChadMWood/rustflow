@@ -6,13 +6,13 @@ mod capture_batch;
 #[cfg(target_os = "linux")]
 #[path = "../check_operator.rs"]
 mod check_operator;
-// The normal executable shares the source-built publisher; only the exact
-// delivery selector is routed here. Its legacy CLI fixtures live in `flow`.
+// The preview console shares exact capture publication and check inspection.
+// The other catalog commands and fixtures live in the native `flow` binary.
 #[cfg(all(target_os = "linux", not(test)))]
 #[path = "../commands"]
 #[allow(
     dead_code,
-    reason = "only the exact capture delivery selector is installed"
+    reason = "only exact capture publication and check inspection are installed"
 )]
 mod catalog_publication {
     pub(super) mod catalog;
@@ -57,6 +57,8 @@ fn main() -> std::process::ExitCode {
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
         #[cfg(not(test))]
         Some("__catalog_export_capture") => catalog_publication::catalog::export_capture,
+        #[cfg(not(test))]
+        Some("__catalog_check_sqlite") => catalog_publication::catalog::check_sqlite,
         Some("__daily_schedule_operator") => schedule_task::execute,
         Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("__named_sqlite_operator") => named_operator::execute,

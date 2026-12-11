@@ -174,40 +174,53 @@ fn journey(engine: &Path, group: &str) {
     );
     schedule("resolve", &wrong, false);
     assert!(!workspace.join("cas").exists());
-    let inspect_subject = |db: &Path, commit: &str| {
+    let inspect_subject = |db: &Path, commit: &str, ok: bool| {
+        if group == "schedule" {
+            return run(
+                engine,
+                "catalog",
+                "check-sqlite",
+                db,
+                &[commit, &member.id, "quality-evaluation"],
+                ok,
+            );
+        }
         let result = Command::new(env!("CARGO_BIN_EXE_flow"))
             .args(["catalog", "check-sqlite"])
             .arg(db)
             .args([commit, &member.id, "quality-evaluation", "--json"])
             .output()
             .unwrap();
-        (
-            result.status.success(),
-            serde_json::from_slice::<Value>(&result.stdout).unwrap(),
-        )
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.success(), ok, "{report}");
+        if ok {
+            report["data"].clone()
+        } else {
+            report["error"]["code"].clone()
+        }
     };
-    let (ok, approval) = inspect_subject(&db, commit);
-    assert!(ok, "{approval}");
+    let approval = inspect_subject(&db, commit, true);
+    assert_eq!(approval["stock_capture"]["producer"], json!(original));
     assert_eq!(
-        approval["data"]["stock_capture"]["producer"],
-        json!(original)
-    );
-    assert_eq!(
-        approval["data"]["stock_capture"]["asset"],
+        approval["stock_capture"]["asset"],
         format!(
             "landing:{}",
             blob_digest(format!("local-preview-inbox-capture-v1\0landing\0{STREAM}").as_bytes())
         )
     );
-    assert_eq!(approval["data"]["subject"], json!(member.check_subject()));
-    assert!(approval["data"]["checks"].is_null());
-    assert!(approval["data"]["evaluation_materializations"].is_null());
+    assert_eq!(approval["subject"], json!(member.check_subject()));
+    assert!(approval["checks"].is_null());
+    assert!(approval["evaluation_materializations"].is_null());
     let crossed = completed_empty["capture_receipt"]["completion"]["commit"]
         .as_str()
         .unwrap();
-    let (ok, refused) = inspect_subject(&db, crossed);
-    assert!(!ok);
-    assert_eq!(refused["error"]["code"], "CATALOG_VERSION_UNAVAILABLE");
+    let refused = inspect_subject(&db, crossed, false);
+    assert!(
+        refused
+            .as_str()
+            .unwrap()
+            .ends_with("CATALOG_VERSION_UNAVAILABLE")
+    );
     let policy = blob_digest(b"orders reader policy");
     let reader_pin = blob_digest(READER);
     let mapping = format!("{}={reader_pin}", schema(&V1));
@@ -309,9 +322,7 @@ fn journey(engine: &Path, group: &str) {
     assert!(!target.exists());
     fs::rename(&moved, &blob).unwrap();
     assert_eq!(copy(true), inactive);
-    let (ok, copied_approval) = inspect_subject(&target, commit);
-    assert!(ok, "{copied_approval}");
-    assert_eq!(copied_approval["data"], approval["data"]);
+    assert_eq!(inspect_subject(&target, commit, true), approval);
     assert_eq!(
         recover("recovery-validate", &target, &retained, true),
         inactive

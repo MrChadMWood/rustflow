@@ -157,7 +157,7 @@ def main(argv=None):
     )
     commands = parser.add_subparsers(dest="command", required=True)
     catalog = commands.add_parser(
-        "catalog", help="publish a stopped-service catalog snapshot", allow_abbrev=False
+        "catalog", help="inspect or publish exact retained catalog evidence", allow_abbrev=False
     )
     catalog_commands = catalog.add_subparsers(dest="operation", required=True)
     export_capture = catalog_commands.add_parser(
@@ -167,6 +167,13 @@ def main(argv=None):
     export_capture.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_capture.add_argument("run", metavar="RUN", help="exact retained consumer run")
     export_capture.add_argument("--pins", metavar="PROFILE", required=True)
+    check_sqlite = catalog_commands.add_parser(
+        "check-sqlite", help="inspect one exact SQLite version and check", allow_abbrev=False
+    )
+    check_sqlite.add_argument("db", metavar="DB", help="native SQLite database")
+    check_sqlite.add_argument("subject_commit", metavar="SUBJECT_COMMIT")
+    check_sqlite.add_argument("materialization_id", metavar="MATERIALIZATION_ID")
+    check_sqlite.add_argument("evaluation_commit", metavar="EVALUATION_COMMIT")
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
@@ -777,6 +784,14 @@ def main(argv=None):
             if options.operation in ("provision-task", "launch-task"):
                 args.extend(local._python_args())
             request = args, None
+        elif options.command == "catalog" and options.operation == "check-sqlite":
+            request = [
+                "__catalog_check_sqlite",
+                os.path.abspath(options.db),
+                options.subject_commit,
+                options.materialization_id,
+                options.evaluation_commit,
+            ], None
         elif options.command == "catalog":
             request = [
                 "__catalog_export_capture",

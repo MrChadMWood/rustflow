@@ -26,7 +26,14 @@ does not replace an existing attempt or release a hold.
 
 ## Passive inspection
 
-The public native console reads the accepted evidence without the CAS:
+The installed preview console reads the accepted evidence without the CAS:
+
+```text
+flow catalog check-sqlite DB SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT
+```
+
+It returns the detail as JSON. For the source-built native console, add
+`--json` to read the same detail under the terminal envelope's `data` key:
 
 ```text
 flow catalog check-sqlite DB SUBJECT_COMMIT MATERIALIZATION_ID EVALUATION_COMMIT --json

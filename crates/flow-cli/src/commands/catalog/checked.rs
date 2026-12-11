@@ -11,7 +11,7 @@ mod static_fixture;
 const SOURCE_FAILED: Error = Error("CATALOG_SOURCE_FAILED");
 const INVALID: Error = Error("INVALID_ARGUMENTS");
 
-pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
+pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [db, subject_commit, version, evaluation_commit] = args else {
         return Err(INVALID);
     };
