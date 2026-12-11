@@ -133,9 +133,19 @@ class PublicScheduleBinding(unittest.TestCase):
                             daily_source.read_text(),
                             rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_daily_{name}\(\)',
                         )
+                    for name in (
+                        'retains_only_its_weekday_and_drains_in_order',
+                        'proves_gap_fold_and_cutoff',
+                    ):
+                        self.assertRegex(
+                            daily_source.read_text(),
+                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_weekly_{name}\(\)',
+                        )
                     expected += (
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
                         '-p flow-cli --test schedule_operator wheel_installed_ordinary_daily -- --ignored'
+                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
+                        '-p flow-cli --test schedule_operator wheel_installed_ordinary_weekly -- --ignored'
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
                         f'-p flow-cli --test schedule_operator installed_public_batch_capture::{capture_backfill} '
                         '-- --ignored --exact'
