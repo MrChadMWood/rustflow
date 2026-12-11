@@ -89,28 +89,31 @@ fn check_retained_packed_reader(detached: bool) {
         for pin in [&layout, &data] {
             let path = f.paths.archive.join(&pin.path);
             let mut substitute = assert_pin(&f.paths.archive, pin);
-            fs::rename(&path, &parked).unwrap();
+            substitute[0] ^= 1;
             for replaced in [false, true] {
-                if replaced {
-                    substitute[0] ^= 1;
-                    fs::write(&path, &substitute).unwrap();
-                }
                 let mut reached = false;
                 assert!(matches!(
                     acquire().catalog(&packed, no_render, |at| {
                         assert!(at == Boundary::Renaming);
                         reached = true;
+                        // Lose or substitute the verified object after the
+                        // preflight, at the actual head replacement boundary.
+                        fs::rename(&path, &parked)?;
+                        if replaced {
+                            fs::write(&path, &substitute)?;
+                        }
                         Ok(())
                     }),
                     Err(CatalogPublicationError::Refused(CommandError::Io(ref err)))
                         if err.kind() == io::ErrorKind::InvalidData
+                            || (!replaced && err.kind() == io::ErrorKind::NotFound)
                 ));
                 assert!(reached, "must refuse at the pre-replacement packed check");
                 assert_eq!(fs::read(&head).unwrap(), original_head);
                 assert_eq!(fs::metadata(&head).unwrap().ino(), original_inode);
                 assert_eq!(fs::read(&journal).unwrap(), intent);
+                fs::rename(&parked, &path).unwrap();
             }
-            fs::rename(&parked, &path).unwrap();
         }
         assert!(matches!(
             acquire().catalog(&packed, no_render, |at| {
