@@ -553,6 +553,20 @@ def main(argv=None):
     check_commands = check.add_subparsers(dest="operation", required=True)
     evaluate_check = check_commands.add_parser("evaluate", allow_abbrev=False)
     evaluate_check.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
+    history = commands.add_parser(
+        "history", help="enroll or export local SQLite outcome history", allow_abbrev=False
+    )
+    history_commands = history.add_subparsers(dest="operation", required=True)
+    for verb, help_text in (
+        ("enroll", "enroll a fresh history destination for an exact active deployment"),
+        ("export-next", "resume or export one durable Parquet batch"),
+    ):
+        operation = history_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument(
+            "profile", metavar="PROFILE", help="absolute owner-private history profile"
+        )
+        if verb == "export-next":
+            operation.add_argument("--limit", required=True, metavar="ROWS", help="1–256 new rows")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -721,6 +735,11 @@ def main(argv=None):
             return 0
         if options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
+        elif options.command == "history":
+            args = ["history", options.operation, options.profile]
+            if options.operation == "export-next":
+                args.extend(("--limit", options.limit))
+            request = args, None
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
         elif options.command in ("run", "resume"):

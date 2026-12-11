@@ -2,7 +2,10 @@ use super::*;
 use rustix::process::{Signal, getpid, kill_process};
 use std::{
     collections::BTreeSet,
-    os::unix::{fs::MetadataExt, process::ExitStatusExt},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::ExitStatusExt,
+    },
     process::Command,
 };
 
@@ -53,6 +56,18 @@ fn entries(dir: &Path) -> BTreeSet<PathBuf> {
 
 #[test]
 fn managed_export_reopens_after_link_loss() {
+    exercise_restart(None);
+}
+
+#[test]
+#[ignore = "requires RF_M503_INSTALLED_FLOW with the public history commands"]
+fn wheel_installed_history_resumes_after_link_loss() {
+    let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
+    assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
+    exercise_restart(Some(&flow));
+}
+
+fn exercise_restart(installed: Option<&Path>) {
     for stop_after in [1, 2] {
         let s = Switched::new(|_, _| {});
         let f = &s.fixture;
@@ -123,8 +138,67 @@ fn managed_export_reopens_after_link_loss() {
         // The later acceptance sorts before both original members. A smaller
         // export limit must still resume the whole original reservation.
         let native = f.accept("a-late");
-        let mut restarted = f.acquire(&s.scope).unwrap();
-        let ack = restarted.export_next(1).unwrap().unwrap();
+        let ack = if let Some(flow) = installed {
+            let profile = f.root.path().join("history.json");
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&profile)
+                .unwrap();
+            serde_json::to_writer(
+                &mut file,
+                &serde_json::json!({
+                    "version": 1, "scope": s.scope, "namespace": f.deployment.namespace,
+                    "incarnation": f.deployment.incarnation, "native_db": f.paths.native,
+                    "archive": f.paths.archive, "destination": f.paths.destination,
+                    "control": f.paths.control,
+                }),
+            )
+            .unwrap();
+            drop(file);
+            let export = || {
+                Command::new(flow)
+                    .args(["history", "export-next"])
+                    .arg(&profile)
+                    .args(["--limit", "1"])
+                    .env_remove("PYTHONPATH")
+                    .output()
+                    .unwrap()
+            };
+            if published.is_some() {
+                // A durable manifest without its referenced Parquet cannot
+                // be acknowledged or reported as no work.
+                let saved = f.root.path().join("temporarily-unavailable.parquet");
+                fs::rename(parquet, &saved).unwrap();
+                let unconfirmed = export();
+                fs::rename(saved, parquet).unwrap();
+                assert!(!unconfirmed.status.success() && unconfirmed.stdout.is_empty());
+                assert!(
+                    String::from_utf8_lossy(&unconfirmed.stderr)
+                        .contains("HISTORY_EXPORT_UNCONFIRMED"),
+                    "{unconfirmed:?}"
+                );
+                assert_eq!(
+                    native.history_batch(&reserved.batch_id).unwrap(),
+                    Some(reserved.clone())
+                );
+            }
+            let output = export();
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+            let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(receipt["status"], "acknowledged");
+            serde_json::from_value(receipt["manifest"].clone()).unwrap()
+        } else {
+            f.acquire(&s.scope)
+                .unwrap()
+                .export_next(1)
+                .unwrap()
+                .unwrap()
+        };
         assert_eq!(
             ack.path,
             OutcomeBatch::manifest_path(&reserved.batch_id).unwrap()
@@ -153,6 +227,7 @@ fn managed_export_reopens_after_link_loss() {
             }
         );
 
+        let mut restarted = f.acquire(&s.scope).unwrap();
         let late = restarted.export_next(1).unwrap().unwrap();
         let late =
             BatchManifest::decode_pinned(&late, &assert_pin(&f.paths.archive, &late)).unwrap();
