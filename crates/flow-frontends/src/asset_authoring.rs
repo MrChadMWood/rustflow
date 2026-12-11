@@ -426,6 +426,7 @@ pub(crate) fn render(
                     "retry",
                     "loss_policy",
                     "deadline_at_ms",
+                    "output_codec",
                 ]
             } else {
                 &[
@@ -727,6 +728,9 @@ pub(crate) fn render(
                 crate::ordinary_yaml::deadline_at_ms(&deadline.node)?.into();
             scalar_deadline.get_or_insert(&deadline.node);
         }
+        if let Some(codec) = properties.get("output_codec") {
+            producer["output_codec"] = crate::ordinary_yaml::output_codec(&codec.node)?;
+        }
         if let Some(branch) = properties.get("branch") {
             let Kind::Scalar(Scalar::Bool(value)) = &branch.node.kind else {
                 return Err(fail(&branch.node, "INVALID_BRANCH_CONTRACT"));
@@ -788,7 +792,7 @@ pub(crate) fn render(
     }
     // The ordinary allowlists above checked the original clauses, including
     // empty declarations that the richer manifest may omit when normalized.
-    if let Some(Projection::Scalar(source)) = projection {
+    if let Some(Projection::Ordinary(source)) = projection {
         if scalar_all_done && let Some(deadline) = scalar_deadline {
             return Err(fail(deadline, "YAML_ALL_DONE_WITH_DEADLINE"));
         }

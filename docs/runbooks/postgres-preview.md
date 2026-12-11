@@ -184,8 +184,10 @@ target; restarting a runner does not establish that a previous task stopped.
 
 For an [ordinary scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to both forms of `rerun` and to `resume-linked`.
-Keep both original files byte-for-byte; YAML does not support repair, asset
-seeds or artifacts. The same source and target DSN rules apply.
+Keep both original files byte-for-byte; YAML linked execution does not
+support repair, asset seeds or artifacts. The same source and target DSN
+rules apply. For unconfigured `run` and `resume`, see
+[ordinary YAML JSON results](ordinary-yaml.md#pass-an-ordinary-json-result-by-name).
 
 ## Use bounded local byte artifacts
 

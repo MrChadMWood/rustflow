@@ -933,6 +933,7 @@ def _yaml_projection(report, raw, digest):
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
+                "output_codec",
             }
         ):
             raise invalid
@@ -963,6 +964,14 @@ def _yaml_projection(report, raw, digest):
             if not _positive_i64(deadline):
                 raise invalid
             tasks[name]["deadline_at_ms"] = deadline
+        if "output_codec" in entry:
+            try:
+                codec = _codec_descriptor(entry["output_codec"], normalized=True)
+            except ValueError:
+                raise invalid from None
+            if codec["id"] != "json":
+                raise invalid
+            tasks[name]["output_codec"] = codec
         if "trigger_rule" in entry:
             if (
                 entry["trigger_rule"] != "all_done" or inputs or not after or "retry" in entry
@@ -1120,6 +1129,8 @@ def _yaml_execution_plan(source, yaml):
                 arguments.append(f"loss_policy={options['loss_policy']!r}")
             if "deadline_at_ms" in options:
                 arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
+            if "output_codec" in options:
+                arguments.append(f"output_codec={options['output_codec']!r}")
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
@@ -1347,7 +1358,7 @@ def plan(source, *, yaml=None):
 
     The version 1 result contains only task declarations, sorted by name.
     No source imports run and no database is needed. With ``yaml=PATH``, the
-    bundled parser reads an ordinary scalar YAML DAG whose ``tasks.NAME``
+    bundled parser reads an ordinary YAML DAG whose ``tasks.NAME``
     callables name unadorned top-level functions in the Python source.
     Use preview_materialization() to inspect a subsettable declaration.
     """
@@ -1486,10 +1497,9 @@ def _execution_request(
         raise ValueError("workers must be 1 or 2")
     if yaml is not None and (
         command not in ("run", "resume", "rerun", "rerun-postgres", "resume-linked")
-        or artifact_root is not None
         or repair_source is not None
     ):
-        raise ValueError("YAML execution does not support repair or artifacts")
+        raise ValueError("YAML execution does not support repair")
     artifact_args = []
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
@@ -1504,6 +1514,11 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
+    if yaml is not None and (objects or artifact_root is not None) and (
+        not objects or artifact_root is None or placement is not None
+        or command not in ("run", "resume")
+    ):
+        raise ValueError("YAML output_codec requires unconfigured run or resume with --artifact-root")
     placed_json = placement is not None and artifact_root is not None
     if placed_json and (
         not objects or any(
@@ -1566,7 +1581,7 @@ def _run_request(
     if config is not None and placement is not None:
         raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None:
-        if artifact_root is not None and (yaml is not None or max_attempts is not None):
+        if artifact_root is not None and max_attempts is not None:
             raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_JSON_SCOPE_ERROR)
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
@@ -1605,13 +1620,11 @@ def _run_request(
             and not postgres
             and artifact_root is not None
             and placement is None
-            and yaml is None
         ),
         object_postgres=(
             command in ("run", "resume")
             and postgres
             and artifact_root is not None
-            and yaml is None
         ),
     )
     if command == "run" and not postgres and placement is None:
@@ -2249,9 +2262,10 @@ def run(
 
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
-    Pass ``yaml=PATH`` to use a scalar YAML DAG over unadorned functions.
-    YAML uses the same ordinary workers and configured placement as decorator
-    authoring, without artifacts. A YAML ``deadline_at_ms`` requires
+    Pass ``yaml=PATH`` to use an ordinary YAML DAG over unadorned functions.
+    YAML can explicitly declare built-in JSON v1 ``output_codec`` for
+    unconfigured execution with a private artifact root. Scalar YAML
+    supports configured placement; ``deadline_at_ms`` requires
     unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
@@ -3224,10 +3238,11 @@ def resume(
     pending consumers read the accepted JSON object, not caller values.
     PostgreSQL object plans support only built-in JSON v1 and
     require the original local CAS bytes for pending consumers.
-    For an ordinary scalar YAML run, pass the implementation file as source
+    For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     YAML continuation supports configured placement for scalar/control plans.
-    It does not support artifacts or deferral.
+    For unconfigured YAML JSON, pass the original artifact root as well.
+    YAML does not support deferral.
 
     A due deferral receives its retained checkpoint. With placement, the
     continuation uses the current cohort and the checkpoint keeps its original

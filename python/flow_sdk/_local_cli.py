@@ -46,7 +46,7 @@ def _add_artifact_root(parser):
 
 
 def _add_yaml(parser):
-    parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary scalar YAML DAG")
+    parser.add_argument("--yaml", metavar="DAG.yaml", help="ordinary YAML DAG")
 
 
 def _read_config(path):

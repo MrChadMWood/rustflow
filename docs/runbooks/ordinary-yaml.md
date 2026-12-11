@@ -1,4 +1,4 @@
-# Author an ordinary scalar DAG in YAML
+# Author an ordinary DAG in YAML
 
 The Linux preview accepts a YAML graph and one trusted Python implementation
 file. Both YAML and Python authoring use the same ordinary task runner. Planning
@@ -62,6 +62,41 @@ The SDK equivalent is `flow_sdk.local.resume("tasks.py", yaml="dag.yaml", db="ru
 The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
+
+### Pass an ordinary JSON result by name
+
+Declare `output_codec: json` on a producer whose Python function returns a
+JSON v1 value. For an explicit byte limit, use the same descriptor as Python:
+
+```yaml
+  load:
+    callable: tasks.load
+    output_codec: {id: json, version: 1, max_bytes: 65536}
+  count:
+    callable: tasks.count
+    inputs:
+      payload: {task: load, output: result}
+```
+
+`count(payload)` receives the decoded value of `load`'s accepted `result`;
+its own return can still be an ordinary scalar. The default size bound for
+`output_codec: json` is the same 16 MiB as the Python declaration.
+
+```sh
+flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
+flow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS"
+```
+
+Use an existing private local CAS directory. For a dedicated PostgreSQL
+database over a Unix socket, replace `--db run.sqlite` with `--postgres`.
+Resume needs the exact original YAML and Python files and the original
+retained bytes for pending consumers. Inspection is metadata-only and works
+with both files and the CAS offline. A failed producer or a missing or
+corrupt required blob prevents the consumer body from running.
+
+YAML JSON is available on unconfigured `run` and `resume`. Configured
+placement, linked rerun/repair, named output slots, pickle, and custom codecs
+are outside this route.
 
 ### Explain and configure placement
 
@@ -213,8 +248,8 @@ does not reset failures, cancellations or holds. Use `yaml="dag.yaml"` with
 scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in-a-separate-database).
 
 Each producer names a matching top-level function without decorators. The
-supported output is `result`, with an ordinary `None`, Boolean, or signed
-64-bit integer value. This route does not support repair, materialization,
+scalar linked route supports `result` with an ordinary `None`, Boolean, or
+signed 64-bit integer value. It does not support repair, materialization,
 artifacts, assets (including selection seeds), deferral,
 mapped inputs, or prepared projects. Existing
 Python-authored routes are unchanged.

@@ -460,10 +460,15 @@ producer slot. Changing `right` to `left` is a different Definition and
 requires a different review. An asset output with the same owner and name
 is not the reviewed named port.
 
-This is **not** an installed dispatch route. The installed scalar YAML
+This is **not** an installed dispatch route. The installed ordinary YAML
 frontend still accepts `{task: producer, output: result}` as a task-only
 binding with undecorated functions, and refuses named slots and `outputs`
-declarations before producing a runnable plan.
+declarations before producing a runnable plan. The ordinary single `result`
+can opt into [built-in JSON v1](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
+with `output_codec`. The native YAML projection lowers the normalized codec
+descriptor to the existing Python declaration, and both stores use the same
+object plan, dispatch, artifact verification, and decoder as Python-authored
+ordinary runs.
 
 ```sh
 cargo test --offline --locked -p flow-core -p flow-frontends \

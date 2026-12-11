@@ -63,6 +63,40 @@ fn assert_rejected(source: &str, code: &str, pointer: &str, token: &str) {
 }
 
 #[test]
+fn projects_only_explicit_builtin_json_for_the_ordinary_result() {
+    use flow_model::ordinary_object::DEFAULT_OBJECT_BYTES;
+
+    let source = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, output_codec: json}}\n\
+         {}\n",
+        "  step: {callable: tasks.step, output_codec: {id: json, version: 1, max_bytes: 4096}, \
+         inputs: {data: {task: seed, output: result}}}"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name":"seed","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":DEFAULT_OBJECT_BYTES}},
+            {"name":"step","inputs":{"data":"seed"},"output_codec":{"id":"json","version":1,"max_bytes":4096}},
+        ])
+    );
+    for (declaration, field, token) in [
+        ("pickle", "", "pickle"),
+        ("{id: custom}", "/id", "custom"),
+        ("{id: json, version: 2}", "/version", "2"),
+        ("{id: json, max_bytes: 0}", "/max_bytes", "0"),
+        ("{id: json, max_bytes: '4096'}", "/max_bytes", "'4096'"),
+    ] {
+        assert_rejected(
+            &format!("{HEADER}  seed: {{callable: tasks.seed, output_codec: {declaration}}}\n"),
+            "YAML_INVALID_OUTPUT_CODEC",
+            &format!("/producers/seed/output_codec{field}"),
+            token,
+        );
+    }
+}
+
+#[test]
 fn projects_retry_only_on_the_ordinary_scalar_profile() {
     let source = format!(
         "{HEADER}{SEED}{}",

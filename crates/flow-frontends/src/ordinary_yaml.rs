@@ -1,10 +1,11 @@
-//! Passive projection of the flat scalar subset of AssetWorkflow.
+//! Passive projection of the flat ordinary subset of AssetWorkflow.
 use crate::{
     Failure, Limits, asset_authoring,
     document::{self, Error, Kind, Node},
     typed_scalar::{Budget, Scalar},
 };
 use flow_model::identity::blob_digest;
+use flow_model::ordinary_object::{CodecId, DEFAULT_OBJECT_BYTES, ObjectCodec};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +17,7 @@ pub(crate) const MAX_INPUTS: usize = 64;
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 pub(crate) enum Projection<'a> {
-    Scalar(&'a str),
+    Ordinary(&'a str),
     Named,
 }
 
@@ -27,9 +28,10 @@ pub(crate) enum Projection<'a> {
 /// A producer `name` must declare `callable: tasks.name`. Inputs use
 /// `{task: upstream, output: result}`. Control dependencies wait for success
 /// by default; a control-only task may opt into `all_done`.
+/// An explicit `output_codec` may select built-in JSON v1 for `result`.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
-    validate(source, Projection::Scalar(source))
+    validate(source, Projection::Ordinary(source))
 }
 
 /// Parse the finite named-return YAML authoring form into a passive manifest.
@@ -171,6 +173,41 @@ pub(crate) fn deadline_at_ms(node: &Node) -> Result<i64, Error> {
     Err(asset_authoring::fail(node, "YAML_INVALID_DEADLINE"))
 }
 
+pub(crate) fn output_codec(node: &Node) -> Result<Value, Error> {
+    let invalid = |node| asset_authoring::fail(node, "YAML_INVALID_OUTPUT_CODEC");
+    let mut codec = ObjectCodec {
+        id: CodecId::Json,
+        version: 1,
+        max_bytes: DEFAULT_OBJECT_BYTES,
+        module: None,
+    };
+    if !matches!(&node.kind, Kind::Scalar(Scalar::Text(id)) if id == "json") {
+        if !matches!(node.kind, Kind::Map(_)) {
+            return Err(invalid(node));
+        }
+        let fields = asset_authoring::fields(node, &["id", "version", "max_bytes"], &["id"])?;
+        let id = &fields["id"].node;
+        if !matches!(&id.kind, Kind::Scalar(Scalar::Text(id)) if id == "json") {
+            return Err(invalid(id));
+        }
+        if let Some(version) = fields.get("version")
+            && !matches!(&version.node.kind, Kind::Scalar(Scalar::Int(n)) if n == "1")
+        {
+            return Err(invalid(&version.node));
+        }
+        if let Some(max_bytes) = fields.get("max_bytes") {
+            let Kind::Scalar(Scalar::Int(n)) = &max_bytes.node.kind else {
+                return Err(invalid(&max_bytes.node));
+            };
+            codec.max_bytes = n.parse().map_err(|_| invalid(&max_bytes.node))?;
+            if !codec.is_valid() {
+                return Err(invalid(&max_bytes.node));
+            }
+        }
+    }
+    serde_json::to_value(codec).map_err(|_| asset_authoring::fail(node, "INVALID_FRONTEND_REPORT"))
+}
+
 pub(crate) fn project(
     producers: &Node,
     dag: &str,
@@ -204,6 +241,9 @@ pub(crate) fn project(
         }
         if let Some(deadline) = producer.get("deadline_at_ms") {
             task["deadline_at_ms"] = deadline.clone();
+        }
+        if let Some(codec) = producer.get("output_codec") {
+            task["output_codec"] = codec.clone();
         }
         // Omit the established default, including explicit YAML all_success.
         if producer["trigger_rule"] == "all_done" {

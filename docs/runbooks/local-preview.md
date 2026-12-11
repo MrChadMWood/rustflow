@@ -74,7 +74,7 @@ fails the task without accepting a value or exposing the raw exception text or
 task output in the report. Its dependents are blocked; unrelated tasks can
 succeed. Failure does not roll back effects already made by user code.
 
-For a flat scalar graph declared separately from its Python implementation,
+For a flat graph declared separately from its Python implementation,
 see [ordinary YAML authoring](ordinary-yaml.md).
 
 ### Pass a Python object between tasks
