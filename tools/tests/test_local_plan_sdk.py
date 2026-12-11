@@ -335,14 +335,14 @@ class LocalPlanSDK(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "extended retry requires"):
             _local_worker._request(local._encode({**frame, "source": extended}))
 
-    def test_placed_json_retry_preserves_policy_for_sqlite_only(self):
+    def test_placed_json_retry_preserves_backend_specific_budget(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(local, "_native") as native:
             path = Path(folder) / "dag.py"
             db = Path(folder) / "db"
             retry = {"delay_ms": 25, "max_retries": 2, "backoff": "exponential"}
             source = _ROOT.replace("@task", f"@task(output_codec='json', retry={retry!r})")
-            path.write_text(source, encoding="utf-8")
             for command in ("run", "resume"):
+                path.write_text(source, encoding="utf-8")
                 placement = {"profiles": {"local": {}}}
                 if command == "resume":
                     placement["expected_revision"] = 1
@@ -362,6 +362,15 @@ class LocalPlanSDK(unittest.TestCase):
                     getattr(local, command)(
                         path, postgres=True, artifact_root=folder, placement=placement, max_attempts=1,
                     )
+                fixed = {"delay_ms": 25}
+                path.write_text(source.replace(repr(retry), repr(fixed)), encoding="utf-8")
+                _, pg_frame = local._run_request(
+                    path, None, 1, postgres=True, command=command, artifact_root=folder,
+                    placement=placement,
+                )
+                self.assertEqual(json.loads(pg_frame)["tasks"][0]["retry"], fixed)
+                with self.assertRaisesRegex(ValueError, "without retries"):
+                    getattr(local, command)(path, postgres=True, artifact_root=folder)
             native.assert_not_called()
             self.assertFalse(db.exists())
 

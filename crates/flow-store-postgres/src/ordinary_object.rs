@@ -119,8 +119,14 @@ impl PostgresTasks {
         deadlines: &BTreeMap<String, i64>,
         storage: Storage,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let pins =
-            ObjectPlanPins::validate_for(&self.deployment, tasks, objects, deadlines, storage)?;
+        let pins = ObjectPlanPins::validate_for(
+            &self.deployment,
+            tasks,
+            objects,
+            deadlines,
+            storage,
+            false,
+        )?;
         self.inspect_preview(|tx| pins.verify_retained(tx))
     }
 }
@@ -141,7 +147,29 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         tasks: &'a [PreviewSubmission<'plan>],
         objects: &ObjectPlan,
     ) -> Result<Self, Error> {
-        Self::validate_for(deployment, tasks, objects, &NO_DEADLINES, Storage::LocalCas)
+        Self::validate_for(
+            deployment,
+            tasks,
+            objects,
+            &NO_DEADLINES,
+            Storage::LocalCas,
+            false,
+        )
+    }
+
+    pub(super) fn placed_local_json(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+    ) -> Result<Self, Error> {
+        Self::validate_for(
+            deployment,
+            tasks,
+            objects,
+            &NO_DEADLINES,
+            Storage::LocalCas,
+            true,
+        )
     }
 
     pub(super) fn validate(
@@ -150,7 +178,14 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         objects: &ObjectPlan,
         deadlines: &'a BTreeMap<String, i64>,
     ) -> Result<Self, Error> {
-        Self::validate_for(deployment, tasks, objects, deadlines, Storage::SharedS3)
+        Self::validate_for(
+            deployment,
+            tasks,
+            objects,
+            deadlines,
+            Storage::SharedS3,
+            false,
+        )
     }
 
     fn validate_for(
@@ -159,8 +194,10 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         objects: &ObjectPlan,
         deadlines: &'a BTreeMap<String, i64>,
         storage: Storage,
+        placed: bool,
     ) -> Result<Self, Error> {
-        let (digest, bytes) = validate_request(deployment, tasks, objects, deadlines, storage)?;
+        let (digest, bytes) =
+            validate_request(deployment, tasks, objects, deadlines, storage, placed)?;
         Ok(Self {
             deployment,
             tasks,
@@ -226,10 +263,11 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         tx: &mut impl TransactionSql,
         bindings: &BTreeMap<String, Vec<u8>>,
     ) -> Result<(), Error> {
-        local_preview::insert_plan_with(tx, self.tasks, bindings, |task| {
-            placement::CompletionPin::PreviewObject(
+        local_preview::insert_plan_with(tx, self.tasks, bindings, |task| match task.retry {
+            Some(retry) => placement::CompletionPin::PreviewRetry(Some(retry)),
+            None => placement::CompletionPin::PreviewObject(
                 self.deadlines.get(&task.invocation.id.task).copied(),
-            )
+            ),
         })?;
         tx.execute(
             "INSERT INTO flow_native_v1.preview_object_plan VALUES (true, $1, $2, $3)",
@@ -249,6 +287,7 @@ fn validate_request(
     objects: &ObjectPlan,
     deadlines: &BTreeMap<String, i64>,
     storage: Storage,
+    placed: bool,
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
@@ -259,7 +298,9 @@ fn validate_request(
     validate(tasks.iter().all(|task| {
         task.invocation.id.run == RUN
             && task.invocation.output_contract == digest
-            && task.retry.is_none()
+            && task.retry.is_none_or(|policy| {
+                storage == Storage::LocalCas && placed && !policy.is_extended()
+            })
     }))?;
     validate(
         objects
@@ -367,6 +408,18 @@ impl RetainedPlan {
         self.storage == Storage::LocalCas
     }
 
+    pub(super) fn allows_retry(&self, placed: bool) -> bool {
+        self.local_cas() && placed
+    }
+
+    pub(super) fn valid_attempt_history(&self, placed: bool, retry: bool, epoch: i64) -> bool {
+        if retry {
+            self.allows_retry(placed) && epoch <= 2
+        } else {
+            epoch <= 1
+        }
+    }
+
     fn matches_success(&self, bundle: &ResultBundle, codec: Option<&ObjectCodec>) -> bool {
         bundle.workspace() == NAMESPACE
             && bundle.canonical_bytes().len() <= MAX_BUNDLE_BYTES as usize
@@ -438,8 +491,11 @@ impl RetainedPlan {
                     && placement::read_head_state(tx)?
                         .preview_revision()?
                         .is_some())
-            || locked.retry.is_some()
-            || locked.epoch > 1
+            || !self.valid_attempt_history(
+                locked.placement.is_some(),
+                locked.retry.is_some(),
+                locked.epoch,
+            )
             || (self.local_cas() && locked.deadline_at_ms.is_some())
             || locked.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
             || !write_scope::matches_declaration(tx, &pins.id, None)?
@@ -560,12 +616,22 @@ mod tests {
             retry: None,
         });
         let exact = BTreeMap::from([("producer".into(), i64::MAX), ("scalar".into(), 1)]);
-        assert!(validate_request(&deployment, &tasks, &objects, &exact, Storage::SharedS3).is_ok());
+        assert!(
+            validate_request(
+                &deployment,
+                &tasks,
+                &objects,
+                &exact,
+                Storage::SharedS3,
+                false
+            )
+            .is_ok()
+        );
         let local_invocations = invocations.clone().map(|mut invocation| {
             invocation.output_contract = PostgresTasks::local_json_output_contract(&objects);
             invocation
         });
-        let local_tasks = local_invocations
+        let mut local_tasks = local_invocations
             .each_ref()
             .map(|invocation| PreviewSubmission {
                 invocation,
@@ -579,6 +645,7 @@ mod tests {
                 &objects,
                 &BTreeMap::new(),
                 Storage::LocalCas,
+                false,
             )
             .is_ok()
         );
@@ -588,7 +655,8 @@ mod tests {
                 &local_tasks,
                 &objects,
                 &exact,
-                Storage::LocalCas
+                Storage::LocalCas,
+                false,
             )
             .is_err()
         );
@@ -597,14 +665,33 @@ mod tests {
             BTreeMap::from([("scalar".into(), 0)]),
         ] {
             assert!(matches!(
-                validate_request(&deployment, &tasks, &objects, &invalid, Storage::SharedS3),
+                validate_request(
+                    &deployment,
+                    &tasks,
+                    &objects,
+                    &invalid,
+                    Storage::SharedS3,
+                    false
+                ),
                 Err(Error::Rejected(Rejection::Invalid))
             ));
         }
         tasks[0].retry = Some(RetryPolicy::fixed(1));
         assert!(matches!(
-            validate_request(&deployment, &tasks, &objects, &exact, Storage::SharedS3),
+            validate_request(
+                &deployment,
+                &tasks,
+                &objects,
+                &exact,
+                Storage::SharedS3,
+                false
+            ),
             Err(Error::Rejected(Rejection::Invalid))
         ));
+        local_tasks[0].retry = Some(RetryPolicy::fixed(1));
+        assert!(ObjectPlanPins::placed_local_json(&deployment, &local_tasks, &objects).is_ok());
+        assert!(ObjectPlanPins::local_json(&deployment, &local_tasks, &objects).is_err());
+        local_tasks[0].retry.as_mut().unwrap().max_retries = 2;
+        assert!(ObjectPlanPins::placed_local_json(&deployment, &local_tasks, &objects).is_err());
     }
 }

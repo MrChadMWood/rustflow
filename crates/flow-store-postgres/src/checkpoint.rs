@@ -712,7 +712,9 @@ impl<'a> PreparedAcceptance<'a> {
         {
             return Err(Rejection::Conflict.into());
         }
-        ordinary_retry::validate_completion(invocation, completion, bundle)?;
+        if !object_plan {
+            ordinary_retry::validate_completion(invocation, completion, bundle)?;
+        }
         if invocation.gated_dispatch
             && dispatch_gate::gate(tx, &attempt.id)?
                 != Some(flow_model::native_dispatch_gate::DispatchGate::Authorized)

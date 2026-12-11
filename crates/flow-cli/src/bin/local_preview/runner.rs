@@ -1180,7 +1180,9 @@ fn command() -> Result<u8> {
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
                         || !plan.is_json_object_plan()
-                        || plan.tasks.iter().any(|task| task.retry.is_some())))
+                        || plan.has_extended_retry()
+                        || (plan.placement.is_none()
+                            && plan.tasks.iter().any(|task| task.retry.is_some()))))
             {
                 return Err(Error::Contract);
             }

@@ -31,7 +31,7 @@ impl PostgresTasks {
         expected: i64,
         objects: &ObjectPlan,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let pins = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
         let bindings = encode_bindings(tasks, bindings)?;
         self.inspect_preview(|tx| {
             let head = placement::read_head_state(tx)?;
@@ -50,7 +50,7 @@ impl PostgresTasks {
         snapshot: &PolicySnapshot,
         objects: &ObjectPlan,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        let pins = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
         self.configure_preview(
             tasks,
             bindings,

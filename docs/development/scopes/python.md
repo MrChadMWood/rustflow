@@ -139,7 +139,8 @@ retry policy on this route. Replacement checks queued and retry-waiting input
 bytes outside SQL and compares the observed task cut in the policy CAS
 transaction. The new worker registrations apply to future admissions; existing
 attempts retain their fences, and replacement preserves retry eligibility and
-budget. Configured PostgreSQL JSON retains its no-retry scope.
+budget. Configured PostgreSQL JSON supports the existing fixed one-retry policy;
+unconfigured PostgreSQL JSON and shared object execution still refuse it.
 [Artifact restore](../../runbooks/ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 can reinstall exact bytes for an accepted placed JSON object from an independent
 copy, using read-only SQL and without source or a placement file.

@@ -89,7 +89,11 @@ _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLi
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
-_PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
+_PG_OBJECT_SCOPE_ERROR = (
+    "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
+    "without retries or --max-attempts on the unconfigured route; "
+    "placement permits only a fixed one-retry policy and no --max-attempts"
+)
 _LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
@@ -1501,7 +1505,8 @@ def _execution_request(
             _check_linked_object_tasks(plan["tasks"])
         elif object_postgres:
             if max_attempts is not None or any(
-                entry.get("output_codec", {}).get("id", "json") != "json" or "retry" in entry
+                entry.get("output_codec", {}).get("id", "json") != "json"
+                or ("retry" in entry and (not placed_json or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)

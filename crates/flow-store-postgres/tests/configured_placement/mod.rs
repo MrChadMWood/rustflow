@@ -80,7 +80,7 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         } else {
             &[]
         },
-        retry: None,
+        retry: (invocation == &producer).then_some(RetryPolicy::fixed(1000)),
     });
     let bindings = BTreeMap::from_iter(plan.iter().map(|entry| {
         let name = entry.invocation.id.task.clone();
@@ -171,7 +171,7 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         state(&current, "gate"),
         TaskState::Succeeded { .. }
     ));
-    let (v2, _) = call(editor.configure_local_json_placement(
+    let (v2, v2_workers) = call(editor.configure_local_json_placement(
         &plan,
         &bindings,
         Some((v1, &current)),
@@ -179,6 +179,45 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         &objects,
     ));
     assert_eq!(v2, v1 + 1);
+    let first = call(worker.claim(&producer.id, &v2_workers["local"], 60_000)).unwrap();
+    let live = call(editor.verify_local_json_placement(&plan, &bindings, v2, &objects));
+    let (v3, v3_workers) = call(editor.configure_local_json_placement(
+        &plan,
+        &bindings,
+        Some((v2, &live)),
+        &policy,
+        &objects,
+    ));
+    assert!(call(worker.claim(&producer.id, &v3_workers["local"], 60_000)).is_none());
+    assert!(call(worker.record_preview_retry(&first.fence)));
+    let waiting = call(editor.verify_local_json_placement(&plan, &bindings, v3, &objects));
+    let TaskState::RetryWaiting { eligible_at_ms } = *state(&waiting, "producer") else {
+        panic!("missing retained retry");
+    };
+    assert!(call(worker.record_preview_retry(&first.fence)));
+    assert!(call(editor.verify_local_json_placement(&plan, &bindings, v3, &objects)) == waiting);
+    assert!(call(worker.claim(&producer.id, &v3_workers["local"], 60_000)).is_none());
+    let bound = std::time::Instant::now() + Duration::from_secs(3);
+    let second = loop {
+        if let Some(claim) = call(worker.claim(&producer.id, &v3_workers["local"], 60_000)) {
+            break claim;
+        }
+        assert!(
+            std::time::Instant::now() < bound,
+            "retry did not become eligible at {eligible_at_ms}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(second.fence.epoch, 2);
+    assert!(!call(worker.record_preview_retry(&second.fence)));
+    let failed = Completion {
+        commit: format!("local:{}", second.fence.attempt),
+        fence: second.fence,
+        status: OutcomeStatus::Failed,
+        outcome: failed_outcome(),
+    };
+    let receipt = call(worker.complete(&failed));
+    assert_eq!(call(worker.complete(&failed)), receipt);
 }
 
 #[test]

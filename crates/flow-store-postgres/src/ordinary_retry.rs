@@ -70,12 +70,8 @@ pub(super) fn record_preview_retry(
     let head = placement::lock_head_state(tx, false)?.preview_revision()?;
     let id = &fence.invocation;
     let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-    if !invocation.ordinary
-        || invocation.placement.is_some() != head.is_some()
-        || !preview_invocation(&invocation.invocation)
-        || (head.is_some() && invocation.invocation.output_contract == artifact_output_contract())
-        || !write_scope::matches_declaration(tx, id, None)?
-    {
+    check_retry_route(tx, deployment, &invocation, head.is_some())?;
+    if !write_scope::matches_declaration(tx, id, None)? {
         return Err(Rejection::Conflict.into());
     }
 
@@ -152,6 +148,28 @@ pub(super) fn preview_invocation(invocation: &Invocation) -> bool {
         && invocation.loss_policy == LossPolicy::Hold
 }
 
+fn check_retry_route(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+    placed: bool,
+) -> Result<(), Error> {
+    if !invocation.ordinary || invocation.placement.is_some() != placed {
+        return Err(Rejection::Conflict.into());
+    }
+    if preview_invocation(&invocation.invocation) {
+        if placed && invocation.invocation.output_contract == artifact_output_contract() {
+            return Err(Rejection::Conflict.into());
+        }
+    } else {
+        let plan = ordinary_object::read(tx, deployment)?
+            .filter(|plan| plan.allows_retry(placed))
+            .ok_or(Rejection::Conflict)?;
+        plan.codec(tx, invocation)?;
+    }
+    Ok(())
+}
+
 pub(super) fn decode_policy(value: Option<i32>) -> Result<Option<RetryPolicy>, Error> {
     value
         .map(|delay| {
@@ -208,15 +226,15 @@ pub(super) fn claimable(
         return Ok(invocation.state == "ready");
     }
     local_preview::require_preview(tx, deployment)?;
-    if scoped
-        || invocation.placement.is_some() != placement.preview_revision()?.is_some()
-        || !invocation.ordinary
-        || !preview_invocation(&invocation.invocation)
-        || (invocation.placement.is_some()
-            && invocation.invocation.output_contract == artifact_output_contract())
-    {
+    if scoped {
         return Err(Rejection::Conflict.into());
     }
+    check_retry_route(
+        tx,
+        deployment,
+        invocation,
+        placement.preview_revision()?.is_some(),
+    )?;
     match (invocation.state.as_str(), invocation.epoch) {
         ("ready", 0) => Ok(true),
         ("retry_waiting", 1) => {

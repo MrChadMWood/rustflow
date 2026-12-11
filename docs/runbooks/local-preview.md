@@ -247,7 +247,8 @@ On SQLite, a task can opt in with `retry={"delay_ms": 1000, "max_retries": 2,
 can replace the worker policy but cannot dispatch before the recorded
 eligibility time. Retry retains the exact codec, accepted inputs, and budget.
 Worker loss remains held; codec and storage failures do not schedule retries.
-The configured PostgreSQL JSON route does not accept retry declarations.
+Configured PostgreSQL JSON accepts `retry={"delay_ms": 1000}` for one
+fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 
 Configured JSON supports required-success graphs. It does not include
 `--max-attempts`, legacy byte artifacts, pickle, custom codecs, YAML,

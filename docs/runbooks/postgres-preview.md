@@ -108,14 +108,20 @@ for the command and replacement contract. The replacement verifies required
 accepted input bytes outside SQL and rechecks the exact task cut in the
 policy transaction before registering workers. A previously admitted worker
 can still accept its result with its original fence after policy replacement.
+With configured JSON placement, `@task(retry={"delay_ms": 1000})` opts a task
+into one fixed-delay retry on an explicit `RetryTask` failure. The original
+fence can record the failure after replacement; early resume preserves the
+original eligibility time and accepted inputs. The next attempt uses current
+placement. Unknown loss stays held. Extended policies and retries on the
+unconfigured PostgreSQL JSON route are outside this contract.
 This uses the bounded local object runner, without the scalar route's
 renewal or lost-reply readback. If a required object is missing, use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 with `--postgres`, the original CAS root, and an independent exact backup.
 Restore reads the accepted JSON reference and codec without the source or
 placement file. It does not change SQL history or overwrite occupied corrupt
-bytes. This configured route excludes retry, linked execution, shared storage,
-and database restore.
+bytes. This configured route excludes linked execution, shared storage, and
+database restore.
 
 ## Rerun named tasks in a separate database
 

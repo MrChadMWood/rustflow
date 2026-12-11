@@ -361,7 +361,8 @@ def main(argv=None):
             run = command
             run.epilog = (
                 "Runs with --postgres and --artifact-root support built-in JSON v1 task "
-                "objects, optionally with --placement, without retries or --max-attempts."
+                "objects without --max-attempts. With --placement, a task may opt in "
+                "to one fixed-delay retry."
             )
             backend.add_argument(
                 "--retained", metavar="NAME", action="append",

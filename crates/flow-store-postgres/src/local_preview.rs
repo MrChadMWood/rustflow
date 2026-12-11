@@ -428,8 +428,7 @@ pub(super) fn read_tasks_with_objects(
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
         if let Some(plan) = objects
             && (id.revision != plan.revision
-                || epoch > 1
-                || policy.is_some()
+                || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
                 || (plan.local_cas() && row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some()))
         {
             return Err(Error::Invariant);
