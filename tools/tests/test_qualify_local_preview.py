@@ -103,11 +103,16 @@ class QualificationTests(unittest.TestCase):
             with self.subTest(extra=extra), \
                     patch.object(qualify.tempfile, "gettempdir", return_value=str(self.root)), \
                     patch.object(qualify, "preflight") as preflight, \
-                    patch.object(qualify.Gate, "run"):
+                    patch.object(qualify, "Gate") as gate, \
+                    patch.dict(qualify.os.environ, {"CARGO_BUILD_BUILD_DIR": "/inherited/build"}):
                 self.assertEqual(qualify.main([*args, *extra]), 0)
                 parsed, env = preflight.call_args.args
                 self.assertEqual(parsed.tmp_dir, expected)
                 self.assertEqual(env["TMPDIR"], str(expected))
+                cache = self.root / "target" / self.cut
+                self.assertEqual(env["CARGO_TARGET_DIR"], str(cache))
+                self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(cache / "build"))
+                gate.return_value.run.assert_called_once()
 
     def test_postgres_json_runs_once_in_serial_tail_per_interpreter(self):
         spec = qualify.journey("ordinary_postgres_json")

@@ -1034,7 +1034,8 @@ def main(argv=None):
         help="parent for a fresh evidence directory (outside checkout)",
     )
     parser.add_argument(
-        "--cargo-target-dir", type=Path, help="native build cache (outside checkout)"
+        "--cargo-target-dir", type=Path,
+        help="parent of exact-cut native build caches (outside checkout)",
     )
     parser.add_argument(
         "--tmp-dir",
@@ -1094,13 +1095,19 @@ def main(argv=None):
             }
             env.update(
                 TMPDIR=str(args.tmp_dir),
-                CARGO_TARGET_DIR=str(args.cargo_target_dir),
                 CARGO_BUILD_JOBS="2",
                 CARGO_INCREMENTAL="0",
                 RUST_TEST_THREADS="2",
                 RUSTFLOW_QUALIFY_PG_MAJOR=str(args.pg_major),
             )
             interpreters = preflight(args, env)
+        # A reused Cargo target can retain newer fixtures when an older
+        # checkout has earlier source mtimes. Keep cache reuse within one cut.
+        target = args.cargo_target_dir / args.commit
+        env.update(
+            CARGO_TARGET_DIR=str(target),
+            CARGO_BUILD_BUILD_DIR=str(target / "build"),
+        )
         args.out_dir.mkdir(parents=True, exist_ok=True)
         out = Path(
             tempfile.mkdtemp(
@@ -1109,6 +1116,7 @@ def main(argv=None):
         )
         print(
             f"Exact cut: {args.commit}\nEvidence: {out}\n"
+            f"Native build cache: {target}\n"
             f"Python lane limit: {args.python_jobs}\nSQLite pool limit per lane: {args.installed_jobs}",
             flush=True,
         )

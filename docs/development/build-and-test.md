@@ -122,8 +122,12 @@ python3 -B tools/qualify_local_preview.py "$EXACT_COMMIT" \
   --tmp-dir "$FIXTURE_SCRATCH" --python-jobs 2 --installed-jobs 1 2>&1 | tee "$QUALIFICATION_LOG"
 ```
 
-The paths for evidence, native Cargo cache and short fixture scratch must be
+The paths for evidence, native Cargo cache parent and short fixture scratch must be
 outside the checkout; the `tee` destination's parent must already exist.
+The native cache uses a child directory named for the full source commit to
+keep test binaries and intermediate build output from other cuts out of the
+run. Use this same cut-specific target when building follow-on native
+fixtures; use a fresh target when moving to an older cut with a shared cache.
 Omit `--tmp-dir` to use the system temporary directory (normally honoring
 `TMPDIR`); use an existing short external path when socket path limits require it. Use a
 trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython
