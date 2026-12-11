@@ -507,9 +507,12 @@ evidence but does not report follower status.
 
 ### Restore missing bytes for one materialization
 
-On SQLite or local PostgreSQL 16, use this command for a standalone producer
-with exactly one declared output and accepted all-required materialization
-evidence. You need the original database and private artifact store, plus an
+On SQLite or dedicated local PostgreSQL 16, use this command for one accepted,
+required asset from either a standalone single-output producer or the closed
+dependent scalar chain A → B → producer. For the chain, a single native read
+verifies the preserved input bindings, both original scalar receipts, the
+producer receipt, and its exact output reference. You need the original
+trusted database and private artifact store, plus an
 independent regular file containing the exact accepted bytes (up to 2 KiB).
 Use `inspect-materialization` with the same backend selector to find the
 retained commit and artifact reference even when the bytes are missing.
@@ -540,7 +543,7 @@ refused. No backup means no restoration. An unusable acknowledgement does not
 prove the object was not installed; the SDK does not retry automatically.
 
 This is not database recovery or activation. It does not support
-multi-task graphs, subset selection, multiple outputs, mixed outcomes,
+other graph shapes, subset selection, multiple outputs, mixed outcomes,
 completed-empty outcomes (which have no bytes), or distributed storage. Use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 instead for a task's own accepted artifact result, not a materialized asset.
@@ -643,7 +646,7 @@ older formats; use a fresh database for the new preview.
 Materialization does not support general mixed DAGs, retry, resume, rerun,
 configured placement, partitions, checks, logical versions, shared or remote
 storage, protected execution, or historical asset satisfaction. Artifact restore
-is limited to the [standalone single-output case](#restore-missing-bytes-for-one-materialization)
+is limited to the [single-output cases](#restore-missing-bytes-for-one-materialization)
 described above. An accepted materialization is not proof of logical data change.
 
 ## Limits and verification

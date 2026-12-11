@@ -773,22 +773,38 @@ impl SqliteTaskStore {
         Ok(report)
     }
 
-    /// Read the exact accepted local artifact (task, commit, reference) for a
-    /// standalone, all-required producer of this one asset. This checks the same
-    /// native proof as inspection in one read snapshot. It never accesses the
+    /// Read the exact accepted local artifact (task, commit, reference) for one
+    /// required output of a standalone producer or the dependent scalar chain.
+    /// Checks the same native proof as inspection in one read snapshot. It never accesses the
     /// CAS, changes metadata, or grants execution or publication authority.
     pub fn preview_materialization_restore_target(
         &self,
         asset: &str,
     ) -> Result<(String, String, ArtifactRef)> {
+        require(self.deployment.namespace == NAMESPACE && valid_preview_asset_key(asset))?;
         let tx = self.conn.unchecked_transaction()?;
-        let (receipt, record, _) = read_single_materialized_producer(&tx, &self.deployment, asset)?;
+        let (task, record) = if let Some(graph) = dag::Graph::read(&tx)? {
+            if graph.dependent_chain().is_none() || !single_required_output(&graph.producer, asset)
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let ProducerInspection::Materialized(mut records) =
+                inspect_graph_producer(&tx, &self.deployment, &graph)?
+            else {
+                return Err(Rejection::Conflict.into());
+            };
+            let record = records.remove(asset).ok_or(CommandError::Format)?;
+            graph
+                .supplied_inputs(&tx, &record.commit)?
+                .ok_or(CommandError::Format)?;
+            (graph.producer.invocation.id.task, record)
+        } else {
+            let (receipt, record, _) =
+                read_single_materialized_producer(&tx, &self.deployment, asset)?;
+            (receipt.completion.fence.invocation.task, record)
+        };
         tx.commit()?;
-        Ok((
-            receipt.completion.fence.invocation.task,
-            record.commit,
-            record.artifact,
-        ))
+        Ok((task, record.commit, record.artifact))
     }
 }
 
@@ -969,14 +985,7 @@ pub(super) fn inspect(
     asset: &str,
 ) -> Result<PreviewMaterializationReport> {
     if let Some(graph) = dag::Graph::read(tx)? {
-        let (attempts, receipts) = graph.ordinary_counts(tx, deployment)?;
-        let inspected = inspect_producer(
-            tx,
-            deployment,
-            &graph.producer,
-            &graph.producer_row,
-            (attempts, receipts, 0, 0),
-        )?;
+        let inspected = inspect_graph_producer(tx, deployment, &graph)?;
         let mut report = inspected.report(&graph.producer, asset)?;
         if let Some(materialization) = &report.materialization {
             report.supplied_inputs = graph.supplied_inputs(tx, &materialization.commit)?;
@@ -987,6 +996,21 @@ pub(super) fn inspect(
         let (inspected, _) = inspect_standalone(tx, deployment, asset, &plan, &stored, check)?;
         inspected.report(&plan, asset)
     }
+}
+
+fn inspect_graph_producer(
+    tx: &Connection,
+    deployment: &Deployment,
+    graph: &dag::Graph,
+) -> Result<ProducerInspection> {
+    let (attempts, receipts) = graph.ordinary_counts(tx, deployment)?;
+    inspect_producer(
+        tx,
+        deployment,
+        &graph.producer,
+        &graph.producer_row,
+        (attempts, receipts, 0, 0),
+    )
 }
 
 fn read_standalone_producer(

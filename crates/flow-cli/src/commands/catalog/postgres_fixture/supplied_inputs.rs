@@ -212,6 +212,49 @@ fn postgres_static_supplied_input_generations() {
     crossed["supplied_inputs"] = profile["supplied_inputs"].clone();
     refuse(&crossed);
 
+    // Keep the original root pinned while repairing the missing CAS slot.
+    // The catalog continues to use its separate SELECT-only peer login.
+    let database = profile["database"].as_str().unwrap();
+    let cas = work.join(format!("{database}-cas"));
+    let offline = cas.with_extension("offline");
+    fs::rename(&offline, &cas).unwrap();
+    let blob = cas
+        .join(artifact["workspace_id"].as_str().unwrap())
+        .join(format!(
+            "blob-{}",
+            artifact["blob_digest"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("sha256:")
+                .unwrap()
+        ));
+    let backup = work.join("dependent-backup");
+    fs::rename(&blob, &backup).unwrap();
+    let restored = Command::new(&cli)
+        .env_clear()
+        .env(
+            "RUSTFLOW_POSTGRES_DSN",
+            format!(
+                "host='{}' dbname={database} user=postgres",
+                socket.display()
+            ),
+        )
+        .current_dir(work)
+        .args(["artifact-restore-materialization", ASSET])
+        .arg(&backup)
+        .args(["--postgres", "--artifact-root"])
+        .arg(&cas)
+        .output()
+        .unwrap();
+    assert!(restored.status.success() && restored.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&restored.stdout).unwrap(),
+        json!({"version":1, "task":"totals", "asset":ASSET, "commit":expected["commit"], "artifact":artifact})
+    );
+    assert_eq!(fs::read(&blob).unwrap(), fs::read(backup).unwrap());
+    assert_eq!(fs::read(&pointer).unwrap(), original);
+    fs::rename(&cas, &offline).unwrap();
+
     let (_, replay) = export(&profile);
     assert_eq!(replay["native"], first_root["native"]);
     assert_ne!(replay["generation"], first_root["generation"]);

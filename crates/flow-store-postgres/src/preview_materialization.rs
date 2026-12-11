@@ -394,9 +394,9 @@ impl PostgresTasks {
         })
     }
 
-    /// Read the exact accepted local artifact (task, commit, reference) for a
-    /// standalone, all-required producer of this one asset. Uses the same
-    /// read-only snapshot and retained proof as inspection, without opening the
+    /// Read the exact accepted local artifact (task, commit, reference) for one
+    /// required output of a standalone producer or the dependent scalar chain.
+    /// Uses the same read-only snapshot and retained proof as inspection, without opening the
     /// CAS or granting execution or publication authority.
     pub fn preview_materialization_restore_target(
         client: &mut Client,
@@ -404,7 +404,12 @@ impl PostgresTasks {
     ) -> Result<(String, String, ArtifactRef), Error> {
         inspect_snapshot(client, asset, |tx, deployment, graph, active| {
             let plan = &graph.plan;
-            if !graph.full_standalone || plan.assets() != [asset] {
+            let dependent = graph
+                .dag
+                .as_ref()
+                .and_then(InstalledMaterializationGraphPlan::dependent_chain)
+                .is_some();
+            if (!graph.full_standalone && !dependent) || plan.assets() != [asset] {
                 return Err(Rejection::Conflict.into());
             }
             let Some(materialized) = read_producer(tx, deployment, graph, active)?.materialized

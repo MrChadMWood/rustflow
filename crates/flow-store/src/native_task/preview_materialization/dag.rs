@@ -788,7 +788,7 @@ impl Graph {
         tx: &Connection,
         materialization_commit: &str,
     ) -> Result<Option<Vec<PreviewSuppliedInput>>> {
-        let Some(chain) = self.plan.dependent_chain() else {
+        let Some(chain) = self.dependent_chain() else {
             return Ok(None);
         };
         let producer = lookup(tx, NAMESPACE, materialization_commit)?
@@ -814,6 +814,10 @@ impl Graph {
         let second = upstream(&self.producer_row, &producer)?;
         let first = upstream(&self.ordinary[1].0, &second)?;
         Ok(Some(chain.supplied_inputs(&first, &second, &producer)?))
+    }
+
+    pub(super) fn dependent_chain(&self) -> Option<&DependentScalarPlan> {
+        self.plan.dependent_chain()
     }
 }
 

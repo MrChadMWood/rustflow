@@ -1,7 +1,7 @@
 -- Restore is narrower than inspection. The graph and receipt proof already
--- established the single invocation, its exact declared scope and acceptance.
+-- established the producer's exact declared scope and accepted bundle.
 -- The one retained anchor must match that declaration; no other control route
--- or recovery history belongs to this standalone materialization ledger.
+-- or recovery history belongs to this materialization ledger.
 SELECT (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.declared_write LIMIT 2) d) = 1
    AND (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.write_anchor LIMIT 2) a) = 1
    AND EXISTS (SELECT 1 FROM flow_native_v1.write_anchor a
