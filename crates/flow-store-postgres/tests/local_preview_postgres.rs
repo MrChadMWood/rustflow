@@ -87,7 +87,8 @@ fn scalar_cutoff_fences_native_completion_and_renewal() {
 
     let url = std::env::var("RUSTFLOW_TEST_POSTGRES_SCALAR_CUTOFF").unwrap();
     let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
-    let config = url.parse::<tokio_postgres::Config>().unwrap();
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
     let mut admin = connect(&url);
     let database_now = "floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
     let cutoff: i64 = admin
