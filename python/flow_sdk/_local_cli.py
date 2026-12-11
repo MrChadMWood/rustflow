@@ -529,6 +529,12 @@ def main(argv=None):
     ):
         command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         command.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
+    check = commands.add_parser(
+        "check", help="run one owner-approved SQLite text check", allow_abbrev=False
+    )
+    check_commands = check.add_subparsers(dest="operation", required=True)
+    evaluate_check = check_commands.add_parser("evaluate", allow_abbrev=False)
+    evaluate_check.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -695,8 +701,8 @@ def main(argv=None):
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
-        if options.command == "mapped":
-            request = ["mapped", options.operation, options.name], None
+        if options.command in ("mapped", "check"):
+            request = [options.command, options.operation, options.name], None
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
         elif options.command in ("run", "resume"):

@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 use super::local_named_attempt::Authority as PrivateAuthority;
+#[cfg(target_os = "linux")]
+use super::materialization::local_text_check::{PREVIEW_CHECK_RUN, PreviewCheckAuthority};
 use super::named_return_evidence::Evidence as NamedEvidence;
 use super::{
     CommandError, Completion, OutcomeStatus, Receipt, Rejection, Result, SqliteTaskStore,
@@ -22,6 +24,8 @@ use super::trigger::sensor_fixture::{self, Evidence as SensorEvidence};
 
 pub(super) struct LocalEvidence<'a> {
     verified: bool,
+    #[cfg(target_os = "linux")]
+    preview_check: Option<&'a PreviewCheckAuthority<'a>>,
     freshness: Option<FreshnessEvidence<'a>>,
     #[cfg(all(test, target_os = "linux"))]
     sensor: Option<SensorEvidence<'a>>,
@@ -31,9 +35,21 @@ impl From<bool> for LocalEvidence<'_> {
     fn from(verified: bool) -> Self {
         Self {
             verified,
+            #[cfg(target_os = "linux")]
+            preview_check: None,
             freshness: None,
             #[cfg(all(test, target_os = "linux"))]
             sensor: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> From<&'a PreviewCheckAuthority<'a>> for LocalEvidence<'a> {
+    fn from(authority: &'a PreviewCheckAuthority<'a>) -> Self {
+        Self {
+            preview_check: Some(authority),
+            ..true.into()
         }
     }
 }
@@ -43,6 +59,7 @@ impl<'a> From<FreshnessEvidence<'a>> for LocalEvidence<'a> {
     fn from(freshness: FreshnessEvidence<'a>) -> Self {
         Self {
             verified: true,
+            preview_check: None,
             freshness: Some(freshness),
             sensor: None,
         }
@@ -54,6 +71,7 @@ impl<'a> From<SensorEvidence<'a>> for LocalEvidence<'a> {
     fn from(sensor: SensorEvidence<'a>) -> Self {
         Self {
             verified: true,
+            preview_check: None,
             freshness: None,
             sensor: Some(sensor),
         }
@@ -353,6 +371,8 @@ impl SqliteTaskStore {
     ) -> Result<Receipt> {
         let LocalEvidence {
             verified: local_artifact,
+            #[cfg(target_os = "linux")]
+            preview_check,
             freshness,
             #[cfg(all(test, target_os = "linux"))]
             sensor,
@@ -393,6 +413,15 @@ impl SqliteTaskStore {
             let bytes = bundle.map(ResultBundle::canonical_bytes).or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
             let consumed = confirmation.map(|value| value.canonical_json());
             let fence = &completion.fence;
+            #[cfg(target_os = "linux")]
+            if (fence.invocation.run == PREVIEW_CHECK_RUN) != preview_check.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(authority) = preview_check {
+                require(capture.is_none() && confirmation.is_none() && named.is_none() && private.is_none())?;
+                authority.validate_completion(tx, deployment, completion, bundle.ok_or(Rejection::Invalid)?)?;
+            }
             let private_task = super::named_returns::private_task(tx, &fence.invocation)?;
             #[cfg(target_os = "linux")]
             let scalar_origin = matches!(private, Some(PrivateAuthority::ExecutableOrigin(_)));
@@ -568,7 +597,13 @@ impl SqliteTaskStore {
             } else {
                 if bundle.is_some() && confirmation.is_some() { return Err(Rejection::Conflict.into()); }
                 super::consumption::validate_completion(tx, completion, confirmation)?;
-                super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
+                #[cfg(target_os = "linux")]
+                let generic_coverage = preview_check.is_none();
+                #[cfg(not(target_os = "linux"))]
+                let generic_coverage = true;
+                if generic_coverage {
+                    super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
+                }
             }
             let batch_digest = capture.and(bundle).map(ResultBundle::outcome_digest);
             super::checkpoint::validate_advance(tx, completion, capture, batch_digest.as_deref())?;

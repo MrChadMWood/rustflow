@@ -16,7 +16,9 @@
 
 use super::{
     local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE, require_fresh, valid_preview_asset_key},
-    materialization::local_text_check::{PREVIEW_CHECK_RUN, read_preview_check},
+    materialization::local_text_check::{
+        PREVIEW_CHECK_RUN, read_preview_check, retained_preview_asset,
+    },
     *,
 };
 use flow_model::{
@@ -793,6 +795,34 @@ pub(super) fn read_single_materialized_producer(
     Ok((receipt, record, binding))
 }
 
+/// Resolve the persisted selector, then revalidate the entire graph. A v1
+/// approval with no selector has never dispatched and needs the owner key.
+pub(super) fn read_bound_preview_check(
+    tx: &Connection,
+    deployment: &Deployment,
+) -> Result<Option<PreviewLocalTextCheckBinding>> {
+    let mut statement =
+        tx.prepare("SELECT required_outputs, epoch FROM invocation WHERE run = ?1 LIMIT 2")?;
+    let mut rows = statement.query([PREVIEW_CHECK_RUN])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let raw: String = row.get(0)?;
+    let epoch: i64 = row.get(1)?;
+    if rows.next()?.is_some() {
+        return Err(CommandError::Format);
+    }
+    let Some(asset) = retained_preview_asset(&raw)? else {
+        return if epoch == 0 {
+            Ok(None)
+        } else {
+            Err(CommandError::Format)
+        };
+    };
+    let (_, _, binding) = read_single_materialized_producer(tx, deployment, &asset)?;
+    Ok(Some(binding.ok_or(CommandError::Format)?))
+}
+
 fn single_required_output(plan: &PreviewMaterialization, asset: &str) -> bool {
     plan.assets() == [asset]
         && plan.selection().is_none()
@@ -911,7 +941,7 @@ pub(super) fn inspect(
             deployment,
             &graph.producer,
             &graph.producer_row,
-            (attempts, receipts, 0),
+            (attempts, receipts, 0, 0),
         )?;
         inspected.report(&graph.producer, asset)
     } else {
@@ -968,12 +998,20 @@ fn inspect_standalone(
     stored: &StoredInvocation,
     check: Option<StoredInvocation>,
 ) -> Result<(ProducerInspection, Option<PreviewLocalTextCheckBinding>)> {
+    let (check_attempts, check_receipts) = check.as_ref().map_or((0, 0), |row| {
+        (row.epoch, i64::from(row.state == "accepted"))
+    });
     let inspected = inspect_producer(
         tx,
         deployment,
         plan,
         stored,
-        (0, 0, i64::from(check.is_some())),
+        (
+            check_attempts,
+            check_receipts,
+            i64::from(check.is_some()),
+            check_attempts,
+        ),
     )?;
     let Some(check) = check else {
         return Ok((inspected, None));
@@ -986,7 +1024,10 @@ fn inspect_standalone(
     };
     let subject = records.get(asset).ok_or(CommandError::Format)?;
     let producer = producer_receipt(tx, plan, subject)?;
-    let binding = read_preview_check(tx, producer, subject.clone(), asset, check)?;
+    let epoch = check.epoch;
+    let state = check.state.clone();
+    let mut binding = read_preview_check(tx, producer, subject.clone(), asset, check)?;
+    binding.state = inspect_check_attempt(tx, deployment, &binding, epoch, &state)?;
     Ok((inspected, Some(binding)))
 }
 
@@ -1067,7 +1108,7 @@ fn inspect_producer(
     deployment: &Deployment,
     plan: &PreviewMaterialization,
     stored: &StoredInvocation,
-    (ordinary_attempts, ordinary_accepted, check_writes): (i64, i64, i64),
+    (extra_attempts, extra_accepted, check_writes, check_reservations): (i64, i64, i64, i64),
 ) -> Result<ProducerInspection> {
     use ProducerInspection::*;
     let id = &plan.invocation.id;
@@ -1082,9 +1123,10 @@ fn inspect_producer(
             id.run,
             id.revision,
             id.task,
-            ordinary_attempts,
-            ordinary_accepted,
+            extra_attempts,
+            extra_accepted,
             check_writes,
+            check_reservations,
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -1098,39 +1140,8 @@ fn inspect_producer(
         return Err(CommandError::Format);
     }
 
-    let attempt = tx
-        .query_row(
-            "SELECT a.state, a.deadline, a.id, a.worker
-         FROM attempt a JOIN worker w ON w.incarnation = a.worker
-         WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,?4)
-           AND a.deployment = ?5 AND w.deployment = a.deployment
-           AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL",
-            params![
-                id.run,
-                id.revision,
-                id.task,
-                stored.epoch,
-                deployment.incarnation
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let released: Option<bool> = tx.query_row(
-        "SELECT released FROM write_reservation WHERE (run,revision,task,epoch) = (?1,?2,?3,?4) AND generation = 1",
-        params![id.run, id.revision, id.task, stored.epoch], |r| r.get(0),
-    ).optional()?;
-    if attempt.as_ref().is_some_and(|(_, deadline, id, worker)| {
-        *deadline <= 0 || !valid_key(id) || !valid_key(worker)
-    }) {
-        return Err(CommandError::Format);
-    }
+    let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch)?;
+    let released = reservation_released(tx, id, stored.epoch, 1)?;
     let inspected = match (
         stored.epoch,
         stored.state.as_str(),
@@ -1138,20 +1149,18 @@ fn inspect_producer(
         released,
     ) {
         (0, "ready", None, None) => NoSuccess("pending"),
-        (1, "claimed", Some((state, deadline, _, _)), Some(false)) if state == "dispatch" => {
-            if active && *deadline > now(tx)? {
+        (1, "claimed", Some(attempt), Some(false)) if attempt.state == "dispatch" => {
+            if active && attempt.deadline > now(tx)? {
                 NoSuccess("in_flight")
             } else {
                 NoSuccess("held")
             }
         }
-        (1, "held" | "cancel_held", Some((state, _, _, _)), Some(false)) if state == "held" => {
+        (1, "held" | "cancel_held", Some(attempt), Some(false)) if attempt.state == "held" => {
             NoSuccess("held")
         }
-        (1, "accepted", Some((state, _, attempt_id, worker)), Some(released))
-            if state == "accepted" =>
-        {
-            let (completion, bytes) = accepted(tx, deployment, id, attempt_id, worker)?;
+        (1, "accepted", Some(attempt), Some(released)) if attempt.state == "accepted" => {
+            let (completion, bytes) = accepted(tx, deployment, id, &attempt.id, &attempt.worker)?;
             match (completion.status, bytes, released) {
                 (OutcomeStatus::Failed, None, false) => NoSuccess("failed"),
                 (OutcomeStatus::Succeeded, Some(bytes), true) => {
@@ -1185,6 +1194,107 @@ fn inspect_producer(
     Ok(inspected)
 }
 
+fn inspect_check_attempt(
+    tx: &Connection,
+    deployment: &Deployment,
+    binding: &PreviewLocalTextCheckBinding,
+    epoch: i64,
+    state: &str,
+) -> Result<PreviewTextCheckState> {
+    use PreviewTextCheckState::*;
+    let id = &binding.evaluation.id;
+    let attempt = read_scoped_attempt(tx, deployment, id, epoch)?;
+    let released = reservation_released(tx, id, epoch, 2)?;
+    match (epoch, state, attempt, released) {
+        (0, "ready", None, None) => Ok(Pending),
+        (0, "cancelled", None, None) => Ok(Cancelled),
+        (1, "claimed", Some(attempt), Some(false)) if attempt.state == "dispatch" => {
+            let active: bool =
+                tx.query_row("SELECT active FROM deployment", [], |row| row.get(0))?;
+            Ok(if active && attempt.deadline > now(tx)? {
+                InFlight
+            } else {
+                Held
+            })
+        }
+        (1, "held" | "cancel_held", Some(attempt), Some(false)) if attempt.state == "held" => {
+            Ok(Held)
+        }
+        (1, "accepted", Some(attempt), Some(true)) if attempt.state == "accepted" => {
+            let (completion, bytes) = accepted(tx, deployment, id, &attempt.id, &attempt.worker)?;
+            if completion.commit != binding.evaluation_commit.as_str()
+                || completion.status != OutcomeStatus::Succeeded
+            {
+                return Err(CommandError::Format);
+            }
+            let bundle = bundle::decode_retained_bundle(
+                &bytes.ok_or(CommandError::Format)?,
+                true,
+                &completion.outcome,
+                NAMESPACE,
+            )?;
+            let (report, verdict) = binding.report_evidence(&bundle)?;
+            Ok(Accepted {
+                receipt: Box::new(Receipt { completion }),
+                report,
+                verdict,
+            })
+        }
+        _ => Err(CommandError::Format),
+    }
+}
+
+struct ScopedAttempt {
+    state: String,
+    deadline: i64,
+    id: String,
+    worker: String,
+}
+
+fn read_scoped_attempt(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    epoch: i64,
+) -> Result<Option<ScopedAttempt>> {
+    let attempt = tx
+        .query_row(
+            "SELECT a.state, a.deadline, a.id, a.worker
+         FROM attempt a JOIN worker w ON w.incarnation = a.worker
+         WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,?4)
+           AND a.deployment = ?5 AND w.deployment = a.deployment
+           AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL",
+            params![id.run, id.revision, id.task, epoch, deployment.incarnation],
+            |r| {
+                Ok(ScopedAttempt {
+                    state: r.get(0)?,
+                    deadline: r.get(1)?,
+                    id: r.get(2)?,
+                    worker: r.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+    if attempt.as_ref().is_some_and(|attempt| {
+        attempt.deadline <= 0 || !valid_key(&attempt.id) || !valid_key(&attempt.worker)
+    }) {
+        return Err(CommandError::Format);
+    }
+    Ok(attempt)
+}
+
+fn reservation_released(
+    tx: &Connection,
+    id: &InvocationId,
+    epoch: i64,
+    generation: i64,
+) -> Result<Option<bool>> {
+    Ok(tx.query_row(
+        "SELECT released FROM write_reservation WHERE (run,revision,task,epoch) = (?1,?2,?3,?4) AND generation = ?5",
+        params![id.run, id.revision, id.task, epoch, generation], |r| r.get(0),
+    ).optional()?)
+}
+
 fn accepted(
     tx: &Connection,
     deployment: &Deployment,
@@ -1197,6 +1307,7 @@ fn accepted(
             "SELECT a.commit_id, a.bundle FROM accepted a JOIN outcome_outbox o USING (commit_id)
          WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,1)
          AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
+         AND a.named_bundle = 0 AND a.cutoff_accepted_at_ms IS NULL
          AND a.bundled = (a.bundle IS NOT NULL) AND o.pending IN (0,1)",
             params![id.run, id.revision, id.task],
             |r| Ok((r.get(0)?, r.get(1)?)),

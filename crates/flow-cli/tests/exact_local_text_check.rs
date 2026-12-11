@@ -1,10 +1,11 @@
 #![cfg(target_os = "linux")]
 
 use flow_model::{
-    check::{CONTRACT_KIND, CheckContract, Predicate},
+    check::{CONTRACT_KIND, CheckContract, Predicate, Verdict},
     identity::blob_digest,
     native_task::{
-        Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Rejection, TaskCommands,
+        Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, Receipt, Rejection,
+        TaskCommands,
     },
     protected_admission::StableKey,
     result_bundle::{
@@ -15,14 +16,15 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, LocalTextCheck, SqliteTaskStore, local_preview::NAMESPACE,
-        preview_materialization::PreviewMaterialization,
+        CommandError, LocalTextCheck, PreviewTextCheckState, SqliteTaskStore,
+        local_preview::NAMESPACE, preview_materialization::PreviewMaterialization,
     },
 };
 use serde_json::{Value, json};
 use std::{
-    fs,
-    os::unix::fs::DirBuilderExt,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -158,6 +160,30 @@ fn inspect(db: &Path, commit: &str, version: &str, evaluation: &str) -> (bool, V
         output.status.success(),
         serde_json::from_slice(&output.stdout).unwrap(),
     )
+}
+
+fn stage_check_operator(
+    root: &Path,
+    db: &Path,
+    asset: &str,
+    producer: &Receipt,
+    check: &LocalTextCheck,
+) -> PathBuf {
+    let bin = root.join("flow_sdk/_bin");
+    fs::create_dir_all(&bin).unwrap();
+    let engine = bin.join("flow-local");
+    fs::copy(env!("CARGO_BIN_EXE_flow-local"), &engine).unwrap();
+    let config = bin.join(".check");
+    fs::DirBuilder::new().mode(0o700).create(&config).unwrap();
+    OpenOptions::new().create_new(true).write(true).mode(0o600)
+        .open(config.join("reference.json")).unwrap()
+        .write_all(&serde_json::to_vec(&json!({
+            "version": 1, "name": "orders-quality", "owner_uid": rustix::process::getuid().as_raw(),
+            "native_db": db, "artifact_root": root, "asset": asset,
+            "producer": producer, "evaluation_commit": check.evaluation_commit.as_str(),
+            "subject": check.subject, "definition": check.definition, "report_output": check.report_output,
+        })).unwrap()).unwrap();
+    engine
 }
 
 #[test]
@@ -484,4 +510,198 @@ fn stock_graph_durably_admits_the_exact_check_without_dispatch() {
         "succeeded"
     );
     assert!(reader.preview_materialization_restore_target(ASSET).is_ok());
+}
+
+#[test]
+fn approved_check_publishes_and_recovers_both_artifacts_without_repeating() {
+    const ASSET: &str = "warehouse:preview/orders";
+    let root = Scratch::new();
+    let db = root.0.join("tasks");
+    let cas = LocalArtifacts::initialize(&root.0, NAMESPACE).unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    let plan = PreviewMaterialization::new("producer", &blob_digest(b"preview"), ASSET).unwrap();
+    store.submit_preview_materialization(&plan).unwrap();
+    let bundle = plan
+        .bundle(cas.install(&b"approved"[..], 64, deadline()).unwrap())
+        .unwrap();
+    let subject = materialize(
+        &mut store,
+        &cas,
+        &plan.invocation,
+        "preview-commit",
+        &bundle,
+    );
+    let producer = store.lookup(&subject.commit).unwrap().unwrap();
+    let check = request(&subject, "evaluate-preview");
+    assert!(
+        store
+            .evaluate_preview_local_text_check(&producer, ASSET, &check, &cas, deadline())
+            .is_err()
+    );
+    let engine = stage_check_operator(&root.0, &db, ASSET, &producer, &check);
+    let run = |name: &str| {
+        Command::new(&engine)
+            .args(["check", "evaluate", name])
+            .output()
+            .unwrap()
+    };
+    assert!(!run("wrong-name").status.success());
+    assert!(
+        !Command::new(&engine)
+            .args(["check", "evaluate", "orders-quality", "PASS"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        store
+            .read_preview_local_text_check(ASSET)
+            .unwrap()
+            .is_none()
+    );
+
+    let subject_path = root
+        .0
+        .join(NAMESPACE)
+        .join(subject.artifact.local_blob_name().unwrap());
+    let hidden_subject = root.0.join("hidden-subject");
+    fs::rename(&subject_path, &hidden_subject).unwrap();
+    assert!(!run("orders-quality").status.success());
+    assert!(matches!(
+        store.evaluate_preview_local_text_check(&producer, ASSET, &check, &cas, deadline()),
+        Err(CommandError::Artifact(_))
+    ));
+    fs::write(&subject_path, b"rejected").unwrap();
+    fs::set_permissions(&subject_path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(matches!(
+        store.evaluate_preview_local_text_check(&producer, ASSET, &check, &cas, deadline()),
+        Err(CommandError::Artifact(_))
+    ));
+    assert_eq!(
+        store
+            .read_preview_local_text_check(ASSET)
+            .unwrap()
+            .unwrap()
+            .state,
+        PreviewTextCheckState::Pending
+    );
+    assert_eq!(store.pending_outcomes(32).unwrap(), ["preview-commit"]);
+    let (ok, detail) = inspect(&db, &subject.commit, &subject.id, "evaluate-preview");
+    assert!(ok, "{detail}");
+    assert!(detail["data"]["checks"].is_null());
+    fs::rename(&hidden_subject, &subject_path).unwrap();
+
+    let before =
+        serde_json::to_value(store.inspect_preview_materialization(ASSET).unwrap()).unwrap();
+    let result = run("orders-quality");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let receipt: Receipt = serde_json::from_value(report["receipt"].clone()).unwrap();
+    assert_ne!(
+        receipt.completion.fence.attempt,
+        producer.completion.fence.attempt
+    );
+    assert_eq!(receipt.completion.fence.epoch, 1);
+    let binding = store.read_preview_local_text_check(ASSET).unwrap().unwrap();
+    let PreviewTextCheckState::Accepted {
+        receipt: retained,
+        report,
+        verdict,
+    } = binding.state
+    else {
+        panic!("expected accepted check");
+    };
+    assert_eq!(receipt, *retained);
+    assert_eq!(verdict, Verdict::Pass);
+    let (ok, detail) = inspect(&db, &subject.commit, &subject.id, "evaluate-preview");
+    assert!(ok, "{detail}");
+    assert_eq!(detail["data"]["checks"][0]["verdict"], "PASS");
+    let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+        .args(["inspect-materialization", ASSET, "--db"])
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        before
+    );
+    assert_eq!(
+        store.pending_outcomes(32).unwrap(),
+        ["evaluate-preview", "preview-commit"]
+    );
+    assert!(store.ready(None, 32).unwrap().ready.is_empty());
+    assert!(matches!(
+        store
+            .cancel_preview_local_text_check(&producer, ASSET, &check)
+            .unwrap(),
+        flow_model::native_task::Cancellation::AlreadyAccepted
+    ));
+
+    let deployment = store.deployment().clone();
+    store
+        .deactivate_local_preview(&deployment.incarnation)
+        .unwrap();
+    let target = root.0.join("inactive-copy");
+    let report_path = root
+        .0
+        .join(NAMESPACE)
+        .join(report.local_blob_name().unwrap());
+    let hidden_report = root.0.join("hidden-report");
+    fs::rename(&report_path, &hidden_report).unwrap();
+    assert!(matches!(
+        SqliteTaskStore::copy_local_preview(&db, &target, &deployment.incarnation, Some(&cas)),
+        Err(CommandError::Artifact(_))
+    ));
+    assert!(!target.exists());
+    fs::rename(&hidden_report, &report_path).unwrap();
+    SqliteTaskStore::copy_local_preview(&db, &target, &deployment.incarnation, Some(&cas)).unwrap();
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    copy.validate_local_preview_restore(&deployment.incarnation, Some(&cas))
+        .unwrap();
+    assert!(
+        copy.activate_local_preview_restore(&deployment.incarnation, Some(&cas))
+            .is_err()
+    );
+    assert_eq!(
+        copy.preview_materialization_restore_target(ASSET)
+            .unwrap()
+            .2,
+        subject.artifact
+    );
+
+    fs::remove_file(&subject_path).unwrap();
+    assert!(
+        copy.validate_local_preview_restore(&deployment.incarnation, Some(&cas))
+            .is_err()
+    );
+    fs::remove_file(&report_path).unwrap();
+    fs::rename(root.0.join(NAMESPACE), root.0.join("offline-check-cas")).unwrap();
+    let replay = run("orders-quality");
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(replay.stdout, result.stdout);
+    let outbox = copy.pending_outcomes(32).unwrap();
+    assert_eq!(
+        copy.evaluate_preview_local_text_check(&producer, ASSET, &check, &cas, Instant::now())
+            .unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(copy.pending_outcomes(32).unwrap(), outbox);
+    assert!(
+        copy.validate_local_preview_restore(&deployment.incarnation, Some(&cas))
+            .is_err()
+    );
 }

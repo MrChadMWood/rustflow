@@ -79,7 +79,7 @@ mod materialization;
 pub mod preview_materialization;
 pub use materialization::NativeMaterialization;
 #[cfg(target_os = "linux")]
-pub use materialization::{LocalTextCheck, PreviewLocalTextCheckBinding};
+pub use materialization::{LocalTextCheck, PreviewLocalTextCheckBinding, PreviewTextCheckState};
 mod combined_provenance;
 #[cfg(target_os = "linux")]
 mod combined_reconciliation;
@@ -827,6 +827,10 @@ impl TaskCommands for SqliteTaskStore {
 
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation> {
         require(id.is_valid())?;
+        #[cfg(target_os = "linux")]
+        if id.run == materialization::local_text_check::PREVIEW_CHECK_RUN {
+            return Err(Rejection::Conflict.into());
+        }
         self.write(|tx, deployment| cancel_in_transaction(tx, deployment, id))
     }
 
@@ -863,9 +867,7 @@ fn cancel_in_transaction(
     id: &InvocationId,
 ) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
-    if id.run.starts_with(mapped_admission::RUN_PREFIX)
-        || id.run == materialization::local_text_check::PREVIEW_CHECK_RUN
-    {
+    if id.run.starts_with(mapped_admission::RUN_PREFIX) {
         return Err(Rejection::Conflict.into());
     }
     if named_returns::private_task(tx, id)? {

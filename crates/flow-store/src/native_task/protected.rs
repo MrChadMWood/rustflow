@@ -41,6 +41,8 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 
 pub(super) enum ClaimRoute<'a> {
     Regular,
+    #[cfg(target_os = "linux")]
+    PreviewTextCheck(&'a super::materialization::local_text_check::PreviewCheckAuthority<'a>),
     #[cfg(test)]
     DailyFixture(&'a super::daily_predecessor_fixture::Reservation),
     #[cfg(target_os = "linux")]
@@ -174,7 +176,9 @@ impl SqliteTaskStore {
         let writer = self;
         writer.write(|tx, deployment| {
             #[cfg(target_os = "linux")]
-            if id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN {
+            if (id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN)
+                != matches!(route, ClaimRoute::PreviewTextCheck(_))
+            {
                 return Ok(None);
             }
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
@@ -462,7 +466,13 @@ impl SqliteTaskStore {
             let Some(scoped) = write_scope::check_claim(tx, id)? else {
                 return Ok(None);
             };
-            coverage::validate_pin(tx, &invocation, &deployment.namespace)?;
+            match &route {
+                #[cfg(target_os = "linux")]
+                ClaimRoute::PreviewTextCheck(authority) => {
+                    authority.validate_claim(tx, deployment, id)?;
+                }
+                _ => coverage::validate_pin(tx, &invocation, &deployment.namespace)?,
+            }
             for (kind, key) in &retained {
                 if tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM protected_key WHERE kind = ?1 AND key = ?2)",

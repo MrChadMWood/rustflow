@@ -1,5 +1,6 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
-//! passive-only copy and validation for bounded ordered sensor history.
+//! passive-only copy and validation for bounded ordered sensor and checked
+//! materialization history.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -90,7 +91,8 @@ impl SqliteTaskStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
-        if super::ordered_consumption::present(&tx)? {
+        if super::ordered_consumption::present(&tx)? || super::preview_materialization::exists(&tx)?
+        {
             return Err(Rejection::Conflict.into());
         }
         validate_inactive(&tx, &self.deployment, expected, cas)?;
@@ -162,10 +164,16 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<Ar
     if deployment.namespace != NAMESPACE {
         return validate_capture_preview(conn, deployment);
     }
-    let (_, tasks) = read_unconfigured_graph(conn)?;
-    if tasks.is_empty() {
-        return Err(Rejection::Conflict.into());
-    }
+    let check = super::preview_materialization::read_bound_preview_check(conn, deployment)?;
+    let tasks = if check.is_some() {
+        Vec::new()
+    } else {
+        let (_, tasks) = read_unconfigured_graph(conn)?;
+        if tasks.is_empty() {
+            return Err(Rejection::Conflict.into());
+        }
+        tasks
+    };
     restore::validate_history(conn)?;
     let mut history_keys = conn.prepare(
         "SELECT incarnation FROM deployment_history
@@ -178,6 +186,13 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<Ar
         if !valid_key(row.get_ref(0)?.as_str().map_err(|_| CommandError::Format)?) {
             return Err(CommandError::Format);
         }
+    }
+    if let Some(binding) = check {
+        let mut references = vec![binding.subject.artifact];
+        if let super::PreviewTextCheckState::Accepted { report, .. } = binding.state {
+            references.push(report);
+        }
+        return Ok(references);
     }
     let mut references = Vec::new();
     for task in &tasks {

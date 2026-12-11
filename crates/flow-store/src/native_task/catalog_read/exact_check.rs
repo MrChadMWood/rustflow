@@ -97,6 +97,16 @@ impl SqliteTaskStore {
         };
         let bundle = self.read_bundle(tx, commit)?;
         let completion = &receipt.completion;
+        let checked = bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.checked_materialized_outputs().is_some());
+        #[cfg(target_os = "linux")]
+        if completion.fence.invocation.run
+            == super::super::materialization::local_text_check::PREVIEW_CHECK_RUN
+            && !checked
+        {
+            return Err(CommandError::Format);
+        }
         if bundle
             .as_ref()
             .is_some_and(|b| b.status() != completion.status)
@@ -106,11 +116,7 @@ impl SqliteTaskStore {
         // The canonical reader validates checked bundles (including their
         // subject pins). For a bound output without a checked bundle, also
         // enforce its pin so removed/replaced evidence is not a quiet miss.
-        if !bundle
-            .as_ref()
-            .is_some_and(|b| b.checked_materialized_outputs().is_some())
-            && coverage::read_contract(tx, &completion.fence.invocation)?.is_some()
-        {
+        if !checked && coverage::read_contract(tx, &completion.fence.invocation)?.is_some() {
             coverage::validate_completion(tx, completion, bundle.as_ref(), namespace).map_err(
                 |err| match err {
                     CommandError::Rejected(Rejection::Conflict) => CommandError::Format,

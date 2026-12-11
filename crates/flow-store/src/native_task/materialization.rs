@@ -13,7 +13,7 @@ pub(super) mod local_text_check;
 #[cfg(target_os = "linux")]
 pub(super) mod version_check_gate;
 #[cfg(target_os = "linux")]
-pub use local_text_check::{LocalTextCheck, PreviewLocalTextCheckBinding};
+pub use local_text_check::{LocalTextCheck, PreviewLocalTextCheckBinding, PreviewTextCheckState};
 
 pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
     bundle

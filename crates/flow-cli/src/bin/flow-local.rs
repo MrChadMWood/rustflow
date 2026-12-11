@@ -3,6 +3,9 @@
 #[cfg(target_os = "linux")]
 #[path = "../capture_batch.rs"]
 mod capture_batch;
+#[cfg(target_os = "linux")]
+#[path = "../check_operator.rs"]
+mod check_operator;
 // The normal executable shares the source-built publisher; only the exact
 // delivery selector is routed here. Its legacy CLI fixtures live in `flow`.
 #[cfg(all(target_os = "linux", not(test)))]
@@ -59,6 +62,7 @@ fn main() -> std::process::ExitCode {
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,
         Some("__ordered_postgres_status") => ordered_status_operator::execute,
+        Some("check") => check_operator::execute,
         Some("mapped") => runner::mapped::operator::execute,
         _ => return runner::main(),
     };

@@ -328,6 +328,15 @@ pub(super) fn validate_retained_checked(
     namespace: &str,
     bundle: &ResultBundle,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN {
+        let binding = retained_preview_check(conn, namespace, id)?;
+        if !matches!(binding.state, super::PreviewTextCheckState::Accepted { .. }) {
+            return Err(CommandError::Format);
+        }
+        binding.report_evidence(bundle)?;
+        return Ok(());
+    }
     let raw = read_contract(conn, id)?.ok_or(CommandError::Format)?;
     let digest = read_digest(conn, id)?;
     let pin = check_pin(conn, id, &digest, namespace, &raw)?;
@@ -335,6 +344,28 @@ pub(super) fn validate_retained_checked(
         return Err(CommandError::Format);
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn retained_preview_check(
+    conn: &Connection,
+    namespace: &str,
+    id: &InvocationId,
+) -> Result<super::PreviewLocalTextCheckBinding> {
+    let deployment = super::Deployment {
+        namespace: namespace.into(),
+        incarnation: conn.query_row(
+            "SELECT incarnation FROM deployment WHERE namespace = ?1",
+            [namespace],
+            |row| row.get(0),
+        )?,
+    };
+    let binding = super::preview_materialization::read_bound_preview_check(conn, &deployment)?
+        .ok_or(CommandError::Format)?;
+    if binding.evaluation.id != *id {
+        return Err(CommandError::Format);
+    }
+    Ok(binding)
 }
 
 #[cfg(target_os = "linux")]
@@ -383,6 +414,10 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     let mut rows = stmt.query([&late_pin])?;
     while let Some(row) = rows.next()? {
         let id = read_id(row)?;
+        if id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN {
+            retained_preview_check(conn, namespace, &id)?;
+            continue;
+        }
         let digest: String = row.get(3)?;
         let raw: Option<String> = row.get(4)?;
         let succeeded: Option<bool> = row.get(5)?;
