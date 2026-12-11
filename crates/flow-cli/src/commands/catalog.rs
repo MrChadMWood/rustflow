@@ -321,6 +321,7 @@ pub(crate) struct Details {
 
 #[cfg(target_os = "linux")]
 impl Details {
+    #[allow(dead_code, reason = "installed flow-local entry point")]
     pub(crate) fn postgres(
         invocations: &[flow_model::native_task::InvocationId],
         points: &[Option<flow_store::native_task::CatalogInvocationEvidence>],
