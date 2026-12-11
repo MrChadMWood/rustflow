@@ -719,7 +719,7 @@ def main(argv=None):
         elif verb == "wake-once":
             operation.add_argument(
                 "--evaluate-only", action="store_true",
-                help="retain the stock orders evaluation without admitting a capture",
+                help="retain a pinned ordinary or stock orders evaluation without admitting a run",
             )
         elif verb == "backfill-select":
             operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY", nargs="+")

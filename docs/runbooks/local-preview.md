@@ -961,6 +961,14 @@ days with no retained request are refused. Use the owner-private schedule
 profile with `ordinary_root` and the exact `definition`, `inputs`, and
 `output_contract` values returned under `target` by `provision-task`.
 
+Use `flow schedule wake-once "$profile" --evaluate-only` to retain the
+next evaluation without admitting a run. Use a fresh private `commands_dir`
+and the exact provisioned target pins. The evaluation and its `resolve`
+readback use the retained schedule even with the plan and inputs offline.
+If the reply is lost, `resolve` on the original profile reads the evaluation
+ID; `pending` lists its queued requests. Restore the exact plan and inputs
+before launching previously unadmitted work.
+
 Civil time comes from the profile's exact `tzif` bytes and finite
 `horizon_start_utc`/`horizon_end_utc`. The stock schedule operator accepts
 supported TZif v1, v2 and v3 files, including supported POSIX footer rules for

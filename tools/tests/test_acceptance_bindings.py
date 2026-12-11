@@ -124,6 +124,7 @@ class PublicScheduleBinding(unittest.TestCase):
                     )
                     for name in (
                         'catchup_preserves_request_order_and_holds',
+                        'evaluation_only_replays_and_launches',
                         'pending_recovers_selectors_after_reply_loss',
                         'skip_competes_with_admission',
                         'skip_preserves_original_and_drains',

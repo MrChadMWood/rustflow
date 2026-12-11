@@ -604,6 +604,80 @@ fn wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch() {
 }
 
 #[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock evaluation-only daily backfill"]
+fn wheel_installed_ordinary_daily_evaluation_only_replays_and_launches() {
+    let owner = Operator::new();
+    let first = owner.step("evaluation-provision", OBSERVED, Some(0));
+    let cut = owner.provision(&first);
+    let profile: Value = serde_json::from_slice(&fs::read(first).unwrap()).unwrap();
+    let pinned = owner.pinned_profile("evaluation-only", profile.clone(), &cut);
+    let crossed_cut = CatalogTaskCut {
+        definition: blob_digest(b"other definition"),
+        ..cut
+    };
+    let crossed = owner.pinned_profile("evaluation-crossed", profile, &crossed_cut);
+    let plan = owner.scratch.0.join("plan.json");
+    let inputs = owner.scratch.0.join("inputs.json");
+    let offline_plan = plan.with_extension("offline");
+    let offline_inputs = inputs.with_extension("offline");
+    fs::rename(&plan, &offline_plan).unwrap();
+    fs::rename(&inputs, &offline_inputs).unwrap();
+
+    run(
+        &owner.flow,
+        "schedule",
+        "wake-once",
+        &crossed,
+        &["--evaluate-only"],
+        false,
+    );
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap().revision, 0);
+    owner.discard_reply("wake-once", &pinned, &["--evaluate-only"]);
+    let report = owner.call("resolve", &pinned, &[]);
+    assert_eq!(report["acceptance"]["status"], "retained");
+    assert_eq!(report["admission"]["status"], "inconclusive");
+    assert_eq!(report["acceptance"]["result"]["observed_utc"], OBSERVED);
+    let evaluation = report["acceptance"]["result"]["id"].as_str().unwrap();
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap().revision, 1);
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run(TRIGGER, DAY_TWO)
+            .unwrap()
+            .is_none()
+    );
+    let (file, sealed) = owner.select(&pinned, &[&format!("{evaluation}:2")]);
+    let launch = [file.to_str().unwrap(), sealed["pin"].as_str().unwrap(), "2"];
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-launch",
+        &pinned,
+        &launch,
+        false,
+    );
+    assert!(!owner.scratch.0.join("entered").exists());
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run(TRIGGER, DAY_TWO)
+            .unwrap()
+            .is_none()
+    );
+
+    fs::rename(offline_plan, plan).unwrap();
+    fs::rename(offline_inputs, inputs).unwrap();
+    let receipt = owner.call("backfill-launch", &pinned, &launch);
+    assert_eq!(receipt["status"], "accepted");
+    assert_eq!(receipt["returned"], false);
+    assert_eq!(owner.call("backfill-launch", &pinned, &launch), receipt);
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n"
+    );
+}
+
+#[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with the stock sparse daily backfill"]
 fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
     let owner = Operator::new();

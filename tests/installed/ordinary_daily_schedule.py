@@ -27,6 +27,7 @@ def main():
             (
                 "wheel_installed_ordinary_daily",
                 (
+                    "wheel_installed_ordinary_daily_evaluation_only_replays_and_launches",
                     "wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold",
                     "wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members",
                     "wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains",

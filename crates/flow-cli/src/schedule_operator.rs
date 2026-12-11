@@ -56,6 +56,20 @@ enum Operation<'a> {
     },
 }
 
+impl Operation<'_> {
+    fn uses_pinned_cut(&self, config: &Config) -> bool {
+        config.has_target_pins()
+            && matches!(
+                self,
+                Self::Pending { .. }
+                    | Self::Resolve(None)
+                    | Self::Wake {
+                        evaluate_only: true
+                    }
+            )
+    }
+}
+
 type AdmissionReader<'a> = dyn FnOnce(
         &Path,
         &SqliteTaskStore,
@@ -153,7 +167,7 @@ pub(crate) fn execute_with_cut(
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
     let config = read_profile(Path::new(path))?;
-    let cut = if matches!(operation, Operation::Pending { .. }) && config.has_target_pins() {
+    let cut = if operation.uses_pinned_cut(&config) {
         None
     } else {
         ordinary_cut(&config)?
@@ -219,7 +233,8 @@ fn execute_operation(
     if (wake && !config.wake.as_ref().is_some_and(Wake::is_valid))
         || (matches!(operation, Operation::Provision { .. }) && request_key.is_none())
         || (pending && config.orders().is_some())
-        || (!pending && config.ordinary_root.is_some() != ordinary_cut.is_some())
+        || (!operation.uses_pinned_cut(&config)
+            && config.ordinary_root.is_some() != ordinary_cut.is_some())
     {
         return Err(INVALID);
     }
@@ -236,7 +251,7 @@ fn execute_operation(
             typed.cut(&config, &deployment, key)?
         })
     } else {
-        if evaluate_only {
+        if evaluate_only && !(config.ordinary_root.is_some() && config.has_target_pins()) {
             return Err(INVALID);
         }
         ordinary_cut
