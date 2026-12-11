@@ -197,6 +197,39 @@ def check_journey(root, flow, python, env, pg=None):
         )
         unchanged(label)
 
+    def refuse_damaged_copy(label, db, cas, backup, asset, unchanged, *, sqlite, postgres):
+        if pg:
+            damaged = "restore_" + label.replace("-", "_")
+            pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {db}")
+            require(pg.sql(damaged, postgres).strip() == "UPDATE 1", label)
+        else:
+            damaged = root / f"{label}.sqlite"
+            with (
+                closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as original,
+                closing(sqlite3.connect(damaged)) as copy,
+                copy,
+            ):
+                original.backup(copy)
+                require(copy.execute(*sqlite).rowcount == 1, label)
+            damaged.chmod(0o400)
+        before = snapshot(damaged)
+        refuse(label, cli(damaged, cas, backup, asset), damaged, cas, unchanged)
+        require(snapshot(damaged) == before, f"{label}: refusal changed the damaged ledger")
+
+    def refuse_damaged_bundle(label, db, cas, backup, asset, unchanged, bundle):
+        # Keep the bundle canonical and its digest valid so that the output
+        # contract, not a parse or digest error, has to reject the evidence.
+        encoded = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode()
+        digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
+        refuse_damaged_copy(
+            label, db, cas, backup, asset, unchanged,
+            sqlite=("UPDATE accepted SET bundle = ?, digest = ?", (encoded, digest)),
+            postgres=(
+                "UPDATE flow_native_v1.acceptance "
+                f"SET bundle = decode('{encoded.hex()}', 'hex'), outcome = '{digest}'"
+            ),
+        )
+
     original, db, cas, unchanged = seed("single")
     evidence = original["materialization"]
     artifact = evidence["artifact"]
@@ -390,39 +423,9 @@ def check_journey(root, flow, python, env, pg=None):
                 if output["artifact"] == batch[ASSET]["artifact"]
             )
             other["binding"] = "asset_binding:sha256:" + "0" * 64
-            encoded = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode()
-            digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
-            if pg:
-                damaged = "restore_crossed_sibling"
-                pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {db}")
-                require(
-                    pg.sql(
-                        damaged,
-                        "UPDATE flow_native_v1.acceptance "
-                        f"SET bundle = decode('{encoded.hex()}', 'hex'), outcome = '{digest}'",
-                    ).strip() == "UPDATE 1",
-                    "did not cross exactly one sibling bundle",
-                )
-            else:
-                damaged = root / "crossed-sibling.sqlite"
-                with (
-                    closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as original,
-                    closing(sqlite3.connect(damaged)) as copy,
-                    copy,
-                ):
-                    original.backup(copy)
-                    require(
-                        copy.execute("UPDATE accepted SET bundle = ?, digest = ?", (encoded, digest))
-                        .rowcount == 1,
-                        "did not cross exactly one sibling bundle",
-                    )
-                damaged.chmod(0o400)
-            damaged_before = snapshot(damaged)
-            refuse(
-                "crossed sibling binding",
-                cli(damaged, cas, backup, selected), damaged, cas, unchanged,
+            refuse_damaged_bundle(
+                "crossed-sibling-binding", db, cas, backup, selected, unchanged, bundle,
             )
-            require(snapshot(damaged) == damaged_before, "refusal changed the damaged ledger")
 
         inspect = [flow, "inspect-materialization", selected, *backend(db)]
         original_projection = {**seeded, "asset": selected}
@@ -462,9 +465,97 @@ def check_journey(root, flow, python, env, pg=None):
     for count in (2, 3, 4):
         verify_sibling_batch(count)
 
+    def verify_mixed(label, asset, empty, payload):
+        seeded, db, cas, unchanged = seed(
+            label, assets=(ASSET, OTHER), flags=("--empty-asset", empty),
+            body=f"return {{{asset!r}: {payload!r}, {empty!r}: COMPLETED_EMPTY}}",
+        )
+        [(task, commit, succeeded, bundle, pending)] = receipts(db, pg)
+        batch = seeded["mixed_outputs"]
+        [record] = batch["materialized"].values()
+        require(
+            seeded["status"] == "succeeded" and task == "producer"
+            and succeeded == pending == 1 and record["commit"] == commit
+            and set(batch["materialized"]) == {asset}
+            and batch["completed_empty"] == {empty: {"commit": commit}},
+            "mixed roles must come from the same accepted commit",
+        )
+        target = artifact_path(cas, record["artifact"])
+        require(list(cas.glob("*/blob-*")) == [target], "empty slot has a storage object")
+        require(target.read_bytes() == payload, "wrong materialized bytes")
+        backup = root / f"{label}-backup"
+        backup.write_bytes(payload)
+        entries = set(cas_snapshot(cas))
+        target.unlink()
+        empty_backup = root / "completed-empty-backup"
+        empty_backup.write_bytes(b"")
+        refuse("empty role with exact artifact bytes", cli(db, cas, backup, empty), db, cas, unchanged)
+        refuse("empty role with zero bytes", cli(db, cas, empty_backup, empty), db, cas, unchanged)
+        refuse(
+            "missing mixed backup", cli(db, cas, root / "missing-mixed-backup", asset),
+            db, cas, unchanged,
+        )
+
+        if payload:
+            wrong = root / "wrong-mixed-backup"
+            wrong.write_bytes(corrupt)
+            refuse("incorrect mixed backup", cli(db, cas, wrong, asset), db, cas, unchanged)
+            target.write_bytes(corrupt)
+            target.chmod(0o400)
+            refuse("corrupt occupied mixed target", cli(db, cas, backup, asset), db, cas, unchanged)
+            target.unlink()
+
+            [published] = [row for row in bundle["outputs"] if row["kind"] == "materialized"]
+            [vacant] = [row for row in bundle["outputs"] if row["kind"] == "completed_empty"]
+            published["kind"], vacant["kind"] = vacant["kind"], published["kind"]
+            vacant["artifact"] = published.pop("artifact")
+            refuse_damaged_bundle(
+                "crossed-mixed-bundle", db, cas, backup, asset, unchanged, bundle,
+            )
+            pin = json.dumps({"declared_assets": sorted((ASSET, OTHER)), "empty_asset": asset},
+                             separators=(",", ":"))
+            refuse_damaged_copy(
+                "crossed-mixed-pin", db, cas, backup, asset, unchanged,
+                sqlite=("UPDATE invocation SET preview_materialization_assets = ?", (pin,)),
+                postgres=f"UPDATE flow_native_v1.preview_materialization_v1 SET plan = '{pin}'",
+            )
+            refuse_damaged_copy(
+                "invalid-mixed-scope", db, cas, backup, asset, unchanged,
+                sqlite=(
+                    "UPDATE declared_write SET kind = 'resource' "
+                    "WHERE name = (SELECT min(name) FROM declared_write)", (),
+                ),
+                postgres=(
+                    "UPDATE flow_native_v1.write_anchor SET kind = 'resource' "
+                    "WHERE name = (SELECT min(name) FROM flow_native_v1.write_anchor)"
+                ),
+            )
+
+        expected = dict(version=1, task=task, asset=asset, commit=commit, artifact=record["artifact"])
+        require(
+            json.loads(invoke("restore mixed output", cli(db, cas, backup, asset), db)) == expected,
+            "mixed repair did not retain the selected output and original commit",
+        )
+        restored = cas_snapshot(cas)
+        require(set(restored) == entries and target.read_bytes() == payload, "wrong repair footprint")
+        require(
+            json.loads(invoke("replay mixed repair via SDK", sdk(db, cas, backup, asset), db))
+            == expected and cas_snapshot(cas) == restored,
+            "mixed repair replay did not reuse the object",
+        )
+        for key in (asset, empty):
+            inspect = [flow, "inspect-materialization", key, *backend(db)]
+            require(
+                json.loads(invoke("inspect repaired mixed batch", inspect, db)) == {**seeded, "asset": key},
+                "repair changed mixed batch evidence",
+            )
+        unchanged("mixed repair and replay")
+
+    verify_mixed("mixed", ASSET, OTHER, PAYLOAD)
+    verify_mixed("mixed-zero-byte-object", OTHER, ASSET, b"")
+
     # For every excluded route with accepted bytes, remove its selected blob and
     # supply an exact copy. A size/digest failure cannot masquerade as refusal.
-    read = 'Path("producer-input").read_bytes()'
     for label, options in (
         ("ordinary run", {"verb": "run"}),
         ("failed materialization", {"body": "raise RuntimeError()", "code": 1}),
@@ -472,14 +563,6 @@ def check_journey(root, flow, python, env, pg=None):
         (
             "single selected subset",
             {"assets": (OTHER, ASSET), "subset": True, "flags": ("--asset", ASSET)},
-        ),
-        (
-            "mixed batch",
-            {
-                "assets": (ASSET, OTHER),
-                "flags": ("--empty-asset", OTHER),
-                "body": f"return {{{ASSET!r}: {read}, {OTHER!r}: COMPLETED_EMPTY}}",
-            },
         ),
         (
             "completed-empty",
@@ -507,7 +590,6 @@ def check_journey(root, flow, python, env, pg=None):
             evidence = {
                 "single-output graph": lambda: seeded["producer"]["materialization"],
                 "single selected subset": lambda: seeded["materialization"],
-                "mixed batch": lambda: seeded["mixed_outputs"]["materialized"][ASSET],
             }[label]()
             require(evidence["commit"], f"{label}: missing accepted commit")
             reference = evidence["artifact"]

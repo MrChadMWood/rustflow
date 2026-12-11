@@ -183,7 +183,7 @@ fn restore_target_requires_the_exact_binding_of_every_sibling() {
 
 #[test]
 fn restore_target_refuses_unsupported_accepted_shapes() {
-    for shape in ["dag", "subset", "mixed", "completed_empty"] {
+    for shape in ["dag", "subset", "completed_empty"] {
         let scratch = Scratch::new("preview-materialization-restore-sibling");
         let path = scratch.path().join("native");
         let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
@@ -191,13 +191,6 @@ fn restore_target_refuses_unsupported_accepted_shapes() {
         let plan = match shape {
             "dag" => plan(),
             "subset" => subset_plan(&[ASSET, SIBLING], ASSET).unwrap(),
-            "mixed" => PreviewMaterialization::new_mixed(
-                "producer",
-                &revision,
-                &[ASSET.into(), SIBLING.into()],
-                SIBLING,
-            )
-            .unwrap(),
             "completed_empty" => {
                 PreviewMaterialization::new_completed_empty("producer", &revision, ASSET).unwrap()
             }
@@ -221,16 +214,12 @@ fn restore_target_refuses_unsupported_accepted_shapes() {
         let cas = storage(&scratch);
         let refs = batch_refs(&cas);
         let bundle = match shape {
-            "mixed" => plan.mixed_bundle(refs[ASSET].clone()).unwrap(),
             "completed_empty" => plan.completed_empty_bundle().unwrap(),
             _ => plan.bundle(refs[ASSET].clone()).unwrap(),
         };
         let completion = command(admission, &bundle);
         match shape {
             "completed_empty" => store.complete_empty_outputs(&completion, &bundle).unwrap(),
-            "mixed" => store
-                .complete_preview_mixed(&completion, &bundle, &cas, MAX_ARTIFACT_BYTES, deadline())
-                .unwrap(),
             _ => store
                 .complete_local_materializations(
                     &completion,

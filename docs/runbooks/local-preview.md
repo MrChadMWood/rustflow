@@ -508,14 +508,18 @@ evidence but does not report follower status.
 ### Restore missing bytes for one materialization
 
 On SQLite or dedicated local PostgreSQL 16, use this command for one accepted,
-required asset from a standalone whole batch of one to four outputs, or the
-sole output of the closed dependent scalar chain A → B → producer. A single
-native read verifies the producer receipt and every required binding and
-artifact reference in the accepted batch before selecting the requested key.
-For the chain it also verifies the preserved input bindings and both original
-scalar receipts. You need the original trusted database and private artifact
-store, plus an independent regular file containing the exact accepted bytes
-of the selected output (up to 2 KiB; the batch limit remains 2 KiB total).
+required asset from a standalone whole batch of one to four outputs, the real
+output of a standalone mixed pair, or the sole output of the closed dependent
+scalar chain A → B → producer. A single native read verifies the producer
+receipt and every required binding in the accepted batch before selecting the
+requested key. For a mixed pair it verifies both coverage roles at the same
+accepted commit. The completed-empty sibling has no repairable bytes, even
+if the backup is empty. A real zero-byte artifact is still repairable.
+For the dependent chain the read also verifies the preserved input bindings
+and both original scalar receipts. You need the original trusted database
+and private artifact store, plus an independent regular file containing the
+exact accepted bytes of the selected output (up to 2 KiB; the batch limit
+remains 2 KiB total).
 Use `inspect-materialization` with the same backend selector to find the
 retained commit and artifact reference even when the bytes are missing.
 
@@ -545,9 +549,8 @@ it with this command. Wrong backup bytes and unknown or unaccepted keys are
 refused. No backup means no restoration. An unusable acknowledgement does not
 prove the object was not installed; the SDK does not retry automatically.
 
-This is not database recovery or activation. It does not support
-other graph shapes, subset selection, mixed outcomes,
-completed-empty outcomes (which have no bytes), or distributed storage. Use
+This is not database recovery or activation. It does not support other graph
+shapes, subset selection, completed-empty slots, or distributed storage. Use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 instead for a task's own accepted artifact result, not a materialized asset.
 

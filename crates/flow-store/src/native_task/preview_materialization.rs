@@ -126,6 +126,15 @@ impl PreviewMaterialization {
             && self.assets.iter().any(|key| key == asset)
     }
 
+    /// Check only the declared artifact role. Repair still requires a settled
+    /// native receipt and validation of the complete accepted output contract.
+    pub fn has_restore_artifact_slot(&self, asset: &str) -> bool {
+        self.requires_whole_materialization(asset)
+            || self
+                .mixed_empty_asset()
+                .is_some_and(|empty| asset != empty && self.assets.iter().any(|key| key == asset))
+    }
+
     /// Bind an exact single-output no-input invocation.
     pub fn new(task: &str, revision: &str, asset: &str) -> Result<Self> {
         Self::new_batch(task, revision, &[asset.into()])
@@ -194,24 +203,20 @@ impl PreviewMaterialization {
         self.mixed.as_ref().map(|(_, contract)| contract)
     }
 
-    /// Project the validated mixed batch from a retained acceptance receipt.
-    pub fn mixed_evidence(
+    /// Verify both pinned roles in a mixed bundle from one retained receipt.
+    pub fn mixed_records(
         &self,
         commit: &str,
         bundle: &ResultBundle,
-    ) -> Result<PreviewMixedOutputEvidence> {
+    ) -> Result<PreviewMixedOutputRecords> {
         let (pin, contract) = self.mixed.as_ref().ok_or(CommandError::Format)?;
         if !valid_key(commit) || !valid_mixed_bundle(bundle) || !contract.matches(bundle) {
             return Err(CommandError::Format);
         }
-        Ok(PreviewMixedOutputEvidence {
-            materialized: report_materializations(self.materializations_by_asset(commit, bundle)?),
-            completed_empty: BTreeMap::from([(
-                pin.empty_asset.clone(),
-                PreviewCompletedEmptyEvidence {
-                    commit: commit.into(),
-                },
-            )]),
+        Ok(PreviewMixedOutputRecords {
+            materialized: self.materializations_by_asset(commit, bundle)?,
+            empty_asset: pin.empty_asset.clone(),
+            commit: commit.into(),
         })
     }
 
@@ -544,6 +549,31 @@ pub struct PreviewMixedOutputEvidence {
     pub completed_empty: BTreeMap<String, PreviewCompletedEmptyEvidence>,
 }
 
+/// One verified materialization and one completed-empty slot from the same commit.
+pub struct PreviewMixedOutputRecords {
+    materialized: BTreeMap<String, NativeMaterialization>,
+    empty_asset: String,
+    commit: String,
+}
+
+impl PreviewMixedOutputRecords {
+    pub fn into_materialization(mut self, asset: &str) -> Option<NativeMaterialization> {
+        self.materialized.remove(asset)
+    }
+
+    pub fn into_evidence(self) -> PreviewMixedOutputEvidence {
+        PreviewMixedOutputEvidence {
+            materialized: report_materializations(self.materialized),
+            completed_empty: BTreeMap::from([(
+                self.empty_asset,
+                PreviewCompletedEmptyEvidence {
+                    commit: self.commit,
+                },
+            )]),
+        }
+    }
+}
+
 /// Exact native acceptance of completed-empty coverage, not a materialization.
 #[derive(Debug, Serialize)]
 pub struct PreviewCompletedEmptyEvidence {
@@ -785,7 +815,7 @@ impl SqliteTaskStore {
     }
 
     /// Read the exact accepted local artifact (task, commit, reference) for one
-    /// required output of a standalone full producer or the dependent scalar chain.
+    /// artifact output of a standalone whole or mixed producer or the dependent scalar chain.
     /// Checks the same native proof as inspection in one read snapshot. It never accesses the
     /// CAS, changes metadata, or grants execution or publication authority.
     pub fn preview_materialization_restore_target(
@@ -811,15 +841,17 @@ impl SqliteTaskStore {
             (graph.producer.invocation.id.task, record)
         } else {
             let (plan, stored, check) = read_standalone_producer(&tx, asset)?;
-            if !plan.requires_whole_materialization(asset) {
+            if !plan.has_restore_artifact_slot(asset) {
                 return Err(Rejection::Conflict.into());
             }
             let (inspected, _) =
                 inspect_standalone(&tx, &self.deployment, asset, &plan, &stored, check)?;
-            let ProducerInspection::Materialized(mut records) = inspected else {
-                return Err(Rejection::Conflict.into());
-            };
-            let record = records.remove(asset).ok_or(CommandError::Format)?;
+            let record = match inspected {
+                ProducerInspection::Materialized(mut records) => records.remove(asset),
+                ProducerInspection::Mixed(records) => records.into_materialization(asset),
+                _ => return Err(Rejection::Conflict.into()),
+            }
+            .ok_or(CommandError::Format)?;
             (plan.invocation.id.task, record)
         };
         tx.commit()?;
@@ -1133,7 +1165,7 @@ enum ProducerInspection {
     NoSuccess(&'static str),
     Materialized(BTreeMap<String, NativeMaterialization>),
     CompletedEmpty(PreviewCompletedEmptyEvidence),
-    Mixed(PreviewMixedOutputEvidence),
+    Mixed(PreviewMixedOutputRecords),
 }
 
 impl ProducerInspection {
@@ -1175,7 +1207,7 @@ impl ProducerInspection {
                     }
                 }
                 Self::CompletedEmpty(evidence) => report.completed_empty = Some(evidence),
-                Self::Mixed(evidence) => report.mixed_outputs = Some(evidence),
+                Self::Mixed(records) => report.mixed_outputs = Some(records.into_evidence()),
             }
         }
         Ok(report)
@@ -1257,7 +1289,7 @@ fn inspect_producer(
                             commit: completion.commit,
                         })
                     } else if plan.mixed.is_some() {
-                        Mixed(plan.mixed_evidence(&completion.commit, &bundle)?)
+                        Mixed(plan.mixed_records(&completion.commit, &bundle)?)
                     } else {
                         Materialized(
                             plan.materialized_records(&completion.commit, &bundle)

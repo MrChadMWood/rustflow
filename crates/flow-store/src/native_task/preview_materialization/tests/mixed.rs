@@ -211,6 +211,29 @@ fn preview_mixed_publishes_one_atomic_batch_and_replays_without_cas() {
         );
     }
     assert!(reader.inspect_preview_materialization(UNSELECTED).is_err());
+    // The real zero-byte artifact remains an exact repair target; the other
+    // slot has completed-empty coverage rather than a zero-byte object.
+    assert_eq!(
+        reader
+            .preview_materialization_restore_target(ASSET)
+            .unwrap(),
+        ("producer".into(), request.commit.clone(), reference)
+    );
+    assert!(matches!(
+        reader.preview_materialization_restore_target(SIBLING),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET digest = ?1, bundle = ?2",
+            params![swapped.outcome_digest(), swapped.canonical_bytes()],
+        )
+        .unwrap();
+    assert!(matches!(
+        reader.preview_materialization_restore_target(ASSET),
+        Err(CommandError::Format)
+    ));
 }
 
 #[test]
@@ -281,6 +304,10 @@ fn preview_mixed_loss_holds_both_scopes_and_remains_nonrestorable() {
             store.hold_preview_mixed(&fence).unwrap();
         }
         status(&store, "held");
+        assert!(matches!(
+            store.preview_materialization_restore_target(SIBLING),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
         assert!(matches!(
             store.hold_preview_mixed(&fence),
             Err(CommandError::Rejected(Rejection::Stale))

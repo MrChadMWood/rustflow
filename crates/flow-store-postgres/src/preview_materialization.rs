@@ -25,7 +25,7 @@ use flow_store::{
             DependentScalarPlan, InstalledMaterializationGraphPlan, MaterializationGraphPlan,
             PreviewCompletedEmptyEvidence, PreviewMaterialization, PreviewMaterializationDag,
             PreviewMaterializationReport, PreviewMaterializationSelection,
-            PreviewMixedOutputEvidence, PreviewSuppliedInput, RetainedMaterializationDag,
+            PreviewMixedOutputRecords, PreviewSuppliedInput, RetainedMaterializationDag,
             preview_outputs, report_materializations,
         },
     },
@@ -395,7 +395,7 @@ impl PostgresTasks {
     }
 
     /// Read the exact accepted local artifact (task, commit, reference) for one
-    /// required output of a standalone full producer or the dependent scalar chain.
+    /// artifact output of a standalone whole or mixed producer or the dependent scalar chain.
     /// Uses the same read-only snapshot and retained proof as inspection, without opening the
     /// CAS or granting execution or publication authority.
     pub fn preview_materialization_restore_target(
@@ -404,20 +404,20 @@ impl PostgresTasks {
     ) -> Result<(String, String, ArtifactRef), Error> {
         inspect_snapshot(client, asset, |tx, deployment, graph, active| {
             let plan = &graph.plan;
-            let dependent = graph
-                .dag
-                .as_ref()
-                .and_then(InstalledMaterializationGraphPlan::dependent_chain)
-                .is_some();
-            if !(graph.full_standalone || dependent && plan.assets().len() == 1)
-                || !plan.requires_whole_materialization(asset)
-            {
+            let supported = graph.dag.as_ref().map_or_else(
+                || graph.full_standalone || plan.mixed_contract().is_some(),
+                |dag| dag.dependent_chain().is_some() && plan.assets().len() == 1,
+            );
+            if !supported || !plan.has_restore_artifact_slot(asset) {
                 return Err(Rejection::Conflict.into());
             }
-            let Some(mut materialized) = read_producer(tx, deployment, graph, active)?.materialized
-            else {
-                return Err(Rejection::Conflict.into());
-            };
+            let accepted = read_producer(tx, deployment, graph, active)?;
+            let record = match (accepted.materialized, accepted.mixed_outputs) {
+                (Some(mut materialized), None) => materialized.records.remove(asset),
+                (None, Some(mixed)) => mixed.into_materialization(asset),
+                _ => return Err(Rejection::Conflict.into()),
+            }
+            .ok_or(Error::Invariant)?;
             let count = plan.assets().len() as i64;
             if !tx
                 .query_one(
@@ -428,7 +428,6 @@ impl PostgresTasks {
             {
                 return Err(Error::Invariant);
             }
-            let record = materialized.records.remove(asset).ok_or(Error::Invariant)?;
             Ok((
                 plan.invocation.id.task.clone(),
                 record.commit,
@@ -1109,7 +1108,7 @@ fn inspect(
         materialization,
         materializations,
         selection: selection.cloned(),
-        mixed_outputs,
+        mixed_outputs: mixed_outputs.map(PreviewMixedOutputRecords::into_evidence),
         supplied_inputs,
         completed_empty,
     })
@@ -1119,7 +1118,7 @@ struct ProducerState {
     status: &'static str,
     materialized: Option<MaterializedProducer>,
     completed_empty: Option<PreviewCompletedEmptyEvidence>,
-    mixed_outputs: Option<PreviewMixedOutputEvidence>,
+    mixed_outputs: Option<PreviewMixedOutputRecords>,
 }
 
 struct MaterializedProducer {
@@ -1233,7 +1232,7 @@ fn read_producer(
                             "succeeded"
                         } else if plan.mixed_contract().is_some() {
                             mixed_outputs = Some(
-                                plan.mixed_evidence(commit, &bundle)
+                                plan.mixed_records(commit, &bundle)
                                     .map_err(|_| Error::Invariant)?,
                             );
                             "succeeded"

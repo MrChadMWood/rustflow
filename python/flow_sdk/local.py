@@ -3066,12 +3066,15 @@ def restore_materialization_artifact(
     Select the existing SQLite db or postgres=True for the PostgreSQL database
     configured in RUSTFLOW_POSTGRES_DSN over a trusted local Unix socket.
     Pass the exact asset key, a file containing a copy of the accepted bytes
-    (up to 2 KiB), and the original private artifact store. Select one output
-    of a standalone producer's accepted whole batch of one to four required
-    outputs, or the sole output of the closed dependent scalar A → B → producer
-    chain with verified original input receipts. Other graphs, subset
-    selection, mixed and completed-empty outcomes are outside this operation.
-    No source, task execution, database mutation, or overwrite is involved.
+    (up to 2 KiB), and the original private artifact store. Select an output
+    of an accepted standalone whole batch of one to four required outputs,
+    the materialized output of an accepted standalone mixed pair, or the sole
+    output of the closed dependent scalar A → B → producer chain. The original
+    receipt and the complete output contract are verified, including the
+    mixed pair's completed-empty role or the chain's original input receipts.
+    Other graphs, subset selection and completed-empty slots are outside this
+    operation. No source, task execution, database mutation, or overwrite is
+    involved.
 
     Return a version-1 report with the producer task, exact asset key,
     retained commit, and local artifact reference. LocalCommandError means
