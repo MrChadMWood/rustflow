@@ -973,6 +973,82 @@ pins documented in the repository's `web/catalog/README.md`. The sealed
 generation can show a later empty poll alongside a prior confirmed load and
 a distinct held successor.
 
+### Replay local OpenLineage segments
+
+The stock wheel can record OpenLineage 2-0-2 observations in a separate,
+owner-private SQLite journal. This route currently requires a local Btrfs
+workspace on Linux x86-64 and the journal's verified SQLite build. It uses
+fixed limits, including 16 KiB per source object or event frame. Use only
+authorized nonsecret bytes: raw events and extension facets are retained.
+
+Create a private producer directory (mode `0700`) and choose a new workspace
+path under a trusted parent. Use a distinct `command:r128:` followed by 32
+lowercase hexadecimal digits for each new `INTENT`. Retain those IDs for
+retry.
+
+```sh
+umask 077
+flow observation init "$WORKSPACE" "$INIT_INTENT" > init.json
+```
+
+Save the following shape in a mode-`0600` `registration.json`. Use the
+`operational_profile_id` from `init.json` for `PROFILE_ID` and its
+`openlineage_bundle_digest` for both `BUNDLE_DIGEST` values:
+
+```json
+{
+  "wire": "rf-local-indexed-observation-dev/1",
+  "source": {
+    "schema_version": 1,
+    "profile": "INDEXED_BATCHES/1",
+    "source_id": "orders",
+    "locator_scope": "direct-local-files",
+    "privacy_policy_id": "EXACT_NONSECRET_OBSERVATION_V1",
+    "source_policy_id": "immutable-generation/1",
+    "operational_profile_id": "PROFILE_ID",
+    "producer_registration_id": "orders-owner-registration"
+  },
+  "producer_id": "orders-producer",
+  "generation_id": "first",
+  "head_locator": "head.json",
+  "producer_order_contract": "rf-generation-u64-order/1",
+  "event_key_contract": null,
+  "event_schema_bundle_digest": "BUNDLE_DIGEST",
+  "facet_schema_bundle_digest": "BUNDLE_DIGEST",
+  "required_facets": [],
+  "head_policy": "exclusive-owner-replace/1",
+  "framing": "openlineage-2-0-2-jsonl/1"
+}
+```
+
+```sh
+flow observation register "$WORKSPACE" "$SOURCE_INTENT" "$PRODUCER_DIR" registration.json
+flow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
+```
+
+Use the installed `flow_sdk.observations.publish_openlineage_segment` with
+that registration and the exact bytes of a completed segment. Each JSONL
+record must end in LF; keep an incomplete tail in the producer's own
+active file. Use a fresh locator for every immutable segment, pass the
+previous head on rotation, and set `seal=True` only to close the generation.
+`COMPLETE` is a reported event, not a seal. The JSON framing
+`openlineage-2-0-2-json/1` accepts one document per segment.
+
+```sh
+flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR"
+flow observation inspect "$WORKSPACE" "$CATALOG_INTENT"
+flow observation lineage-snapshot "$WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
+flow observation intent "$WORKSPACE" "$STEP_INTENT"
+```
+
+Check the turn status: `APPLIED` records the exact bytes and advances the
+applied cursor; `POISON` retains a refusal without applying even a valid
+prefix. Publication order permits late event timestamps. Inspection and
+historical intent lookup need the journal only. Retrying a committed step
+with the same intent and catalog returns the original turn without reading
+the producer directory. The route does not follow mutable tails, fetch
+schema URLs, or grant native task or publication authority.
+
 ### Export retained SQLite history
 
 On Linux development wheels, the deployment owner can export native task

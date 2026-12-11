@@ -29,7 +29,7 @@ TARGET = "x86_64-unknown-linux-gnu"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 PYTHON_MODULES = (
     "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
-    "_local_repair.py", "_local_object.py", "_local_deferral_worker.py",
+    "_local_repair.py", "_local_object.py", "_local_deferral_worker.py", "observations.py",
 )
 NATIVE = "flow_sdk/_bin/flow-local"
 SEMANTIC_YIELD_NATIVE = "flow_sdk/_bin/flow-local-semantic-yield"

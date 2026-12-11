@@ -603,6 +603,28 @@ def main(argv=None):
     inspect_pack.add_argument("layout_pin", metavar="LAYOUT_PIN", help="owner-private packed layout pin file")
     inspect_pack.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with two manifest pins")
     inspect_pack.add_argument("--run", required=True, metavar="RUN", help="exact run to inspect")
+    observation = commands.add_parser(
+        "observation", help="record or inspect immutable local OpenLineage segments", allow_abbrev=False
+    )
+    observation_commands = observation.add_subparsers(dest="operation", required=True)
+    observation_operands = {}
+    for verb, help_text, operands in (
+        ("init", "initialize an owner-private observation workspace", ("intent",)),
+        ("register", "enroll an exact local source generation", ("intent", "directory", "registration")),
+        ("catalog", "select one registered source generation", ("intent", "source_intent")),
+        ("step", "apply one bounded turn or resolve its retained receipt", ("intent", "catalog", "directory")),
+        ("inspect", "read retained observations without the producer", ("catalog",)),
+        ("lineage-snapshot", "read exact source-scoped lineage without the producer", ("catalog", "source_intent")),
+        ("intent", "read an exact historical receipt without the producer", ("intent",)),
+    ):
+        observation_operands[verb] = operands
+        operation = observation_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        operation.add_argument("workspace", metavar="WORKSPACE", type=os.path.abspath)
+        for operand in operands:
+            if operand in ("directory", "registration"):
+                operation.add_argument(operand, metavar=operand.upper(), type=os.path.abspath)
+            else:
+                operation.add_argument(operand, metavar=operand.upper())
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -860,6 +882,11 @@ def main(argv=None):
             request = [
                 "inspect-placement", options.run, options.revision, options.task,
                 options.worker_incarnation, *local._backend_args(options.db, options.postgres),
+            ], None
+        elif options.command == "observation":
+            request = [
+                "observation", options.operation, options.workspace,
+                *(getattr(options, name) for name in observation_operands[options.operation]),
             ], None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]

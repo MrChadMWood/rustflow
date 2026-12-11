@@ -133,6 +133,7 @@ class LocalPreviewPackage(unittest.TestCase):
             "python/flow_sdk/_local_deferral_worker.py": "fixture = 'checkpoint worker'\n",
             "python/flow_sdk/_local_repair.py": "fixture = 'repair'\n",
             "python/flow_sdk/_local_object.py": "fixture = 'object'\n",
+            "python/flow_sdk/observations.py": "fixture = 'observations'\n",
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
@@ -253,7 +254,7 @@ class LocalPreviewPackage(unittest.TestCase):
         repo = self.root / "source"
         normal = (
             "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
-            "_local_repair.py", "_local_object.py", "_local_deferral_worker.py",
+            "_local_repair.py", "_local_object.py", "_local_deferral_worker.py", "observations.py",
         )
         native = "flow_sdk/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'

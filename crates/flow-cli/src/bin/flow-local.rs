@@ -24,6 +24,9 @@ mod catalog_publication {
 #[path = "../named_operator.rs"]
 mod named_operator;
 #[cfg(target_os = "linux")]
+#[path = "../observation_operator.rs"]
+mod observation_operator;
+#[cfg(target_os = "linux")]
 #[path = "../ordered_status_operator.rs"]
 mod ordered_status_operator;
 #[cfg(target_os = "linux")]
@@ -71,6 +74,7 @@ fn main() -> std::process::ExitCode {
         Some("__ordered_postgres_status") => ordered_status_operator::execute,
         Some("check") => check_operator::execute,
         Some("history") => history_operator::execute,
+        Some("observation") => observation_operator::execute,
         Some("mapped") => runner::mapped::operator::execute,
         _ => return runner::main(),
     };

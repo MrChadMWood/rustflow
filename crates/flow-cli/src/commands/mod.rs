@@ -10,6 +10,7 @@ mod config;
 mod frontend;
 mod init;
 mod observation;
+mod observation_indexed;
 mod plan;
 #[cfg(target_os = "linux")]
 mod protected_plan;

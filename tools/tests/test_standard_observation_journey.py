@@ -1,4 +1,4 @@
-"""Focused CLI/SQLite journey. Run with PYTHONPATH=python FLOW_BINARY=target/debug/flow."""
+"""Run the local journey with the installed wheel and FLOW_INSTALLED_OBSERVATION."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import fcntl
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ from flow_sdk.observations import _canonical, publish_indexed_segment, publish_o
 
 ROOT = Path(__file__).resolve().parents[2]
 FLOW = os.environ.get("FLOW_BINARY")
+INSTALLED_FLOW = os.environ.get("FLOW_INSTALLED_OBSERVATION")
 PINNED_READER = os.environ.get("FLOW_PINNED_OBSERVATION_TEST_BINARY")
 SCHEMA = "https://openlineage.io/spec/2-0-2/OpenLineage.json"
 FACET = "https://openlineage.io/spec/facets/"
@@ -47,7 +49,7 @@ def intent(number):
     return f"command:r128:{number:032x}"
 
 
-@unittest.skipUnless(FLOW, "set FLOW_BINARY to the built flow binary")
+@unittest.skipUnless(INSTALLED_FLOW or FLOW, "set FLOW_INSTALLED_OBSERVATION or FLOW_BINARY")
 class StandardObservationJourney(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -55,6 +57,14 @@ class StandardObservationJourney(unittest.TestCase):
         self.root = Path(tmp.name)
         self.source = self.root / "source"
         self.source.mkdir(mode=0o700)
+        if INSTALLED_FLOW:
+            response = self.call("init-indexed-development", intent=intent(1))
+            self.profile_id = response["operational_profile_id"]
+            self.bundle_digest = response["openlineage_bundle_digest"]
+            self.assertEqual(
+                self.call("init-indexed-development", intent=intent(1)), response,
+            )
+            return
         self.profile = self.root / "profile.json"
         p = json.loads((ROOT / "profiles/candidates/prepared-python-linux-dx008.json").read_bytes())
         del p["profile_id"]
@@ -65,9 +75,34 @@ class StandardObservationJourney(unittest.TestCase):
         p["profile_id"] = "profile:" + digest(b"localflow\0\0\1\0\7profile" + len(raw).to_bytes(8, "big") + raw)
         self.profile.write_text(_canonical(p))
         self.profile_id = p["profile_id"]
+        self.bundle_digest = digest(
+            (ROOT / "crates/flow-model/src/observation/event/openlineage-2-0-2-support.json").read_bytes()
+        )
         self.call("init-indexed-development", intent=intent(1))
 
     def invoke(self, action, **options):
+        if INSTALLED_FLOW:
+            command, operands = {
+                "init-indexed-development": ("init", ("intent",)),
+                "indexed-register": ("register", ("intent", "directory", "registration")),
+                "indexed-catalog": ("catalog", ("intent", "sources")),
+                "indexed-step": ("step", ("intent", "catalog", "directory")),
+                "indexed-inspect": ("inspect", ("catalog",)),
+                "indexed-lineage-snapshot": ("lineage-snapshot", ("catalog", "source_intent")),
+                "intent": ("intent", ("intent",)),
+            }[action]
+            args = [str(Path(INSTALLED_FLOW).resolve()), "observation", command, str(self.root / "store")]
+            args.extend(str(options[key]) for key in operands)
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            result = subprocess.run(args, cwd=self.root, env=env, capture_output=True, check=False, timeout=30)
+            if result.returncode:
+                self.assertEqual(result.stdout, b"")
+                self.assertRegex(result.stderr, rb"\Aflow-local: [A-Z_0-9]+\n\Z")
+                code = result.stderr.decode().strip().removeprefix("flow-local: ")
+                return result, {"data": None, "error": {"code": code}}
+            self.assertEqual(result.stderr, b"")
+            return result, {"data": json.loads(result.stdout)}
         args = [str(Path(FLOW).resolve()), "observation", action, "--json", "--candidate-profile",
                 "--profile", str(self.profile), "--workspace", str(self.root / "store")]
         for key, value in options.items():
@@ -84,20 +119,68 @@ class StandardObservationJourney(unittest.TestCase):
         return response["data"]
 
     def register(self, framing):
-        support = digest((ROOT / "crates/flow-model/src/observation/event/openlineage-2-0-2-support.json").read_bytes())
         reg = dict(wire="rf-local-indexed-observation-dev/1", generation_id="generation", producer_id="publisher",
                    source=dict(schema_version=1, profile="INDEXED_BATCHES/1", source_id="source", locator_scope="direct-local-files",
                                privacy_policy_id="EXACT_NONSECRET_OBSERVATION_V1", source_policy_id="immutable-generation/1",
                                operational_profile_id=self.profile_id, producer_registration_id="registered-publisher"),
                    head_locator="head.json", producer_order_contract="rf-generation-u64-order/1",
                    event_key_contract="rf-generation-event-key/1" if framing == "envelope" else None,
-                   event_schema_bundle_digest=support, facet_schema_bundle_digest=support, required_facets=[],
+                   event_schema_bundle_digest=self.bundle_digest, facet_schema_bundle_digest=self.bundle_digest,
+                   required_facets=[],
                    head_policy="exclusive-owner-replace/1", framing=f"openlineage-2-0-2-{framing}/1")
         path = self.root / "registration.json"
+        path.touch(mode=0o600)
         path.write_text(_canonical(reg))
         self.call("indexed-register", intent=intent(2), directory=self.source, registration=path)
         self.call("indexed-catalog", intent=intent(3), directory=self.source, sources=intent(2))
         return reg
+
+    @unittest.skipUnless(INSTALLED_FLOW, "stock enrollment and dispatch controls")
+    def test_installed_crossed_enrollment_source_and_turn_do_not_apply(self):
+        reg = self.register("jsonl")
+        path = self.root / "registration.json"
+        options = dict(intent=intent(20), directory=self.source, registration=path)
+        for crossed in (
+            dict(reg, source=dict(reg["source"], operational_profile_id="other")),
+            dict(reg, source=dict(reg["source"], profile="SEALED_ATTEMPT/1")),
+            dict(reg, source=dict(reg["source"], profile="SEALED_ATTEMPT/1", locator_scope="sealed-managed-s3/1"),
+                 head_policy="sealed-managed-s3/1", head_locator="sealed-object"),
+        ):
+            path.write_text(_canonical(crossed))
+            result, refused = self.invoke("indexed-register", **options)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(refused["error"]["code"], "UNSUPPORTED_OBSERVATION_CONTRACT")
+        path.write_text(_canonical(reg))
+        path.chmod(0o644)
+        result, refused = self.invoke("indexed-register", **options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(refused["error"]["code"], "INVALID_OBSERVATION_REGISTRATION")
+
+        first = self.snapshot_fixture("first") + b"\n"
+        head = publish_openlineage_segment(self.source, reg, first, locator="first.jsonl")
+        applied = self.step(4)["turn"]
+        progress = self.lineage_snapshot()["applied_progress"]
+        late = self.snapshot_fixture("late", "2025-01-01") + b"\n"
+        publish_openlineage_segment(self.source, reg, late, locator="late.jsonl", previous_head=head)
+        mirror = self.root / "mirror"
+        shutil.copytree(self.source, mirror)
+        refused = self.call("indexed-step", intent=intent(5), catalog=intent(3), directory=mirror)
+        disposition = refused["turn"]["record"]["payload"]["data"]
+        self.assertEqual(disposition["status"], "POISON")
+        self.assertEqual(disposition["retry_key"]["outcome"], "OBSERVATION_SCOPE_MISMATCH")
+        self.assertEqual(disposition["occurrences"], [])
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], progress)
+        self.call("indexed-catalog", intent=intent(21), directory=self.source, sources=intent(2))
+        result, refused = self.invoke("indexed-step", intent=intent(4), catalog=intent(21), directory=mirror)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(refused["error"]["code"], "INTENT_COLLISION")
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], progress)
+        late_turn = self.step(6)["turn"]
+        self.assertEqual(late_turn["record"]["payload"]["data"]["capture_bytes"].encode("latin1"), late)
+        self.source.rename(self.root / "offline")
+        self.assertEqual(self.call("intent", intent=intent(4)), applied)
+        self.assertEqual(self.step(6)["turn"], late_turn)
+        self.assert_no_execution()
 
     def step(self, n):
         return self.call("indexed-step", intent=intent(n), catalog=intent(3), directory=self.source)
@@ -407,7 +490,7 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(self.lineage_snapshot()["applied_progress"], progress)
         self.assert_no_execution()
 
-    @unittest.skipUnless(PINNED_READER, "set FLOW_PINNED_OBSERVATION_TEST_BINARY to the native fixture")
+    @unittest.skipUnless(PINNED_READER and not INSTALLED_FLOW, "requires the staged native snapshot fixture")
     def test_pinned_snapshot_excludes_late_ingestion_and_poison(self):
         reg = self.register("jsonl")
         empty = self.lineage_snapshot()

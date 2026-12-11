@@ -1,22 +1,25 @@
 # Standard OpenLineage on the local observation writer
 
-This development route imports sealed producer snapshots into the existing
+The installed local route imports sealed producer snapshots into the existing
 indexed observation journal. It does not require a listener or start an
 executor. Use it only for explicitly authorized **nonsecret** bytes; SQL,
 URLs, extension data and raw events are retained, not redacted.
 
 ## Publish, ingest and inspect
 
-1. Use an explicit candidate profile and a fresh private workspace with
-   `flow observation init-indexed-development`. Register one private producer
-   directory using `indexed-register` and select its registration intent with
-   `indexed-catalog`. The ordinary registration, manifest and head fields are
-   in [the indexed observation schema](../../schemas/observation-indexed-dev-v1.schema.json).
+1. Use the [stock wheel runbook](../runbooks/local-preview.md#replay-local-openlineage-segments)
+   to initialize a private workspace, register one private local producer
+   directory, and select its registration intent as the catalog's one source.
+   The fixed CLI profile uses the existing indexed genesis, owner lock, journal
+   and projection. It does not accept a `--candidate-profile` override.
+   The ordinary registration, manifest and head fields are in
+   [the indexed observation schema](../../schemas/observation-indexed-dev-v1.schema.json).
 2. In the registration select `openlineage-2-0-2-json/1` for one JSON document
    per segment, or `openlineage-2-0-2-jsonl/1` for one record per LF-terminated
    line (CRLF accepted; no blank lines). Set both bundle digest fields to the
-   SHA-256 of the [support inventory](../../crates/flow-model/src/observation/event/openlineage-2-0-2-support.json),
-   including the `sha256:` prefix. Set `required_facets` to `[]` and
+   `openlineage_bundle_digest` returned by `init`, the SHA-256 of the
+   [support inventory](../../crates/flow-model/src/observation/event/openlineage-2-0-2-support.json).
+   Set `required_facets` to `[]` and
    `event_key_contract` to `null` for these raw framings.
 3. In an owner-controlled directory, publish immutable segment bytes and the
    manifest before replacing the registered head. `publish_openlineage_segment`
@@ -28,33 +31,31 @@ URLs, extension data and raw events are retained, not redacted.
    close it. For trusted producer order or event keys use the separately selected
    `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
    envelope is transport metadata, not part of a standard OpenLineage event.
-4. Run `flow observation indexed-step` with the workspace/profile, exact
-   catalog intent, producer directory and a fresh step intent. A successful
+4. Run `flow observation step` with the workspace, fresh step intent, exact
+   catalog intent and producer directory. An
    `APPLIED` step records the capture, occurrences and applied progress
    together. Reusing the step intent resolves the retained result without
-   source access. `indexed-inspect` reads the passive view at the current
-   cut; `intent` reads an exact historical receipt including the raw capture
-   and per-record byte ranges. A fresh reader does not open producer files
-   or require writer ownership. Overlapping `indexed-step` calls contend for
+   source access. `inspect` reads the passive view at the current cut;
+   `lineage-snapshot` selects the exact registered source within that catalog;
+   `intent` passively reads an exact historical receipt including the raw
+   capture and per-record byte ranges. A fresh reader does not open producer
+   files or require writer ownership. Overlapping `step` calls contend for
    the existing workspace writer lock: a busy caller can look up its original
    intent, and, when it owns the writer, replay that same intent. A closed
    generation yields `CLOSED` for a fresh turn without reading its source.
 
 The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
-constructs the full registration/profile and exercises the public native
-console and SDK publisher. Stage those sources in a private disposable directory:
+uses both the public `flow` entry point and the SDK publisher from the same
+installed wheel. Run it from the repository root, with a private temporary
+directory on Btrfs:
 
 ```sh
-set -eu
-scratch=$(mktemp -d /tmp/opencode/observation-local.XXXXXX)
-mkdir "$scratch/bin" "$scratch/sdk" "$scratch/tmp"
-export CARGO_TARGET_DIR="$scratch/target"
-cargo build --offline --locked -p flow-cli --bin flow
-install -m 755 "$CARGO_TARGET_DIR/debug/flow" "$scratch/bin/flow"
-cp -a python/flow_sdk "$scratch/sdk/flow_sdk"
-FLOW_BINARY="$scratch/bin/flow" PYTHONPATH="$scratch/sdk" TMPDIR="$scratch/tmp" \
-  python3 -B -m unittest -v tools.tests.test_standard_observation_journey
+FLOW_INSTALLED_OBSERVATION="$VENV/bin/flow" TMPDIR="$SCRATCH" \
+  "$VENV/bin/python" -IB -c 'import sys, unittest; sys.path.insert(0, "."); unittest.main(module="tools.tests.test_standard_observation_journey", verbosity=2)'
 ```
+
+The `FLOW_BINARY` mode remains available for development fixtures that use
+the explicit profile, including the separate pinned native reader test.
 
 ## Occurrences, progress and projection
 
@@ -116,8 +117,10 @@ receipt, cursor and projection; the same head reports `POISON_UNCHANGED`
 without reparsing the segment. The malformed seal does not close the applied
 generation. The ordered-envelope case verifies whole-facet replacement by a
 later ordinal with an older timestamp, while `intent` still returns the
-superseded facet in its original event bytes. These checks cover the local
-indexed journal and source-staged console. They do not qualify live mutable
+superseded facet in its original event bytes. The installed fixture also
+refuses a copied producer directory and a crossed catalog on retained-turn
+retry while preserving applied progress. These checks cover the stock local
+indexed journal. They do not qualify live mutable
 tailing, the complete producer/facet or S3 matrix, the projection crash
 window, or Parquet and static catalog export.
 
@@ -167,9 +170,11 @@ The journey also checks that an invalid rename following a valid event, and
 conflicting reuse of an immutable locator, leave the accepted view and applied
 progress unchanged. These checks do not requalify the installed HTTPS fixture.
 
-The CLI cut is local Linux/SQLite on the existing opt-in indexed observation
-workspace. It does not tail a mutable file, provide the complete all-facet
-producer fixture matrix, or feed the native catalog/Parquet exporter.
+The installed route admits the local journal's existing Linux x86-64
+Btrfs/SQLite boundary, with a fixed 16 KiB object and frame cap and bounded
+journal reads. Large histories can hit a resource limit. The workspace is
+separate from the ordinary task database. There is no mutable-file tailing,
+all-facet qualification, or native catalog/Parquet join on this route.
 
 ## Trusted in-process sealed S3 adapter
 
