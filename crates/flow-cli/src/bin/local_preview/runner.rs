@@ -172,7 +172,7 @@ impl Error {
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement is available only for ordinary scalar/control run and resume",
+            Self::PlacementUnsupported => "configured placement requires ordinary scalar/control or SQLite built-in JSON run or resume",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
@@ -1220,7 +1220,12 @@ fn command() -> Result<u8> {
                 .placement
                 .as_ref()
                 .map(|config| {
-                    if plan.artifacts || artifact_root.is_some() || workers != 1 {
+                    let placed_json = matches!(backend, Backend::Sqlite(_))
+                        && plan.is_placed_json()
+                        && artifact_root.is_some()
+                        && !stop_after_attempt;
+                    if (!placed_json && (plan.artifacts || artifact_root.is_some())) || workers != 1
+                    {
                         return Err(Error::PlacementUnsupported);
                     }
                     config.prepare(&graph, mode)
@@ -1687,12 +1692,36 @@ where
         .collect();
     let workers = match launch {
         Launch::Configured(mut placement) => {
-            let (revision, incarnations) = store.configure_local_preview(
-                &tasks,
-                &placement.bindings,
-                placement.expected,
-                &placement.snapshot,
-            )?;
+            let (revision, incarnations) = if let Some(objects) = &graph.objects {
+                let cut = placement
+                    .expected
+                    .map(|expected| -> Result<_> {
+                        let cut = store.verify_local_json_placement(
+                            &tasks,
+                            &placement.bindings,
+                            expected,
+                            objects,
+                        )?;
+                        preflight_objects(graph, &cut, cas, ObjectPreflight::NeverDispatched)?;
+                        Ok((expected, cut))
+                    })
+                    .transpose()?;
+                store.configure_local_json_placement(
+                    &tasks,
+                    &placement.bindings,
+                    cut.as_ref()
+                        .map(|(revision, rows)| (*revision, rows.as_slice())),
+                    &placement.snapshot,
+                    objects,
+                )?
+            } else {
+                store.configure_local_preview(
+                    &tasks,
+                    &placement.bindings,
+                    placement.expected,
+                    &placement.snapshot,
+                )?
+            };
             if incarnations.keys().ne(placement.eligible.keys())
                 || incarnations.values().collect::<BTreeSet<_>>().len() != incarnations.len()
             {
@@ -1814,9 +1843,8 @@ where
     let configured = matches!(workers, Workers::Configured(..));
     let deferral = graph.deferral_root();
     let renewable = S::ORDINARY_RENEWAL
-        && !configured
         && deferral.is_none()
-        && (graph.objects.is_some() || (link.is_none() && !graph.artifacts));
+        && (graph.objects.is_some() || (!configured && link.is_none() && !graph.artifacts));
     let workers = match &workers {
         Workers::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect::<Vec<_>>(),
         Workers::Configured(revision, ids) => ids

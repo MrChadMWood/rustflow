@@ -1,12 +1,15 @@
-//! Install and replace placement for one ordinary scalar/control preview graph.
+//! Install and replace placement for one ordinary preview graph.
 
 use super::{
-    local_preview::{NAMESPACE, output_contract},
+    local_preview::{NAMESPACE, TaskSnapshot, output_contract},
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},
     *,
 };
-use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+use flow_model::{
+    ordinary_object::ObjectPlan,
+    preview_submission::{PreviewSubmission, validate_preview_plan},
+};
 use std::collections::BTreeMap;
 
 impl SqliteTaskStore {
@@ -15,7 +18,7 @@ impl SqliteTaskStore {
     /// support, keyed by logical worker slot. This transaction assigns fresh
     /// incarnations and publishes the rewritten snapshot using native CAS.
     /// No replacement changes the authority of an already admitted attempt.
-    /// Linked reruns, artifact graphs, and restore are outside this route.
+    /// Linked reruns and restore are outside this route.
     pub fn configure_local_preview(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -23,54 +26,84 @@ impl SqliteTaskStore {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>)> {
+        self.configure_preview(tasks, bindings, expected, snapshot, None, None)
+    }
+
+    /// Read the exact retained object graph and task cut for CAS byte preflight.
+    /// The runner verifies that cut's required objects outside the transaction.
+    pub fn verify_local_json_placement(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+    ) -> Result<Vec<TaskSnapshot>> {
+        let pins = json_pins(&self.deployment, tasks, objects)?;
+        let placements = encode_bindings(tasks, bindings)?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let cut = verify_replacement(&tx, tasks, &placements, expected, Some(&pins))?;
+        tx.commit()?;
+        Ok(cut)
+    }
+
+    /// Install a fresh placed built-in JSON plan, or replace it only if the
+    /// exact task cut checked by the caller's byte preflight is still current.
+    pub fn configure_local_json_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<(i64, &[TaskSnapshot])>,
+        snapshot: &PolicySnapshot,
+        objects: &ObjectPlan,
+    ) -> Result<(i64, BTreeMap<String, String>)> {
+        let pins = json_pins(&self.deployment, tasks, objects)?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected.map(|(revision, _)| revision),
+            snapshot,
+            Some(&pins),
+            expected.map(|(_, cut)| cut),
+        )
+    }
+
+    fn configure_preview(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        objects: Option<&ObjectPins>,
+        checked_cut: Option<&[TaskSnapshot]>,
+    ) -> Result<(i64, BTreeMap<String, String>)> {
         validate_preview_plan(tasks)?;
         require(
             expected.is_none_or(|revision| revision > 0)
-                && bindings.len() == tasks.len()
                 && snapshot.tasks.len() == tasks.len()
+                && tasks
+                    .iter()
+                    .all(|task| snapshot.tasks.contains(&task.invocation.id.task))
                 && snapshot
                     .workers
                     .iter()
                     .all(|(slot, facts)| slot == &facts.slot),
         )?;
-        let contract = output_contract();
-        let placements = tasks
-            .iter()
-            .map(|task| {
+        if objects.is_none() {
+            let contract = output_contract();
+            for task in tasks {
                 validate_request(&self.deployment, task.invocation, task.retry)?;
                 require(task.invocation.output_contract == contract)?;
-                let binding = bindings
-                    .get(&task.invocation.id.task)
-                    .ok_or(Rejection::Invalid)?;
-                require(
-                    binding.task == task.invocation.id.task
-                        && snapshot.tasks.contains(&binding.task),
-                )?;
-                Ok(binding.encode_for_submit()?)
-            })
-            .collect::<Result<Vec<_>>>()?;
+            }
+        }
+        let placements = encode_bindings(tasks, bindings)?;
         let graph_revision = &tasks[0].invocation.id.revision;
 
         self.write(|tx, deployment| {
             if let Some(expected) = expected {
-                if placement::head(tx)? != Some(expected) || read_link(tx)?.is_some() {
+                let current = verify_replacement(tx, tasks, &placements, expected, objects)?;
+                if objects.is_some() && checked_cut != Some(current.as_slice()) {
                     return Err(Rejection::Conflict.into());
-                }
-                let installed = installed(tx)?.ok_or(Rejection::Conflict)?;
-                if installed.graph_revision != *graph_revision
-                    || usize::try_from(installed.task_count).ok() != Some(tasks.len())
-                    || Self::read_local_preview(tx)?.1.len() != tasks.len()
-                {
-                    return Err(Rejection::Conflict.into());
-                }
-                for (task, placement) in tasks.iter().zip(&placements) {
-                    verify_pins(
-                        tx,
-                        task.invocation,
-                        task.predecessors,
-                        task.retry,
-                        Some(placement),
-                    )?;
                 }
             } else {
                 super::local_preview::require_fresh(tx)?;
@@ -83,6 +116,9 @@ impl SqliteTaskStore {
                         None,
                         task.retry.map(placement::CompletionPin::PreviewRetry),
                     )?(tx, deployment)?;
+                }
+                if let Some((digest, bytes)) = objects {
+                    ordinary_object::insert(tx, graph_revision, digest, bytes)?;
                 }
             }
 
@@ -115,6 +151,71 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(revision)
     }
+}
+
+type ObjectPins = (String, Vec<u8>);
+
+fn json_pins(
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    objects: &ObjectPlan,
+) -> Result<ObjectPins> {
+    require(objects.is_builtin_json() && tasks.iter().all(|task| task.retry.is_none()))?;
+    ordinary_object::validate_request(deployment, tasks, objects)
+}
+
+fn encode_bindings(
+    tasks: &[PreviewSubmission<'_>],
+    bindings: &BTreeMap<String, TaskPlacement>,
+) -> Result<Vec<Vec<u8>>> {
+    require(bindings.len() == tasks.len())?;
+    tasks
+        .iter()
+        .map(|task| {
+            let name = &task.invocation.id.task;
+            let binding = bindings.get(name).ok_or(Rejection::Invalid)?;
+            require(binding.task == *name)?;
+            Ok(binding.encode_for_submit()?)
+        })
+        .collect()
+}
+
+fn verify_replacement(
+    tx: &Connection,
+    tasks: &[PreviewSubmission<'_>],
+    placements: &[Vec<u8>],
+    expected: i64,
+    objects: Option<&ObjectPins>,
+) -> Result<Vec<TaskSnapshot>> {
+    let (installed, head) = mode(tx)?.ok_or(Rejection::Conflict)?;
+    let revision = &tasks[0].invocation.id.revision;
+    let retained = ordinary_object::read(tx)?;
+    let object_match = match (retained, objects) {
+        (None, None) => true,
+        (Some(retained), Some((digest, bytes))) => retained.matches_pins(revision, digest, bytes),
+        _ => false,
+    };
+    if head != expected
+        || installed.graph_revision != *revision
+        || usize::try_from(installed.task_count).ok() != Some(tasks.len())
+        || !object_match
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    for (task, placement) in tasks.iter().zip(placements) {
+        verify_pins(
+            tx,
+            task.invocation,
+            task.predecessors,
+            task.retry,
+            Some(placement),
+        )?;
+    }
+    let (_, cut) = SqliteTaskStore::read_local_preview(tx)?;
+    if cut.len() != tasks.len() {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(cut)
 }
 
 pub(super) struct Installed {

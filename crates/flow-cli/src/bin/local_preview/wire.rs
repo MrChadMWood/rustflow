@@ -20,7 +20,7 @@ pub const MAX_REQUEST_BYTES: usize = 512 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 2048;
 pub const MAX_REPLY_BYTES: usize = 2 * MAX_ARTIFACT_BYTES + 1024;
 
-use flow_model::ordinary_object::{ObjectCodec, ObjectFailure, ObjectPlan};
+use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan};
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -397,7 +397,7 @@ impl Plan {
             || (plan.has_objects()
                 && (!plan.artifacts
                     || materialization
-                    || plan.placement.is_some()
+                    || (plan.placement.is_some() && !plan.is_placed_json())
                     || plan.has_all_done()
                     || plan.has_deadlines()
                     || (plan.repair_source.is_some() && !allow_object_repair)
@@ -479,6 +479,18 @@ impl Plan {
 
     pub fn has_objects(&self) -> bool {
         self.tasks.iter().any(|task| task.output_codec.is_some())
+    }
+
+    pub fn is_placed_json(&self) -> bool {
+        self.artifacts
+            && self.has_objects()
+            && self.tasks.iter().all(|task| {
+                task.retry.is_none()
+                    && task
+                        .output_codec
+                        .as_ref()
+                        .is_none_or(|codec| codec.id == CodecId::Json)
+            })
     }
 
     pub fn object_plan(&self) -> Option<ObjectPlan> {

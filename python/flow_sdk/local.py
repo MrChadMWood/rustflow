@@ -86,7 +86,8 @@ _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite run or resume"
-_OBJECT_SCOPE_ERROR = "output_codec requires unconfigured SQLite or PostgreSQL JSON run/resume with --artifact-root"
+_OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
+_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires Python SQLite run/resume with built-in JSON v1, without retries or --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires unconfigured built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
 _LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
@@ -1481,6 +1482,14 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
+    placed_json = placement is not None and artifact_root is not None
+    if placed_json and (
+        not objects or any(
+            entry.get("output_codec", {}).get("id", "json") != "json" or "retry" in entry
+            for entry in plan["tasks"]
+        )
+    ):
+        raise ValueError(_PLACED_JSON_SCOPE_ERROR)
     if objects:
         if command in ("rerun", "rerun-postgres", "resume-linked"):
             if not linked_object_sqlite:
@@ -1492,7 +1501,7 @@ def _execution_request(
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)
-        elif not unconfigured_object_sqlite:
+        elif not (unconfigured_object_sqlite or placed_json):
             raise ValueError(_OBJECT_SCOPE_ERROR)
     attempt_args = []
     if max_attempts is not None:
@@ -1531,8 +1540,8 @@ def _run_request(
     if config is not None and placement is not None:
         raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None:
-        if artifact_root is not None:
-            raise ValueError("placement cannot be combined with --artifact-root")
+        if artifact_root is not None and (postgres or yaml is not None or max_attempts is not None):
+            raise ValueError(_PLACED_JSON_SCOPE_ERROR)
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
@@ -2107,7 +2116,7 @@ def _report(
         task_fields = {"status", "value", "worker", "eligible_at_ms", "deadline_at_ms"}
         if allow_artifacts and "placement_revision" not in fields:
             task_fields.add("artifact")
-        if allow_objects and "placement_revision" not in fields and linked_codecs != {}:
+        if allow_objects and linked_codecs != {}:
             task_fields.update(("object", "stage"))
         if linked_codecs:
             task_fields.discard("artifact")
@@ -2159,7 +2168,7 @@ def _report(
                 ):
                     raise ValueError
                 codec = _codec_descriptor(obj["codec"], normalized=True)
-                if json_objects_only and codec["id"] != "json":
+                if (json_objects_only or "placement_revision" in fields) and codec["id"] != "json":
                     raise ValueError
                 _check_artifact(obj["artifact"], limit=codec["max_bytes"])
                 if linked_codecs and (
@@ -2217,8 +2226,9 @@ def run(
     artifact_root, but not retries, deadlines or max_attempts.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement and artifact_root are mutually exclusive. A configured report
-    includes the active placement_revision.
+    placement can use artifact_root only for Python SQLite built-in JSON v1
+    without retries or max_attempts. A configured report includes the active
+    placement_revision.
     In an unconfigured scalar Python SQLite DAG, one root can declare
     ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     Return the decoded native report, or raise LocalRunIncomplete with .report
@@ -3102,6 +3112,8 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
+    For placed SQLite built-in JSON, use the original artifact root. Replacement
+    verifies required retained bytes and refuses if the task cut has changed.
     SQLite object plans with one worker may use ``max_attempts=1``.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;

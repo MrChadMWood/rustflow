@@ -77,6 +77,7 @@ pub(super) fn local_value_artifact(value: &Value, limit: u64) -> Option<Artifact
     (reference.to_value() == *value).then_some(reference)
 }
 
+#[derive(PartialEq, Eq)]
 pub struct TaskSnapshot {
     pub name: String,
     pub predecessors: Vec<String>,
@@ -85,6 +86,7 @@ pub struct TaskSnapshot {
     pub state: TaskState,
 }
 
+#[derive(PartialEq, Eq)]
 pub enum TaskState {
     Queued,
     Cancelled,
@@ -317,7 +319,9 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
-        if objects.is_some() && (control || deadlines || configured.is_some()) {
+        if objects.as_ref().is_some_and(|plan| {
+            control || deadlines || (configured.is_some() && !plan.supports_placement())
+        }) {
             return Err(CommandError::Format);
         }
         if deadlines
@@ -432,7 +436,10 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 if let Some(installed) = &configured {
-                    if artifacts || id.revision != installed.graph_revision {
+                    if artifacts
+                        || id.revision != installed.graph_revision
+                        || (objects.is_some() && retry.is_some())
+                    {
                         return Err(CommandError::Format);
                     }
                     let bytes: Vec<u8> = row.get(18)?;

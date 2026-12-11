@@ -362,14 +362,14 @@ def main(argv=None):
         )
         command.add_argument(
             "--max-attempts", type=int, choices=(1,),
-            help="stop after one attempt (SQLite object plans with one worker)",
+            help="stop after one attempt (unconfigured SQLite object plans with one worker)",
         )
         worker_selection = command.add_mutually_exclusive_group()
         worker_selection.add_argument("--workers", type=int, choices=(1, 2))
         worker_selection.add_argument(
             "--placement",
             metavar="FILE",
-            help="UTF-8 JSON task group routes and local worker profiles (no artifacts)",
+            help="UTF-8 JSON task group routes and local worker profiles",
         )
     resume_linked = commands.add_parser(
         "resume-linked",

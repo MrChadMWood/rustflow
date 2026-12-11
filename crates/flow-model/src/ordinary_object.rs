@@ -53,6 +53,10 @@ pub struct ObjectPlan {
 }
 
 impl ObjectPlan {
+    pub fn is_builtin_json(&self) -> bool {
+        self.is_valid() && self.outputs.values().all(|codec| codec.id == CodecId::Json)
+    }
+
     pub fn is_valid(&self) -> bool {
         (1..=64).contains(&self.outputs.len())
             && self.outputs.iter().all(|(task, codec)| {

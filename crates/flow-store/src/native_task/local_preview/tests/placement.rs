@@ -54,6 +54,85 @@ fn worker_count(store: &SqliteTaskStore) -> u32 {
 }
 
 #[test]
+fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
+    use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectPlan};
+
+    let scratch = Scratch::new("preview-placed-json-cut");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let objects = ObjectPlan {
+        outputs: BTreeMap::from([(
+            "a".into(),
+            ObjectCodec {
+                id: CodecId::Json,
+                version: 1,
+                max_bytes: 1024,
+                module: None,
+            },
+        )]),
+    };
+    let (mut a, mut b) = (task("a"), task("b"));
+    a.output_contract = objects.digest();
+    b.output_contract = a.output_contract.clone();
+    let tasks = [submission(&a), submission(&b)];
+    let (bindings, policy) = policy(&tasks);
+    let (revision, original) = store
+        .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects)
+        .unwrap();
+    let mut old = SqliteTaskStore::open(&path).unwrap();
+    let stale = store
+        .verify_local_json_placement(&tasks, &bindings, revision, &objects)
+        .unwrap();
+    let active = old
+        .claim(&a.id, &original["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        store.configure_local_json_placement(
+            &tasks,
+            &bindings,
+            Some((revision, &stale)),
+            &policy,
+            &objects
+        ),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(worker_count(&store), 1);
+    assert_eq!(
+        store.local_preview_placement_revision().unwrap(),
+        Some(revision)
+    );
+
+    let cut = store
+        .verify_local_json_placement(&tasks, &bindings, revision, &objects)
+        .unwrap();
+    let (replacement, workers) = store
+        .configure_local_json_placement(
+            &tasks,
+            &bindings,
+            Some((revision, &cut)),
+            &policy,
+            &objects,
+        )
+        .unwrap();
+    assert_eq!(replacement, revision + 1);
+    assert_ne!(workers, original);
+    old.renew(&active.fence, 60_000).unwrap();
+    assert!(matches!(
+        old.claim(&b.id, &original["runner"], 60_000),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert!(
+        store
+            .claim(&b.id, &workers["runner"], 60_000)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn configured_preview_rolls_back_invalid_publication_and_requires_exact_cas_pins() {
     let scratch = Scratch::new("preview-configure-rollback");
     let mut store =

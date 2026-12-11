@@ -165,6 +165,8 @@ class ObjectTests(unittest.TestCase):
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
                 lambda: local.run(self.source, self.db, placement={}),
+                lambda: local.run(self.source, postgres=True, artifact_root=self.root, placement={"profiles": {"local": {}}}),
+                lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, placement={"profiles": {"local": {}}}),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=True),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=2),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, workers=2),
@@ -594,8 +596,14 @@ def echo(obj):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(local.LocalCommandError):
                 report(invalid)
-        with self.assertRaises(local.LocalCommandError):
-            report(row, placement_revision=1)
+        self.assertEqual(report(row, placement_revision=1)["tasks"]["root"], row)
+        for unsupported in (
+            {**row, "object": {**obj, "codec": {**_JSON, "id": "pickle"}}},
+            {**row, "object": {**obj, "codec": {**_JSON, "id": "custom", "module": "example.codec"}}},
+            {"status": "succeeded", "worker": "local:1", "artifact": {**artifact, "byte_count": "8"}},
+        ):
+            with self.assertRaises(local.LocalCommandError):
+                report(unsupported, placement_revision=1)
         for codec in (_JSON, {**_JSON, "id": "pickle"},
                       {**_JSON, "id": "custom", "module": "example.codec"}):
             item = {**row, "object": {**obj, "codec": codec}}

@@ -1,8 +1,8 @@
 """Exercise ordinary object passing with a composed wheel and local SQLite.
 
-This covers only the default Python return and argument paths, not scientific
-packages, PostgreSQL/shared storage, configured placements, checkpoint re-entry,
-named outputs, YAML, or assets/materializations.
+This covers the default Python return and argument paths and one configured
+built-in JSON journey, not scientific packages, PostgreSQL/shared storage,
+checkpoint re-entry, named outputs, YAML, or assets/materializations.
 """
 
 import argparse
@@ -15,10 +15,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
+from time import monotonic, sleep
 from zipfile import ZipFile
 
 from local_preview import ROOT, SENTINELS, command, db_snapshot, require
+from ordinary_resume import wait_for
 from ordinary_rerun import check_effects, facts
 from ordinary_retry import now_ms, wait_until_eligible
 
@@ -142,12 +145,16 @@ SDK = """\
 import json
 import sys
 
-from flow_sdk.local import LocalRunIncomplete, inspect, run
+from pathlib import Path
+from flow_sdk.local import LocalRunIncomplete, inspect, resume, run
 
 mode, db, *args = sys.argv[1:]
 try:
     if mode == "inspect":
         report = inspect(db)
+    elif mode == "placed-resume":
+        source, cas, policy = args
+        report = resume(source, db, artifact_root=cas, placement=json.loads(Path(policy).read_bytes()))
     else:
         assert mode == "run"
         source, cas = args
@@ -434,6 +441,162 @@ def check_resume(case, codec, *, failure=None):
     return finished
 
 
+def check_placed_json(case):
+    # A control-only barrier lets the producer commit while the consumer is
+    # still queued. The original writer remains live during replacement.
+    source = case.source.read_text(encoding="utf-8").replace(
+        '@task(inputs={"value": "producer"})',
+        '@task(inputs={"value": "producer"}, after=["wait_gate"])',
+    ) + '''
+
+@task
+def wait_gate():
+    from time import monotonic, sleep
+    record("wait_gate")
+    Path("started").write_text("once\\n", encoding="utf-8")
+    deadline = monotonic() + 32
+    while not Path("release").exists():
+        if monotonic() >= deadline:
+            raise RuntimeError("placement fixture timed out")
+        sleep(0.01)
+'''
+    case.source.write_text(source, encoding="utf-8")
+    policy_file = case.cwd / "placement.json"
+    release = case.cwd / "release"
+    inspect = [case.flow, "inspect", "--db", case.db]
+    run = [case.flow, "run", case.source, *case.storage, "--placement", policy_file]
+    resume = [case.flow, "resume", *run[2:]]
+
+    def policy(reader, *, replacement=False, qualified=True):
+        value = {
+            "groups": {"encode": {"tasks": ["producer", "wait_gate"]},
+                       "decode": {"tasks": ["consumer"]}},
+            "group_routes": {"encode": ["writer"], "decode": [reader]},
+            "requires": {"producer": ["encode"], "wait_gate": ["encode"], "consumer": ["decode"]},
+            "profiles": {"writer": {"capabilities": ["encode"]},
+                         reader: {"capabilities": ["decode"] if qualified else []}},
+        }
+        if replacement:
+            value["expected_revision"] = 1
+        policy_file.write_text(json.dumps(value), encoding="utf-8")
+
+    def refuse(label, args, error):
+        result = subprocess.run(args, cwd=case.cwd, env=case.env, capture_output=True, timeout=12)
+        require(
+            result.returncode == 2 and not result.stdout and error in result.stderr,
+            f"{label}: expected safe refusal with no report, got {result.returncode}: {result.stderr!r}",
+        )
+
+    def native_facts():
+        # The live original fence may renew its lease independently. Compare
+        # authority, receipts and attempts without comparing lease clocks.
+        with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
+            history = conn.execute("SELECT revision, snapshot FROM placement_policy ORDER BY revision").fetchall()
+            workers = conn.execute("SELECT incarnation, logical_id FROM worker ORDER BY incarnation").fetchall()
+            claims = conn.execute(
+                "SELECT a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker"
+                " FROM attempt a JOIN worker w ON w.incarnation = a.worker ORDER BY a.task"
+            ).fetchall()
+            accepted = conn.execute("SELECT task, commit_id, digest FROM accepted ORDER BY task").fetchall()
+        return history, workers, claims, accepted
+
+    policy("reader", qualified=False)
+    refuse("unsuitable fresh reader", run, b"impossible configuration")
+    require(not case.db.exists() and not list(case.cas.iterdir()), "refusal wrote native or CAS state")
+    case.source.write_text(source.replace("output_codec='json'", "output_codec='pickle'"), encoding="utf-8")
+    policy("reader")
+    refuse("placed pickle", run, b"built-in JSON v1")
+    require(not case.db.exists() and not list(case.cas.iterdir()), "wrong codec initialized placed work")
+    case.source.write_text(source, encoding="utf-8")
+
+    with subprocess.Popen(run, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as original:
+        try:
+            wait_for(case.cwd / "started", original)
+            first = case.invoke("inspect original placement", inspect)
+            require(first["placement_revision"] == 1, "wrong initial placement revision")
+            check_nonresult(first["tasks"]["consumer"], "pending")
+            blob = check_object(first["tasks"]["producer"], "json", case.cas)
+            exact = blob.read_bytes()
+            before = native_facts()
+            require(
+                [(task, epoch, revision, slot) for task, _, epoch, revision, slot, _ in before[2]]
+                == [("producer", 1, 1, "writer"), ("wait_gate", 1, 1, "writer")],
+                "initial placement took unexpected claims",
+            )
+
+            policy("next_reader", replacement=True, qualified=False)
+            refuse("unsuitable replacement", resume, b"impossible configuration")
+            require(native_facts() == before, "unsuitable proposal advanced the head")
+            policy("next_reader", replacement=True)
+            for edited in (
+                source + "\n# same graph, different source\n",
+                source.replace("output_codec='json'", 'output_codec={"id":"json","version":1,"max_bytes":8388608}'),
+            ):
+                case.source.write_text(edited, encoding="utf-8")
+                refuse("placed source or codec drift", resume, b"could not confirm placement activation")
+                require(native_facts() == before, "drift changed native authority or history")
+            case.source.write_text(source, encoding="utf-8")
+
+            saved = case.cwd / "saved-object"
+            blob.rename(saved)
+            try:
+                refuse("missing retained input", resume, b"verified bytes in a trusted root")
+                require(native_facts() == before, "missing input changed native authority or history")
+                blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+                blob.chmod(0o400)
+                refuse("corrupt retained input", resume, b"verified bytes in a trusted root")
+                require(native_facts() == before, "corrupt input changed native authority or history")
+            finally:
+                blob.unlink(missing_ok=True)
+                saved.rename(blob)
+            check_effects(case.cwd, {"producer": 1, "wait_gate": 1})
+            case.input.write_text("wrong if recomputed", encoding="utf-8")
+            continuation = [
+                case.python, "-I", "-c", SDK, "placed-resume", case.db,
+                case.source, case.cas, policy_file,
+            ]
+            with subprocess.Popen(continuation, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as replacement:
+                try:
+                    deadline = monotonic() + 8
+                    while case.invoke("observe placement CAS", inspect)["placement_revision"] != 2:
+                        require(
+                            replacement.poll() is None and monotonic() < deadline,
+                            "placed JSON replacement did not publish",
+                        )
+                        sleep(0.02)
+                    require(native_facts()[2:] == before[2:], "replacement changed an admitted or accepted result")
+                finally:
+                    release.touch()
+                stdout, stderr = replacement.communicate(timeout=15)
+                require(replacement.returncode == 0, f"placed JSON SDK resume failed: {stderr!r}")
+                finished = json.loads(stdout)
+        finally:
+            release.touch()
+        _, stderr = original.communicate(timeout=15)
+        require(original.returncode in (0, 1), f"original placed run failed: {stderr!r}")
+
+    require(finished["placement_revision"] == 2, "wrong replacement revision")
+    require(finished["tasks"]["producer"] == first["tasks"]["producer"], "accepted object changed")
+    check_consumer(finished["tasks"]["consumer"])
+    history, _, claims, receipts = native_facts()
+    require([revision for revision, _ in history] == [1, 2], "unexpected accepted policy history")
+    require(
+        [claim for claim in claims if claim[0] != "consumer"] == before[2],
+        "original attempts changed",
+    )
+    consumer = next(claim for claim in claims if claim[0] == "consumer")
+    require(consumer[2:5] == (1, 2, "next_reader"), "consumer used the wrong worker or placement revision")
+    require(before[3][0] in receipts and blob.read_bytes() == exact, "producer receipt or bytes changed")
+    check_effects(case.cwd, {"producer": 1, "wait_gate": 1, "consumer": 1})
+    after = native_facts()
+    refuse("stale placed JSON revision", resume, b"could not confirm placement activation")
+    require(native_facts() == after, "stale replacement changed completed work")
+    case.source.unlink()
+    policy_file.unlink()
+    blob.unlink()
+    case.inspect(finished)
+
+
 def check_failed_output(case, stage, *, collision=None):
     failed = case.sdk_run(code=1)
     tasks = rows(failed)
@@ -520,6 +683,8 @@ def check_retry(case):
 def check_journey(root, flow, python, env):
     def case(name, codec, produce, consume, payload="original"):
         return Case(root / name, flow, python, env, codec, produce, consume, payload)
+
+    check_placed_json(case("placed-json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD))
 
     cases = [
         (case("json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD), "json"),

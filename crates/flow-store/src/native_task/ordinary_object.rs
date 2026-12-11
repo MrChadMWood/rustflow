@@ -1,4 +1,4 @@
-//! Immutable SQLite pins for the unconfigured ordinary object-return preview.
+//! Immutable SQLite pins for the ordinary object-return preview.
 
 use super::{local_preview, preview_retry::verify_pins, *};
 use flow_model::{
@@ -48,10 +48,7 @@ impl SqliteTaskStore {
                     Some(placement::CompletionPin::FreshPreview(task.retry)),
                 )?(tx, deployment)?;
             }
-            tx.execute(
-                "INSERT INTO preview_object_plan VALUES (1, ?1, ?2, ?3)",
-                params![tasks[0].invocation.id.revision, digest, bytes],
-            )?;
+            insert(tx, &tasks[0].invocation.id.revision, &digest, &bytes)?;
             if let Some(environment) = environment {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
             }
@@ -70,9 +67,7 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let retained = read(&tx)?.ok_or(Rejection::Conflict)?;
-        if retained.revision != tasks[0].invocation.id.revision
-            || retained.digest != digest
-            || retained.bytes != bytes
+        if !retained.matches_pins(&tasks[0].invocation.id.revision, &digest, &bytes)
             || Self::read_local_preview(&tx)?.1.len() != tasks.len()
         {
             return Err(Rejection::Conflict.into());
@@ -83,6 +78,14 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(super) fn insert(tx: &Connection, revision: &str, digest: &str, bytes: &[u8]) -> Result<()> {
+    tx.execute(
+        "INSERT INTO preview_object_plan VALUES (1, ?1, ?2, ?3)",
+        params![revision, digest, bytes],
+    )?;
+    Ok(())
 }
 
 pub(super) fn validate_request(
@@ -206,6 +209,14 @@ pub(super) fn matches_failure(digest: &str) -> bool {
 }
 
 impl RetainedPlan {
+    pub(super) fn matches_pins(&self, revision: &str, digest: &str, bytes: &[u8]) -> bool {
+        !self.linked && self.revision == revision && self.digest == digest && self.bytes == bytes
+    }
+
+    pub(super) fn supports_placement(&self) -> bool {
+        !self.linked && self.objects.is_builtin_json()
+    }
+
     // Used by the native writer and local CAS preflight. Shape and size are
     // pinned by the stored descriptor, not by the caller's I/O budget.
     pub(super) fn codec<'a>(
@@ -214,12 +225,18 @@ impl RetainedPlan {
         id: &InvocationId,
     ) -> Result<Option<&'a ObjectCodec>> {
         let stored = read_invocation(conn, id)?.ok_or(Rejection::Stale)?;
+        let configured = super::preview_placement::mode(conn)?;
         if id.run != local_preview::RUN
             || id.revision != self.revision
             || stored.invocation.definition != self.revision
             || stored.invocation.output_contract != self.digest
             || stored.invocation.loss_policy != LossPolicy::Hold
-            || stored.placement.is_some()
+            || stored.placement.is_some() != configured.is_some()
+            || configured.is_some_and(|(installed, _)| {
+                !self.supports_placement()
+                    || installed.graph_revision != self.revision
+                    || stored.retry.is_some()
+            })
             || (self.linked && stored.retry.is_some())
             || stored.all_done
             || stored.deadline_at_ms.is_some()

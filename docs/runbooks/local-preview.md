@@ -126,9 +126,9 @@ repeat a task body that raises `RetryTask`. Exact resume preserves the retry
 budget, eligibility time, and codec pins. Stage failures are not retryable,
 and an unknown worker outcome does not permit another attempt.
 
-This SQLite codec-and-retry route does not combine with placement, YAML,
-inactive restore, asset/materialization declarations, `all_done`, or
-deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
+Retries on this route do not combine with placement. Managed object plans
+do not support YAML, inactive restore, asset/materialization declarations,
+`all_done`, or deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
 built-in JSON with local artifact storage on `run` and `resume`, without retry.
 Only built-in JSON plans without retry can use
 [linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite).
@@ -182,9 +182,9 @@ worker slot with the required `flags` capability:
 and the tasks of its descendants. A task with no route can use any compatible
 profile. Only `profiles` is required; omitted maps and nested arrays are empty.
 Profiles are online by default; set `online` to `false` for an offline slot. The
-configuration chooses which local workers start. Do not specify `--workers` or
-`--artifact-root` with `--placement`. Configured placement does not support
-linked rerun, remote workers, or soft preferences.
+configuration chooses which local workers start. Do not specify `--workers`
+with `--placement`. Configured placement does not support linked rerun,
+remote workers, or soft preferences.
 
 ```sh
 flow run scalars.py --db placed.sqlite --placement placement.json
@@ -205,6 +205,34 @@ Configured execution and inspection reports include `placement_revision`.
 For [required-success YAML DAGs](ordinary-yaml.md#explain-and-configure-placement),
 add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
 `yaml=...`). Resume pins both original authoring files.
+
+#### Place a Python SQLite JSON object graph
+
+On stock SQLite, a Python DAG using built-in JSON v1 managed returns may
+combine `--placement` with `--artifact-root`. Use the same private artifact root
+for each command. Scalar tasks can coexist in the graph. Placement rules name
+ordinary tasks and capabilities; no asset declaration or artifact handle is
+needed in the consumer.
+
+```sh
+flow run dag.py --db placed.sqlite --artifact-root /absolute/private/cas --placement placement.json
+flow inspect --db placed.sqlite
+flow resume dag.py --db placed.sqlite --artifact-root /absolute/private/cas --placement replacement.json
+```
+
+Resume uses the exact source and retained codec descriptors and requires the
+current `expected_revision`. Before replacing workers it checks the exact
+retained bytes needed by queued work. An unavailable or corrupt object, or
+a native task cut that changed during preflight, refuses replacement without
+changing the current policy or accepted work. Dispatch verifies input bytes
+again. Existing admitted attempts keep their fences. `inspect` reads the
+accepted object references and current policy revision without loading source
+or opening the artifact root.
+
+Pass `artifact_root=...` and `placement=...` together for the same SDK route.
+This combination supports required-success graphs without retry or
+`--max-attempts`. It does not include legacy byte artifacts, pickle, custom
+codecs, YAML, prospective object `explain`, linked execution, or PostgreSQL.
 
 ### Bounded local bytes on SQLite
 
