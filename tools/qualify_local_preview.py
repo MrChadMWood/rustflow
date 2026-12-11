@@ -149,6 +149,12 @@ NATIVE = (
                 databases=(("PREVIEW_RETRY", "preview_retry"),),
             ),
             pg_test(
+                "preview-cooperative-deferral",
+                "local_preview_postgres cooperative_deferral_closed_cut_and_competing_continuations",
+                databases=(("COOPERATIVE_DEFERRAL", "preview_deferral"),),
+                test_args="--exact",
+            ),
+            pg_test(
                 "preview-configured-json-cut",
                 "local_preview_postgres configured_placement::configured_json_rechecks_cut_after_concurrent_completion",
                 databases=(("PREVIEW_JSON_PLACEMENT", "preview_json_placement"),),
@@ -358,6 +364,7 @@ JOURNEYS = (
                     "ordinary_postgres_placed_json_renewal",
                     "ordinary_postgres_placed_json_recovery",
                     "ordinary_postgres_linked_json_recovery",
+                    "ordinary_postgres_deferral",
                     "ordinary_postgres_retry_safe_loss",
                     "ordinary_postgres_deadline",
                     "ordinary_postgres_lifecycle",

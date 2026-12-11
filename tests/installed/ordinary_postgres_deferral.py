@@ -229,6 +229,7 @@ def check_loss_cutoff_and_cancel(pg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
+    parser.add_argument("--image", default=POSTGRES_IMAGE)
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
@@ -237,7 +238,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rf-pg-checkpoint-") as directory:
         pg = Journey(Path(directory), Path(docker))
         pg.install(wheel)
-        with pg.server(POSTGRES_IMAGE) as version:
+        with pg.server(args.image) as version:
             check_reopen(pg)
             check_committed_reply_loss(pg)
             check_loss_cutoff_and_cancel(pg)
