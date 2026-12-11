@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 mod daily;
 pub use daily::{DailyDecision, DailyDisposition, DailyPredecessorPolicy, DailySchedulePoint};
 mod sensor;
+#[cfg(target_os = "linux")]
+pub(super) use sensor::validate_settled_history;
 pub use sensor::{
     OrderedCaptureWake, OrderedSensorDecision, OrderedSensorRequest, ordered_sensor_run_id,
 };
@@ -61,8 +63,12 @@ impl OrderedSubmission {
     }
 }
 
-fn prepare(store: &SqliteTaskStore, load: OrderedCaptureLoad<'_>) -> Result<OrderedSubmission> {
-    let selection = store.plan_capture_inputs(&load.exact.as_request())?;
+fn prepare(
+    conn: &Connection,
+    namespace: &str,
+    load: OrderedCaptureLoad<'_>,
+) -> Result<OrderedSubmission> {
+    let selection = checkpoint::plan_capture_inputs(conn, namespace, &load.exact.as_request())?;
     let intent = derive_intent(&selection, load.scope, load.exact)?;
     let admission = protected_admission(&selection, intent.operation(), load.writes.clone())
         .map_err(CommandError::Selection)?;
@@ -326,7 +332,8 @@ impl SqliteTaskStore {
         writes: &WriteSet,
     ) -> Result<()> {
         let prepared = prepare(
-            self,
+            &self.conn,
+            &self.deployment.namespace,
             OrderedCaptureLoad {
                 id: &id,
                 definition: &definition,

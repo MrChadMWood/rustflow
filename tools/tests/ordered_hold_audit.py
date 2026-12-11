@@ -13,7 +13,11 @@ from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
 def main():
-    check(len(sys.argv) == 5, "expected FIXTURE SIDECAR FLOW_LOCAL FLOW")
+    args = sys.argv[1:]
+    restore = args[:1] == ["--restore"]
+    if restore:
+        args = args[1:]
+    check(len(args) == 4, "expected [--restore] FIXTURE SIDECAR FLOW_LOCAL FLOW")
     check_namespace()
     check(os.getpid() == 1, "use the private PID namespace launcher in store.md")
     check(
@@ -39,7 +43,7 @@ def main():
             device = root / "dev" / name
             device.touch()
             mount(device, "--bind", f"/dev/{name}")
-        for source, name in zip(sys.argv[1:], ("fixture", "sidecar", "flow-local", "flow"), strict=True):
+        for source, name in zip(args, ("fixture", "sidecar", "flow-local", "flow"), strict=True):
             stage(root, Path(source), name)
         (root / "merge-fixture").write_text("split roles\n")
         catalog = root / "hold-view/catalog"
@@ -54,17 +58,20 @@ def main():
             os.setgroups([])
             os.umask(0o077)
 
+        env = {
+            "TMPDIR": "/tmp",
+            "LD_LIBRARY_PATH": "/fixture-libs",
+            "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
+            "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": "/flow-local",
+            "RUSTFLOW_TEST_ORDERED_HOLD_AUDIT": "/flow",
+            "RUSTFLOW_TEST_CROSS_RUN_CATALOG": "/hold-view/catalog",
+        }
+        if restore:
+            env["RUSTFLOW_TEST_ORDERED_RESTORE"] = "1"
         subprocess.run(
             ["/fixture", "--ignored", "--exact", "installed_sensor_cross_run_confirmation_and_hold",
              "--nocapture"],
-            env={
-                "TMPDIR": "/tmp",
-                "LD_LIBRARY_PATH": "/fixture-libs",
-                "RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE": "/sidecar",
-                "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": "/flow-local",
-                "RUSTFLOW_TEST_ORDERED_HOLD_AUDIT": "/flow",
-                "RUSTFLOW_TEST_CROSS_RUN_CATALOG": "/hold-view/catalog",
-            },
+            env=env,
             preexec_fn=enter,
             close_fds=True,
             timeout=60,

@@ -794,6 +794,37 @@ shares the inactive snapshot and activation logic. It restricts the workspace
 to accepted stock scheduled captures, and copy, validation, and activation
 verify every retained landing reference against the workspace CAS.
 
+#### Passive copy of settled ordered sensor history
+
+The Linux SQLite preview recovery commands also support **inactive copy and
+validation** of a workspace containing accepted stock scheduled captures and
+confirmed loads from one strict ordered capture sensor. This includes exact
+original-receipt reconciliation and retained keep-held history once the hold is
+settled. Each producer and consumer can be from a distinct run. The preview
+commands verify the original scheduled approvals, ordered scope and receipt
+chain, exact sensor evaluations and acknowledged runs, released reservations,
+and every retained landing reference. Status and deactivation check metadata;
+copy and validation require the trusted local CAS. No destination lookup is
+performed.
+
+Pending requests, unresolved holds, unapproved captures, unrelated work,
+mixed incarnations, and unsupported formats refuse. The supported sensor
+history uses an initial source origin followed by strict adjacent nonempty
+batches, without daily predecessor decisions or retention gaps. The generic
+native restore APIs and `recovery-activate` still refuse ordered workspaces.
+Fresh activation needs a deployment-owner handoff that fences the original
+sidecar authority, establishes the same destination for the new incarnation,
+and issues new dispatch bindings without replaying the original operations.
+Retained confirmations do not establish that handoff or external finality.
+
+Run the source-built proof using the same artifacts as
+[the ordered keep-held proof](#source-built-keep-held-proof-for-an-ordered-sensor),
+adding `--restore` before `"$fixture"`. It verifies an inactive cut across
+six distinct runs, both landing objects, and the original receipt and audit
+history. It refuses unresolved state, missing and changed bytes, a crossed
+schedule cut, a substituted sensor cursor, a different format, activation,
+and old worker and sensor profiles.
+
 ### Write-once enforcement boundary
 
 SQLite and PostgreSQL provide trusted `submit_once` and `claim_once` to apply the

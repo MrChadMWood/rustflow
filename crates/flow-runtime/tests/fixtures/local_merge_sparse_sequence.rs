@@ -30,6 +30,8 @@ const P3_BODY: &str = r#"{"order":1,"note":"third window"}"#;
 
 #[path = "local_merge_hold_audit.rs"]
 mod hold_audit;
+#[path = "local_merge_ordered_restore.rs"]
+mod ordered_restore;
 #[path = "local_merge_sensor_race.rs"]
 mod sensor_race;
 
@@ -838,6 +840,15 @@ fn check_pair_with_policy(
     };
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
     let deployment = store.deployment().clone();
+    let restore = std::env::var_os("RUSTFLOW_TEST_ORDERED_RESTORE").map(|_| {
+        assert!(audit_flow.is_some());
+        ordered_restore::Restore {
+            engine: capture_engine.unwrap(),
+            native: &native,
+            cas: &cas,
+            deployment: &deployment,
+        }
+    });
     let namespace = deployment.namespace.as_str();
     let source_checkpoint = store.checkpoint(source).unwrap();
     let latest = sensor_cut.as_ref().unwrap_or(&third);
@@ -1764,6 +1775,9 @@ fn check_pair_with_policy(
             };
             assert_eq!(fs::read(&dest).unwrap(), target_bytes);
             assert!(!socket.exists());
+            if let Some(restore) = &restore {
+                restore.reject_unsettled();
+            }
             let audit = audit_flow.as_deref().map(|flow| {
                 let retained_pair = json_reply(
                     command_as(&merge, &root.0, Some(0))
@@ -1781,28 +1795,32 @@ fn check_pair_with_policy(
                 let listener =
                     hold_audit::Audit::new(flow, &root.0, &native, &deployment, &held.hold);
                 let history = listener.keep_held(&original.id);
-                let mut contender_store = SqliteTaskStore::open(&native).unwrap();
-                let contender = Invocation {
-                    id: InvocationId {
-                        run: "overlapping-after-keep-held".into(),
-                        revision: "r1".into(),
-                        task: "competing-write".into(),
-                    },
-                    definition: blob_digest(b"competing writer"),
-                    inputs: blob_digest(b"competing inputs"),
-                    output_contract: blob_digest(b"competing output"),
-                    loss_policy: LossPolicy::Hold,
-                };
-                let worker = contender_store.register_worker("competing-worker").unwrap();
-                contender_store
-                    .submit_scoped(&contender, &held.hold.writes)
-                    .unwrap();
-                assert!(
+                // The restore variant intentionally keeps the workspace
+                // limited to approved captures and settled sensor loads.
+                if restore.is_none() {
+                    let mut contender_store = SqliteTaskStore::open(&native).unwrap();
+                    let contender = Invocation {
+                        id: InvocationId {
+                            run: "overlapping-after-keep-held".into(),
+                            revision: "r1".into(),
+                            task: "competing-write".into(),
+                        },
+                        definition: blob_digest(b"competing writer"),
+                        inputs: blob_digest(b"competing inputs"),
+                        output_contract: blob_digest(b"competing output"),
+                        loss_policy: LossPolicy::Hold,
+                    };
+                    let worker = contender_store.register_worker("competing-worker").unwrap();
                     contender_store
-                        .claim(&contender.id, &worker, 60_000)
-                        .unwrap()
-                        .is_none()
-                );
+                        .submit_scoped(&contender, &held.hold.writes)
+                        .unwrap();
+                    assert!(
+                        contender_store
+                            .claim(&contender.id, &worker, 60_000)
+                            .unwrap()
+                            .is_none()
+                    );
+                }
                 let (_, report, head) = sensor_report.as_ref().unwrap();
                 let repeated = json_reply(launch(&next_dispatch, 1));
                 assert_eq!(repeated["admission"], report["admission"]);
@@ -2249,6 +2267,25 @@ fn check_pair_with_policy(
                 );
                 assert_eq!(fs::read(&dest).unwrap(), target_bytes);
                 let (active, seal) = published_seal.unwrap();
+                if let Some(restore) = restore {
+                    let target = restore.prove(
+                        (source, cut),
+                        &[
+                            &first_commit,
+                            &empty_receipt.completion.commit,
+                            &third_commit,
+                            later_commit,
+                            commit,
+                            result["commit"].as_str().unwrap(),
+                        ],
+                        [&original, &successor],
+                    );
+                    refused(launch(&next_dispatch, 1), "MERGE_BINDING_REFUSED");
+                    let mut old_profile = next_dispatch.clone();
+                    old_profile["native_db"] = json!(target);
+                    refused(launch(&old_profile, 1), "MERGE_BINDING_REFUSED");
+                    assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+                }
                 assert_eq!(fs::read(active).unwrap(), seal);
                 eprintln!(
                     "ordered_hold_audit keep_held={} reconciliation={} unrelated_empty={later_commit}",

@@ -1,0 +1,134 @@
+//! Passive restore validation for a single settled strict sensor history.
+use super::*;
+use flow_model::protected_admission::WriteScope;
+
+pub(in crate::native_task) fn validate_settled_history(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    // The other invocations are approved scheduled captures, checked by
+    // preview recovery and schedule history. Refuse orphaned or unrelated
+    // trigger rows as well as every unsettled or differently routed writer.
+    require(conn.query_row(
+        "SELECT (SELECT count(*) FROM ordered_capture_scope) = 1
+            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_logical_run)
+            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_evaluation)
+            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_evaluation_request)
+            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_request_intent)
+            AND NOT EXISTS (SELECT 1 FROM attempt WHERE deployment != ?1)
+            AND NOT EXISTS (SELECT 1 FROM retention_gap)
+            AND NOT EXISTS (SELECT 1 FROM catalog_task_cut c WHERE NOT EXISTS (
+                SELECT 1 FROM daily_schedule_registration s WHERE s.target_digest = c.digest))",
+        [&deployment.incarnation],
+        |r| r.get::<_, bool>(0),
+    )?)?;
+    let namespace = &deployment.namespace;
+    let mut evaluations = conn.prepare(
+        "SELECT e.trigger_key, e.evaluation_id, e.revision, a.run, a.revision, a.task
+         FROM trigger_evaluation e
+         JOIN trigger_evaluation_request q USING (trigger_key, evaluation_id)
+         JOIN trigger_logical_run r USING (trigger_key, request_key)
+         JOIN accepted a ON a.run = r.run_id
+         JOIN invocation i ON (i.run,i.revision,i.task) = (a.run,a.revision,a.task)
+         WHERE substr(e.trigger_key, 1, length(?1)) = ?1 AND i.gated_dispatch = 1
+           AND i.gated_recipe IS NOT NULL AND i.scope_count = 1 AND i.predecessors = '[]'
+           AND i.placement IS NULL AND i.deadline_at_ms IS NULL
+           AND i.combined_plan IS NULL AND i.once_only = 0
+           AND a.consumption IS NOT NULL AND a.bundled = 0 AND a.epoch = 1
+         ORDER BY e.trigger_key, e.revision",
+    )?;
+    let mut rows = evaluations.query([SENSOR_TRIGGER_PREFIX])?;
+    let mut count = 0;
+    let mut prior: Option<(String, Cursor, Pin, WriteSet)> = None;
+    while let Some(row) = rows.next()? {
+        count += 1;
+        require(count <= capture_order::MAX_ORIGIN_CUT && row.get::<_, i64>(2)? == count)?;
+        let trigger: String = row.get(0)?;
+        let evaluation_id: String = row.get(1)?;
+        let id = InvocationId {
+            run: row.get(3)?,
+            revision: row.get(4)?,
+            task: row.get(5)?,
+        };
+        let retained =
+            read_evaluation(conn, &trigger, &evaluation_id)?.ok_or(CommandError::Format)?;
+        let cursor: Cursor =
+            serde_json::from_slice(&retained.next_cursor).map_err(|_| CommandError::Format)?;
+        require(cursor.cut <= checkpoint::read_checkpoint(conn, &cursor.source)?.revision)?;
+        let raw = consumption::read_gated_recipe(conn, &id)?.ok_or(CommandError::Format)?;
+        let recipe = Recipe::parse(&raw)?;
+        require(recipe.after_empty.is_none())?;
+        let exact =
+            ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| CommandError::Format)?;
+        let (intent, _) =
+            consumption::read_intent_pins(conn, &id, namespace)?.ok_or(CommandError::Format)?;
+        let scope = intent.scope();
+        let active = binding(conn, scope)?.ok_or(CommandError::Format)?;
+        let writes = hold::read_writes(conn, &id, namespace, 1)?;
+        require(matches!(writes.scopes(), [WriteScope::Resource(_)]))?;
+        let (boundary, first) = match (&prior, &recipe.edge) {
+            (None, None) => (OrderedCaptureBoundary::Initial, active.initial.borrowed()),
+            (Some((previous_trigger, before, pin, previous_writes)), Some((previous, first)))
+                if previous_trigger == &trigger
+                    && before.cut <= cursor.cut
+                    && previous.borrowed() == pin.borrowed()
+                    && previous_writes == &writes =>
+            {
+                (
+                    OrderedCaptureBoundary::After(capture_order::CaptureOrderSuffix {
+                        prior: previous.borrowed(),
+                        first: first.borrowed(),
+                    }),
+                    first.borrowed(),
+                )
+            }
+            _ => return Err(Rejection::Conflict.into()),
+        };
+        let invocation = read_invocation(conn, &id)?
+            .ok_or(CommandError::Format)?
+            .invocation;
+        let prepared = prepare(
+            conn,
+            namespace,
+            OrderedCaptureLoad {
+                id: &id,
+                definition: &invocation.definition,
+                scope,
+                exact: &exact,
+                boundary,
+                writes: &writes,
+            },
+        )?;
+        require(prepared.raw == raw && check(conn, namespace, &active, &intent, &exact, &recipe)?)?;
+        let evaluation = Evaluation::new(
+            deployment,
+            &OrderedCaptureWake {
+                trigger: &trigger,
+                expected_revision: count - 1,
+                source_cut: cursor.cut,
+                daily: None,
+            },
+            &exact,
+            &prepared,
+        )?;
+        require(
+            evaluation.record == retained
+                && matches!(
+                    evaluation.resolve(conn, namespace, &prepared)?,
+                    Some(OrderedSensorDecision::Admit(_, None))
+                ),
+        )?;
+        prior = Some((trigger, cursor, first.into(), writes));
+    }
+    // Every confirmed ordered invocation must have passed the original
+    // sensor proof. A regular gated or confirmation-only route cannot join.
+    require(
+        count > 0
+            && count
+                == conn.query_row(
+                    "SELECT count(*) FROM accepted WHERE consumption IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+    )
+}

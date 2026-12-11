@@ -872,8 +872,18 @@ for restore. The restored database retains the workspace namespace, receipts,
 checkpoint, and fixed-cut backlog. Use the returned fresh incarnation for new
 schedule profiles; pre-restore profiles carry stale write authority.
 
-This route refuses unadmitted or unresolved schedules, manual captures mixed
-into the workspace, and histories containing destination consumption work.
+This activation route refuses unadmitted or unresolved schedules, manual
+captures mixed into the workspace, and destination consumption history.
+
+For a workspace that also contains confirmed loads from the supported
+owner-pinned ordered sensor, use the same commands **through
+`recovery-validate`**. The result is an inactive copy for inspection. Every
+load must be settled, including any original-receipt reconciliation. The
+copy retains the original incarnation, approved capture cuts, receipts and
+artifact references. `recovery-activate` refuses this copy; an old sensor
+profile cannot dispatch against either inactive file. See
+[passive ordered copy](../development/scopes/store.md#passive-copy-of-settled-ordered-sensor-history)
+for the supported shape.
 
 #### Load and inspect the scheduled orders
 

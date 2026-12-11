@@ -1059,7 +1059,11 @@ pub(super) fn record(
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+pub(super) fn validate_history(
+    conn: &Connection,
+    namespace: &str,
+    validated_ordered: bool,
+) -> Result<()> {
     #[cfg(target_os = "linux")]
     validate_combined_plans(conn, namespace)?;
     let invalid: bool = conn.query_row("SELECT EXISTS (
@@ -1077,12 +1081,13 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     )?;
     let mut rows = recipes.query([])?;
     while let Some(row) = rows.next()? {
-        checked_gated_recipe(
-            conn,
-            namespace,
-            &read_id(row)?,
-            row.get_ref(3)?.as_str().map_err(|_| CommandError::Format)?,
-        )?;
+        let recipe = row.get_ref(3)?.as_str().map_err(|_| CommandError::Format)?;
+        // The selective preview validator already reconstructed every ordered
+        // recipe in this exact snapshot. Generic history never skips recipes.
+        if validated_ordered && super::ordered_consumption::is_ordered_recipe(recipe) {
+            continue;
+        }
+        checked_gated_recipe(conn, namespace, &read_id(row)?, recipe)?;
     }
     let mut intents = conn.prepare("SELECT protected_consumption, inputs, consumption_contract, protected_binding FROM invocation WHERE protected_consumption IS NOT NULL")?;
     let mut rows = intents.query([])?;

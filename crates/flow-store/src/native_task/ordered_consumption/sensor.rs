@@ -14,6 +14,11 @@ pub(in crate::native_task) fn is_sensor_trigger(trigger: &str) -> bool {
     trigger.starts_with(SENSOR_TRIGGER_PREFIX)
 }
 
+#[cfg(target_os = "linux")]
+mod recovery;
+#[cfg(target_os = "linux")]
+pub(in crate::native_task) use recovery::validate_settled_history;
+
 /// Logical run chosen before deployment-owner approval of the exact binding.
 pub fn ordered_sensor_run_id(
     namespace: &str,
@@ -270,7 +275,7 @@ impl SqliteTaskStore {
         load: OrderedCaptureLoad<'_>,
     ) -> Result<Option<OrderedSensorDecision>> {
         let (exact, writes) = (load.exact, load.writes);
-        let prepared = prepare(self, load)?;
+        let prepared = prepare(&self.conn, &self.deployment.namespace, load)?;
         let evaluation = Evaluation::new(&self.deployment, wake, exact, &prepared)?;
         let submit =
             Self::prepare_ordered_sensor_submission(&prepared.invocation, writes, prepared.pin())?;
@@ -346,7 +351,7 @@ impl SqliteTaskStore {
         load: OrderedCaptureLoad<'_>,
     ) -> Result<Option<OrderedSensorDecision>> {
         let exact = load.exact;
-        let prepared = prepare(self, load)?;
+        let prepared = prepare(&self.conn, &self.deployment.namespace, load)?;
         let evaluation = Evaluation::new(&self.deployment, wake, exact, &prepared)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;

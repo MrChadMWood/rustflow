@@ -270,9 +270,23 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
+    validate_history_at(conn, None)
+}
+
+/// Used only by the selective SQLite preview route after classifying its
+/// approved captures and settled ordered consumers. It does not authorize
+/// generic copy or fresh activation.
+pub(super) fn validate_ordered_preview_history(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    validate_history_at(conn, Some(deployment))
+}
+
+fn validate_history_at(conn: &Connection, ordered: Option<&Deployment>) -> Result<()> {
     #[cfg(target_os = "linux")]
     super::ordinary_deferral::refuse_present(conn)?;
-    if super::ordered_consumption::present(conn)?
+    if (ordered.is_none() && super::ordered_consumption::present(conn)?)
         || super::executable_origin::present(conn)?
         || predecessors::object_graph(conn)?
     {
@@ -312,6 +326,10 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
     trigger::validate_schedule_history(conn, &namespace)?;
+    if let Some(deployment) = ordered {
+        require(deployment.namespace == namespace)?;
+        super::ordered_consumption::validate_settled_history(conn, deployment)?;
+    }
     if predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {
             return Err(CommandError::Format);
@@ -337,7 +355,7 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
     super::non_start::validate_history(conn, &namespace)?;
     super::repeat::validate_history(conn, &namespace)?;
     super::coverage::validate_history(conn, &namespace)?;
-    super::consumption::validate_history(conn, &namespace)?;
+    super::consumption::validate_history(conn, &namespace, ordered.is_some())?;
     super::combined_provenance::validate_history(conn, &namespace)?;
     super::reconciliation::validate_history(conn, &namespace)?;
     super::retention_gap::validate_history(conn, &namespace)?;
