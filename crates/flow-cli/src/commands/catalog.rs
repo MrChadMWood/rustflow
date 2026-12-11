@@ -4,7 +4,8 @@ use flow_model::{Error, identity, native_history::OutcomeBatch};
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
-        CatalogAcceptedRun, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, SqliteTaskStore,
+        CatalogAcceptedRun, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, OrdinaryAncestry,
+        SqliteTaskStore,
         history_scope::{CatalogFrontend, UnregisteredGuard},
     },
 };
@@ -144,9 +145,7 @@ pub(crate) fn publish_postgres_installed(
     destination: &Path,
     run: &str,
     read: CatalogAcceptedRun,
-    invocations: &[flow_model::native_task::InvocationId],
-    points: &[Option<flow_store::native_task::CatalogInvocationEvidence>],
-    supplied_inputs: Option<CatalogSuppliedInputs>,
+    details: Details,
     archive: Option<ArchiveReader<'_>>,
 ) -> Result<Value, Error> {
     export_with_archive_reader(
@@ -156,11 +155,7 @@ pub(crate) fn publish_postgres_installed(
         read,
         archive,
         None,
-        Details {
-            invocations: invocation_detail::project_selection(invocations, points),
-            supplied_inputs,
-            ..Details::default()
-        },
+        details,
     )
 }
 
@@ -311,7 +306,7 @@ pub(crate) fn export_capture(args: &[OsString]) -> Result<Value, Error> {
 }
 
 #[derive(Default)]
-struct Details {
+pub(crate) struct Details {
     invocations: Option<Value>,
     exact_check: Option<exact_check::Projection>,
     consumption: Option<Value>,
@@ -321,6 +316,24 @@ struct Details {
     cross_run_delivery: Option<Value>,
     capture_lineage: Option<Value>,
     supplied_inputs: Option<CatalogSuppliedInputs>,
+    ordinary_ancestry: Option<OrdinaryAncestry>,
+}
+
+#[cfg(target_os = "linux")]
+impl Details {
+    pub(crate) fn postgres(
+        invocations: &[flow_model::native_task::InvocationId],
+        points: &[Option<flow_store::native_task::CatalogInvocationEvidence>],
+        supplied_inputs: Option<CatalogSuppliedInputs>,
+        ordinary_ancestry: Option<OrdinaryAncestry>,
+    ) -> Self {
+        Self {
+            invocations: invocation_detail::project_selection(invocations, points),
+            supplied_inputs,
+            ordinary_ancestry,
+            ..Self::default()
+        }
+    }
 }
 
 type ArchiveReader<'a> = &'a dyn Fn(&OutcomeBatch) -> Result<Vec<u8>, Error>;
@@ -495,6 +508,11 @@ fn project_with_invocations(
     if let Some(point) = details.capture_lineage {
         run_detail["capture_lineage"] = point;
     }
+    let exact_ancestry = details.ordinary_ancestry.is_some();
+    if let Some(ancestry) = details.ordinary_ancestry {
+        run_detail["ordinary_ancestry"] =
+            serde_json::to_value(ancestry).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    }
     let exact_capture_window = run_detail.get("capture_window").is_some();
     // Hash the exact detail we will seal, including selected misses, holds,
     // and any checked passive points (including backlog gap annotations).
@@ -586,6 +604,8 @@ fn project_with_invocations(
             "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."
         } else if supplied_inputs.is_some() {
             "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
+        } else if exact_ancestry {
+            "Supplied DATA ancestry for one exact ordinary attempt. Actual reads, general lineage, checks and schemas not evaluated."
         } else {
             "Native lineage, checks and schemas not evaluated."
         },
@@ -603,7 +623,7 @@ fn project_with_invocations(
         } else {
             "No observation join."
         },
-        scope = if exact_check || exact_consumption || exact_capture_window {
+        scope = if exact_check || exact_consumption || exact_capture_window || exact_ancestry {
             ""
         } else {
             " and explicitly selected unpartitioned materializations"

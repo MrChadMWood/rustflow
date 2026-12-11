@@ -1327,6 +1327,38 @@ generation while its published files remain available. The absence of a
 visible hold does not establish physical stop or external settlement and
 does not authorize retry or resolution.
 
+#### Publish one exact configured ordinary DATA ancestry root
+
+Use the same SELECT-only PostgreSQL catalog profile. Set `run` to
+`local-preview-v1`, set `assets` to `[]`, and omit `invocations`,
+`supplied_inputs` and `archive`. From the exact successful attempt returned
+by `flow catalog ordinary-upstream`, pin its root and attempt:
+
+```json
+"ordinary_ancestry": {
+  "run": "local-preview-v1",
+  "revision": "sha256:EXACT_REVISION",
+  "task": "EXACT_TASK",
+  "attempt": "EXACT_ATTEMPT"
+}
+```
+
+Use the ancestry SELECT grants listed in the repository's
+`web/catalog/README.md` and publish with
+`flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"`.
+The selected run, original first-attempt receipts, historical worker policy
+and sealed inputs are verified in the same SQL snapshot. A compatible
+worker replacement does not replace a previously accepted producer receipt.
+Wrong pins, an absent proof, or inadequate or writable grants leave the
+serving head unchanged.
+
+On the stopped run page, **Supplied DATA ancestry** shows named arguments,
+their upstream receipts and separate control-only predecessors. It does
+not prove code read an argument. The browser needs only the sealed static
+files; neither project source nor CAS access is required even at export.
+This selection covers one configured local JSON root with supplied inputs,
+with no retry ancestry, linked reruns, archive join or general lineage.
+
 #### Attach acknowledged batches to a PostgreSQL run catalog
 
 For an ordinary run on an active, unlinked dedicated PostgreSQL deployment,

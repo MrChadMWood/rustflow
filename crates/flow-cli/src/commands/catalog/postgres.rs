@@ -1,5 +1,5 @@
 //! One-shot export using an owner-provisioned Unix-socket reader.
-use super::catalog::publish_postgres_installed;
+use super::catalog::{Details, publish_postgres_installed};
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
 use flow_model::{
     Error,
@@ -36,6 +36,21 @@ struct ProfileInvocation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AncestrySelection {
+    run: String,
+    revision: String,
+    task: String,
+    attempt: String,
+}
+
+fn select_ancestry<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<AncestrySelection>, D::Error> {
+    AncestrySelection::deserialize(input).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ArchiveSelection {
     root: PathBuf,
     batches: Vec<ArchiveBatch>,
@@ -64,6 +79,8 @@ struct Profile {
     #[serde(default)]
     invocations: Vec<ProfileInvocation>,
     supplied_inputs: Option<CatalogSuppliedInputSelection>,
+    #[serde(default, deserialize_with = "select_ancestry")]
+    ordinary_ancestry: Option<AncestrySelection>,
     archive: Option<ArchiveSelection>,
 }
 
@@ -115,6 +132,17 @@ impl Profile {
                             || !valid_digest(&batch.manifest.sha256)
                             || !(1..=MAX_MANIFEST_BYTES).contains(&batch.manifest.size)
                     })
+            })
+            || profile.ordinary_ancestry.as_ref().is_some_and(|root| {
+                profile.run != flow_store::native_task::local_preview::RUN
+                    || root.run != profile.run
+                    || !valid_digest(&root.revision)
+                    || !valid_key(&root.task)
+                    || !valid_key(&root.attempt)
+                    || !profile.assets.is_empty()
+                    || !profile.invocations.is_empty()
+                    || profile.supplied_inputs.is_some()
+                    || profile.archive.is_some()
             })
         {
             return Err(SELECTION);
@@ -173,7 +201,21 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
             &invocations,
         );
     }
-    let (read, points, supplied_inputs) = if let Some(selection) = &profile.supplied_inputs {
+    let (read, details) = if let Some(selection) = profile.ordinary_ancestry {
+        let root = InvocationId {
+            run: selection.run,
+            revision: selection.revision,
+            task: selection.task,
+        };
+        let (read, ancestry) = PostgresTasks::read_catalog_export_with_ordinary_ancestry(
+            &mut client,
+            &deployment,
+            &root,
+            &selection.attempt,
+        )
+        .map_err(|_| SELECTION)?;
+        (read, Details::postgres(&[], &[], None, Some(ancestry)))
+    } else if let Some(selection) = &profile.supplied_inputs {
         let [asset] = profile.assets.as_slice() else {
             return Err(SELECTION);
         };
@@ -185,7 +227,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
             selection,
         )
         .map_err(|_| SELECTION)?;
-        (read, Vec::new(), Some(proof))
+        (read, Details::postgres(&[], &[], Some(proof), None))
     } else {
         let (read, points) = PostgresTasks::read_catalog_export(
             &mut client,
@@ -195,18 +237,10 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
             &invocations,
         )
         .map_err(|_| SELECTION)?;
-        (read, points, None)
+        (read, Details::postgres(&invocations, &points, None, None))
     };
     drop(client);
-    publish_postgres_installed(
-        Path::new(destination),
-        &profile.run,
-        read,
-        &invocations,
-        &points,
-        supplied_inputs,
-        None,
-    )
+    publish_postgres_installed(Path::new(destination), &profile.run, read, details, None)
 }
 
 fn export_archive(
@@ -256,9 +290,7 @@ fn export_archive(
         destination,
         run,
         read,
-        invocations,
-        &points,
-        None,
+        Details::postgres(invocations, &points, None, None),
         Some(&verify),
     )
 }

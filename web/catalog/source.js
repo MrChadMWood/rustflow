@@ -132,6 +132,34 @@ async function suppliedInputs(asset, root, base) {
     return members.has(v.commit);
 }
 
+function ordinaryAncestry(run, root) {
+    const v = run.ordinary_ancestry;
+    const {native, indexes} = root;
+    const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
+        && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
+        && list(n.control_only, 64, nativeKey);
+    const edge = e => shape(e, "consumer", "input", "upstream") && Object.values(e).every(nativeKey);
+    if (!(root.mode === "export" && native.cut_kind === "selected-native-sha256"
+        && root.observation === null && !root.archives.length && !indexes.asset.length
+        && indexes.run.length === 1 && indexes.run[0].first === run.id && indexes.run[0].last === run.id
+        && run.id === "local-preview-v1" && run.lineage === null && run.source_url === null
+        && shape(v, "deployment", "root", "nodes", "edges")
+        && shape(v.deployment, "namespace", "incarnation")
+        && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
+        && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
+        && list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
+        && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task)
+        && Array.isArray(run.attempts))) return false;
+    const nodes = new Map(v.nodes.map(n => [n.task, n]));
+    const attempts = new Map(run.attempts.map(a => [a.id, a.status]));
+    return nodes.size === v.nodes.length
+        && new Set(v.nodes.map(n => n.attempt)).size === v.nodes.length
+        && v.nodes.every(n => attempts.get(n.attempt) === `accepted success (task ${n.task})`)
+        && new Set(v.edges.map(e => `${e.consumer}/${e.input}`)).size === v.edges.length
+        && v.edges.every(e => nodes.has(e.consumer) && nodes.has(e.upstream)
+            && e.upstream !== e.consumer && !nodes.get(e.consumer).control_only.includes(e.upstream));
+}
+
 function rootSchema(v) {
     const fields = ["format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation"];
     if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
@@ -581,6 +609,7 @@ export async function openCatalog() {
             const hasReconciledSensor = runField("reconciled_sensor");
             const hasOrderedPass = runField("ordered_pass");
             const hasPackedHistory = runField("packed_history");
+            const hasOrdinaryAncestry = runField("ordinary_ancestry");
             const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
                 && Object.hasOwn(v, "supplied_inputs");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
@@ -592,6 +621,7 @@ export async function openCatalog() {
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             if (hasOrderedPass) fields.push("ordered_pass");
             if (hasPackedHistory) fields.push("packed_history");
+            if (hasOrdinaryAncestry) fields.push("ordinary_ancestry");
             const pairedObservation = kind === "observed" && Array.isArray(root.observation);
             if (pairedObservation) fields.push("observation_source");
             if (hasSuppliedInputs) fields.push("supplied_inputs");
@@ -612,6 +642,8 @@ export async function openCatalog() {
             }
             check(hasPackedHistory === Boolean(root.packed_layout));
             if (hasSuppliedInputs) check(await suppliedInputs(v, root, base), "Invalid supplied input detail");
+            if (hasOrdinaryAncestry) check(fields.length === 7 && ordinaryAncestry(v, root),
+                "Invalid ordinary ancestry detail");
             if (hasPackedHistory) {
                 check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id
                     && v.attempts === null && v.lineage === null && v.source_url === null);

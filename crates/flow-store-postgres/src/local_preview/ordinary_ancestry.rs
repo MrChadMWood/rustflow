@@ -2,7 +2,7 @@
 
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
-use flow_store::native_task::OrdinaryAncestry;
+use flow_store::native_task::{CatalogAcceptedRun, OrdinaryAncestry};
 
 impl PostgresTasks {
     pub fn read_ordinary_ancestry(
@@ -14,37 +14,61 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         require_preview_server(&mut tx)?;
         let deployment = preview_deployment(&mut tx)?;
-        let head = placement::read_head_state(&mut tx)?.preview_revision()?;
-        let objects = ordinary_object::read(&mut tx, &deployment)?;
-        let inputs = ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?;
-        let link = rerun_target::read_validated_link(&mut tx)?;
-        let tasks = read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?;
-        let accepted = |id: &InvocationId| accepted(&mut tx, &deployment, id, head);
-        let graph = match link {
-            Some(link) => {
-                validate(inputs.is_none() && link.objects.is_some())?;
-                OrdinaryAncestry::project_linked(
-                    &deployment,
-                    task,
-                    attempt,
-                    &tasks,
-                    &link,
-                    accepted,
-                )?
-            }
-            None => {
-                let (revision, bindings) = inputs.ok_or(Rejection::Conflict)?;
-                let root = InvocationId {
-                    run: RUN.into(),
-                    revision,
-                    task: task.into(),
-                };
-                OrdinaryAncestry::project(&deployment, root, attempt, &tasks, &bindings, accepted)?
-            }
-        };
+        let graph = read_ordinary_ancestry_at(&mut tx, &deployment, task, attempt, None)?;
         tx.commit()?;
         Ok(graph)
     }
+}
+
+/// Used only inside a pinned read transaction. Static publication narrows
+/// the existing CLI reader to a configured, unlinked JSON graph and binds
+/// the proof to the selected catalog run's exact accepted receipts.
+pub(crate) fn read_ordinary_ancestry_at(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    task: &str,
+    attempt: &str,
+    catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
+) -> Result<OrdinaryAncestry, Error> {
+    let head = placement::read_head_state(tx)?.preview_revision()?;
+    let objects = ordinary_object::read(tx, deployment)?;
+    let inputs = ordinary_inputs::read(tx, deployment, objects.as_ref())?;
+    let link = rerun_target::read_validated_link(tx)?;
+    if catalog.is_some() {
+        validate(
+            head.is_some()
+                && link.is_none()
+                && objects.as_ref().is_some_and(|plan| plan.local_cas()),
+        )?;
+    }
+    let tasks = read_tasks_with_objects(tx, deployment, None, objects.as_ref())?;
+    let accepted = |id: &InvocationId| {
+        let completion = accepted(tx, deployment, id, head)?;
+        if let Some((_, run)) = catalog {
+            validate(
+                run.tasks
+                    .iter()
+                    .any(|task| task.receipt.completion == completion),
+            )?;
+        }
+        Ok::<_, Error>(completion)
+    };
+    if let Some(link) = link {
+        validate(inputs.is_none() && link.objects.is_some())?;
+        return OrdinaryAncestry::project_linked(
+            deployment, task, attempt, &tasks, &link, accepted,
+        );
+    }
+    let (revision, bindings) = inputs.ok_or(Rejection::Conflict)?;
+    let root = InvocationId {
+        run: RUN.into(),
+        revision,
+        task: task.into(),
+    };
+    if let Some((selected, _)) = catalog {
+        validate(selected == &root && bindings.get(task).is_some_and(|inputs| !inputs.is_empty()))?;
+    }
+    OrdinaryAncestry::project(deployment, root, attempt, &tasks, &bindings, accepted)
 }
 
 fn accepted(

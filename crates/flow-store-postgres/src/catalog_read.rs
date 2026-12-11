@@ -123,6 +123,45 @@ impl PostgresTasks {
         Ok((read, supplied))
     }
 
+    /// Select one configured JSON DATA ancestry root alongside its accepted
+    /// run. Both reads use the same snapshot and exact accepted receipts.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_ordinary_ancestry(
+        client: &mut Client,
+        deployment: &Deployment,
+        root: &InvocationId,
+        attempt: &str,
+    ) -> Result<
+        (
+            CatalogAcceptedRun,
+            flow_store::native_task::OrdinaryAncestry,
+        ),
+        Error,
+    > {
+        validate(
+            valid_deployment(deployment)
+                && root.is_valid()
+                && root.run == flow_store::native_task::local_preview::RUN
+                && valid_digest(&root.revision)
+                && valid_key(attempt),
+        )?;
+        let mut tx = read_transaction(client)?;
+        let captured_at = pin(&mut tx, deployment)?;
+        local_preview::require_preview_server(&mut tx)?;
+        local_preview::require_preview(&mut tx, deployment)?;
+        let read = read_at(&mut tx, deployment, &root.run, &[], captured_at)?;
+        let ancestry = local_preview::read_ordinary_ancestry_at(
+            &mut tx,
+            deployment,
+            &root.task,
+            attempt,
+            Some((root, &read)),
+        )?;
+        tx.commit()?;
+        Ok((read, ancestry))
+    }
+
     /// Select pre-acknowledged batches, accepted run and exact invocation points
     /// from the same snapshot. The caller separately verifies the local objects
     /// behind the checked archive binding before publishing anything.

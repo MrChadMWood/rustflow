@@ -1,0 +1,165 @@
+"""Publish configured PostgreSQL ancestry and browse it after the engine stops."""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from browser_test import server
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
+from ordinary_placed_upstream import DATABASE, check_ancestry
+from postgres_preview import Journey
+from preview_matrix import POSTGRES_IMAGE
+
+READER = "stopped_ancestry_reader"
+TABLES = (
+    "deployment", "invocation", "attempt", "acceptance", "worker",
+    "local_preview_v1", "preview_object_plan", "placement_head", "placement_policy",
+    "outcome_outbox", "ordinary_deferral", "declared_write", "write_reservation",
+    "protected_key", "once_guard",
+)
+HEAD = "catalog-v1.json"
+UNAVAILABLE = "CATALOG_SELECTION_UNAVAILABLE"
+
+
+def publish(journey, ancestry, destination):
+    # Journey starts a disposable Unix-only server. Make its existing
+    # socket and directory private to the fixture operator, as the stock
+    # profile requires (the socket inode was created by container postgres).
+    uid = journey.root.stat().st_uid
+    journey.socket.chmod(0o700)
+    journey.command("privatize fixture socket", [
+        *journey.docker, "exec", journey.name, "sh", "-ec",
+        f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
+    ])
+    journey.sql("postgres", f"CREATE ROLE {READER} LOGIN")
+    for db in (DATABASE, "crossed_policy", "missing_seal"):
+        journey.sql(db, f"""
+            REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC;
+            GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
+            GRANT SELECT ON {", ".join(f"flow_native_v1.{table}" for table in TABLES)} TO {READER}
+        """)
+    anchor = dict(ancestry["root"], attempt=ancestry["nodes"][0]["attempt"])
+    profile = dict(
+        version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
+        database=DATABASE, reader_role=READER, namespace=ancestry["deployment"]["namespace"],
+        deployment_incarnation=ancestry["deployment"]["incarnation"], run=anchor["run"], assets=[],
+        ordinary_ancestry=anchor,
+    )
+    profile_path = journey.root / "export.json"
+    profile_path.touch(mode=0o600)
+
+    def export(request, error=None):
+        profile_path.write_text(json.dumps(request), encoding="utf-8")
+        stdout = journey.command(
+            "static ordinary ancestry", [journey.flow, "catalog", "export-postgres", profile_path, destination],
+            code=0 if error is None else 2, error=error, timeout=20,
+        )
+        if error is not None:
+            assert not stdout
+            return
+        return json.loads(stdout)
+
+    result = export(profile)
+    root_bytes = (destination / HEAD).read_bytes()
+    root = json.loads(root_bytes)
+    assert root["native"] == result["native"] and root["generation"] == result["generation"]
+    assert root["observation"] is None and root["archives"] == [] and root["indexes"]["asset"] == []
+    assert (destination / "generations" / root["generation"] / "root.json").read_bytes() == root_bytes
+    run_index, = root["indexes"]["run"]
+    row, = member(destination, run_index["ref"])
+    run = member(destination, row["detail"])
+    assert run["ordinary_ancestry"] == ancestry and run["lineage"] is None
+    sealed = {p: p.read_bytes() for p in destination.rglob("*.json")}
+
+    def refuse(request, error=UNAVAILABLE):
+        export(request, error)
+        assert {p: p.read_bytes() for p in destination.rglob("*.json")} == sealed
+
+    for pin in (
+        dict(anchor, run="another-run"),
+        dict(anchor, revision="sha256:" + "0" * 64),
+        dict(anchor, task="missing-task"),
+        dict(anchor, attempt=ancestry["nodes"][1]["attempt"]),
+        dict(anchor, task="raw", attempt=ancestry["nodes"][2]["attempt"]),
+    ):
+        refuse(dict(profile, ordinary_ancestry=pin))
+    refuse(dict(profile, ordinary_ancestry=ancestry["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
+    refuse(dict(profile, ordinary_ancestry=None), "INVALID_CATALOG_POSTGRES_PROFILE")
+    for db in ("crossed_policy", "missing_seal"):
+        refuse(dict(profile, database=db))
+    journey.sql(DATABASE, f"GRANT UPDATE ON flow_native_v1.invocation TO {READER}")
+    refuse(profile, "CATALOG_SOURCE_FAILED")
+    journey.sql(DATABASE, f"REVOKE UPDATE ON flow_native_v1.invocation FROM {READER}")
+    return root, run_index["ref"]["path"], row["detail"]["path"]
+
+
+def member(destination, ref):
+    data = (destination / ref["path"]).read_bytes()
+    assert len(data) == ref["size"] and hashlib.sha256(data).hexdigest() == ref["sha256"]
+    return json.loads(data)["data"]
+
+
+def browse(directory, ancestry, root, pages):
+    with server(directory) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
+            page = browser.new_page()
+            requests = []
+            page.on("request", lambda request: requests.append((request.method, request.url)))
+            page.goto(url)
+            expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+            page.get_by_label("Collection").select_option("run")
+            run = ancestry["root"]["run"]
+            page.get_by_label("Exact ID").fill(run)
+            page.get_by_role("button", name="Find").click()
+            expect(page.locator("#status")).to_have_text("Exact match in this snapshot")
+            page.get_by_role("button", name=f"{run} — {run}").click()
+            detail = page.locator("#detail")
+            expect(detail.get_by_role("heading", name="Supplied DATA ancestry")).to_be_visible()
+            expect(detail).to_contain_text("They do not prove actual code reads")
+            expect(detail).to_contain_text("clean → totals (record)")
+            expect(detail).to_contain_text("raw → clean (record)")
+            expect(detail.get_by_role("heading", name="Accepted DATA receipts")).to_be_visible()
+            for node in ancestry["nodes"]:
+                section = detail.locator("details").filter(has=page.get_by_text(node["task"], exact=True))
+                section.locator("summary").click()
+                expect(section).to_contain_text(node["attempt"])
+                expect(section).to_contain_text(node["commit"])
+                if node["task"] == "clean":
+                    expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text("gate")
+            expect(detail.locator("summary")).to_have_count(3)
+            expect(detail.get_by_role("button")).to_have_count(0)
+            allowed = {url + name for name in ("", HEAD, "catalog.js", "source.js", "catalog.css", *pages)}
+            assert requests.count(("GET", url + HEAD)) == 1
+            assert set(target for _, target in requests) == allowed
+            assert all(method == "GET" for method, _ in requests)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="rf-stopped-ancestry-") as scratch:
+        journey = Journey(Path(scratch), Path(shutil.which("docker") or "docker"))
+        journey.install(args.wheel.resolve(strict=True))
+        destination = journey.root / "published"
+        destination.mkdir(mode=0o700)
+        with journey.server(POSTGRES_IMAGE) as version:
+            journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
+            ancestry = check_ancestry(journey, postgres=True)
+            root, *pages = publish(journey, ancestry, destination)
+        journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
+        detached = journey.root / "detached"
+        shutil.copytree(destination, detached / "catalog", ignore=shutil.ignore_patterns(".*"))
+        browse(detached, ancestry, root, pages)
+        print(f"PostgreSQL {version}: compatible replacement, sealed exact ancestry and stopped GET-only Chromium passed")
+
+
+if __name__ == "__main__":
+    main()

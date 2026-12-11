@@ -202,6 +202,7 @@ def check_ancestry(journey, *, postgres):
                 damaged.executescript(sql)
             copy.chmod(0o600)
             call(*read, copy, "totals", attempt, error=UNAVAILABLE)
+    return root
 
 
 if __name__ == "__main__":

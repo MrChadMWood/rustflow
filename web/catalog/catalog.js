@@ -27,6 +27,26 @@ const list = (parent, title, records, render) => {
     }
 };
 
+function showOrdinaryAncestry(parent, ancestry) {
+    add(parent, "h3", "Supplied DATA ancestry");
+    const anchor = add(parent, "dl", "");
+    field(anchor, "Root task", ancestry.root.task);
+    field(anchor, "Native revision", ancestry.root.revision);
+    field(anchor, "Root attempt", ancestry.nodes[0].attempt);
+    add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
+    list(parent, "Supplied inputs", ancestry.edges, (li, edge) =>
+        add(li, "span", `${edge.upstream} → ${edge.consumer} (${edge.input})`));
+    list(parent, "Accepted DATA receipts", ancestry.nodes, (li, node) => {
+        const entry = add(li, "details", "");
+        add(entry, "summary", node.task);
+        const pins = add(entry, "dl", "");
+        field(pins, "Attempt", node.attempt);
+        field(pins, "Commit", node.commit);
+        field(pins, "Outcome digest", node.outcome);
+        field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
+    });
+}
+
 function showInvocations(parent, evidence) {
     add(parent, "h3", "Native invocation evidence");
     if (!evidence) {
@@ -425,6 +445,7 @@ async function start() {
             else {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);
+                if (v.ordinary_ancestry) showOrdinaryAncestry(detail, v.ordinary_ancestry);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 if (v.ordered_pass) showOrderedPass(detail, v.ordered_pass);
                 showCaptureWindow(detail, v.capture_window);
