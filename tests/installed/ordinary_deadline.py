@@ -511,7 +511,12 @@ def check_preflight(journey, site_packages, parent):
             if verb == "resume":
                 config["expected_revision"] = 1
             placement.write_text(json.dumps(config))
-            refuse(f"PostgreSQL {verb}", ROOT_TASK, verb, "--postgres", environ=pg)
+            for option in ('retry={"delay_ms": 1}', 'loss_policy="retry_safe"'):
+                refuse(
+                    f"PostgreSQL {verb} with {option}",
+                    ROOT_TASK.replace("deadline_at_ms=1", f"deadline_at_ms=1, {option}"),
+                    verb, "--postgres", environ=pg,
+                )
             refuse(
                 f"artifact {verb}", ROOT_TASK, verb, *storage, "--artifact-root", cas
             )

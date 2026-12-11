@@ -95,7 +95,7 @@ impl PostgresTasks {
         // and output contract pins. Require the reserved preview values.
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
 
-        self.command(|tx| submit_plan_in(tx, &self.deployment, tasks, inputs))
+        self.command(|tx| submit_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new()))
     }
 
     /// Verify the complete retained graph in one read-only snapshot before resume.
@@ -110,7 +110,9 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
-        self.inspect_preview(|tx| verify_plan_in(tx, &self.deployment, tasks, inputs))
+        self.inspect_preview(|tx| {
+            verify_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new())
+        })
     }
 
     /// Cancel one exact name in an existing ordinary local preview. An admitted
@@ -172,9 +174,15 @@ pub(super) fn submit_plan_in(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     inputs: Option<&OrdinaryInputBindings>,
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<(), Error> {
     prepare_fresh_plan(tx, deployment)?;
-    insert_plan(tx, tasks, &BTreeMap::new())?;
+    insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
+        match deadlines.get(&task.invocation.id.task) {
+            Some(&cutoff) => placement::CompletionPin::PreviewCutoff(Some(cutoff)),
+            None => placement::CompletionPin::PreviewRetry(task.retry),
+        }
+    })?;
     ordinary_inputs::pin(tx, deployment, &tasks[0].invocation.id.revision, inputs)
 }
 
@@ -183,6 +191,7 @@ pub(super) fn verify_plan_in(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     inputs: Option<&OrdinaryInputBindings>,
+    deadlines: &BTreeMap<String, i64>,
 ) -> Result<(), Error> {
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
@@ -205,14 +214,60 @@ pub(super) fn verify_plan_in(
                 return Err(Rejection::Conflict.into());
             }
         } else {
-            ordinary_retry::verify_preview_pins(
+            ordinary_retry::verify_preview_pins_with_cutoff(
                 tx,
                 task.invocation,
                 task.predecessors,
                 task.retry,
                 None,
+                deadlines.get(&task.invocation.id.task).copied(),
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Prove the dedicated scalar route when a deadline has no retained object
+/// plan. The immutable invocation pin is the cutoff used by the native clock.
+pub(super) fn require_scalar_cutoff(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+) -> Result<(), Error> {
+    require_preview(tx, deployment)?;
+    if !invocation.ordinary
+        || !ordinary_retry::preview_invocation(&invocation.invocation)
+        || invocation.invocation.output_contract != output_contract()
+        || invocation.retry.is_some()
+        || invocation.placement.is_some()
+        || !invocation.deadline_at_ms.is_some_and(|cutoff| cutoff > 0)
+        || !(0..=1).contains(&invocation.epoch)
+        || placement::read_head_state(tx)?
+            .preview_revision()?
+            .is_some()
+        || rerun_target::check_link_presence(tx)?
+    {
+        return Err(Error::Invariant);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_scalar_cutoff_result(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+    completion: &Completion,
+    bundle: Option<&flow_model::result_bundle::ResultBundle>,
+    ordinary: bool,
+) -> Result<(), Error> {
+    require_scalar_cutoff(tx, deployment, invocation)?;
+    if !ordinary
+        || !match completion.status {
+            OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| bundle.is_inline_ordinary()),
+            OutcomeStatus::Failed => bundle.is_none() && completion.outcome == failed_outcome(),
+        }
+    {
+        return Err(Rejection::Conflict.into());
     }
     Ok(())
 }
@@ -436,7 +491,7 @@ pub(super) fn read_tasks_with_objects(
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
-    let allow_loss_recovery =
+    let unconfigured_scalar =
         head.is_none() && objects.is_none() && !rerun_target::check_link_presence(tx)?;
     let rows = tx.query(
         include_str!("local_preview.sql"),
@@ -448,7 +503,7 @@ pub(super) fn read_tasks_with_objects(
             &artifact_contract,
             &objects.map(|plan| plan.digest.as_str()),
             &ordinary_object::MAX_BUNDLE_BYTES,
-            &allow_loss_recovery,
+            &unconfigured_scalar,
             &now,
         ],
     )?;

@@ -99,6 +99,21 @@ which admits a fresh attempt of the same invocation after expiry. A selected
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
 
+### Absolute task cutoff
+
+In an unconfigured scalar Python or YAML DAG, set `deadline_at_ms` to a
+positive Unix timestamp in milliseconds. Keep the original declaration on
+resume. PostgreSQL caps the admitted lease and each renewal at that cutoff
+and refuses acceptance at or after it. A task that reaches the cutoff
+before admission reports `deadline_expired` without an attempt or receipt.
+An admitted attempt that expires without acceptance stays held. An
+already accepted receipt remains available after the cutoff.
+
+The cutoff task cannot also declare classified retry or `retry_safe`.
+Other tasks may use their normal retry policies; their eligibility and
+lease remain separate. Recovery copy/restore commands refuse cutoff-bearing
+graphs. Resume the original database.
+
 Configured scalar runs, unconfigured JSON, linked runs, and materialization
 retain their separate execution limits.
 

@@ -5,6 +5,7 @@ use flow_model::preview_submission::{PreviewSubmission, validate_scalar_preview_
 use flow_store::native_task::local_preview::{
     MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
 };
+use std::collections::BTreeMap;
 
 impl Control {
     /// Bind a launcher owner before any worker can claim. Fresh schema and
@@ -15,6 +16,7 @@ impl Control {
         config: &Config,
         tasks: &[PreviewSubmission<'_>],
         inputs: Option<&OrdinaryInputBindings>,
+        deadlines: &BTreeMap<String, i64>,
         fresh: bool,
         until: Instant,
     ) -> Result<Self, Error> {
@@ -23,9 +25,18 @@ impl Control {
             tasks[0].invocation.id.run == RUN
                 && tasks[0].invocation.output_contract == output_contract()
                 && (inputs.is_none()
-                    || tasks
-                        .iter()
-                        .all(|task| task.invocation.loss_policy == LossPolicy::Hold)),
+                    || (deadlines.is_empty()
+                        && tasks
+                            .iter()
+                            .all(|task| task.invocation.loss_policy == LossPolicy::Hold)))
+                && deadlines.iter().all(|(name, &cutoff)| {
+                    cutoff > 0
+                        && tasks.iter().any(|task| {
+                            task.invocation.id.task == *name
+                                && task.invocation.loss_policy == LossPolicy::Hold
+                                && task.retry.is_none()
+                        })
+                }),
         )?;
         let mut session = Session::connect_peer(PeerStartup::legacy_fixture(path, config), until)?;
         let deployment = if fresh {
@@ -35,7 +46,7 @@ impl Control {
                 WRITE_SETTINGS,
                 |tx| {
                     let deployment = local_preview::initialize_preview(tx, None)?;
-                    local_preview::submit_plan_in(tx, &deployment, tasks, inputs)?;
+                    local_preview::submit_plan_in(tx, &deployment, tasks, inputs, deadlines)?;
                     Ok(deployment)
                 },
             )?
@@ -48,7 +59,7 @@ impl Control {
                     local_preview::require_preview_server(tx)?;
                     let deployment = local_preview::preview_deployment(tx)?;
                     verify_attach_format(tx)?;
-                    local_preview::verify_plan_in(tx, &deployment, tasks, inputs)?;
+                    local_preview::verify_plan_in(tx, &deployment, tasks, inputs, deadlines)?;
                     Ok(deployment)
                 },
             )?

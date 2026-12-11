@@ -78,6 +78,114 @@ fn state<'a>(tasks: &'a [TaskSnapshot], name: &str) -> &'a TaskState {
 
 mod configured_placement;
 
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
+fn scalar_cutoff_fences_native_completion_and_renewal() {
+    use flow_store_postgres::owned_control::Control;
+    use std::{collections::BTreeMap, path::Path, time::Instant};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_SCALAR_CUTOFF").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let config = url.parse::<tokio_postgres::Config>().unwrap();
+    let mut admin = connect(&url);
+    let database_now = "floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
+    let cutoff: i64 = admin
+        .query_one(&format!("SELECT {database_now} + 4000"), &[])
+        .unwrap()
+        .get(0);
+    let [late, past, timely] = ["late", "past", "timely"].map(task);
+    let tasks = [&late, &past, &timely].map(|invocation| PreviewSubmission {
+        invocation,
+        predecessors: &[],
+        retry: None,
+    });
+    let cutoffs = BTreeMap::from([
+        ("late".into(), cutoff),
+        ("past".into(), 1),
+        ("timely".into(), cutoff),
+    ]);
+    let launch = |deadlines, fresh| {
+        Control::open_scalar_preview(
+            Path::new(&socket),
+            &config,
+            &tasks,
+            None,
+            deadlines,
+            fresh,
+            Instant::now() + Duration::from_secs(5),
+        )
+    };
+    let launcher = call(launch(&cutoffs, true));
+    let deployment = launcher.deployment().clone();
+    let wrong = BTreeMap::from([
+        ("late".into(), cutoff + 1),
+        ("past".into(), 1),
+        ("timely".into(), cutoff),
+    ]);
+    assert!(matches!(
+        launch(&wrong, false),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    call(launch(&cutoffs, false));
+    let mut store = call(PostgresTasks::attach(connect(&url), deployment));
+    let worker = call(store.register_worker("worker"));
+    let ready = call(store.ready(None, 64)).ready;
+    assert_eq!(ready, [late.id.clone(), timely.id.clone()]);
+    assert!(call(store.claim(&past.id, &worker, 10_000)).is_none());
+    let late_claim = call(store.claim(&late.id, &worker, 2_000)).unwrap();
+    assert!(late_claim.lease_until_ms < cutoff);
+    assert_eq!(call(store.renew(&late_claim.fence, 10_000)), cutoff);
+    let timely_claim = call(store.claim(&timely.id, &worker, 10_000)).unwrap();
+    assert_eq!(timely_claim.lease_until_ms, cutoff);
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = |claim: Admission, commit: &str| Completion {
+        fence: claim.fence,
+        commit: commit.into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    let accepted = completion(timely_claim, "timely-commit");
+    let receipt = call(store.complete_bundle(&accepted, &bundle));
+    let rejected = completion(late_claim, "late-commit");
+    admin
+        .query_one(
+            &format!("SELECT pg_sleep(greatest(0, $1::bigint + 20 - {database_now}) / 1000.0)"),
+            &[&cutoff],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.renew(&rejected.fence, 10_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(
+        store.complete_bundle(&rejected, &bundle),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert_eq!(call(store.recover_expired(&late.id)), Recovery::Held);
+    assert!(matches!(
+        store.complete_bundle(&rejected, &bundle),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(call(store.lookup(&rejected.commit)).is_none());
+    assert_eq!(call(store.complete_bundle(&accepted, &bundle)), receipt);
+    let snapshot = call(store.local_preview_snapshot());
+    assert_eq!(
+        state(&snapshot, "past"),
+        &TaskState::DeadlineExpired { deadline_at_ms: 1 }
+    );
+    assert_eq!(state(&snapshot, "late"), &TaskState::Held);
+    assert!(call(store.ready(None, 64)).ready.is_empty());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]

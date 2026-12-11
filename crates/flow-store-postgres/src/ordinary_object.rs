@@ -304,7 +304,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
     ) -> Result<(), Error> {
         local_preview::insert_plan_with(tx, self.tasks, bindings, |task| match task.retry {
             Some(retry) => placement::CompletionPin::PreviewRetry(Some(retry)),
-            None => placement::CompletionPin::PreviewObject(
+            None => placement::CompletionPin::PreviewCutoff(
                 self.deadlines.get(&task.invocation.id.task).copied(),
             ),
         })?;
@@ -590,8 +590,11 @@ pub(super) fn check_cutoff_route(
     invocation: &LockedInvocation,
 ) -> Result<(), Error> {
     if invocation.deadline_at_ms.is_some() {
-        let plan = read(tx, deployment)?.ok_or(Error::Invariant)?;
-        plan.codec(tx, invocation)?;
+        if let Some(plan) = read(tx, deployment)? {
+            plan.codec(tx, invocation)?;
+        } else {
+            local_preview::require_scalar_cutoff(tx, deployment, invocation)?;
+        }
     }
     Ok(())
 }
@@ -608,7 +611,9 @@ pub(super) fn validate_completion(
         plan.validate_result(tx, invocation, completion, bundle, ordinary)?;
         return Ok(true);
     } else if invocation.deadline_at_ms.is_some() {
-        return Err(Error::Invariant);
+        local_preview::validate_scalar_cutoff_result(
+            tx, deployment, invocation, completion, bundle, ordinary,
+        )?;
     }
     Ok(false)
 }

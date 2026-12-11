@@ -1207,14 +1207,15 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if (plan.has_all_done()
-                || (plan.has_extended_retry() && !plan.has_objects())
-                || plan.has_deadlines())
+            if (plan.has_all_done() || (plan.has_extended_retry() && !plan.has_objects()))
                 && (!matches!(backend, Backend::Sqlite(_))
                     || plan.placement.is_some()
                     || plan.artifacts
                     || artifact_root.is_some())
             {
+                return Err(Error::Contract);
+            }
+            if plan.has_deadlines() && artifact_root.is_some() {
                 return Err(Error::Contract);
             }
             if environment.is_some() && plan.placement.is_some() {
@@ -1761,16 +1762,7 @@ where
         .map(|entry| entry.task.name.clone())
         .collect();
     all_done.sort_unstable();
-    let deadlines: BTreeMap<_, _> = graph
-        .entries
-        .iter()
-        .filter_map(|entry| {
-            entry
-                .task
-                .deadline_at_ms
-                .map(|deadline| (entry.task.name.clone(), deadline))
-        })
-        .collect();
+    let deadlines = graph.deadlines();
     let workers = match launch {
         Launch::Configured(mut placement) => {
             let (revision, incarnations) = if let Some(objects) = &graph.objects {
@@ -2207,6 +2199,18 @@ impl<'a> Graph<'a> {
             entries,
             by_name,
         })
+    }
+
+    fn deadlines(&self) -> BTreeMap<String, i64> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .task
+                    .deadline_at_ms
+                    .map(|cutoff| (entry.task.name.clone(), cutoff))
+            })
+            .collect()
     }
 
     fn input_bindings(&self) -> OrdinaryInputBindings {
@@ -2749,7 +2753,9 @@ where
                     entry.task.deadline_at_ms,
                     prepare,
                 ),
-                WorkerDb::Postgres(worker) => worker.supervise(&claim, started, stop, prepare),
+                WorkerDb::Postgres(worker) => {
+                    worker.supervise(&claim, started, entry.task.deadline_at_ms, stop, prepare)
+                }
             };
             let result = match prepared {
                 Ok((AttemptResult::Deferred { delay_ms, bytes }, _)) => store

@@ -84,7 +84,7 @@ _STATUSES = frozenset(
 )
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
-_DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
+_DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without --max-attempts"
@@ -283,12 +283,13 @@ def task(
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
     timestamp to prevent new claims and acceptance at or after that cutoff.
-    Omit it for no deadline. Deadlines are supported only for unconfigured
-    scalar SQLite run or resume, and no task in the plan may declare assets or
-    ``all_done``. A retry retains its original eligibility and cannot run at or
-    after the deadline. A task that expires before admission or while waiting
-    to retry reports ``deadline_expired``; an interrupted deadline-bound claim
-    stays held.
+    Omit it for no deadline. Deadlines are supported for unconfigured scalar
+    SQLite and dedicated PostgreSQL run or resume, and no task in the plan may
+    declare assets or ``all_done``. PostgreSQL does not allow a deadline and
+    classified retry on the same task. On SQLite, a retry retains its original
+    eligibility and cannot run at or after the deadline. Work that expires
+    before admission reports ``deadline_expired``; an interrupted
+    deadline-bound claim stays held.
 
     For explicit SQLite deferral, use literal ``deferral="checkpoint_v1"``
     on exactly one scalar root with signature ``(*, checkpoint)``. The
@@ -1290,8 +1291,12 @@ def _reject_deadlines(tasks, *, reason=None):
         raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
 
 
-def _check_restricted_execution_tasks(tasks, *, extended_retry=False):
-    _reject_deadlines(tasks)
+def _check_restricted_execution_tasks(tasks, *, extended_retry=False, scalar_postgres=False):
+    if scalar_postgres:
+        if any("deadline_at_ms" in task and "retry" in task for task in tasks):
+            raise ValueError("PostgreSQL deadline_at_ms and retry cannot be declared on the same task")
+    else:
+        _reject_deadlines(tasks)
     _reject_all_done(tasks)
     if not extended_retry:
         _reject_extended_retry(tasks)
@@ -1531,6 +1536,7 @@ def _execution_request(
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
             plan["tasks"], extended_retry=placed_json and not object_postgres,
+            scalar_postgres=unconfigured_scalar_postgres,
         )
     _reject_subsettable(plan["tasks"])
     if placement is not None:
@@ -2246,7 +2252,7 @@ def run(
     Pass ``yaml=PATH`` to use a scalar YAML DAG over unadorned functions.
     YAML uses the same ordinary workers and configured placement as decorator
     authoring, without artifacts. A YAML ``deadline_at_ms`` requires
-    unconfigured SQLite.
+    unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful

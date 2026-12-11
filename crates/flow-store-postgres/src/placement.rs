@@ -5,7 +5,7 @@ use super::*;
 pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
     PreviewRetry(Option<RetryPolicy>),
-    PreviewObject(Option<i64>),
+    PreviewCutoff(Option<i64>),
     Once {
         gated: bool,
     },
@@ -256,11 +256,11 @@ pub(super) fn submit_bound_in(
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
     let preview = matches!(
         &pin,
-        Some(CompletionPin::PreviewRetry(_) | CompletionPin::PreviewObject(_))
+        Some(CompletionPin::PreviewRetry(_) | CompletionPin::PreviewCutoff(_))
     );
     let (retry, cutoff) = match &pin {
         Some(CompletionPin::PreviewRetry(retry)) => (*retry, None),
-        Some(CompletionPin::PreviewObject(cutoff)) => (None, *cutoff),
+        Some(CompletionPin::PreviewCutoff(cutoff)) => (None, *cutoff),
         _ => (None, None),
     };
     validate(retry.is_none_or(|policy| policy.is_valid() && !policy.is_extended()))?;
@@ -291,7 +291,7 @@ pub(super) fn submit_bound_in(
         Some(
             CompletionPin::PreviewRetry(_)
             | CompletionPin::Named(_)
-            | CompletionPin::PreviewObject(_)
+            | CompletionPin::PreviewCutoff(_)
             | CompletionPin::Checked(_)
             | CompletionPin::LateReported,
         )

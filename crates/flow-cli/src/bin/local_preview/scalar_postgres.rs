@@ -47,29 +47,43 @@ impl Cohort {
     ) -> Result<Self> {
         let (socket, config) = endpoint.owned_unix();
         let tasks = graph.submissions();
-        let inputs = tasks
-            .iter()
-            .all(|task| task.invocation.loss_policy == LossPolicy::Hold)
-            .then(|| graph.input_bindings());
+        let deadlines = graph.deadlines();
+        let inputs = (deadlines.is_empty()
+            && tasks
+                .iter()
+                .all(|task| task.invocation.loss_policy == LossPolicy::Hold))
+        .then(|| graph.input_bindings());
         // Four distinct owners for each worker and one launcher for plan
         // admission or verification and the final bounded status read.
         let pool = capacity(workers)?;
-        let launcher = ReservedControl::reserve(&pool, Instant::now() + PLAN_BUDGET, |until| {
-            Control::open_scalar_preview(
-                &socket,
-                config.clone().application_name("rustflow-scalar-launcher"),
-                &tasks,
-                inputs.as_ref(),
-                matches!(mode, Mode::Run),
-                until,
-            )
-            .map_err(|error| match (mode, error) {
-                (Mode::Resume, PgError::Rejected(Rejection::Conflict | Rejection::Stale)) => {
-                    Error::ResumeMismatch
-                }
-                (_, error) => error.into(),
-            })
-        })?;
+        let mut launcher =
+            ReservedControl::reserve(&pool, Instant::now() + PLAN_BUDGET, |until| {
+                Control::open_scalar_preview(
+                    &socket,
+                    config.clone().application_name("rustflow-scalar-launcher"),
+                    &tasks,
+                    inputs.as_ref(),
+                    &deadlines,
+                    matches!(mode, Mode::Run),
+                    until,
+                )
+                .map_err(|error| match (mode, error) {
+                    (Mode::Resume, PgError::Rejected(Rejection::Conflict | Rejection::Stale)) => {
+                        Error::ResumeMismatch
+                    }
+                    (_, error) => error.into(),
+                })
+            })?;
+        if matches!(mode, Mode::Resume)
+            && !deadlines.is_empty()
+            && !launcher.preview_has_work(deadline())?
+        {
+            return Ok(Self {
+                launcher,
+                workers: Vec::new(),
+                placed_json: false,
+            });
+        }
         Self::attach_workers(&pool, &socket, &config, launcher, workers, false)
     }
 
@@ -241,9 +255,13 @@ impl Worker {
         &self,
         claim: &Admission,
         started: Instant,
+        cutoff: Option<i64>,
         stop: &AtomicBool,
         prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
     ) -> Result<(T, Publication)> {
+        if cutoff.is_some_and(|cutoff| claim.lease_until_ms > cutoff) {
+            return Err(Error::Native);
+        }
         let ((value, artifact), window) = self.renewal.borrow_mut().supervise_attempt(
             claim,
             started,

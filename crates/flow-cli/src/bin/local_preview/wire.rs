@@ -420,6 +420,11 @@ impl Plan {
                     || plan.artifacts
                     || plan.placement.is_some()
                     || plan.has_all_done()
+                    || (matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
+                        && plan
+                            .tasks
+                            .iter()
+                            .any(|task| task.deadline_at_ms.is_some() && task.retry.is_some()))
                     || plan.tasks.iter().any(|task| !task.assets.is_empty())))
             || (!materialization
                 && (plan.completed_empty
@@ -1243,6 +1248,24 @@ mod tests {
         assert_ne!(plan.digest().unwrap(), baseline);
         assert_ne!(plan.digest().unwrap(), read("1").unwrap().digest().unwrap());
         assert!(read("9223372036854775807").is_ok());
+        let postgres = |tasks: &str| {
+            Plan::read_ordinary_postgres(
+                format!(r#"{{"version":1,"source":"...","tasks":[{tasks}]}}"#).as_bytes(),
+            )
+        };
+        let cutoff = pin(absolute);
+        assert_eq!(
+            postgres(&cutoff).unwrap().digest().unwrap(),
+            plan.digest().unwrap()
+        );
+        let retry = r#""retry":{"delay_ms":1}"#;
+        assert!(postgres(&format!("{},{retry}}}", cutoff.trim_end_matches('}'))).is_err());
+        assert!(
+            postgres(&format!(
+                r#"{cutoff},{{"name":"other","inputs":{{}},{retry}}}"#
+            ))
+            .is_ok()
+        );
         for invalid in ["0", "-1", "true", "null", "1.0", "9223372036854775808"] {
             assert!(read(invalid).is_err(), "{invalid}");
         }

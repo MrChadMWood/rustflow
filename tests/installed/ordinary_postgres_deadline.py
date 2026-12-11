@@ -1,0 +1,203 @@
+"""Verify absolute task cutoffs on the installed dedicated PostgreSQL preview."""
+
+import argparse
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from control_dag import PATH_SENTINEL, SOURCE_SENTINEL, install_import_probe, native_probe, with_import_probe
+from local_preview import ROOT, require
+from ordinary_deadline import BLOCKED, HELD, LIVE_MS, PREAMBLE, ROOT_TASK, expired, report
+from ordinary_recovery import copy_postgres
+from ordinary_rerun import check_effects
+from ordinary_retry import now_ms, wait_until_eligible
+from postgres_preview import Journey
+from preview_matrix import POSTGRES_IMAGE
+
+INDEPENDENT = """
+@task(retry={"delay_ms": 1000})
+def independent():
+    record("independent")
+    return False
+"""
+
+LIVE = """
+@task(deadline_at_ms={cutoff})
+def a_timely():
+    record("a_timely")
+    return False
+
+@task(inputs={{"value":"a_timely"}}, deadline_at_ms={cutoff})
+def overrun(value):
+    assert value is False
+    record("overrun")
+    while time_ns() // 1_000_000 <= {cutoff} + 100:
+        sleep(0.02)
+    return 99
+
+@task(after=["overrun"])
+def child():
+    record("child")
+"""
+
+
+class Case:
+    def __init__(self, pg, db, body, manifest=None):
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+        self.pg, self.db = pg, db
+        self.cwd = pg.root / db
+        self.cwd.mkdir()
+        self.source = self.cwd / "tasks.py"
+        preamble = PREAMBLE if manifest is None else PREAMBLE.replace("import RetryTask, task", "import RetryTask")
+        self.source.write_text(preamble + body, encoding="utf-8")
+        self.arguments = [self.source, "--postgres"]
+        if manifest is not None:
+            yaml = self.cwd / "dag.yaml"
+            yaml.write_text(manifest, encoding="utf-8")
+            self.arguments.extend(("--yaml", yaml))
+
+    def command(self, verb, *args, code=0, error=None):
+        return self.pg.command(
+            f"{self.db}: {verb}", [self.pg.flow, verb, *args], cwd=self.cwd,
+            env=self.pg.flow_env(self.db), code=code, error=error, timeout=30,
+        )
+
+    def snapshot(self):
+        return self.pg.snapshot(self.db)
+
+    def history(self):
+        return json.loads(self.pg.sql(self.db, """
+            SELECT json_build_object(
+                'invocations', (SELECT jsonb_object_agg(task, to_jsonb(i)) FROM flow_native_v1.invocation i),
+                'attempts', (SELECT jsonb_object_agg(task, to_jsonb(a)) FROM flow_native_v1.attempt a),
+                'receipts', (SELECT jsonb_object_agg(task, to_jsonb(c)) FROM flow_native_v1.acceptance c))
+        """))
+
+
+def check_past(pg, site_packages):
+    case = Case(pg, "past", ROOT_TASK + INDEPENDENT)
+    source = case.source.read_text()
+    with native_probe(site_packages):
+        for option in ('retry={"delay_ms": 1}', 'loss_policy="retry_safe"'):
+            invalid = source.replace("deadline_at_ms=1", f"deadline_at_ms=1, {option}")
+            case.source.write_text(with_import_probe(invalid), encoding="utf-8")
+            assert not case.command("run", *case.arguments, code=2, error="deadline_at_ms")
+        case.source.write_text(with_import_probe(source), encoding="utf-8")
+        cas = case.cwd / "cas"
+        cas.mkdir(mode=0o700)
+        assert not case.command("run", *case.arguments, "--artifact-root", cas,
+                                code=2, error="deadline_at_ms")
+    case.source.write_text(source, encoding="utf-8")
+    assert pg.sql(case.db, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t"
+    expect = {"independent": ("succeeded", False)}
+    timed = {"work": expired(1)}
+    first = report(case.command("run", *case.arguments, code=1), expect, timed=timed)
+    history = case.history()
+    work = history["invocations"]["work"]
+    assert work["epoch"] == 0 and work["state"] == "ready" and work["deadline_at_ms"] == 1
+    assert history["invocations"]["independent"]["ordinary_retry_delay_ms"] == 1000
+    assert set(history["attempts"]) == set(history["receipts"]) == {"independent"}
+    before = case.snapshot()
+    case.source.unlink()
+    assert report(case.command("inspect", "--postgres"), expect, timed=timed) == first
+    case.source.write_text(source.replace("deadline_at_ms=1", f"deadline_at_ms={2**63 - 1}"))
+    assert not case.command("resume", *case.arguments, code=2, error="does not match")
+    case.source.write_text(source, encoding="utf-8")
+    assert report(case.command("resume", *case.arguments, code=1), expect, timed=timed) == first
+    assert case.snapshot() == before
+    check_effects(case.cwd, {"independent": 1})
+
+
+def check_live(pg):
+    cutoff = now_ms() + LIVE_MS
+    case = Case(pg, "live", LIVE.format(cutoff=cutoff) + INDEPENDENT)
+    # One owner accepts the independent task before starting the overrun.
+    # Loss of the exchange may return 2; inspect is the durable authority.
+    result = subprocess.run(
+        [pg.flow, "run", *case.arguments], cwd=case.cwd, env=pg.flow_env(case.db),
+        capture_output=True, timeout=25,
+    )
+    assert result.returncode in (1, 2), result.returncode
+    wait_until_eligible(cutoff, max_delay_ms=LIVE_MS)
+    expected = {
+        "a_timely": ("succeeded", False), "child": BLOCKED,
+        "independent": ("succeeded", False), "overrun": HELD,
+    }
+    observed = report(case.command("inspect", "--postgres"), expected)
+    original = case.history()
+    assert set(original["receipts"]) == {"a_timely", "independent"}
+    accepted = original["receipts"]["a_timely"]
+    assert 0 < accepted["cutoff_accepted_at_ms"] < cutoff
+    overrun = original["attempts"]["overrun"]
+    assert overrun["epoch"] == 1 and overrun["deadline_ms"] == cutoff
+    assert report(case.command("resume", *case.arguments, code=1), expected) == observed
+    settled = case.history()
+    assert settled["attempts"]["overrun"] == {**overrun, "state": "held"}
+    assert settled["invocations"]["overrun"] == {
+        **original["invocations"]["overrun"], "state": "held",
+    }
+    assert settled["receipts"] == original["receipts"]
+    assert {k: v for k, v in settled["attempts"].items() if k != "overrun"} == {
+        k: v for k, v in original["attempts"].items() if k != "overrun"
+    }
+    before = case.snapshot()
+    assert report(case.command("resume", *case.arguments, code=1), expected) == observed
+    assert case.snapshot() == before
+    check_effects(case.cwd, {"a_timely": 1, "independent": 1, "overrun": 1})
+    target = "inactive_cutoff"
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    copy_postgres(pg, case.db, target)
+    authority = pg.sql(target, """
+        UPDATE flow_native_v1.deployment SET active = false;
+        SELECT incarnation FROM flow_native_v1.deployment
+    """).splitlines()[-1]
+    before = pg.snapshot(target)
+    for operation in ("validate", "activate"):
+        assert not pg.command(
+            f"refuse cutoff restore {operation}",
+            [pg.flow, f"recovery-{operation}", "--postgres", "--expect-incarnation", authority],
+            env=pg.flow_env(target), code=2,
+        )
+    assert pg.snapshot(target) == before
+
+
+def check_yaml(pg):
+    case = Case(pg, "yaml_cutoff", "def work():\n    record('work')\n    return 42\n", """
+schema_version: 1
+dag_id: cutoff
+producers:
+  work:
+    callable: tasks.work
+    deadline_at_ms: 1
+""".lstrip())
+    report(case.command("run", *case.arguments, code=1), {}, timed={"work": expired(1)})
+    before = case.snapshot()
+    report(case.command("resume", *case.arguments, code=1), {}, timed={"work": expired(1)})
+    assert case.snapshot() == before and not (case.cwd / "work.effect").exists()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("--image", default=POSTGRES_IMAGE)
+    args = parser.parse_args()
+    wheel = args.wheel.resolve(strict=True)
+    docker = shutil.which("docker")
+    require(docker and wheel.suffix == ".whl" and not wheel.is_relative_to(ROOT),
+            "use a compatible external wheel and cached Docker image")
+    with tempfile.TemporaryDirectory(prefix="rf-pg-deadline-") as directory:
+        pg = Journey(Path(directory), Path(docker))
+        pg.install(wheel)
+        pg.sentinels += (SOURCE_SENTINEL, PATH_SENTINEL)
+        site_packages = install_import_probe(pg)
+        with pg.server(args.image) as version:
+            check_past(pg, site_packages)
+            check_live(pg)
+            check_yaml(pg)
+    print(f"PASS installed PostgreSQL {version} absolute task cutoff: {wheel}")
+
+
+if __name__ == "__main__":
+    main()

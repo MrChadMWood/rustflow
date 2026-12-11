@@ -17,7 +17,10 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
         AND i.protected_binding IS NULL AND i.required_outputs IS NULL
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
-        AND (i.deadline_at_ms IS NULL OR ($6::text IS NOT NULL AND i.deadline_at_ms > 0))
+        AND (i.deadline_at_ms IS NULL OR (i.deadline_at_ms > 0 AND (
+            $6::text IS NOT NULL OR ($8::boolean AND i.output_contract = $1
+                AND i.epoch <= 1 AND NOT i.retry_safe AND i.ordinary_retry_delay_ms IS NULL
+                AND NOT i.named_only AND i.named_returns IS NULL))))
         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
                         WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))
         AND NOT EXISTS (
