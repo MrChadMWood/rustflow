@@ -45,20 +45,35 @@ Missing required accepted bundle evidence is a format failure.
 
 `flow materialize` owns a closed preview graph. Its inspection validates
 the whole database's invocation, attempt, reservation, acceptance, and outbox
-shape. Appending a standalone check invocation in that database would make
-existing producer inspection refuse. This check API therefore refuses those
-stores before submission. The missing installed seam is a version-aware
-owner approval and checked-evaluation binding that the preview graph reader
-and recovery can verify without weakening their whole-graph validation.
-A separate evaluator database would also need an authenticated cross-store
-subject reference: the current native checked-output contract resolves the
-accepted subject in its own database. This slice changes neither boundary.
+shape. `prepare_preview_local_text_check` is a native, read-only eligibility
+call for an active stock SQLite graph with one successful standalone,
+all-required output. It applies the same whole-graph proof as the artifact
+recovery target reader and compares the accepted commit, materialization ID
+and Result ID to the owner's `LocalTextCheck`. The asset key identifies the
+output to validate; it does not supply approval for a version. The call
+returns the original producer receipt separately from the prospective
+evaluation invocation, commit and native checked-output contract. It works
+without the CAS, and reports neither a verdict nor a claim.
+
+Installed submission requires a durable, owner-authorized association between
+that exact producer receipt and the evaluation's commit and contract. The
+native writer must revalidate the association when admitting the evaluation.
+Before exposing that writer, producer inspection and artifact recovery must
+account for every authorized evaluation row (invocation, attempt, write
+scope and reservation, acceptance and outbox) while still refusing unrelated
+rows and supporting original graphs with no evaluation. Evaluation replay
+must read its own accepted receipt before any new claim or artifact I/O.
+The standalone evaluator and checked-output submission refuse to append to
+the stock graph. Dedicated materialization metadata restore remains
+unsupported; the artifact recovery target read is unchanged.
 
 ## Verification
 
 ```sh
 cargo test --offline --locked -p flow-cli --test exact_local_text_check
 cargo test --offline --locked -p flow-cli --bin flow exact_version_check_uses_only_the_selected_acceptance
+cargo test --offline --locked -p flow-store --lib native_task::preview_materialization::tests
+cargo test --offline --locked -p flow-store --lib native_task::preview_recovery::tests
 cargo test --offline --locked -p flow-store --lib version_check_gate
 cargo test --offline --locked -p flow-store --lib required_checked_materializations_publish_atomically_and_replay
 ```
@@ -66,6 +81,8 @@ cargo test --offline --locked -p flow-store --lib required_checked_materializati
 The native integration uses real accepted CAS bytes for both PASS and FAIL,
 refuses same-byte correction substitution and unavailable input, and checks
 exact receipt replay and source-built public inspection with the CAS removed.
-It also checks that a stock producer graph remains inspectable after refusing
-the writer. This is a bounded R32-M4-02 native proof alongside S06, not an
-installed check authoring, freshness, or schema-only capture workflow.
+It also binds a stock producer from a read-only handle with the CAS offline,
+checks source-built materialization inspection and artifact recovery target
+readback, and verifies that an unrelated invocation still invalidates the
+whole-graph proof. This is a bounded R32-M4-02 native proof alongside S06, not
+an installed check authoring, freshness, or schema-only capture workflow.

@@ -284,18 +284,27 @@ fn owner_pinned_local_text_check_is_exact_and_public_readback_is_passive() {
 }
 
 #[test]
-fn local_text_check_refuses_to_append_to_the_stock_materialization_graph() {
+fn stock_graph_binds_an_exact_check_without_admitting_it() {
     const ASSET: &str = "warehouse:preview/orders";
     let root = Scratch::new();
     let db = root.0.join("tasks");
     let cas = LocalArtifacts::initialize(&root.0, NAMESPACE).unwrap();
     let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
     let deployment = store.deployment().clone();
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
     let plan = PreviewMaterialization::new("producer", &blob_digest(b"preview"), ASSET).unwrap();
     store.submit_preview_materialization(&plan).unwrap();
     let bundle = plan
         .bundle(cas.install(&b"approved"[..], 64, deadline()).unwrap())
         .unwrap();
+    let approval = NativeMaterialization::from_accepted_bundle("preview-commit", &bundle)
+        .pop()
+        .unwrap();
+    let check = request(&approval, "evaluate-preview");
+    assert!(matches!(
+        reader.prepare_preview_local_text_check(&deployment, ASSET, &check),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     let accepted = materialize(
         &mut store,
         &cas,
@@ -303,19 +312,109 @@ fn local_text_check_refuses_to_append_to_the_stock_materialization_graph() {
         "preview-commit",
         &bundle,
     );
+    assert_eq!(accepted, approval);
     assert!(matches!(
-        store.evaluate_local_text_check(
-            &deployment,
-            &request(&accepted, "evaluate-preview"),
-            &cas,
-            deadline()
-        ),
+        store.evaluate_local_text_check(&deployment, &check, &cas, deadline()),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
+    drop(cas);
+    fs::rename(root.0.join(NAMESPACE), root.0.join("offline-cas")).unwrap();
+
+    let prepare =
+        |check: &LocalTextCheck| reader.prepare_preview_local_text_check(&deployment, ASSET, check);
+    let binding = prepare(&check).unwrap();
     assert_eq!(
-        store.inspect_preview_materialization(ASSET).unwrap().status,
-        "succeeded"
+        binding.producer,
+        store.lookup(&accepted.commit).unwrap().unwrap()
+    );
+    assert_eq!(binding.subject, accepted);
+    assert_eq!(binding.evaluation_commit, check.evaluation_commit);
+    assert_ne!(binding.evaluation.id, plan.invocation.id);
+    assert_eq!(
+        binding.evaluation.output_contract,
+        binding.contract.digest()
+    );
+    let [pin] = binding.contract.check_slots() else {
+        panic!("expected one check slot");
+    };
+    assert_eq!(pin.subject_commit, accepted.commit);
+    assert_eq!(pin.subject, check.subject);
+    let reread = prepare(&check).unwrap();
+    assert_eq!(reread.evaluation, binding.evaluation);
+    assert_eq!(
+        reread.contract.canonical_json(),
+        binding.contract.canonical_json()
+    );
+
+    let mut correction = request(&accepted, "evaluate-preview");
+    correction.subject_commit = StableKey::new("correction").unwrap();
+    assert!(matches!(
+        prepare(&correction),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let mut other_result = request(&accepted, "evaluate-preview");
+    other_result.subject.result_id = format!("result:{}", blob_digest(b"other result"));
+    assert!(matches!(
+        prepare(&other_result),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
+        prepare(&request(&accepted, &accepted.commit)),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let mut wrong_deployment = deployment.clone();
+    wrong_deployment.incarnation = "other-incarnation".into();
+    assert!(
+        reader
+            .prepare_preview_local_text_check(&wrong_deployment, ASSET, &check)
+            .is_err()
+    );
+    assert!(matches!(
+        store.submit_checked_outputs(&binding.evaluation, &binding.contract),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+        .args(["inspect-materialization", ASSET, "--db"])
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "succeeded");
+    assert_eq!(report["materialization"]["commit"], accepted.commit);
+    assert_eq!(
+        reader
+            .preview_materialization_restore_target(ASSET)
+            .unwrap(),
+        (
+            plan.invocation.id.task,
+            accepted.commit.clone(),
+            accepted.artifact
+        )
     );
     assert_eq!(store.pending_outcomes(32).unwrap(), ["preview-commit"]);
-    assert!(store.lookup("evaluate-preview").unwrap().is_none());
+    let (ok, detail) = inspect(&db, &accepted.commit, &accepted.id, "evaluate-preview");
+    assert!(ok, "{detail}");
+    assert!(detail["data"]["checks"].is_null());
+
+    // An unrelated native row is still a closed-graph violation, even though
+    // the original bundle and the owner's version pins remain valid.
+    let mut unrelated = binding.evaluation;
+    unrelated.output_contract = blob_digest(b"ordinary");
+    store.submit(&unrelated).unwrap();
+    assert!(matches!(
+        prepare(&check),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(reader.inspect_preview_materialization(ASSET).is_err());
+    assert!(
+        reader
+            .preview_materialization_restore_target(ASSET)
+            .is_err()
+    );
 }

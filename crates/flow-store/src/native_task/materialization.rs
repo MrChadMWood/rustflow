@@ -13,7 +13,7 @@ mod local_text_check;
 #[cfg(target_os = "linux")]
 pub(super) mod version_check_gate;
 #[cfg(target_os = "linux")]
-pub use local_text_check::LocalTextCheck;
+pub use local_text_check::{LocalTextCheck, PreviewLocalTextCheckBinding};
 
 pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
     bundle
@@ -134,6 +134,10 @@ impl SqliteTaskStore {
         let submit =
             Self::prepare_bound_submission(invocation, None, &[], Some(&writes), Some(&raw), None)?;
         self.write(|tx, deployment| {
+            #[cfg(target_os = "linux")]
+            if super::preview_materialization::exists(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             if !coverage::checked_subjects_match(
                 tx,
                 &invocation.id,

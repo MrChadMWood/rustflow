@@ -746,32 +746,43 @@ impl SqliteTaskStore {
         &self,
         asset: &str,
     ) -> Result<(String, String, ArtifactRef)> {
-        require(self.deployment.namespace == NAMESPACE && valid_preview_asset_key(asset))?;
         let tx = self.conn.unchecked_transaction()?;
-        if tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
-            [],
-            |r| r.get::<_, bool>(0),
-        )? {
-            return Err(Rejection::Conflict.into());
-        }
-        let (plan, stored) = read_standalone_producer(&tx, asset)?;
-        if plan.assets() != [asset]
-            || plan.selection().is_some()
-            || plan.is_completed_empty()
-            || plan.mixed.is_some()
-        {
-            return Err(Rejection::Conflict.into());
-        }
-        let ProducerInspection::Materialized(mut records) =
-            inspect_producer(&tx, &self.deployment, &plan, &stored, (0, 0))?
-        else {
-            return Err(Rejection::Conflict.into());
-        };
-        let record = records.remove(asset).ok_or(CommandError::Format)?;
+        let (id, record) = read_single_materialized_producer(&tx, &self.deployment, asset)?;
         tx.commit()?;
-        Ok((plan.invocation.id.task, record.commit, record.artifact))
+        Ok((id.task, record.commit, record.artifact))
     }
+}
+
+/// Read one required output only after verifying the closed graph, including
+/// its original attempt, write reservation, acceptance and outbox.
+pub(super) fn read_single_materialized_producer(
+    tx: &Connection,
+    deployment: &Deployment,
+    asset: &str,
+) -> Result<(InvocationId, NativeMaterialization)> {
+    require(deployment.namespace == NAMESPACE && valid_preview_asset_key(asset))?;
+    if tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Rejection::Conflict.into());
+    }
+    let (plan, stored) = read_standalone_producer(tx, asset)?;
+    if plan.assets() != [asset]
+        || plan.selection().is_some()
+        || plan.is_completed_empty()
+        || plan.mixed.is_some()
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let ProducerInspection::Materialized(mut records) =
+        inspect_producer(tx, deployment, &plan, &stored, (0, 0))?
+    else {
+        return Err(Rejection::Conflict.into());
+    };
+    let record = records.remove(asset).ok_or(CommandError::Format)?;
+    Ok((plan.invocation.id, record))
 }
 
 fn valid_references<'a>(references: impl IntoIterator<Item = &'a ArtifactRef>) -> bool {
