@@ -25,6 +25,24 @@ and `flow_sdk.local.cancel("transform", postgres=True)`. Select exactly one
 backend. The command refuses an absent preview run or unknown task rather than
 creating a store or adding a task.
 
+### Configured built-in JSON tasks
+
+The same command cancels one task in a configured built-in JSON v1 DAG on
+SQLite or dedicated local PostgreSQL with a same-host CAS. Cancel and inspect
+use retained native metadata and work with the source, placement file, and
+CAS unavailable. Acknowledgements have the same meanings below. Cancellation
+preserves accepted predecessor receipts and bytes, as well as the original
+attempt's worker, placement revision, and any recorded retry time.
+
+To continue independent work, [replace the cohort](ordinary-placement.md#activate-placement)
+with the current `expected_revision`, exact source and task requirements, and
+the original CAS. Replacement verifies the accepted bytes required by
+remaining work and preserves the cancellation even after the old retry time
+passes. The old worker can still reach its return; its cancelled fence cannot
+accept that result. SQLite can reject the lease refresh before object
+publication; configured PostgreSQL can reject the completion itself. Inspect
+the retained hold in either case.
+
 ## Interpret the acknowledgement
 
 A successful call acknowledges the native decision, for example:
@@ -72,3 +90,17 @@ accepted outcomes, late-result fencing despite a real effect, and exact resume
 after a cancelled retry's original deadline. It also discards one cancellation
 acknowledgement by making its output unwritable and checks the durable hold
 with source-free inspection rather than repeating the command.
+
+For configured JSON, also run:
+
+```sh
+python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl --postgres
+```
+
+This fixture removes access through the original source, placement and CAS
+paths during cancellation. It checks that ready and retry-waiting targets
+cannot dispatch after replacement, that missing or changed required bytes refuse
+replacement, and that the new cohort accepts independent work from the exact
+original predecessor while the cancelled body is still running. It requires
+stock SQLite format 83 or a cached PostgreSQL 16.4 image.

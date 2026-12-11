@@ -146,6 +146,9 @@ through its original fence. Configured PostgreSQL JSON supports only a single
 fixed-delay retry; configured SQLite JSON also supports extended policies.
 Settled SQLite JSON placement supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-json).
+[Source-free per-task cancellation](ordinary-cancel.md#configured-built-in-json-tasks)
+also applies to configured JSON on SQLite and dedicated local PostgreSQL;
+replacement preserves the cancellation.
 Other artifact modes, linked execution, activation of a copied configured
 run, cross-host workers and soft ranking are outside configured placement.
 A configured run cannot be resumed without a placement configuration.
