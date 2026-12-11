@@ -405,7 +405,9 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
 
     def test_cutoff_preserves_ended_deferral_without_dispatch(self):
-        cutoff = self.author(delay=400, budget=2400)
+        # Leave room for the first process to report and stop while the
+        # continuation is still asleep, including on a loaded build host.
+        cutoff = self.author(delay=3000, budget=6000)
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
         wait_for(cutoff)
