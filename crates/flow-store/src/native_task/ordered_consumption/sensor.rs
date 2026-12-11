@@ -265,6 +265,100 @@ impl Evaluation {
     }
 }
 
+/// Authenticate the historical strict admission without deciding readiness or
+/// requiring the delivery to have settled.
+#[cfg(target_os = "linux")]
+pub(in crate::native_task) fn verify_catalog_sensor_admission(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    exact: &ExactCaptureRequest,
+    scope: &ConsumptionScope,
+    origin: InitialBoundary<'_>,
+    initial: bool,
+) -> Result<String> {
+    let active = binding(tx, scope)?.ok_or(CommandError::Format)?;
+    let request = exact.as_request();
+    let raw = consumption::read_gated_recipe(tx, id)?.ok_or(CommandError::Format)?;
+    let recipe = Recipe::parse(&raw)?;
+    require(
+        active.source == request.source
+            && active.policy == request.policy
+            && active.initial.borrowed() == origin
+            && recipe.after_empty.is_none(),
+    )?;
+    let boundary = match (&recipe.edge, initial) {
+        (None, true) => OrderedCaptureBoundary::Initial,
+        (Some((prior, first)), false) if prior.borrowed() == origin => {
+            OrderedCaptureBoundary::After(capture_order::CaptureOrderSuffix {
+                prior: prior.borrowed(),
+                first: first.borrowed(),
+            })
+        }
+        _ => return Err(CommandError::Format),
+    };
+    let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
+    require(stored.epoch == 1)?;
+    let writes = hold::read_writes(tx, id, &deployment.namespace, 1)?;
+    require(matches!(
+        writes.scopes(),
+        [flow_model::protected_admission::WriteScope::Resource(_)]
+    ))?;
+    let prepared = prepare(
+        tx,
+        &deployment.namespace,
+        OrderedCaptureLoad {
+            id,
+            definition: &stored.invocation.definition,
+            scope,
+            exact,
+            boundary,
+            writes: &writes,
+        },
+    )?;
+    require(prepared.raw == raw)?;
+    let mut query = tx.prepare(
+        "SELECT e.trigger_key, e.evaluation_id
+         FROM trigger_evaluation e
+         JOIN trigger_evaluation_request q USING (trigger_key, evaluation_id)
+         JOIN trigger_logical_run r USING (trigger_key, request_key)
+         WHERE r.run_id = ?1 AND q.request_key = ?2
+           AND substr(e.trigger_key, 1, length(?3)) = ?3 LIMIT 2",
+    )?;
+    let mut rows = query.query(params![
+        id.run,
+        prepared.intent.operation(),
+        SENSOR_TRIGGER_PREFIX
+    ])?;
+    let row = rows.next()?.ok_or(CommandError::Format)?;
+    let trigger: String = row.get(0)?;
+    let evaluation_id: String = row.get(1)?;
+    require(rows.next()?.is_none())?;
+    let retained = read_evaluation(tx, &trigger, &evaluation_id)?.ok_or(CommandError::Format)?;
+    let cursor: Cursor =
+        serde_json::from_slice(&retained.next_cursor).map_err(|_| CommandError::Format)?;
+    require(retained.expected_revision == if initial { 0 } else { 1 })?;
+    let evaluation = Evaluation::new(
+        deployment,
+        &OrderedCaptureWake {
+            trigger: &trigger,
+            expected_revision: retained.expected_revision,
+            source_cut: cursor.cut,
+            daily: None,
+        },
+        exact,
+        &prepared,
+    )?;
+    require(
+        retained == evaluation.record
+            && matches!(
+                evaluation.resolve(tx, &deployment.namespace, &prepared)?,
+                Some(OrderedSensorDecision::Admit(_, None))
+            ),
+    )?;
+    Ok(trigger)
+}
+
 impl SqliteTaskStore {
     /// Acknowledge only with the durable exact ordered declaration. An
     /// accepted logical run grants no reservation, claim, or target access.

@@ -184,6 +184,18 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                     for key in ("producer_run", "empty_run", "held_producer_run", "held_producer_commit"):
                         expect(cross).to_contain_text(joined[key])
                     expect(hold).to_contain_text(joined["held_invocation"]["run"])
+                check_region = page.get_by_role("region", name="Accepted check bound to this scope")
+                if bound := joined.get("bound_check"):
+                    for shown in (bound["verdict"], bound["subject_commit"], bound["evaluation_commit"],
+                                  bound["subject"]["materialization_id"], bound["subject"]["result_id"],
+                                  bound["contract"], bound["outcome_digest"], bound["report_digest"],
+                                  bound["scope_check_pin"], "Different from the confirmed input"):
+                        expect(check_region).to_contain_text(shown)
+                    expect(check_region).to_contain_text("The delivery has separate authorization and receipt evidence.")
+                    expect(check_region.get_by_role("button")).to_have_count(0)
+                    expect(check_region.get_by_role("link")).to_have_count(0)
+                else:
+                    expect(check_region).to_have_count(0)
                 if lineage := joined.get("lineage"):
                     region = page.get_by_role("region", name="Verified source-to-landing lineage")
                     target = lineage["target"]
@@ -316,7 +328,7 @@ def check_capture_lineage(detail, point):
     return lineage
 
 
-def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
+def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=False):
     # The native fixture independently checked the receipt and hold pins
     # before detaching just the sealed frontend generation.
     assert directory.name == "catalog" and set(directory.parent.iterdir()) == {directory}
@@ -373,6 +385,14 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
         joined["held_invocation"] = held["invocation"]
     if sensor:
         joined["lineage"] = check_capture_lineage(detail, point)
+    if checked:
+        bound = window["bound_check"]
+        assert bound["subject_commit"] == pending["commit"]
+        assert bound["subject"]["materialization_id"] == held_input != point["materialization"]
+        assert bound["scope_digest"] == point["scope_digest"] and bound["verdict"] == "FAIL"
+        joined["bound_check"] = bound
+    else:
+        assert "bound_check" not in window
     with sync_playwright() as pw, server(directory.parent) as url:
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
@@ -404,6 +424,16 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
                 substitutions = [wrong_landing, wrong_target]
                 if joined["lineage"]["target"]["declared_transform"]:
                     substitutions.append(wrong_declaration)
+                if checked:
+                    def crossed_check_subject(run_detail):
+                        check = run_detail["capture_window"]["bound_check"]
+                        check["subject"]["materialization_id"] = point["materialization"]
+
+                    def crossed_check_scope(run_detail):
+                        check = run_detail["capture_window"]["bound_check"]
+                        check["scope_digest"] = "sha256:" + "0" * 64
+
+                    substitutions.extend((crossed_check_subject, crossed_check_scope))
                 for substitute in substitutions:
                     with tempfile.TemporaryDirectory(prefix="rf-crossed-evidence-") as temp:
                         forged = Path(temp) / "catalog"
@@ -422,11 +452,13 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] in {
         "--published-inbox", "--published-scheduled-merge", "--published-scheduled-sensor-merge",
+        "--published-checked-ordered",
     }:
         browse_installed_inbox(
             Path(sys.argv[2]).resolve(strict=True),
             scheduled=sys.argv[1] != "--published-inbox",
-            sensor=sys.argv[1] == "--published-scheduled-sensor-merge",
+            sensor=sys.argv[1] in ("--published-scheduled-sensor-merge", "--published-checked-ordered"),
+            checked=sys.argv[1] == "--published-checked-ordered",
         )
         return
     flow = Path(sys.argv[1]).resolve(strict=True)

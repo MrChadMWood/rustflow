@@ -177,7 +177,8 @@ async function captureWindow(v, root) {
         && list(b.materializations, 64, materialization) && b.materializations.length > 0;
     if (!(root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
         && nativeKey(root.native.workspace) && nativeKey(root.native.incarnation)
-        && shape(v, "format", "source", "source_revision_cut", "original", "completed_empty", "pending")
+        && shape(v, "format", "source", "source_revision_cut", "original", "completed_empty", "pending",
+            ...(Object.hasOwn(v, "bound_check") ? ["bound_check"] : []))
         && v.format === "rustflow.catalog-capture-window/1"
         && nativeKey(v.source) && positiveI64(v.source_revision_cut))) return false;
     const {source_revision_cut: cut, original, completed_empty: empty, pending: p} = v;
@@ -226,6 +227,26 @@ async function captureWindow(v, root) {
     const bytes = new TextEncoder().encode(["rustflow/consumption-scope/v1", root.native.workspace,
         scope.consumer, scope.target, scope.target_incarnation, scope.generation].join("\0"));
     return scope.digest === `sha256:${await sha256(bytes)}`;
+}
+
+function boundCaptureCheck(c, window, confirmation, delivery) {
+    if (!(shape(c, "scope_digest", "subject_commit", "subject", "evaluator", "evaluation_commit",
+        "contract", "verdict", "outcome_digest", "report_digest", "scope_check_pin")
+        && c.scope_digest === confirmation.scope_digest
+        && nativeKey(c.subject_commit)
+        && shape(c.subject, "materialization_id", "result_id")
+        && contentRef(c.subject.materialization_id, "materialization")
+        && contentRef(c.subject.result_id, "result")
+        && invocationId(c.evaluator)
+        && c.evaluator.run === "local-preview-materialization-check-v1"
+        && nativeKey(c.evaluation_commit)
+        && c.evaluation_commit !== confirmation.retained_confirmation.commit
+        && contentRef(c.contract, "contract") && ["PASS", "FAIL"].includes(c.verdict)
+        && [c.outcome_digest, c.report_digest, c.scope_check_pin].every(digest))) return false;
+    return [window.original.batch, ...window.pending.batches].some(b =>
+        b.commit === c.subject_commit && b.materializations.includes(c.subject.materialization_id))
+        && ![window.original.batch.commit, window.completed_empty.commit, delivery.held_producer_commit]
+            .includes(c.evaluation_commit);
 }
 
 // A sealed delivery join may carry one hold from another run. The ordinary
@@ -442,6 +463,8 @@ export async function openCatalog() {
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
             if (hasCrossRunDelivery) check(hasCaptureWindow && hasConsumptionEvidence && !hasInvocationEvidence
                 && crossRunDelivery(v.cross_run_delivery, id, root, v.consumption_evidence, v.capture_window));
+            if (hasCaptureWindow && Object.hasOwn(v.capture_window, "bound_check")) check(hasCrossRunDelivery
+                && boundCaptureCheck(v.capture_window.bound_check, v.capture_window, v.consumption_evidence, v.cross_run_delivery));
             if (hasCaptureLineage) check(hasCrossRunDelivery
                 && await captureLineage(v.capture_lineage, v.consumption_evidence, v.capture_window, v.cross_run_delivery, root));
             if (hasReconciledSensor) check(!hasInvocationEvidence && !hasConsumptionEvidence && !hasCaptureWindow

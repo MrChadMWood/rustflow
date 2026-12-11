@@ -327,6 +327,25 @@ are gone; Chromium verifies the exact scheduled-producer and sensor-trigger
 consumer identities and the original source-to-landing projection over
 GET-only HTTP.
 
+For the stock Linux SQLite format-80 route with an accepted scheduled landing
+check already bound to the ordered scope, use `--checked-ordered-static`
+instead of `--cross-run-sensor-static`, then browse with
+`--published-checked-ordered`. The same capture window may carry one
+`bound_check`. It identifies the exact checked capture commit, materialization
+and Result, the check contract, evaluator, accepted verdict, and the outcome,
+report and scope-pin digests. No diagnostic report bytes or owner configuration
+are published. A checked subject can be the original input or a different
+version on the pending page. The browser identifies which was checked and
+which was confirmed for delivery. The verdict describes that checked version
+only; delivery has separate authorization and receipt evidence.
+
+The publisher reads the binding, check receipt, capture window, confirmation
+and hold in one native snapshot. A missing or crossed scope pin or accepted
+check receipt refuses publication. An unchecked generation omits this field.
+The detached fixture checks a `FAIL` on the pending version beside the separately
+confirmed original delivery; it also refuses resealed check-subject and scope
+substitutions over the same GET-only interface.
+
 The non-sensor cross-run control remains available with `--cross-run-static`
 and `--published-scheduled-merge`. The separate `--ordered-sensor` run
 exercises a zero-row original receipt reconciled after acknowledgment loss

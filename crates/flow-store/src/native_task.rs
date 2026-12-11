@@ -40,10 +40,11 @@ pub(crate) use catalog_read::daily_predecessor_fixture;
 pub mod history_scope;
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
-    CatalogAcceptedRun, CatalogAcceptedTask, CatalogCaptureWindow, CatalogCaptureWindowCheck,
-    CatalogCaptureWindowCheckSelection, CatalogCaptureWindowDeliverySelection,
-    CatalogCaptureWindowSelection, CatalogConfirmedConsumption, CatalogConsumptionEvidence,
-    CatalogConsumptionPoint, CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
+    CatalogAcceptedRun, CatalogAcceptedTask, CatalogBoundCaptureCheck, CatalogCaptureWindow,
+    CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
+    CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
+    CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
+    CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExactCheckSelection, CatalogExportCaptureDelivery, CatalogExportConsumption,
     CatalogExportExactCheck, CatalogInvocationEvidence, CatalogRecoveryHold,
     CatalogVersionCheckEvidence, CatalogVersionCheckPoint, MAX_CATALOG_BATCHES,

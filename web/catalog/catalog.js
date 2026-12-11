@@ -270,6 +270,29 @@ function showCaptureLineage(parent, point) {
     }
 }
 
+function showBoundCaptureCheck(parent, check, consumption) {
+    const section = add(parent, "section", "");
+    const title = "Accepted check bound to this scope";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    const dl = add(section, "dl", "");
+    const {subject, evaluator} = check;
+    field(dl, "Verdict", check.verdict);
+    field(dl, "Check contract", check.contract);
+    field(dl, "Checked capture commit", check.subject_commit);
+    field(dl, "Checked materialization", subject.materialization_id);
+    field(dl, "Checked Result ID", subject.result_id);
+    field(dl, "Confirmed input materialization", consumption.materialization);
+    field(dl, "Checked version", subject.materialization_id === consumption.materialization
+        ? "Same as the confirmed input" : "Different from the confirmed input");
+    field(dl, "Evaluator invocation", `${evaluator.run} / ${evaluator.revision} / ${evaluator.task}`);
+    field(dl, "Evaluation commit", check.evaluation_commit);
+    field(dl, "Evaluation outcome digest", check.outcome_digest);
+    field(dl, "Diagnostic report digest", check.report_digest);
+    field(dl, "Scope check pin", check.scope_check_pin);
+    add(section, "p", "This verdict applies only to the checked version. The delivery has separate authorization and receipt evidence.");
+}
+
 let busy = false;
 async function action(fn) {
     if (busy) return;
@@ -362,6 +385,8 @@ async function start() {
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 showCaptureWindow(detail, v.capture_window);
                 showCrossRunDelivery(detail, v.cross_run_delivery);
+                if (v.capture_window?.bound_check)
+                    showBoundCaptureCheck(detail, v.capture_window.bound_check, v.consumption_evidence);
                 if (v.capture_lineage) showCaptureLineage(detail, v.capture_lineage);
             }
         }

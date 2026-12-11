@@ -1664,6 +1664,13 @@ apply. `sensor-resolve` returns the original scoped hold and exact admission
 before and after the next scheduled empty poll (P4), with the same trigger
 cursor and destination bytes. The stock exporter publishes the cut-4 window
 with the cut-3 confirmation and held input under their original run identities.
+The format-80 `--checked-ordered-static` variant includes the exact already-bound
+accepted check in the same snapshot. It verifies the scope pin and accepted
+evaluator receipt, reconstructs both original strict sensor admissions, and
+requires the checked subject to be in the selected original batch or on the
+selected pending page. It exports check metadata and digests only. A pending
+subject can differ from the confirmed input; the check verdict does not attest
+to that delivery and an unresolved destination hold stays visible.
 See [the detached browser command](../../../web/catalog/README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
 
 ##### Concurrent ordered wakes and an independent scheduled root

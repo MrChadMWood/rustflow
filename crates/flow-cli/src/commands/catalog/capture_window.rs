@@ -1,5 +1,6 @@
 //! Optional passive run-detail projection for native catalog publication.
 //! Never deserialize a publication candidate or call the native writer.
+use flow_store::native_task::CatalogBoundCaptureCheck;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -10,6 +11,8 @@ pub(super) struct Projection {
     original: Original,
     completed_empty: CompletedEmpty,
     pending: Pending,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bound_check: Option<CatalogBoundCaptureCheck>,
 }
 
 #[derive(Serialize)]

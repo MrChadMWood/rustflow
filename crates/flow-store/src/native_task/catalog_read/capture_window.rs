@@ -28,6 +28,7 @@ pub struct CatalogCaptureWindow {
     /// Available only for a confirmed initial ordered load of a stock
     /// scheduled orders batch in the cross-run join.
     pub initial_orders_definitions: Option<(String, String)>,
+    pub bound_check: Option<CatalogBoundCaptureCheck>,
     pub completed_empty: EmptyCapture,
     pub empty_receipt: Receipt,
     /// Bounds and policy of this page, not independent projector inputs.
@@ -35,6 +36,23 @@ pub struct CatalogCaptureWindow {
     pub pending_limit: u32,
     pub pending_policy: String,
     pub pending: PendingCapturePage,
+}
+
+/// The public metadata subset of the accepted check bound to the ordered
+/// scope. The retained approval and the report bytes stay in the workspace.
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CatalogBoundCaptureCheck {
+    scope_digest: String,
+    subject_commit: String,
+    subject: flow_model::check::CheckSubject,
+    evaluator: InvocationId,
+    evaluation_commit: String,
+    contract: String,
+    verdict: flow_model::check::Verdict,
+    outcome_digest: String,
+    report_digest: String,
+    scope_check_pin: String,
 }
 
 /// Additional pins from the trusted owner of a joined selection, not proof of
@@ -255,6 +273,11 @@ impl SqliteTaskStore {
                         window.initial_orders_definitions = Some((definition, consumer));
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if self.deployment.namespace != local_preview::NAMESPACE {
+                    window.bound_check =
+                        read_bound_delivery_check(tx, &self.deployment, &window, confirmed, held)?;
+                }
                 Ok((window, confirmation, point))
             })?;
         Ok((read, window, confirmation, point))
@@ -357,6 +380,7 @@ impl SqliteTaskStore {
             original,
             producer_receipt,
             initial_orders_definitions: None,
+            bound_check: None,
             completed_empty,
             empty_receipt,
             pending_after: pending.after,
@@ -365,6 +389,81 @@ impl SqliteTaskStore {
             pending: self.read_pending_capture_page_at(tx, pending, true)?,
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn read_bound_delivery_check(
+    tx: &rusqlite::Transaction<'_>,
+    deployment: &Deployment,
+    window: &CatalogCaptureWindow,
+    confirmed: &CatalogConsumptionSelection,
+    held: &CatalogConsumptionSelection,
+) -> Result<Option<CatalogBoundCaptureCheck>> {
+    use super::super::materialization::local_text_check::capture;
+
+    let Some(check) = capture::read_bound_check(tx, deployment)? else {
+        return Ok(None);
+    };
+    // Only the stopped stock cross-run sensor window publishes this join.
+    // Use the two historical admissions; a held successor can still be unresolved.
+    let [original] = window.original.batches() else {
+        return Err(CommandError::Format);
+    };
+    require(window.initial_orders_definitions.is_some())?;
+    let origin = InitialBoundary {
+        revision: original
+            .batch
+            .capture
+            .revision()
+            .ok_or(CommandError::Format)?,
+        commit: &original.batch.commit,
+    };
+    let scope = window.pending.selection.scope();
+    let [original_trigger, held_trigger] =
+        [(confirmed, true), (held, false)].map(|(point, first)| {
+            ordered_consumption::verify_catalog_sensor_admission(
+                tx,
+                deployment,
+                &point.consumer_invocation,
+                &point.capture,
+                scope,
+                origin,
+                first,
+            )
+        });
+    require(original_trigger? == held_trigger?)?;
+
+    // Do not label an unselected version. A check on the pending version is
+    // distinct from the confirmed consumption of the original version.
+    require(
+        std::iter::once(original)
+            .chain(window.pending.selection.batches())
+            .any(|selected| selected.batch.materializations.contains(&check.subject)),
+    )?;
+    let (_, scope_check_pin) = capture::accepted_pin(&check)?;
+    let PreviewTextCheckState::Accepted {
+        receipt,
+        report,
+        verdict,
+    } = check.state
+    else {
+        return Err(CommandError::Format);
+    };
+    let [slot] = check.contract.check_slots() else {
+        return Err(CommandError::Format);
+    };
+    Ok(Some(CatalogBoundCaptureCheck {
+        scope_digest: scope.digest(),
+        subject_commit: check.subject.commit,
+        subject: slot.subject.clone(),
+        evaluator: receipt.completion.fence.invocation,
+        evaluation_commit: receipt.completion.commit,
+        contract: slot.contract.clone(),
+        verdict,
+        outcome_digest: receipt.completion.outcome,
+        report_digest: report.blob_digest().into(),
+        scope_check_pin,
+    }))
 }
 
 fn validate_window(

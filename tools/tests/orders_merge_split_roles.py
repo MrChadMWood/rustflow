@@ -176,7 +176,8 @@ def run(detached):
     installed_capture = len(sys.argv) == 6 and sys.argv[3:5] == [
         "--sparse-associated", "--installed-capture",
     ]
-    cross_run_sensor = len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static"
+    checked_catalog = len(sys.argv) == 6 and sys.argv[3] == "--checked-ordered-static"
+    cross_run_sensor = checked_catalog or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static")
     cross_run_static = cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
     daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
@@ -196,7 +197,7 @@ def run(detached):
         "| [--ordered-sensor | --checked-ordered-sensor] FLOW_LOCAL "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
-        "| [--cross-run-static | --cross-run-sensor-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
+        "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
         "or the built flow_store unit test and "
@@ -338,7 +339,7 @@ def run(detached):
         }
         if installed_capture or cross_run or ordered_sensor:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
-        if checked_ordered:
+        if checked_ordered or checked_catalog:
             env["RUSTFLOW_TEST_CHECKED_ORDERED"] = "1"
         if daily_policy or sensor_race:
             env["RUSTFLOW_TEST_DAILY_PYTHON"] = "/daily-venv/bin/python"

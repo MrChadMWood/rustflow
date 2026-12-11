@@ -922,8 +922,9 @@ fn check_pair_with_policy(
     }
     let [input1, input3] = [p1, p3].map(|selected| &selected.batch.materializations[0]);
     let checked = std::env::var_os("RUSTFLOW_TEST_CHECKED_ORDERED").map(|_| {
-        assert!(sensor && !cross_run && lose_ack && daily_case.is_none());
-        ordered_restore::CheckedLanding::accept(capture_engine.unwrap(), &native, &cas, input1)
+        assert!(sensor && daily_case.is_none() && lose_ack != cross_run);
+        let subject = if cross_run { input3 } else { input1 };
+        ordered_restore::CheckedLanding::accept(capture_engine.unwrap(), &native, &cas, subject)
     });
     assert_ne!(input1.id, input3.id);
     assert_eq!(
@@ -2104,6 +2105,70 @@ fn check_pair_with_policy(
                 assert!(publication["generation"].is_string(), "{publication}");
                 let active = catalog.join("catalog-v1.json");
                 let seal = fs::read(&active).unwrap();
+                if let Some(checked) = &checked {
+                    let writer = Connection::open(&native).unwrap();
+                    let (commit, pin): (String, String) = writer
+                        .query_row(
+                            "SELECT check_commit, check_pin FROM ordered_capture_scope",
+                            [],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .unwrap();
+                    let update = |commit: Option<&str>, pin: Option<&str>| {
+                        assert_eq!(writer.execute(
+                            "UPDATE ordered_capture_scope SET check_commit = ?1, check_pin = ?2",
+                            params![commit, pin],
+                        ).unwrap(), 1);
+                    };
+                    let crossed = blob_digest(b"another accepted check pin");
+                    for (commit, pin) in [
+                        (Some(commit.as_str()), Some(crossed.as_str())),
+                        (None, None),
+                    ] {
+                        update(commit, pin);
+                        refused(
+                            export(&catalog, &pins),
+                            "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                        );
+                        assert_eq!(fs::read(&active).unwrap(), seal);
+                    }
+                    update(Some(&commit), Some(&pin));
+                    // Keep the scope's original pin while making the accepted
+                    // check receipt unavailable at the committed identity.
+                    writer.pragma_update(None, "foreign_keys", false).unwrap();
+                    let rename_receipt = |from: &str, to: &str| {
+                        assert_eq!(
+                            writer
+                                .execute(
+                                    "UPDATE accepted SET commit_id = ?2 WHERE commit_id = ?1",
+                                    params![from, to],
+                                )
+                                .unwrap(),
+                            1
+                        );
+                    };
+                    rename_receipt(&commit, "wrong-evaluation-commit");
+                    refused(
+                        export(&catalog, &pins),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
+                    assert_eq!(fs::read(&active).unwrap(), seal);
+                    rename_receipt("wrong-evaluation-commit", &commit);
+                    let detail = run_detail(&catalog, &seal);
+                    let point = &detail["capture_window"]["bound_check"];
+                    assert_eq!(point["scope_check_pin"], pin);
+                    assert_eq!(point["scope_digest"], scope.digest());
+                    checked.verify_catalog_check(point, input3);
+                    assert_ne!(
+                        point["subject"]["materialization_id"],
+                        detail["consumption_evidence"]["materialization"]
+                    );
+                    assert!(
+                        !detail
+                            .to_string()
+                            .contains("deliberately different from the accepted order")
+                    );
+                }
                 let mut wrong = pins.clone();
                 wrong["delivery"]["held_producer_run"] = json!(distinct_runs[1]);
                 refused(
@@ -2587,15 +2652,7 @@ fn check_pair_with_policy(
     );
 }
 
-fn verify_cross_run_projection(
-    catalog: &Path,
-    seal: &[u8],
-    pins: &Value,
-    scope: &str,
-    first: &flow_model::native_selection::SelectedCapture,
-    held_input: &flow_model::native_selection::SelectedCapture,
-    expected_lineage: Option<(&str, Value)>,
-) {
+fn run_detail(catalog: &Path, seal: &[u8]) -> Value {
     let read = |reference: &Value| -> Value {
         let path = reference["path"].as_str().unwrap();
         serde_json::from_slice(&fs::read(catalog.join(path)).unwrap()).unwrap()
@@ -2608,8 +2665,19 @@ fn verify_cross_run_projection(
     let [row] = index["data"].as_array().unwrap().as_slice() else {
         panic!("expected one selected consumer run");
     };
-    let page = read(&row["detail"]);
-    let detail = &page["data"];
+    read(&row["detail"])["data"].take()
+}
+
+fn verify_cross_run_projection(
+    catalog: &Path,
+    seal: &[u8],
+    pins: &Value,
+    scope: &str,
+    first: &flow_model::native_selection::SelectedCapture,
+    held_input: &flow_model::native_selection::SelectedCapture,
+    expected_lineage: Option<(&str, Value)>,
+) {
+    let detail = run_detail(catalog, seal);
     if let Some((definition, target)) = expected_lineage {
         let lineage = &detail["capture_lineage"];
         let landing_columns = [

@@ -139,6 +139,7 @@ fn project(
     Ok(Projection {
         source: empty.source.clone(),
         source_revision_cut: empty.revision().ok_or(UNAVAILABLE)?.to_string(),
+        bound_check: point.bound_check,
         original: Original {
             batch: batch(original)?,
             outcome_digest: point.producer_receipt.completion.outcome,

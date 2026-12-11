@@ -80,6 +80,23 @@ impl CheckedLanding {
             .unwrap()
     }
 
+    pub(super) fn verify_catalog_check(
+        &self,
+        point: &Value,
+        checked: &flow_model::result_bundle::NativeMaterialization,
+    ) {
+        assert_eq!(point["subject_commit"], checked.commit);
+        assert_eq!(point["subject"], json!(checked.check_subject()));
+        assert_eq!(point["evaluation_commit"], self.receipt.completion.commit);
+        assert_eq!(
+            point["evaluator"],
+            json!(self.receipt.completion.fence.invocation)
+        );
+        assert_eq!(point["outcome_digest"], self.receipt.completion.outcome);
+        assert_eq!(point["report_digest"], self.report.blob_digest());
+        assert_eq!(point["verdict"], "FAIL");
+    }
+
     pub(super) fn verify_after_ordered_binding(&self, native: &Path) {
         let workspace = native.parent().unwrap();
         let mut another = self.config.clone();
