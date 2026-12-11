@@ -236,6 +236,7 @@ fn reuses_reserved_owners_for_scalar_attempts_and_resolves_only_exact_ack() {
         &[],
         &BTreeMap::new(),
         None,
+        None,
     )
     .unwrap();
     let worker = work.register_worker("inline-worker").unwrap();

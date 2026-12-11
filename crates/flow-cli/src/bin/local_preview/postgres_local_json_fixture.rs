@@ -125,6 +125,7 @@ def consumer(value):
                 &[],
                 &Default::default(),
                 Some(&excluded),
+                None,
             )
             .is_err()
         );
@@ -135,6 +136,7 @@ def consumer(value):
             &[],
             &Default::default(),
             Some(objects),
+            None,
         )
         .unwrap();
         assert!(
