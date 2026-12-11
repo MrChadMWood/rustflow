@@ -11,7 +11,7 @@ from control_dag import PATH_SENTINEL, SOURCE_SENTINEL, install_import_probe, na
 from local_preview import ROOT, require
 from ordinary_deadline import BLOCKED, HELD, LIVE_MS, PREAMBLE, ROOT_TASK, expired, report
 from ordinary_recovery import copy_postgres
-from ordinary_resume import wait_for
+from ordinary_renewal import wait_for
 from ordinary_rerun import check_effects
 from ordinary_retry import now_ms, wait_until_eligible
 from postgres_preview import Journey
@@ -121,7 +121,7 @@ def check_live(pg):
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     ) as runner:
         try:
-            wait_for(case.cwd / "overrun.effect", runner)
+            wait_for((case.cwd / "overrun.effect").is_file, runner, "active overrun", 8)
             authority = recovery_identity(pg, case.db)
             assert authority["active"] and case.history()["attempts"]["overrun"]["state"] == "active"
             assert not case.command("recovery-status", "--postgres", code=2)
@@ -215,6 +215,8 @@ def timely():
     assert recover(pg, case.db, "deactivate", old) == inactive
     assert case.history() == retained
     source_snapshot = case.snapshot()
+    assert recover(pg, case.db, "deactivate", old) == inactive
+    assert case.snapshot() == source_snapshot
 
     target = "loaded_cutoff"
     pg.sql("postgres", f"CREATE DATABASE {target}")
@@ -239,6 +241,7 @@ def check_damaged_copies(pg, source, authority):
     invocation = "flow_native_v1.invocation"
     acceptance = "flow_native_v1.acceptance"
     changes = {
+        "missing_receipt": f"DELETE FROM flow_native_v1.outcome_outbox; DELETE FROM {acceptance}",
         "missing_cutoff_sample": f"UPDATE {acceptance} SET cutoff_accepted_at_ms = NULL",
         "late_cutoff_sample": f"""
             UPDATE {acceptance} SET cutoff_accepted_at_ms =
