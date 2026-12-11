@@ -1,0 +1,150 @@
+# Installed scalar baseline: SQLite and local PostgreSQL
+
+This is one bounded R32-M6-02 measurement on the retained `154b16d9` CPython
+3.14 wheel. The same three dependent Python tasks run with one task worker on
+both backends. Each task sleeps for either 5 or 150 ms, then returns an inline
+scalar. The chain returns `False`, `42`, and `None`; the consumers check their
+predecessors' values and types. No CAS, managed codecs, network or retry is
+involved. The workload measures the CLI path for mostly waiting tasks, not
+CPU-bound Python or a saturated task queue.
+
+## Reproduce
+
+Use Linux x86-64, stock CPython 3.14 with `venv`/`pip`, and the already cached
+`postgres:16.4` image on the local Docker socket. The driver checks the wheel
+digest `c6f6489f3f6b541e91cd60e0c915fceb4dd685813f749fd64270f494174df28a`,
+the installed SDK/binary inventory, the cached image ID and the server version.
+It downloads nothing, builds no wheel, uses a private Unix socket and starts
+PostgreSQL with `--pull=never --network=none` on a disposable persistent volume.
+
+```sh
+set -eu
+art=/absolute/path/to/r32-beta-reported-declaration-154b16d9/cp314
+scratch=$(mktemp -d /tmp/opencode/r32-scalar.XXXXXX)
+(cd "$art" && sha256sum -c SHA256SUMS)
+python3.14 -B tools/ordinary_scalar_measurement.py \
+  --wheel "$art"/*.whl --temp-parent "$scratch" \
+  >"$scratch/observations.json" 2>"$scratch/fixture.log"
+```
+
+The driver runs five pairs per duration, alternating backend order and also
+reversing duration order on alternate pairs. Each run uses a fresh destination.
+No caches are flushed. It checks every fresh result against the exact expected
+values and checks the native database for one first-attempt acceptance per
+task. Completed `resume` and source-free `inspect` must return the same report
+and retain the same attempt and receipt identities. A failed check produces no
+success report.
+
+## What the clocks include
+
+- **Setup:** offline venv/wheel installation plus help checks; disposable
+  PostgreSQL bootstrap to ready, including version and listen-scope checks;
+  and per-sample directory/DAG creation plus empty database provisioning and a
+  freshness check on PostgreSQL. SQLite expects its target file to be absent;
+  its database creation is part of `flow run`. PostgreSQL's RustFlow schema
+  and plan enrollment are likewise inside `flow run`; `CREATE DATABASE` is not.
+- **Fresh process probes:** `python -I -B -c 'from flow_sdk.local import task;
+  print("ready")'` and installed `flow --version`, through exit. The latter is
+  the Python console's version path. Neither starts a task or is subtracted
+  from run time. These are fresh processes with normal host caches.
+- **Fresh useful completion:** `flow run` invocation through exit, including
+  Python/CLI startup, plan validation, database opens and initialization, task
+  process setup, body waits, native durable acceptance, report and teardown.
+  This is not isolated claim latency, commit latency or a timed body. Useful
+  throughput is three new completions divided by this elapsed time.
+- **Warm retained readback:** a new CLI process runs exact completed `resume`
+  and then, with the authoring source removed, `inspect`. Retained history and
+  caches are available, but the CLI process itself starts fresh. Neither adds
+  a task completion; these are latencies, not useful throughput.
+
+The paths differ even with equal inputs: the installed SQLite SDK collects a
+launch environment report on a fresh run. The dedicated PostgreSQL scalar
+runner reserves one launcher and four socket owners for the single configured
+worker (commands, renewal, acceptance and readback). The experiment does not
+apportion wall time among those phases.
+
+## Durability boundary
+
+The match is **synchronous local commit**, with no replicas. In the exact
+wheel's source, `SqliteTaskStore` selects WAL and sets `synchronous=FULL`
+on each writable native connection. The post-run observer checks persistent
+WAL mode and native format 79; its SQLite connection-local synchronous
+setting is not evidence about the writer. PostgreSQL reports `fsync=on`,
+`synchronous_commit=on`, `full_page_writes=on`, no synchronous standby, and
+checks that the invocation, attempt and acceptance relations are WAL-logged.
+The exact wheel source also sets `SET LOCAL synchronous_commit TO on` on
+native writes, including owned control writes. The driver checks that SQLite
+and the PostgreSQL data volume use the same non-memory backing filesystem.
+This matches the requested commit persistence settings, not write volume,
+physical I/O, checkpoint behavior, or measured power-loss guarantees.
+
+## Recorded run
+
+Driver `6a31108cb0e10d0353aba70e1e842395f21cd4c6`; wheel source
+`154b16d905e938f90b962b1f96fd825e2a52bdf8`; installed release binary
+SHA-256 `5d6e7d342737060a0ba2c1ec1c5dedc90e15cc89202d25788be957544220743a`.
+The wheel and companion source archive matched `SHA256SUMS`. CPython 3.14.7,
+Linux 6.18.48 x86-64/glibc 2.43, Intel i9-13900K, 32 CPUs in client
+affinity, and 65,588,308 KiB host memory. Host one-minute load average was 1.91
+before and after sampling; the machine was not reserved or CPU-pinned.
+Both stores were on Btrfs device `0:27` with `compress=zstd:3`. PostgreSQL
+16.4 (Debian `16.4-1.pgdg120+2`) used cached image
+`sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412`,
+`wal_sync_method=fdatasync`, `wal_level=replica`, `wal_compression=off`,
+`shared_buffers=128MB`, `max_connections=100`, and no explicit Docker CPU or
+memory limit. One task worker and a 30 s command watchdog were used throughout.
+
+Offline installation and help checks took **2.082 s**; cluster start-to-ready
+took **6.825 s**. Per-sample SQLite setup took 0.077–0.414 ms (no database
+yet), and PostgreSQL setup took 239–356 ms (including `CREATE DATABASE`
+and the freshness probe). Separate Python startup/import was 41.1 ms median
+(33.4–49.6 ms); `flow --version` was 43.9 ms (42.6–50.7 ms).
+
+All 20 fresh runs completed exactly the three expected scalars; all 20
+completed resumes and all 20 inspections preserved their native receipts.
+
+| Backend | Requested sleep per task | Fresh run median (range), ms | Useful completions/s median | Completed resume median, ms | Source-free inspect median, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 5 ms | 432 (401–443) | 6.94 | 156 | 65 |
+| PostgreSQL | 5 ms | 1,442 (1,314–1,453) | 2.08 | 207 | 68 |
+| SQLite | 150 ms | 920 (873–940) | 3.26 | 163 | 67 |
+| PostgreSQL | 150 ms | 1,916 (1,861–1,946) | 1.57 | 230 | 77 |
+
+Raw durations in nanoseconds, in collection order:
+
+```text
+sample pair backend  sleep_ms  setup_ns   fresh_run_ns  resume_ns  inspect_ns
+1      1    sqlite   5            137911     432040373  145693446    54547811
+2      1    postgres 5         255916591    1453306855  225285368    66373863
+3      1    postgres 150       330841439    1946236895  263915298    68962957
+4      1    sqlite   150          413626     923546279  165584768    76720046
+5      2    sqlite   150          120871     873012003  156851990    71909651
+6      2    postgres 150       355825989    1880534293  229579255    76739846
+7      2    postgres 5         266588835    1443715546  189896251    76863567
+8      2    sqlite   5            242628     400629569  162617879    64094252
+9      3    sqlite   5            100476     436758768  149320034    70055465
+10     3    postgres 5         301069651    1442202362  204251739    68252434
+11     3    postgres 150       315018882    1860871282  223069192    90288073
+12     3    sqlite   150          397082     939875164  170430051    55543431
+13     4    sqlite   150           76904     904443637  156628815    65996150
+14     4    postgres 150       238721054    1916494532  245499124    76869353
+15     4    postgres 5         270885070    1399810408  216581384    81907879
+16     4    sqlite   5            210325     442859135  156042040    65031974
+17     5    sqlite   5             78298     416610413  158530702    73953241
+18     5    postgres 5         258773973    1313507959  207243251    61225776
+19     5    postgres 150       322955730    1935715248  220359688    83931806
+20     5    sqlite   150          171740     920178473  162812409    66900509
+```
+
+Raw startup pairs (`Python import`, `flow --version`, ns):
+`(45177788, 43097957)`, `(41087456, 45488360)`, `(49574729, 42551368)`,
+`(33446011, 50730615)`, `(36336136, 43856172)`.
+Full local JSON, including native evidence and input digests:
+`/tmp/opencode/r32-scalar-final.kwl0WT/observations.json`, SHA-256
+`bee28dad999f103731c577ebcf9b2810f8b6755a6c4f7438c2425c01cf53346f`.
+
+The numbers are descriptive of this machine and fixture. With five runs per
+backend/duration, the median and range are useful context; p95 and p99 would
+essentially describe the last sample. No tail, scale or general backend
+performance claim follows. This does not measure CPU use, WAL traffic, queue
+fairness, shared workers, artifact I/O, fault recovery or full M6-02.

@@ -11,3 +11,7 @@ baseline with shared and owned policies at equal durability, with a separate
 local SQLite baseline. Include workload size/duration, skew, reassignment,
 failure, backend requests/cost and latency distribution. Do not promise linear
 scaling or single-node equivalence. Preserve independent oracles and known limits.
+
+The [installed scalar baseline](ordinary-scalar-durability.md) compares one
+identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
+with synchronous local commit on both.
