@@ -780,34 +780,49 @@ print(json.dumps({"version": 1, "status": "succeeded", "value": value}))
     let mut store = SqliteTaskStore::initialize(&fixture.db(), NAMESPACE).unwrap();
     let root = retained_invocation(plan, "root", b"{}");
     let lost = retained_invocation(plan, "lost", b"{}");
+    let submissions = [
+        PreviewSubmission {
+            invocation: &root,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &lost,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &retained_invocation(plan, "blocked", b"{}"),
+            predecessors: std::slice::from_ref(&lost.id.task),
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &retained_invocation(plan, "independent", b"{}"),
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: &retained_invocation(plan, "join", br#"{"x":"root"}"#),
+            predecessors: std::slice::from_ref(&root.id.task),
+            retry: None,
+        },
+    ];
+    let inputs = [
+        ("root".into(), Default::default()),
+        ("lost".into(), Default::default()),
+        ("blocked".into(), Default::default()),
+        ("independent".into(), Default::default()),
+        ("join".into(), [("x".into(), "root".into())].into()),
+    ]
+    .into();
     store
-        .submit_local_preview_plan(&[
-            PreviewSubmission {
-                invocation: &root,
-                predecessors: &[],
-                retry: None,
-            },
-            PreviewSubmission {
-                invocation: &lost,
-                predecessors: &[],
-                retry: None,
-            },
-            PreviewSubmission {
-                invocation: &retained_invocation(plan, "blocked", b"{}"),
-                predecessors: std::slice::from_ref(&lost.id.task),
-                retry: None,
-            },
-            PreviewSubmission {
-                invocation: &retained_invocation(plan, "independent", b"{}"),
-                predecessors: &[],
-                retry: None,
-            },
-            PreviewSubmission {
-                invocation: &retained_invocation(plan, "join", br#"{"x":"root"}"#),
-                predecessors: std::slice::from_ref(&root.id.task),
-                retry: None,
-            },
-        ])
+        .submit_local_preview_plan_with_inputs(
+            &submissions,
+            None,
+            &[],
+            &Default::default(),
+            Some(&inputs),
+        )
         .unwrap();
     let worker = store.register_worker("prior-runner").unwrap();
     let claim = store.claim(&root.id, &worker, 10_000).unwrap().unwrap();
