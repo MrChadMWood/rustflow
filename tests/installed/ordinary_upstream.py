@@ -207,8 +207,10 @@ def postgres_journey(pg, work, lane):
     if lane == "json":
         code = code.replace("@task(", '@task(output_codec="json", ')
         code = code.replace("@task\n", '@task(output_codec="json")\n')
-    if lane != "bytes":
         code = code.replace('b"', '"')
+    elif lane == "scalar":
+        for value in ("1", "2", "3"):
+            code = code.replace(f'b"{value}"', value)
     if lane != "scalar":
         cas.mkdir(mode=0o700)
         artifacts = ["--artifact-root", cas]
