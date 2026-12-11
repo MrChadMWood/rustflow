@@ -233,7 +233,7 @@ impl ScopeGuard {
             request,
             |read, manifests| {
                 let layout = request.packed_layout.as_ref().ok_or(CommandError::Format)?;
-                let rows = packed::read_stock_layout(&self.archive, layout, &read.archives)?;
+                let (rows, _) = packed::read_stock_layout(&self.archive, layout, &read.archives)?;
                 packed::project(request, read, manifests, rows, Some(frontend))
             },
             |_| Ok(()),
@@ -450,14 +450,16 @@ impl ScopeGuard {
         let (archives, _) = self.catalog_archives(id, &batches)?;
         require(capture.deployment == reader.deployment && capture.archives == archives)?;
         let generation = verify_candidate(dst, id, &capture, &candidate)?;
+        // Hash and decode packed files while the scope is held, before
+        // taking the native writer. The proof keeps both verified files open.
+        let packed_proof = packed::verify_layout(
+            &self.archive,
+            request,
+            &capture,
+            &batches,
+            self.opened.format,
+        )?;
         if complete {
-            packed::verify_layout(
-                &self.archive,
-                request,
-                &capture,
-                &batches,
-                self.opened.format,
-            )?;
             return Ok(candidate.root);
         }
         require(last_head(&sidecar)? == request.expected)?;
@@ -470,21 +472,17 @@ impl ScopeGuard {
                 require(head_matches(dst, request.expected.as_ref())?)?;
                 boundary(Boundary::Renaming)?;
             }
-            if request.packed_layout.is_some() {
+            if let Some(proof) = &packed_proof {
                 for batch in &batches {
                     require(
                         load_batch(tx, &deployment.namespace, &batch.batch_id)?.as_ref()
                             == Some(batch),
                     )?;
                 }
+                // Check the opened files and their archive names after the
+                // last pre-rename boundary, without reading their contents.
+                proof.revalidate(&self.archive)?;
             }
-            packed::verify_layout(
-                &self.archive,
-                request,
-                &capture,
-                &batches,
-                self.opened.format,
-            )?;
             if already_visible {
                 visible = true;
                 return Ok(());

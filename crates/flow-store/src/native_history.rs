@@ -331,15 +331,8 @@ impl HistoryArchive {
     }
 
     fn read_file(&self, name: &str, max: u64) -> io::Result<Option<(File, Vec<u8>)>> {
-        let file: File = match fs::openat(
-            &self.0,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(fd) => fd.into(),
-            Err(Errno::NOENT) => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let Some(file) = self.open_file(name)? else {
+            return Ok(None);
         };
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() == 0 || meta.len() > max {
@@ -351,6 +344,19 @@ impl HistoryArchive {
             return Err(invalid());
         }
         Ok(Some((file, bytes)))
+    }
+
+    fn open_file(&self, name: &str) -> io::Result<Option<File>> {
+        match fs::openat(
+            &self.0,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => Ok(Some(fd.into())),
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn install_checked<E: From<io::Error>>(

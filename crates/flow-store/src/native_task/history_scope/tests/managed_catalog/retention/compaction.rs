@@ -1211,6 +1211,7 @@ fn stock_pack_rechecks_proof_at_rename_and_reuses_the_sealed_intent() {
     req.batches = ids;
     req.packed_layout = Some(pack.layout);
     let data = f.paths.archive.join(&pack.parquet.path);
+    let modified = fs::metadata(&data).unwrap().modified().unwrap();
     let original = fs::read(&data).unwrap();
     let damaged = [&[original[0] ^ 1], &original[1..]].concat();
     let before_rename = guard.catalog(
@@ -1223,6 +1224,10 @@ fn stock_pack_rechecks_proof_at_rename_and_reuses_the_sealed_intent() {
         |boundary| {
             if boundary == Boundary::Renaming {
                 fs::write(&data, &damaged)?;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&data)?
+                    .set_modified(modified)?;
             }
             Ok(())
         },
@@ -1233,7 +1238,39 @@ fn stock_pack_rechecks_proof_at_rename_and_reuses_the_sealed_intent() {
     ));
     assert_eq!(observed_head(&f, "old"), old);
     assert_eq!(fs::read(&data).unwrap(), damaged);
+    assert_eq!(fs::metadata(&data).unwrap().modified().unwrap(), modified);
     fs::write(&data, original).unwrap();
+    drop(guard);
+
+    // Even byte-identical replacement at a verified name needs a new proof
+    // from a fresh call. An earlier verified descriptor is not enough.
+    let pin = req.packed_layout.as_ref().unwrap();
+    let layout = f.paths.archive.join(&pin.path);
+    let parked = f.root.path().join("parked-layout");
+    let guard = f.acquire(&scope).unwrap();
+    let replaced = guard.catalog(
+        &req,
+        |_, _| panic!("sealed intent was rebuilt"),
+        |boundary| {
+            if boundary == Boundary::Renaming {
+                fs::rename(&layout, &parked)?;
+                fs::copy(&parked, &layout)?;
+            }
+            Ok(())
+        },
+    );
+    assert!(matches!(replaced, Err(CatalogPublicationError::Refused(_))));
+    assert_eq!(observed_head(&f, "old"), old);
+    assert_eq!(
+        assert_pin(&f.paths.archive, pin),
+        fs::read(&parked).unwrap()
+    );
+    assert_ne!(
+        fs::metadata(&layout).unwrap().ino(),
+        fs::metadata(&parked).unwrap().ino()
+    );
+    fs::rename(&layout, f.root.path().join("substituted-layout")).unwrap();
+    fs::rename(parked, &layout).unwrap();
     drop(guard);
 
     let guard = f.acquire(&scope).unwrap();
@@ -1256,7 +1293,14 @@ fn stock_pack_rechecks_proof_at_rename_and_reuses_the_sealed_intent() {
     let guard = f.acquire(&scope).unwrap();
     assert_eq!(
         guard
-            .catalog(&req, |_, _| panic!("sealed intent was rebuilt"), |_| Ok(()))
+            .catalog(
+                &req,
+                |_, _| panic!("sealed intent was rebuilt"),
+                |boundary| {
+                    assert!(boundary != Boundary::Renaming && boundary != Boundary::Renamed);
+                    Ok(())
+                }
+            )
             .unwrap(),
         visible
     );

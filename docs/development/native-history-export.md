@@ -517,8 +517,12 @@ that also contain independently ACKed batches for other runs.
 The [managed packed request](../runbooks/local-preview.md#serve-packed-history-in-the-managed-catalog)
 binds all 2–4 batches to one exact same-run SQLite read, bounded by the
 existing 64-outcome run limit. The enrolled publisher reads the stock pack
-and checks its typed rows against the selected ACKed SQL batches. The normal
-expected-head switch verifies the same proof under the native fence.
+and checks its typed rows against the selected ACKed SQL batches before taking
+the native writer. At the expected-head switch it compares the exact SQL
+batches and rechecks the open layout and data files against their bound archive
+names, device/inode, size, mtime and ctime. This final check runs after the
+pre-rename boundary and reads no pack contents. It relies on the existing
+owner-controlled local scope and does not add a lock or change the pins.
 Reopening a registered intent reuses its sealed projection and revalidates
 the referenced archive objects; a completed retry cannot move the head.
 The retention report verifies and exposes the layout pin alongside the

@@ -2,6 +2,7 @@
 //! source. The original ACKs and copies retain their independent identities.
 
 use super::*;
+use crate::native_history::compaction::PackedFileProof;
 #[cfg(test)]
 use crate::native_task::require_active;
 use flow_model::{native_history::OutcomeEvent, native_task::InvocationId};
@@ -155,21 +156,22 @@ pub(super) fn read_stock_layout(
     archive: &HistoryArchive,
     pin: &ObjectPin,
     batches: &[OutcomeBatch],
-) -> Result<Vec<Vec<OutcomeEvent>>> {
+) -> Result<(Vec<Vec<OutcomeEvent>>, PackedFileProof)> {
     let acks = batches
         .iter()
         .map(|batch| batch.manifest.clone().ok_or(CommandError::Format))
         .collect::<Result<Vec<_>>>()?;
-    let groups = archive.read_pinned_pack(pin, &acks)?;
+    let (groups, proof) = archive.read_pinned_pack_with_proof(pin, &acks)?;
     require(groups.len() == batches.len())?;
-    groups
+    let rows = groups
         .into_iter()
         .zip(batches)
         .map(|(group, batch)| {
             require(group.manifest.matches(batch) && group.events == batch.events)?;
             Ok(group.events)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok((rows, proof))
 }
 
 pub(super) fn verify_layout(
@@ -178,21 +180,25 @@ pub(super) fn verify_layout(
     capture: &Capture,
     batches: &[OutcomeBatch],
     format: SidecarFormat,
-) -> Result<()> {
+) -> Result<Option<PackedFileProof>> {
     require(request.packed_layout == capture.packed_layout)?;
     if let Some(layout) = &capture.packed_layout {
         #[cfg(test)]
         {
             require(capture.packed_fixture == format.packed_fixture())?;
             if format.packed_fixture() {
-                read_layout(archive, layout, batches)?;
-                return Ok(());
+                let (_, proof) = archive.read_fixture_pack(
+                    layout,
+                    batches.try_into().map_err(|_| CommandError::Format)?,
+                )?;
+                return Ok(Some(proof));
             }
         }
         require(format == SidecarFormat::Managed)?;
-        read_stock_layout(archive, layout, batches)?;
+        let (_, proof) = read_stock_layout(archive, layout, batches)?;
+        return Ok(Some(proof));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 
 use super::*;
 use parquet::column::writer::ColumnCloseResult;
+use rustix::fs::{FileType, Stat};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -23,6 +24,54 @@ pub struct PackedHistoryReferences {
 pub struct PackedHistoryBatch {
     pub manifest: BatchManifest,
     pub events: Vec<OutcomeEvent>,
+}
+
+/// Local proof for a pack whose bytes were verified outside the native
+/// writer fence. Keep both files open so an inode cannot be recycled.
+pub(crate) struct PackedFileProof {
+    layout: FileProof,
+    parquet: FileProof,
+}
+
+impl PackedFileProof {
+    pub(crate) fn revalidate(&self, archive: &HistoryArchive) -> io::Result<()> {
+        self.layout.revalidate(archive)?;
+        self.parquet.revalidate(archive)
+    }
+}
+
+struct FileProof {
+    file: File,
+    path: String,
+    stat: Stat,
+}
+
+impl FileProof {
+    fn revalidate(&self, archive: &HistoryArchive) -> io::Result<()> {
+        if !self.matches(&fs::fstat(&self.file)?)
+            || !self.matches(&fs::statat(
+                &archive.0,
+                self.path.as_str(),
+                AtFlags::SYMLINK_NOFOLLOW,
+            )?)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn matches(&self, current: &Stat) -> bool {
+        let expected = &self.stat;
+        expected.st_dev == current.st_dev
+            && expected.st_ino == current.st_ino
+            && expected.st_size == current.st_size
+            && expected.st_mode == current.st_mode
+            && expected.st_uid == current.st_uid
+            && (expected.st_mtime, expected.st_mtime_nsec)
+                == (current.st_mtime, current.st_mtime_nsec)
+            && (expected.st_ctime, expected.st_ctime_nsec)
+                == (current.st_ctime, current.st_ctime_nsec)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -219,11 +268,21 @@ impl HistoryArchive {
         reference: &ObjectPin,
         batches: &[OutcomeBatch; 2],
     ) -> io::Result<[Vec<OutcomeEvent>; 2]> {
+        self.read_fixture_pack(reference, batches)
+            .map(|(rows, _)| rows)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_fixture_pack(
+        &self,
+        reference: &ObjectPin,
+        batches: &[OutcomeBatch; 2],
+    ) -> io::Result<([Vec<OutcomeEvent>; 2], PackedFileProof)> {
         let acks = batch_acks(batches)?;
-        let rows = self.read_pack(reference, &acks, FIXTURE_LAYOUT_FORMAT)?;
+        let (rows, proof) = self.read_pack(reference, &acks, FIXTURE_LAYOUT_FORMAT)?;
         check_sql_rows(&rows, batches)?;
         let [first, second]: [_; 2] = rows.try_into().map_err(|_| invalid())?;
-        Ok([first.events, second.events])
+        Ok(([first.events, second.events], proof))
     }
 
     /// Read the trusted stock layout and compare all embedded original
@@ -235,6 +294,15 @@ impl HistoryArchive {
         reference: &ObjectPin,
         acks: &[ObjectPin],
     ) -> io::Result<Vec<PackedHistoryBatch>> {
+        self.read_pinned_pack_with_proof(reference, acks)
+            .map(|(rows, _)| rows)
+    }
+
+    pub(crate) fn read_pinned_pack_with_proof(
+        &self,
+        reference: &ObjectPin,
+        acks: &[ObjectPin],
+    ) -> io::Result<(Vec<PackedHistoryBatch>, PackedFileProof)> {
         let ordered: Vec<_> = ordered_acks(acks)?
             .into_iter()
             .map(|(_, pin)| pin)
@@ -247,17 +315,46 @@ impl HistoryArchive {
         reference: &ObjectPin,
         acks: &[&ObjectPin],
         format: &str,
-    ) -> io::Result<Vec<PackedHistoryBatch>> {
+    ) -> io::Result<(Vec<PackedHistoryBatch>, PackedFileProof)> {
         check_pin(reference, MAX_LAYOUT_BYTES, layout_path)?;
-        let bytes = self.read_pinned(reference)?;
+        let (bytes, layout_proof) = self.read_pack_object(reference)?;
         let layout: Layout = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         check_pin(
             &layout.data,
             MAX_PACKED_PARQUET_BYTES,
             BatchManifest::parquet_path,
         )?;
-        let data = Bytes::from(self.read_pinned(&layout.data)?);
-        layout.read_rows(acks, format, data)
+        let (data, parquet) = self.read_pack_object(&layout.data)?;
+        let rows = layout.read_rows(acks, format, Bytes::from(data))?;
+        let proof = PackedFileProof {
+            layout: layout_proof,
+            parquet,
+        };
+        proof.revalidate(self)?;
+        Ok((rows, proof))
+    }
+
+    fn read_pack_object(&self, expected: &ObjectPin) -> io::Result<(Vec<u8>, FileProof)> {
+        let file = self.open_file(&expected.path)?.ok_or_else(invalid)?;
+        let stat = fs::fstat(&file)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || u64::try_from(stat.st_size).ok() != Some(expected.size)
+        {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        (&file).take(expected.size + 1).read_to_end(&mut bytes)?;
+        if pin(&expected.path, &bytes) != *expected {
+            return Err(invalid());
+        }
+        Ok((
+            bytes,
+            FileProof {
+                file,
+                path: expected.path.clone(),
+                stat,
+            },
+        ))
     }
 }
 
