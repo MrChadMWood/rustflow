@@ -523,7 +523,11 @@ def check_yaml_preflight(journey):
     }
     for verb in ("run", "resume"):
         refuse(f"PostgreSQL {verb}", verb, "--postgres", env=pg, error=UNSUPPORTED)
-        refuse(f"placement {verb}", verb, *storage, "--placement", placement, error="YAML execution")
+        cfg = {"profiles": {"worker": {"capabilities": []}}}
+        if verb == "resume":
+            cfg["expected_revision"] = 1
+        placement.write_text(json.dumps(cfg), encoding="utf-8")
+        refuse(f"placement {verb}", verb, *storage, "--placement", placement, error=UNSUPPORTED)
         refuse(f"artifacts {verb}", verb, *storage, "--artifact-root", artifact_root, error="YAML execution")
 
 
