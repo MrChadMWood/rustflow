@@ -17,7 +17,8 @@ pub(super) fn validate(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
             AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
             AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
-            AND NOT EXISTS (SELECT 1 FROM invocation WHERE state <> 'accepted')
+            AND NOT EXISTS (SELECT 1 FROM invocation
+                WHERE NOT (state = 'accepted' OR (state = 'cancelled' AND epoch = 0)))
             AND NOT EXISTS (SELECT 1 FROM attempt WHERE deployment <> ?1 OR deadline <= 0
                 OR state NOT IN ('accepted', 'retry_failed') OR named_input IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)

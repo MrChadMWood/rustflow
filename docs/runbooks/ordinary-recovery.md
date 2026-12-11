@@ -76,10 +76,13 @@ flow recovery-status --db recovered.sqlite
 ### Passive copy of configured SQLite JSON
 
 For a stock Python graph with configured placement and built-in JSON v1,
-every invocation must have a terminal accepted receipt. Stop the runner
-before fencing the source. A live or uncertain attempt, waiting retry, or
-queued task makes this recovery route refuse. Completed retry history is
-retained, including its original eligibility and attempt identities.
+each invocation must have a terminal accepted receipt or a native
+cancellation before dispatch (epoch zero, with no attempt or receipt).
+Stop the runner before fencing the source. A live or uncertain attempt,
+waiting retry, or queued task makes this recovery route refuse. Completed
+retry history is retained, including its original eligibility and attempt
+identities. Inspection continues to show the cancelled member without
+granting it a dispatch.
 
 ```sh
 flow recovery-status --db original.sqlite
@@ -150,9 +153,10 @@ and a different server clock must not make expired work runnable again.
 
 This option is for stock built-in JSON v1 on a dedicated Unix-socket
 PostgreSQL database with its exact same-host CAS. Stop the runner first.
-Every invocation must have a terminal accepted receipt. Live or unresolved
-attempts, queued work and waiting retries refuse. A completed retry retains
-its schedule and both admitted fences.
+Each invocation must have a terminal accepted receipt or a native
+cancellation before dispatch (epoch zero, with no attempt or receipt).
+Live or unresolved attempts, queued work and waiting retries refuse.
+A completed retry retains its schedule and both admitted fences.
 
 On the **source**, use `flow recovery-status --postgres` to get the original
 incarnation, then `flow recovery-deactivate --postgres --expect-incarnation

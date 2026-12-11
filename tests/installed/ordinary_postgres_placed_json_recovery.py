@@ -10,6 +10,8 @@ from pathlib import Path
 
 from ordinary_cancel import check_ack
 from ordinary_objects import check_object
+from ordinary_placed_json_cancel import read_cut
+from ordinary_placed_json_recovery import CANCELLED, add_cancelled_leaf, cancel_leaf, check_cancelled
 from ordinary_postgres_placed_json_retry import Case, waiting
 from ordinary_placed_json_retry import CLASSIFIED
 from ordinary_recovery import copy_postgres
@@ -69,6 +71,7 @@ def recovery(case, operation, db=None, *, expected=None, cas=False, code=0):
 
 
 def settle(case):
+    add_cancelled_leaf(case)
     case.place()
     release = case.cwd / "release"
     with subprocess.Popen(case.args("run"), cwd=case.cwd, env=case.env,
@@ -90,9 +93,14 @@ def settle(case):
     recovery(case, "deactivate", expected=active["incarnation"], code=2)
     require(case.native() == pending and identity(case.journey, case.name) == active,
             "refused recovery changed the waiting retry")
+    cancel_leaf(case, lambda: read_cut(case.journey, case.name, True), lambda: case.journey.command(
+        "cancel the idle leaf", [case.journey.flow, "cancel", CANCELLED, "--postgres"],
+        cwd=case.cwd, env=case.env,
+    ))
     wait_until_eligible(retry[-1], max_delay_ms=DELAY)
     case.place(1)
-    completed = case.report("resume")
+    completed = case.report("resume", code=1)
+    check_cancelled(completed, read_cut(case.journey, case.name, True))
     require(completed["placement_revision"] == 2, "expected two policy revisions")
     check_effects(case.cwd, {"producer": 1, "recover": 2, "consumer": 1})
     require(retry in case.native()["attempts"], "completed graph did not preserve retry")
@@ -168,13 +176,8 @@ def check_copy(case):
             UPDATE flow_native_v1.preview_object_plan SET digest='sha256:'||repeat('0',64);
             ALTER TABLE flow_native_v1.preview_object_plan ENABLE TRIGGER protect_object_plan;
         """),
-        ("queued", """
-            DELETE FROM flow_native_v1.outcome_outbox
-                WHERE commit_id IN (SELECT commit_id FROM flow_native_v1.acceptance WHERE task='consumer');
-            DELETE FROM flow_native_v1.acceptance WHERE task='consumer';
-            DELETE FROM flow_native_v1.attempt WHERE task='consumer';
-            UPDATE flow_native_v1.invocation SET state='ready', epoch=0 WHERE task='consumer';
-        """),
+        ("queued", f"UPDATE flow_native_v1.invocation SET state='ready' WHERE task='{CANCELLED}'"),
+        ("cancelled_epoch", f"UPDATE flow_native_v1.invocation SET epoch=1 WHERE task='{CANCELLED}'"),
     ):
         crossed = "placed_crossed_" + suffix
         journey.sql("postgres", f"CREATE DATABASE {crossed} TEMPLATE {target}")
@@ -183,20 +186,23 @@ def check_copy(case):
         recovery(case, "validate", crossed, expected=incarnation, cas=True, code=2)
         require(journey.snapshot(crossed) == before, f"refused {suffix} proof changed the load")
 
-    case.source.write_bytes(source)
-    case.policy.write_bytes(policy)
-    case.place(2)
     for db in (case.name, target):
+        require(not case.source.exists() and not case.policy.exists(), "original source was still available")
         recovery(case, "activate", db, expected=incarnation, cas=True, code=2)
-        journey.command("inactive configured resume refused", case.args("resume"),
-                        cwd=case.cwd, env=journey.flow_env(db), code=2)
         report = journey.command("source-free retained outcomes", case.args("inspect"),
                                  cwd=case.cwd, env=journey.flow_env(db))
         require(json.loads(report) == completed and journey.snapshot(db) == snapshots[db]
                 and identity(journey, db) == inactive, "copy or forbidden activation changed evidence")
+    case.source.write_bytes(source)
+    case.policy.write_bytes(policy)
+    case.place(2)
+    for db in (case.name, target):
+        journey.command("inactive configured resume refused", case.args("resume"),
+                        cwd=case.cwd, env=journey.flow_env(db), code=2)
+        require(journey.snapshot(db) == snapshots[db], "forbidden resume changed the inactive history")
     require(blob.read_bytes() == original_bytes, "validation changed the original object")
     check_effects(case.cwd, {"producer": 1, "recover": 2, "consumer": 1})
-    print("Passive offline load retained the original inactive authority, policies, retry and receipt bytes.")
+    print("Passive offline load retained the original inactive authority, policies, retry, receipt and epoch-zero cancellation.")
 
 
 def check_hold(case):

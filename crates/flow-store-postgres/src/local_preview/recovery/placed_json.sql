@@ -4,7 +4,8 @@ SELECT (SELECT count(*) FROM flow_native_v1.deployment_incarnation) = 1
    AND EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id = $1)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker WHERE deployment <> $1)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation
-                   WHERE state <> 'complete' OR deadline_at_ms IS NOT NULL
+                   WHERE NOT (state = 'complete' OR (state = 'cancelled' AND epoch = 0))
+                     OR deadline_at_ms IS NOT NULL
                      OR named_only OR named_returns IS NOT NULL)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt
                    WHERE state NOT IN ('complete', 'retry_scheduled') OR placement_revision IS NULL)

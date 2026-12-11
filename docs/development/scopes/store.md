@@ -854,8 +854,9 @@ APIs retain their existing metadata-only contract.
 
 The stock local preview recovery commands can fence, copy, and validate a
 configured built-in JSON v1 graph when every invocation has a terminal
-receipt. They preserve the installed graph, canonical codec map, original
-incarnation, receipts, and settled retry records. Validation uses each
+receipt or a native pre-dispatch cancellation at epoch zero with no attempt
+or receipt. They preserve the installed graph, canonical codec map, original
+incarnation, receipts, cancellation, and settled retry records. Validation uses each
 attempt's historical placement revision and original worker registration;
 the current placement head does not stand in for past admission.
 
