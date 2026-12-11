@@ -175,7 +175,10 @@ def check_bad_bytes(case, corrupt):
 
 
 def block_producer(case, seconds):
-    case.text = case.text.replace('    record("producer")', '''\
+    text = case.source.read_text(encoding="utf-8")
+    marker = '    record("producer")'
+    require(text.count(marker) == 1, "expected one producer barrier insertion point")
+    text = text.replace(marker, '''\
     record("producer")
     from time import monotonic, sleep
     until = monotonic() + %d
@@ -183,7 +186,7 @@ def block_producer(case, seconds):
         assert monotonic() < until
         sleep(0.02)
 ''' % seconds, 1)
-    case.source.write_text(case.text, encoding="utf-8")
+    case.source.write_text(text, encoding="utf-8")
 
 
 def check_unconfirmed(case):
