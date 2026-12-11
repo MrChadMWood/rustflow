@@ -188,6 +188,7 @@ fn wheel_installed_ordinary_weekly_retains_only_its_weekday_and_drains_in_order(
     owner.base["first_day"] = json!(2);
     owner.base["last_day"] = json!(17);
     owner.base["horizon_end_utc"] = json!(25 * DAY);
+    owner.base["tzif"] = json!(utc_tzif_until(25 * DAY));
     owner.base["max_lateness_seconds"] = json!(0);
     owner.base["cadence"] = json!({"kind":"weekly","weekday":"sunday"});
     let profile = owner.profile("weekly-provision", owner.base.clone());

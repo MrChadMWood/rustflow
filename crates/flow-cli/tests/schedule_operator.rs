@@ -153,12 +153,16 @@ fn fixture(spec: DailyCivilSpec) -> Fixture {
 }
 
 fn utc_tzif() -> Vec<u8> {
+    utc_tzif_until(10 * DAY)
+}
+
+fn utc_tzif_until(end_utc: i64) -> Vec<u8> {
     let mut tzif = b"TZif\0".to_vec();
     tzif.extend_from_slice(&[0u8; 15]);
     for n in [0u32, 0, 0, 2, 1, 4] {
         tzif.extend_from_slice(&n.to_be_bytes());
     }
-    for n in [-2 * DAY, 10 * DAY] {
+    for n in [-2 * DAY, end_utc] {
         tzif.extend_from_slice(&(n as i32).to_be_bytes());
     }
     tzif.extend_from_slice(&[0u8; 8]); // Two transition indices and one UTC type.
