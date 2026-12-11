@@ -991,11 +991,11 @@ retry the scoped export. Already acknowledged batches are not repartitioned.
 
 ### Inspect retained history after a catalog switch
 
-After [publishing a managed SQLite catalog](../../web/catalog/README.md#publish-a-managed-sqlite-catalog)
-and its successor, stop the workers, exporter and publisher. Keep the same
-enrolled profile and the `root` object from the **immediately previous**
-publication acknowledgement. Save just that object (`path`, `sha256`, `size`)
-as an owner-private JSON file (mode `0600`).
+After publishing a managed SQLite catalog and its successor with
+`flow catalog publish-managed PROFILE REQUEST`, stop the workers, exporter
+and publisher. Keep the enrolled profile and the `root` object from the
+**immediately previous** publication acknowledgement. Save just that object
+(`path`, `sha256`, `size`) as an owner-private JSON file (mode `0600`).
 
 ```sh
 flow history inspect-retention /srv/rustflow/history.json /srv/rustflow/previous-root.json
