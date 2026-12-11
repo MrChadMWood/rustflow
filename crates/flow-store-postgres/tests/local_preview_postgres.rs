@@ -178,11 +178,11 @@ fn scalar_cutoff_fences_native_completion_and_renewal() {
     assert!(call(store.lookup(&rejected.commit)).is_none());
     assert_eq!(call(store.complete_bundle(&accepted, &bundle)), receipt);
     let snapshot = call(store.local_preview_snapshot());
-    assert_eq!(
+    assert!(matches!(
         state(&snapshot, "past"),
-        &TaskState::DeadlineExpired { deadline_at_ms: 1 }
-    );
-    assert_eq!(state(&snapshot, "late"), &TaskState::Held);
+        TaskState::DeadlineExpired { deadline_at_ms: 1 }
+    ));
+    assert!(matches!(state(&snapshot, "late"), TaskState::Held));
     assert!(call(store.ready(None, 64)).ready.is_empty());
 }
 
