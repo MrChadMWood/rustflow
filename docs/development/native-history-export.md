@@ -351,6 +351,14 @@ There is no independent observation join or raw writer handle. Browser
 assets use fixed names and are linked from synced staging files under the
 same destination lock.
 
+For [checked ordered delivery with acknowledged history](../../web/catalog/README.md#publish-a-checked-ordered-delivery-with-its-acknowledged-history),
+the native reader selects the confirmed run and exact ACKed batches in the
+same transaction as the capture, confirmation, hold and bound check. The
+managed request retains the profile digest alongside the expected head and
+batch IDs. It uses the existing sidecar tables and intent protocol. Ordinary
+managed request encodings are unchanged; an ordinary request cannot replay
+a joined intent.
+
 The same guard stays held from capture start through completion. The scope
 stages and verifies all supplied page pins, archive copies and the exact
 sealed root relative to its destination descriptor. The intent refers to an

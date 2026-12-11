@@ -18,16 +18,16 @@ POINT = "Exact consumption evidence"
 FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
 
 
-def read_generation(directory, *, publisher_lock):
+def read_generation(directory, *, publisher_lock, archived=False):
     root_bytes = (directory / "catalog-v1.json").read_bytes()
     root = json.loads(root_bytes)
     generation = root["generation"]
     assert root_bytes == (directory / "generations" / generation / "root.json").read_bytes()
     assert root["mode"] == "export"
-    assert root["observation"] is None and not root["archives"]
+    assert root["observation"] is None and bool(root["archives"]) == archived
     assert root["indexes"]["asset"] == root["indexes"]["observed"] == []
     assert [root["coverage"][key] for key in ("native", "archive", "observed")] == [
-        "partial", "unknown", "unknown",
+        "partial", "partial" if archived else "unknown", "unknown",
     ]
 
     def member(reference, kind):
@@ -48,6 +48,16 @@ def read_generation(directory, *, publisher_lock):
     assert detail["source_url"] is None and detail["lineage"] is None
     paths = [shard["ref"]["path"], run["detail"]["path"]]
     expected = FRONTEND | {"catalog-v1.json", f"generations/{generation}/root.json", *paths}
+    if archived:
+        [reference] = root["archives"]
+        path = reference["path"]
+        assert path == f"generations/{generation}/manifests/{reference['sha256']}.json"
+        data = (directory / path).read_bytes()
+        assert len(data) == reference["size"] and hashlib.sha256(data).hexdigest() == reference["sha256"]
+        manifest = json.loads(data)
+        assert manifest["namespace"] == root["native"]["workspace"]
+        assert manifest["member_ids"] == [detail["consumption_evidence"]["retained_confirmation"]["commit"]]
+        expected.add(path)
     if publisher_lock:
         expected.add(".rustflow-history.lock")
         assert (directory / ".rustflow-history.lock").stat().st_size == 0
@@ -117,7 +127,8 @@ def check_generation(directory, pins, case):
 def browse(browser, url, run, root, point, paths, *, mixed=False, credential_probe=True, joined=None, cross_run=False):
     page = browser.new_page()
     reads = []
-    allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths)}
+    manifests = [ref["path"] for ref in root["archives"]]
+    allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths, *manifests)}
 
     def allow_get(route):
         request = route.request
@@ -227,6 +238,17 @@ def browse(browser, url, run, root, point, paths, *, mixed=False, credential_pro
                         )
                     expect(region).not_to_contain_text(joined["held_input"])
 
+        if manifests and not mixed:
+            page.get_by_text("Accepted archive manifest references").click()
+            for ref in root["archives"]:
+                expect(page.locator("#manifests")).to_contain_text(ref["sha256"])
+                body = page.evaluate("""async path => {
+                    const response = await fetch(path, { credentials: "omit" });
+                    if (!response.ok) throw new Error("Manifest GET failed");
+                    return Array.from(new Uint8Array(await response.arrayBuffer()));
+                }""", ref["path"])
+                assert hashlib.sha256(bytes(body)).hexdigest() == ref["sha256"]
+            assert [target for _, target, _ in reads if "/manifests/" in target] == [url + path for path in manifests]
         assert [target for _, target, _ in reads if "/pages/" in target] == [url + p for p in paths]
         assert sum(target == url + "catalog-v1.json" for _, target, _ in reads) == 1
         assert all(method == "GET" and target in allowed for method, target, _ in reads)
@@ -328,11 +350,11 @@ def check_capture_lineage(detail, point):
     return lineage
 
 
-def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=False):
+def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=False, archived=False):
     # The native fixture independently checked the receipt and hold pins
     # before detaching just the sealed frontend generation.
     assert directory.name == "catalog" and set(directory.parent.iterdir()) == {directory}
-    root, detail, paths = read_generation(directory, publisher_lock=False)
+    root, detail, paths = read_generation(directory, publisher_lock=False, archived=archived)
     window = detail["capture_window"]
     point = detail["consumption_evidence"]
     [pending] = window["pending"]["batches"]
@@ -438,7 +460,7 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
                     with tempfile.TemporaryDirectory(prefix="rf-crossed-evidence-") as temp:
                         forged = Path(temp) / "catalog"
                         shutil.copytree(directory, forged)
-                        bad_root, _, bad_paths = reseal_run_detail(forged, substitute, publisher_lock=False)
+                        bad_root, _, bad_paths = reseal_run_detail(forged, substitute, publisher_lock=False, archived=archived)
                         with server(forged.parent) as bad_url:
                             browse(browser, bad_url, detail["id"], bad_root, point, bad_paths, mixed=True)
         finally:
@@ -452,13 +474,16 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
 def main():
     if len(sys.argv) == 3 and sys.argv[1] in {
         "--published-inbox", "--published-scheduled-merge", "--published-scheduled-sensor-merge",
-        "--published-checked-ordered",
+        "--published-checked-ordered", "--published-checked-ordered-archive",
     }:
+        route = sys.argv[1]
+        checked = route.startswith("--published-checked-ordered")
         browse_installed_inbox(
             Path(sys.argv[2]).resolve(strict=True),
-            scheduled=sys.argv[1] != "--published-inbox",
-            sensor=sys.argv[1] in ("--published-scheduled-sensor-merge", "--published-checked-ordered"),
-            checked=sys.argv[1] == "--published-checked-ordered",
+            scheduled=route != "--published-inbox",
+            sensor=checked or route == "--published-scheduled-sensor-merge",
+            checked=checked,
+            archived=route == "--published-checked-ordered-archive",
         )
         return
     flow = Path(sys.argv[1]).resolve(strict=True)
@@ -510,7 +535,7 @@ def main():
           " GET-only HTTP; sealed cut digests verified and bad selections left publication unchanged.")
 
 
-def reseal_run_detail(directory, mutate, *, publisher_lock=True):
+def reseal_run_detail(directory, mutate, *, publisher_lock=True, archived=False):
     root_file = directory / "catalog-v1.json"
     root = json.loads(root_file.read_bytes())
 
@@ -529,7 +554,7 @@ def reseal_run_detail(directory, mutate, *, publisher_lock=True):
     encoded = json.dumps(root, separators=(",", ":")).encode()
     root_file.write_bytes(encoded)
     (directory / "generations" / root["generation"] / "root.json").write_bytes(encoded)
-    return read_generation(directory, publisher_lock=publisher_lock)
+    return read_generation(directory, publisher_lock=publisher_lock, archived=archived)
 
 
 def browse_cross_run(directory, pins):

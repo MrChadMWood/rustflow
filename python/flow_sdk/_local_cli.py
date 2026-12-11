@@ -180,6 +180,7 @@ def main(argv=None):
     )
     publish_managed.add_argument("profile", metavar="PROFILE", help="absolute owner-private history profile")
     publish_managed.add_argument("request", metavar="REQUEST", help="absolute owner-private generation request")
+    publish_managed.add_argument("--capture-pins", metavar="PROFILE", help="exact checked cross-run delivery pins")
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
@@ -837,7 +838,10 @@ def main(argv=None):
                 args.extend(("--reason", options.reason))
             request = args, None
         elif options.command == "catalog" and options.operation == "publish-managed":
-            request = ["__catalog_publish_managed", options.profile, options.request], None
+            args = ["__catalog_publish_managed", options.profile, options.request]
+            if options.capture_pins is not None:
+                args.extend(("--capture-pins", options.capture_pins))
+            request = args, None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [
                 "__catalog_check_sqlite",

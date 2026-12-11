@@ -3,9 +3,13 @@
 use super::*;
 #[cfg(test)]
 use crate::native_task::outbox::load_batch;
-use crate::native_task::{CatalogAcceptedRun, MAX_CATALOG_BATCHES, TransactionBehavior, require};
+use crate::native_task::{
+    CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
+    CatalogExportCaptureDelivery, MAX_CATALOG_BATCHES, TransactionBehavior, require,
+};
 use flow_model::{
     native_history::{BatchManifest, OutcomeBatch},
+    native_selection::CaptureSelectionRequest,
     native_task::valid_digest,
 };
 use rusqlite::{OptionalExtension, params};
@@ -52,9 +56,23 @@ pub struct CatalogRequest {
     pub run: String,
     pub assets: Vec<String>,
     pub batches: Vec<String>,
+    /// Set by the joined publisher from the authenticated profile bytes.
+    /// Omission preserves the retained ordinary request encoding.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_capture_profile: Option<String>,
     #[cfg(test)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) packed_layout: Option<ObjectPin>,
+}
+
+/// The installed adapter parses the exact owner profile once and supplies
+/// its digest together with the native selectors derived from those bytes.
+pub struct CatalogCapturePublication<'a> {
+    pub profile_digest: &'a str,
+    pub window: &'a CatalogCaptureWindowSelection<'a>,
+    pub pending: &'a CaptureSelectionRequest<'a>,
+    pub delivery: &'a CatalogCrossRunCaptureDeliverySelection<'a>,
 }
 
 /// Output of the trusted catalog formatter. The scope owns all disk writes,
@@ -155,6 +173,75 @@ impl ScopeGuard {
         &self,
         request: &CatalogRequest,
         render: impl FnOnce(CatalogAcceptedRun, &[Vec<u8>]) -> Result<CatalogCandidate>,
+        boundary: impl FnMut(Boundary) -> Result<()>,
+    ) -> Publication {
+        require(request.checked_capture_profile.is_none())?;
+        self.catalog_with(
+            request,
+            |reader| {
+                let run = reader.read_accepted_catalog_run_with_batches(
+                    &request.run,
+                    &request.assets,
+                    &request.batches,
+                )?;
+                Ok((run, ()))
+            },
+            |read, (), manifests| render(read, manifests),
+            boundary,
+        )
+    }
+
+    /// Publish one checked cross-run capture delivery and its same-run
+    /// archive selection under the ordinary managed publication protocol.
+    pub fn publish_capture_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        selection: CatalogCapturePublication<'_>,
+        render: impl FnOnce(CatalogExportCaptureDelivery, &[Vec<u8>]) -> Result<CatalogCandidate>,
+    ) -> Publication {
+        require(
+            self.opened.format == SidecarFormat::Managed
+                && request.checked_capture_profile.is_none()
+                && request.assets.is_empty()
+                && selection.window.deployment == &self.deployment
+                && selection
+                    .delivery
+                    .delivery
+                    .confirmed
+                    .consumer_invocation
+                    .run
+                    == request.run,
+        )?;
+        #[cfg(test)]
+        require(request.packed_layout.is_none())?;
+        let request = CatalogRequest {
+            checked_capture_profile: Some(selection.profile_digest.into()),
+            ..request.clone()
+        };
+        self.catalog_with(
+            &request,
+            |reader| {
+                let (read, window, confirmation, hold) = reader.read_cross_run_capture_delivery(
+                    &request.run,
+                    selection.window,
+                    selection.pending,
+                    selection.delivery,
+                    &request.batches,
+                )?;
+                Ok((read, (window, confirmation, hold)))
+            },
+            |read, (window, confirmation, hold), manifests| {
+                render((read, window, confirmation, hold), manifests)
+            },
+            |_| Ok(()),
+        )
+    }
+
+    fn catalog_with<T>(
+        &self,
+        request: &CatalogRequest,
+        read_snapshot: impl FnOnce(&SqliteTaskStore) -> Result<(CatalogAcceptedRun, T)>,
+        render: impl FnOnce(CatalogAcceptedRun, T, &[Vec<u8>]) -> Result<CatalogCandidate>,
         mut boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         request.validate()?;
@@ -188,11 +275,7 @@ impl ScopeGuard {
                     request,
                 )?;
                 self.opened.control.sync_all().map_err(io_error)?;
-                let read = reader.read_accepted_catalog_run_with_batches(
-                    &request.run,
-                    &request.assets,
-                    &request.batches,
-                )?;
+                let (read, selected) = read_snapshot(&reader)?;
                 let (archives, manifests) = self.catalog_archives(id, &read.archives)?;
                 #[cfg(test)]
                 let layout_batches = request
@@ -201,7 +284,7 @@ impl ScopeGuard {
                     .map(|_| read.archives.clone());
                 let deployment = read.deployment.clone();
                 let captured_at = read.captured_at;
-                let rendered = render(read, &manifests)?;
+                let rendered = render(read, selected, &manifests)?;
                 let capture = Capture {
                     deployment,
                     captured_at,
@@ -368,6 +451,9 @@ impl CatalogRequest {
         if let Some(pin) = &self.expected {
             require(root_generation(pin)? != self.generation)?;
         }
+        if let Some(profile) = &self.checked_capture_profile {
+            require(valid_digest(profile) && self.assets.is_empty())?;
+        }
         #[cfg(test)]
         if let Some(layout) = &self.packed_layout {
             require(
@@ -527,6 +613,7 @@ impl ScopeGuard {
                 complete
                     && request.generation == id
                     && request.expected == predecessor
+                    && request.checked_capture_profile.is_none()
                     && request.packed_layout.is_none()
                     && capture.packed_layout.is_none()
                     && capture.deployment == native.deployment,

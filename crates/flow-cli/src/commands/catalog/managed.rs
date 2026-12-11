@@ -22,21 +22,40 @@ pub(crate) fn publish(
             None,
         )
         .map_err(|_| CommandError::Format)?;
-        let pages = projection
-            .pages
-            .into_iter()
-            .map(|(_, bytes, reference)| {
-                let path = catalog::member_path(&request.generation, MemberKind::Page, &reference)
-                    .map_err(|_| CommandError::Format)?;
-                Ok((path.to_owned(), bytes))
-            })
-            .collect::<Result<_, CommandError>>()?;
-        Ok(CatalogCandidate {
-            root: projection.root,
-            pages,
-            frontend: Some(FRONTEND),
-        })
+        candidate(&request.generation, projection)
     })
+}
+
+pub(super) fn candidate(
+    generation: &str,
+    projection: Projection,
+) -> Result<CatalogCandidate, CommandError> {
+    let pages = projection
+        .pages
+        .into_iter()
+        .map(|(_, bytes, reference)| {
+            let path = catalog::member_path(generation, MemberKind::Page, &reference)
+                .map_err(|_| CommandError::Format)?;
+            Ok((path.to_owned(), bytes))
+        })
+        .collect::<Result<_, CommandError>>()?;
+    Ok(CatalogCandidate {
+        root: projection.root,
+        pages,
+        frontend: Some(FRONTEND),
+    })
+}
+
+#[allow(dead_code, reason = "installed entry point lives in flow-local")]
+pub(crate) fn acknowledgment(
+    request: &CatalogRequest,
+    result: Result<ObjectPin, CatalogPublicationError>,
+) -> Result<Value, Error> {
+    let root = result.map_err(|err| match err {
+        CatalogPublicationError::Refused(_) => Error("CATALOG_MANAGED_REFUSED"),
+        CatalogPublicationError::Unknown(_) => PUBLICATION_UNKNOWN,
+    })?;
+    Ok(json!({"status": "acknowledged", "generation": request.generation, "root": root}))
 }
 
 #[cfg(test)]
@@ -114,6 +133,7 @@ fn private_managed_catalog_formats_and_preserves_exact_same_run_generations() {
         run: "run".into(),
         assets: vec![],
         batches: vec![first.batch_id.clone()],
+        checked_capture_profile: None,
     };
     assert!(
         publish(

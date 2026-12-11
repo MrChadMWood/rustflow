@@ -30,6 +30,8 @@ const P3_BODY: &str = r#"{"order":1,"note":"third window"}"#;
 
 #[path = "local_merge_hold_audit.rs"]
 mod hold_audit;
+#[path = "local_merge_managed_capture_catalog.rs"]
+mod managed_capture_catalog;
 #[path = "local_merge_ordered_restore.rs"]
 mod ordered_restore;
 #[path = "local_merge_sensor_race.rs"]
@@ -1967,7 +1969,17 @@ fn check_pair_with_policy(
             let published_seal = if let Some(catalog) =
                 std::env::var_os("RUSTFLOW_TEST_CROSS_RUN_CATALOG")
             {
-                let catalog = PathBuf::from(catalog);
+                let configured_catalog = PathBuf::from(catalog);
+                let managed = std::env::var_os("RUSTFLOW_TEST_MANAGED_CAPTURE_CATALOG").is_some();
+                let catalog = if managed {
+                    assert!(checked.is_some() && sensor);
+                    let control = private.join("unregistered-catalog");
+                    fs::DirBuilder::new().mode(0o700).create(&control).unwrap();
+                    assign_role(&control, OPERATOR);
+                    control
+                } else {
+                    configured_catalog.clone()
+                };
                 let selection = |digest: &str| {
                     json!({
                         "consumer": backlog.consumer, "target": backlog.target,
@@ -2281,6 +2293,14 @@ fn check_pair_with_policy(
                     p3,
                     expected_lineage,
                 );
+                if managed {
+                    managed_capture_catalog::publish(
+                        capture_engine.unwrap(),
+                        &native,
+                        &configured_catalog,
+                        &pins,
+                    );
+                }
                 Some((active, seal))
             } else {
                 None

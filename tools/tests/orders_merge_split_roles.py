@@ -15,8 +15,8 @@ from tempfile import TemporaryDirectory
 from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
-def sealed_cross_run_members(catalog):
-    # Select only the sealed run pages and matching static frontend. Never copy
+def sealed_cross_run_members(catalog, *, managed=False):
+    # Select only the sealed run pages, manifest copies and matching frontend. Never copy
     # the publisher's tree wholesale, its lock, or any native input.
     check(__debug__, "the detached fixture requires enabled Python assertions")
     frontend = {"index.html", "catalog.js", "source.js", "catalog.css"}
@@ -37,7 +37,8 @@ def sealed_cross_run_members(catalog):
     raw = read("catalog-v1.json", active_links)
     root = json.loads(raw)
     gen = root["generation"]
-    check(re.fullmatch(r"native-[0-9a-f]{32}", gen), "unexpected catalog generation")
+    check(gen == "checked-successor" if managed else re.fullmatch(r"native-[0-9a-f]{32}", gen),
+          "unexpected catalog generation")
     sealed = f"generations/{gen}/root.json"
     check(read(sealed, active_links) == raw, "seal differs from active root")
     check((catalog / sealed).samefile(active) == (active_links == 2), "unexpected seal link")
@@ -67,16 +68,31 @@ def sealed_cross_run_members(catalog):
     [row] = page(index["ref"], "index")
     detail = page(row["detail"], "detail")
     check(index["first"] == index["last"] == row["id"] == detail["id"], "unexpected run")
+    if managed:
+        [reference] = root["archives"]
+        digest = reference["sha256"]
+        check(re.fullmatch(r"[0-9a-f]{64}", digest), "invalid manifest digest")
+        name = f"generations/{gen}/manifests/{digest}.json"
+        check(reference["path"] == name, "invalid manifest path")
+        data = read(name)
+        check(len(data) == reference["size"] and hashlib.sha256(data).hexdigest() == digest,
+              "manifest differs from seal")
+        confirmation = detail["consumption_evidence"]["retained_confirmation"]["commit"]
+        check(json.loads(data)["member_ids"] == [confirmation], "crossed manifest members")
+        files[name] = data
+    else:
+        check(not root["archives"], "unexpected manifests")
     for name in frontend:
         files[name] = read(name)
         check(files[name] == (source / name).read_bytes(), f"frontend mismatch: {name}")
     check(read(".rustflow-history.lock") == b"", "unexpected publication lock")
     dirs = {"generations", f"generations/{gen}", f"generations/{gen}/pages"}
-    check(
-        {path.relative_to(catalog).as_posix() for path in catalog.rglob("*")}
-        == files.keys() | dirs | {".rustflow-history.lock"},
-        "unexpected files in publication",
-    )
+    if not managed:
+        check(
+            {path.relative_to(catalog).as_posix() for path in catalog.rglob("*")}
+            == files.keys() | dirs | {".rustflow-history.lock"},
+            "unexpected files in publication",
+        )
     return files
 
 
@@ -176,7 +192,8 @@ def run(detached):
     installed_capture = len(sys.argv) == 6 and sys.argv[3:5] == [
         "--sparse-associated", "--installed-capture",
     ]
-    checked_catalog = len(sys.argv) == 6 and sys.argv[3] == "--checked-ordered-static"
+    managed_capture = len(sys.argv) == 6 and sys.argv[3] == "--checked-ordered-archive-static"
+    checked_catalog = managed_capture or (len(sys.argv) == 6 and sys.argv[3] == "--checked-ordered-static")
     cross_run_sensor = checked_catalog or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static")
     cross_run_static = cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
@@ -197,7 +214,7 @@ def run(detached):
         "| [--ordered-sensor | --checked-ordered-sensor] FLOW_LOCAL "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
-        "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
+        "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static | --checked-ordered-archive-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
         "or the built flow_store unit test and "
@@ -341,6 +358,8 @@ def run(detached):
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
         if checked_ordered or checked_catalog:
             env["RUSTFLOW_TEST_CHECKED_ORDERED"] = "1"
+        if managed_capture:
+            env["RUSTFLOW_TEST_MANAGED_CAPTURE_CATALOG"] = "1"
         if daily_policy or sensor_race:
             env["RUSTFLOW_TEST_DAILY_PYTHON"] = "/daily-venv/bin/python"
         if runtime:
@@ -385,7 +404,7 @@ def run(detached):
                 "native process survived the cross-run fixture",
             )
             check(not list((root / "tmp").iterdir()), "native cross-run workspace survived cleanup")
-            files = sealed_cross_run_members(catalog)
+            files = sealed_cross_run_members(catalog, managed=managed_capture)
             removed = root.parent
 
     if static:

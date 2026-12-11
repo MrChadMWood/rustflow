@@ -73,4 +73,6 @@ struct Gap {
 }
 
 mod selected;
+#[allow(unused_imports, reason = "installed entry point lives in flow-local")]
+pub(crate) use selected::publish_managed;
 pub(super) use selected::{execute, export_delivery};

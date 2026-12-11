@@ -98,21 +98,26 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
 
 #[cfg(not(test))]
 pub(crate) fn publish_catalog(args: &[OsString]) -> Result<Value, Error> {
-    use crate::catalog_publication::catalog::managed;
-    use flow_store::native_task::history_scope::{CatalogPublicationError, CatalogRequest};
+    use crate::catalog_publication::catalog::{capture_window, managed};
+    use flow_store::native_task::history_scope::CatalogRequest;
 
     const REQUEST: Error = Error("INVALID_MANAGED_CATALOG_REQUEST");
-    let [profile, request] = args else {
-        return Err(REQUEST);
+    let (profile, request, capture_pins) = match args {
+        [profile, request] => (profile, request, None),
+        [profile, request, flag, pins] if flag == "--capture-pins" => {
+            (profile, request, Some(pins))
+        }
+        _ => return Err(REQUEST),
     };
     let uid = rustix::process::geteuid().as_raw();
     let request: CatalogRequest =
         read_private_config(Path::new(request), uid, 8 * 1024).map_err(|_| REQUEST)?;
     let (paths, deployment, scope) = Profile::read(Path::new(profile))?.authority();
+    let native = paths.native.clone();
     let mut guard = acquire(paths, &deployment, &scope.ok_or(CONFIG)?)?;
-    let root = managed::publish(&mut guard, &request).map_err(|err| match err {
-        CatalogPublicationError::Refused(_) => Error("CATALOG_MANAGED_REFUSED"),
-        CatalogPublicationError::Unknown(_) => Error("CATALOG_PUBLICATION_UNKNOWN"),
-    })?;
-    Ok(json!({"status": "acknowledged", "generation": request.generation, "root": root}))
+    if let Some(pins) = capture_pins {
+        capture_window::publish_managed(&native, &mut guard, &request, Path::new(pins))
+    } else {
+        managed::acknowledgment(&request, managed::publish(&mut guard, &request))
+    }
 }

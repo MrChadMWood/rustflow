@@ -21,6 +21,7 @@ fn request(generation: &str, batch: &str, expected: Option<ObjectPin>) -> Catalo
         run: "run".into(),
         assets: vec![],
         batches: vec![batch.into()],
+        checked_capture_profile: None,
         packed_layout: None,
     }
 }

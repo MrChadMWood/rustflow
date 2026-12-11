@@ -572,6 +572,48 @@ detached reader shows run details and exact manifest references after those
 sources are offline. It does not serve Parquet files or assert archive
 completeness. The publisher will not replace different reader bytes.
 
+#### Publish a checked ordered delivery with its acknowledged history
+
+For the stock Linux SQLite format-80 checked/ordered route, use the same
+enrolled history profile and generation request above, plus the exact
+[cross-run capture delivery pins](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold):
+
+```sh
+flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json \
+  --capture-pins /srv/rustflow/delivery.json
+```
+
+Set `run` in the generation request to the confirmed consumer run named in
+the delivery pins. Keep `assets` empty. The selected acknowledged batches
+must belong to that run and include its exact confirmation commit. The
+history outbox is deployment-wide: use `flow history export-next … --limit 1`
+when you need separate batches from a multi-run workspace. An existing
+batch spanning runs cannot be split by the publisher.
+
+The generation binds the archive manifests, capture window, confirmation,
+successor hold and exact bound check using one native read cut. The check
+verdict describes its checked version only, including when that version
+differs from the confirmed input. Optional source and target observation
+proofs use the same locators and checks as `export-capture`. If requested,
+their sources must be available on first publication; the detached reader
+needs only the sealed static files.
+
+Keep both original request files. The managed intent retains the digest of
+the exact capture profile bytes. Replay uses those original bytes (including
+whitespace) and the original expected-root pin, even after a successor.
+An already registered intent can replay without rereading source snapshots
+or a live hold; it still verifies the enrolled scope and the selected
+archive. A refusal before intent registration can consume the requested
+generation ID, as for ordinary managed publication.
+
+The installed split-role fixture uses `--checked-ordered-archive-static`
+in place of `--checked-ordered-static`. Browse the detached result with:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/native_consumption_browser_test.py \
+  --published-checked-ordered-archive "$detached/catalog"
+```
+
 ### Opt in to acknowledged native history
 
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after

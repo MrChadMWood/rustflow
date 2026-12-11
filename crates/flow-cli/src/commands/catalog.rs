@@ -26,7 +26,7 @@ const FRONTEND: CatalogFrontend = CatalogFrontend {
     catalog_css: include_bytes!("../../../../web/catalog/catalog.css"),
 };
 #[cfg(target_os = "linux")]
-mod capture_window;
+pub(crate) mod capture_window;
 mod checked;
 pub(crate) use checked::execute as check_sqlite;
 #[cfg(test)]

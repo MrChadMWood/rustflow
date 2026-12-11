@@ -1,6 +1,6 @@
 use super::super::{
     Details, NativeBackend, exact_check, exact_consumption, export_selected_with_invocations,
-    invocation_detail,
+    invocation_detail, managed, project_with_invocations,
 };
 use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Scope};
 use flow_model::{
@@ -11,7 +11,9 @@ use flow_model::{
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindow, CatalogCaptureWindowCheckSelection,
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
-    CatalogCrossRunCaptureDeliverySelection, CatalogExactCheckSelection, SqliteTaskStore,
+    CatalogCrossRunCaptureDeliverySelection, CatalogExactCheckSelection,
+    CatalogExportCaptureDelivery, CommandError, SqliteTaskStore,
+    history_scope::{CatalogCapturePublication, CatalogRequest, ScopeGuard},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -202,28 +204,84 @@ fn publish_delivery(
     delivery: DeliverySelection<'_>,
 ) -> Result<Value, Error> {
     let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
-    let (result, source_observation, target_observation_db, transform_declaration) = match &delivery
-    {
-        DeliverySelection::SameRun(p) => (
-            store.read_catalog_export_with_capture_delivery(run, pins, pending, p),
+    let result = match &delivery {
+        DeliverySelection::SameRun(p) => {
+            store.read_catalog_export_with_capture_delivery(run, pins, pending, p)
+        }
+        DeliverySelection::CrossRun { pins: p, .. } => {
+            store.read_catalog_export_with_cross_run_capture_delivery(run, pins, pending, p)
+        }
+    };
+    let selected = result.map_err(|_| UNAVAILABLE)?;
+    drop(store);
+    let (read, details) = delivery_details(db, selected, pending, expected, &delivery)?;
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        destination,
+        run,
+        read,
+        None,
+        None,
+        details,
+    )
+}
+
+fn publish_managed_delivery(
+    db: &Path,
+    (guard, request): (&mut ScopeGuard, &CatalogRequest),
+    profile_digest: &str,
+    window: &CatalogCaptureWindowSelection<'_>,
+    pending: &CaptureSelectionRequest<'_>,
+    expected: Expected<'_>,
+    delivery: DeliverySelection<'_>,
+) -> Result<Value, Error> {
+    let DeliverySelection::CrossRun { pins, .. } = &delivery else {
+        return Err(UNAVAILABLE);
+    };
+    let selected = CatalogCapturePublication {
+        profile_digest,
+        window,
+        pending,
+        delivery: pins,
+    };
+    let result = guard.publish_capture_catalog(request, selected, |selection, manifests| {
+        let (read, details) = delivery_details(db, selection, pending, expected, &delivery)
+            .map_err(|_| CommandError::Format)?;
+        let projection = project_with_invocations(
+            NativeBackend::Sqlite,
+            &request.generation,
+            &request.run,
+            &read,
+            manifests.to_vec(),
             None,
-            None,
-            None,
-        ),
+            details,
+        )
+        .map_err(|_| CommandError::Format)?;
+        managed::candidate(&request.generation, projection)
+    });
+    managed::acknowledgment(request, result)
+}
+
+fn delivery_details(
+    db: &Path,
+    (read, window, confirmed, held): CatalogExportCaptureDelivery,
+    pending: &CaptureSelectionRequest<'_>,
+    expected: Expected<'_>,
+    delivery: &DeliverySelection<'_>,
+) -> Result<(CatalogAcceptedRun, Details), Error> {
+    let (source_observation, target_observation_db, transform_declaration) = match delivery {
+        DeliverySelection::SameRun(_) => (None, None, None),
         DeliverySelection::CrossRun {
-            pins: p,
             source_observation,
             target_observation_db,
             transform_declaration,
+            ..
         } => (
-            store.read_catalog_export_with_cross_run_capture_delivery(run, pins, pending, p),
             *source_observation,
             *target_observation_db,
             *transform_declaration,
         ),
     };
-    let (read, window, confirmed, held) = result.map_err(|_| UNAVAILABLE)?;
-    drop(store);
     let capture_lineage = source_observation
         .map(|source| {
             lineage::project(
@@ -260,15 +318,7 @@ fn publish_delivery(
             }))
         }
     }
-    export_selected_with_invocations(
-        NativeBackend::Sqlite,
-        destination,
-        run,
-        read,
-        None,
-        None,
-        details,
-    )
+    Ok((read, details))
 }
 
 struct CheckPins {
@@ -282,7 +332,7 @@ struct Expected<'a> {
 }
 
 mod operator;
-pub(crate) use operator::{execute, export_delivery};
+pub(crate) use operator::{execute, export_delivery, publish_managed};
 
 #[cfg(test)]
 mod browser_fixture;

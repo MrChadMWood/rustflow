@@ -141,7 +141,14 @@ impl SqliteTaskStore {
         delivery: &CatalogCaptureWindowDeliverySelection<'_>,
     ) -> Result<CatalogExportCaptureDelivery> {
         require(delivery.held.consumer_invocation.run == run)?;
-        self.read_capture_delivery(run, pins, pending, delivery, [delivery.producer_run; 3])
+        self.read_capture_delivery(
+            run,
+            pins,
+            pending,
+            delivery,
+            [delivery.producer_run; 3],
+            &[],
+        )
     }
 
     /// Read the confirmed consumer run and one explicitly pinned held
@@ -154,6 +161,17 @@ impl SqliteTaskStore {
         pending: &CaptureSelectionRequest<'_>,
         selection: &CatalogCrossRunCaptureDeliverySelection<'_>,
     ) -> Result<CatalogExportCaptureDelivery> {
+        self.read_cross_run_capture_delivery(run, pins, pending, selection, &[])
+    }
+
+    pub(in crate::native_task) fn read_cross_run_capture_delivery(
+        &self,
+        run: &str,
+        pins: &CatalogCaptureWindowSelection<'_>,
+        pending: &CaptureSelectionRequest<'_>,
+        selection: &CatalogCrossRunCaptureDeliverySelection<'_>,
+        batches: &[String],
+    ) -> Result<CatalogExportCaptureDelivery> {
         require(selection.delivery.held.consumer_invocation.run != run)?;
         self.read_capture_delivery(
             run,
@@ -165,6 +183,7 @@ impl SqliteTaskStore {
                 selection.empty_run,
                 selection.held_producer_run,
             ],
+            batches,
         )
     }
 
@@ -175,6 +194,7 @@ impl SqliteTaskStore {
         pending: &CaptureSelectionRequest<'_>,
         delivery: &CatalogCaptureWindowDeliverySelection<'_>,
         producer_runs: [&str; 3],
+        batches: &[String],
     ) -> Result<CatalogExportCaptureDelivery> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         validate_window(pins, pending)?;
@@ -201,7 +221,7 @@ impl SqliteTaskStore {
             }
         }
         let (read, _, (window, confirmation, point)) =
-            self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
+            self.read_catalog_run_selection(run, &[], batches, &[], |tx, read| {
                 let mut window = self.read_catalog_capture_window_at(tx, pins, pending)?;
                 let (confirmation, _) = self.read_catalog_consumption_plan_at(tx, confirmed)?;
                 let (held_point, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
@@ -277,6 +297,16 @@ impl SqliteTaskStore {
                 if self.deployment.namespace != local_preview::NAMESPACE {
                     window.bound_check =
                         read_bound_delivery_check(tx, &self.deployment, &window, confirmed, held)?;
+                }
+                if !batches.is_empty() {
+                    require(
+                        window.bound_check.is_some()
+                            && read
+                                .archives
+                                .iter()
+                                .flat_map(|batch| &batch.events)
+                                .any(|event| event.event_id == delivery.confirmation_commit),
+                    )?;
                 }
                 Ok((window, confirmation, point))
             })?;

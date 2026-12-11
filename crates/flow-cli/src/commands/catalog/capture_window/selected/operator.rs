@@ -4,14 +4,18 @@ use super::{
     CaptureSelectionRequest, CatalogCaptureWindowSelection, CatalogExactCheckSelection, CheckPins,
     Error, Expected, Value,
 };
-use crate::private_operator_config::read_private_config;
+use crate::private_operator_config::read_private_file;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     asset::content_ref,
+    identity::blob_digest,
     native_selection::ExactCaptureRequest,
     native_task::{Deployment, InvocationId, valid_digest, valid_key},
 };
-use flow_store::native_task::{CatalogCaptureWindowDeliverySelection, CatalogConsumptionSelection};
+use flow_store::native_task::{
+    CatalogCaptureWindowDeliverySelection, CatalogConsumptionSelection,
+    history_scope::{CatalogRequest, ScopeGuard},
+};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::BTreeMap,
@@ -176,7 +180,13 @@ pub(crate) fn execute(
         Some("--exact-capture-window-delivery") => DELIVERY_FORMAT,
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
-    export(db, destination, run, Path::new(path), format)
+    export(
+        db,
+        Publisher::Unregistered(destination),
+        run,
+        Path::new(path),
+        format,
+    )
 }
 
 pub(crate) fn export_delivery(
@@ -185,19 +195,53 @@ pub(crate) fn export_delivery(
     run: &OsStr,
     pins: &Path,
 ) -> Result<Value, Error> {
-    export(db, destination, run, pins, DELIVERY_FORMAT)
+    export(
+        db,
+        Publisher::Unregistered(destination),
+        run,
+        pins,
+        DELIVERY_FORMAT,
+    )
+}
+
+enum Publisher<'a> {
+    Unregistered(&'a Path),
+    Managed {
+        guard: &'a mut ScopeGuard,
+        request: &'a CatalogRequest,
+    },
+}
+
+#[allow(dead_code, reason = "installed entry point lives in flow-local")]
+pub(crate) fn publish_managed(
+    db: &Path,
+    guard: &mut ScopeGuard,
+    request: &CatalogRequest,
+    pins: &Path,
+) -> Result<Value, Error> {
+    export(
+        db,
+        Publisher::Managed { guard, request },
+        OsStr::new(&request.run),
+        pins,
+        CROSS_RUN_DELIVERY_FORMAT,
+    )
 }
 
 fn export(
     db: &Path,
-    destination: &Path,
+    publisher: Publisher<'_>,
     run: &OsStr,
     path: &Path,
     format: &str,
 ) -> Result<Value, Error> {
     let run = run.to_str().filter(|s| valid_key(s)).ok_or(INVALID)?;
     let uid = rustix::process::geteuid().as_raw();
-    let pins: Pins = read_private_config(path, uid, MAX_BYTES).map_err(|_| INVALID)?;
+    let raw = read_private_file(path, uid, MAX_BYTES).map_err(|_| INVALID)?;
+    if raw.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(INVALID);
+    }
+    let pins: Pins = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
     let format = match pins.format.as_str() {
         CROSS_RUN_DELIVERY_FORMAT if format == DELIVERY_FORMAT => CROSS_RUN_DELIVERY_FORMAT,
         actual if actual == format => format,
@@ -315,15 +359,29 @@ fn export(
             },
             None => super::DeliverySelection::SameRun(delivery),
         };
-        return super::publish_delivery(
-            db,
-            destination,
-            run,
-            &window,
-            &pending,
-            expected,
-            selection,
-        );
+        return match publisher {
+            Publisher::Unregistered(destination) => super::publish_delivery(
+                db,
+                destination,
+                run,
+                &window,
+                &pending,
+                expected,
+                selection,
+            ),
+            Publisher::Managed { guard, request } => super::publish_managed_delivery(
+                db,
+                (guard, request),
+                &blob_digest(&raw),
+                &window,
+                &pending,
+                expected,
+                selection,
+            ),
+        };
     }
+    let Publisher::Unregistered(destination) = publisher else {
+        return Err(INVALID);
+    };
     super::export(db, destination, run, &window, &pending, expected, check)
 }

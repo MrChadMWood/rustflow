@@ -48,7 +48,10 @@ mod catalog;
 pub use catalog::retention::{
     CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
 };
-pub use catalog::{CatalogCandidate, CatalogFrontend, CatalogPublicationError, CatalogRequest};
+pub use catalog::{
+    CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogPublicationError,
+    CatalogRequest,
+};
 
 #[cfg(test)]
 pub(super) mod restore_handoff;
