@@ -881,9 +881,9 @@ owner-pinned ordered sensor, use the same commands **through
 load must be settled, including any original-receipt reconciliation. The
 copy retains the original incarnation, approved capture cuts, receipts and
 artifact references. `recovery-activate` refuses this copy; an old sensor
-profile cannot dispatch against either inactive file. See
-[passive ordered copy](../development/scopes/store.md#passive-copy-of-settled-ordered-sensor-history)
-for the supported shape.
+profile cannot dispatch against either inactive file. The workspace must
+contain only approved scheduled captures and confirmed loads from one
+strict ordered sensor, with no unresolved requests.
 
 #### Load and inspect the scheduled orders
 
