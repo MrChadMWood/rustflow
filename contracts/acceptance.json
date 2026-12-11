@@ -1449,10 +1449,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_explain.py /absolute/path/to/preview.whl",
-        "covers": "Installed CLI and SDK query a proposed local scalar Python DAG's worker profiles in both directions. Pairwise reasons expose hard group-route and declared capability mismatches, separately from declared online status, without importing source or opening a database. Configured SQLite launch checks agree with the query.",
-        "limitations": "Partial WP06: one prospective local cohort, with executable support derived from the supplied plan. No external definition/runtime comparison, live worker discovery, or retained policy inspection.",
-        "inputs": "Matching Linux x86_64 CPython preview wheel and a fresh private local fixture directory."
+        "command": "export TMPDIR=/tmp/opencode; python3 -B tests/installed/ordinary_explain.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
+        "covers": "Installed CLI and SDK query a proposed local scalar Python DAG's worker profiles in both directions without importing source or opening a database. Pairwise reasons expose hard group-route and declared capability mismatches separately from declared online status. After launch, exact retained CLI inspection on SQLite and local PostgreSQL distinguishes a compatible incarnation, a capability denial, a superseded incarnation and missing facts without source, placement configuration or writes.",
+        "limitations": "Partial WP06: prospective executable support comes from the supplied plan; retained inspection reports current policy for one exact pair. No external runtime comparison, live worker discovery or historical claim policy.",
+        "inputs": "Matching Linux x86_64 CPython preview wheel, fresh private local fixture directory, and cached PostgreSQL 16.4 Docker image for the socket-only PostgreSQL lane."
       }
     },
     {
