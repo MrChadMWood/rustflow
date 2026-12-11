@@ -1153,6 +1153,16 @@ profile pins the active deployment and selection. This command does not use
 directory over static HTTP once the export exits; the browser needs neither
 the source database nor the artifact store.
 
+For a non-materialization run with at least one accepted task, the profile
+can also select exact invocation triples under `invocations` (up to 64
+distinct `{ "run": "...", "revision": "...", "task": "..." }` objects, all for
+that run). The run page distinguishes the accepted receipt from the unresolved
+hold at that cut. A new export after an independent native resolution can show
+the same receipt with no visible hold; an open view stays on its original
+generation while its published files remain available. The absence of a
+visible hold does not establish physical stop or external settlement and
+does not authorize retry or resolution.
+
 #### Publish the supplied inputs of one exact SQLite materialization
 
 For the three-task scalar materialization chain, take `id` and `commit` from

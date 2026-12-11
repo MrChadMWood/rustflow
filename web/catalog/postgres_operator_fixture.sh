@@ -43,10 +43,11 @@ docker exec "$container" bash -ceu '
     cat > /data/pg/pg_hba.conf <<EOF
 local all postgres peer map=static_catalog
 local catalog_static catalog_static_reader,catalog_static_ungranted,catalog_static_writer peer map=static_catalog
-local catalog_static_holds catalog_static_hold_reader peer map=static_catalog
+local catalog_static_holds catalog_static_hold_reader,catalog_static_hold_limited peer map=static_catalog
 local all all reject
 EOF
-    for role in postgres catalog_static_reader catalog_static_ungranted catalog_static_writer catalog_static_hold_reader; do
+    for role in postgres catalog_static_reader catalog_static_ungranted catalog_static_writer \
+        catalog_static_hold_reader catalog_static_hold_limited; do
         echo "static_catalog $runner $role"
     done > /data/pg/pg_ident.conf
     run pg_ctl -D /data/pg -l /data/pg/server.log -w -t 10 \
@@ -77,9 +78,10 @@ docker rm -f "$container" >/dev/null
 container=
 test ! -e "$work/cas"
 echo "PostgreSQL stopped and removed; CAS disconnected before Chromium"
-mkdir -m700 "$work/detached"
+mkdir -m700 "$work/detached" "$work/detached-holds"
 cp -a "$work/http/catalog" "$work/detached/catalog"
+cp -a "$work/holds-http/catalog" "$work/detached-holds/catalog"
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
     "$work/detached" "$work/fixture.log"
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
-    "$work/holds-http" "$work/fixture-holds.log" --invocations
+    "$work/detached-holds" "$work/fixture-holds.log" --invocations

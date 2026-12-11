@@ -781,7 +781,7 @@ flow catalog export-postgres "$OWNER_PROFILE" "$HTTP_ROOT/catalog"
 Use the `flow` console from the stock Linux wheel and an existing trusted
 destination directory dedicated to static export. The owner supplies an
 absolute path to a private, regular, operator-owned JSON file (use mode `0600`,
-with trusted, symlink-free parents). The owner records the exact namespace
+with trusted, symlink-free parents, at most 32 KiB). The owner records the exact namespace
 and active incarnation from the deployment's native status and uses the run
 and asset keys from the accepted execution. This profile is the whole source
 selection; the command takes no connection or selection overrides. For example:
@@ -832,13 +832,50 @@ read-only repeatable-read session before handing the result to the **same**
 v1 projection, sealing and publication code used by the SQLite CLI. The
 PostgreSQL-domain read-cut digest describes selected evidence, not a reusable
 snapshot token or watermark. The route is native-only: no archive or
-observation joins, managed/packed export, or invocation point selectors.
+observation joins or managed/packed export.
 It covers dedicated local previews; shared, remote and production PostgreSQL
 catalogs are outside this boundary. Serve only the output directory over
 static HTTP. The database, CAS, task source and RustFlow processes can all
 be offline while browsing.
 
-To reproduce the checked materialization and internal invocation journeys with
+#### Include exact invocation and hold evidence
+
+For a run with at least one accepted receipt, optionally set `invocations`
+in the same private profile. Use the full native keys from the run:
+
+```json
+{
+  "run": "held-run",
+  "assets": [],
+  "invocations": [
+    {"run": "held-run", "revision": "rev", "task": "publish"}
+  ]
+}
+```
+
+This fragment supplies the selection fields of the full profile above. The
+array accepts up to 64 distinct exact triples, in any order. Every point must
+name the profile's run. `local-materialization-v1` is ineligible for points.
+Omit `invocations` or use `[]` to export without invocation evidence. The
+fixture's [invocation grant list](../../crates/flow-cli/src/commands/catalog/postgres_fixture.rs)
+adds only `SELECT` on the relations needed by the point read. Run-only access
+does not suffice for a profile that selects points.
+
+The native reader captures the accepted run and exact points together in one
+read-only repeatable-read transaction. An exact miss is distinguished from
+an unlisted point. The receipt and the unresolved hold are independent: a
+failed outcome can have an accepted receipt and an unresolved scoped hold.
+After a separate native resolution, a successor export can retain the exact
+receipt with no hold visible. A pinned view retains the earlier evidence as
+long as its immutable generation files are available. Hold declarations
+describe exclusion; the snapshot grants no recovery, retry or execution
+authority and does not establish external finality or physical stop. The
+export does not show resolution history. Crossed points, inadequate grants,
+inconsistent evidence and over-limit pages refuse before the head switches.
+
+#### Verify the installed PostgreSQL exports
+
+To reproduce the materialization and invocation journeys with
 cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
 
 ```sh
@@ -861,42 +898,21 @@ unknown lineage, and makes only GET requests for that generation. The fixture
 maps writer and reader logins to the same OS UID for disposable setup only;
 do not reuse its HBA setup on a real deployment.
 
-For **fixture-only** exact invocation evidence, the internal
-`PostgresTasks::read_catalog_export` adapter takes the same accepted-run
-selection and up to 64 strictly sorted, distinct native `(run, revision,
-task)` triples belonging to that run. It refuses points on the dedicated
-preview materialization run. The accepted-run scan and exact point reads
-share one read-only repeatable-read transaction and capture time. Full
-receipts must agree between the two reads, and the point validator checks
-hold/attempt/receipt consistency separately. Invalid or inconsistent
-selections refuse the entire read; an exact miss is retained.
-Neither the read nor the fixture supplies archive/observation joins,
-retention protection or current authority. Invocation evidence is not part of
-`export-postgres`.
+For invocation evidence the fixture seeds one accepted failure with a scoped
+hold and uses the installed exporter before and after a separate native
+release. A role with only run-read grants can publish a run-only profile,
+and is refused when that profile selects points. Wrong incarnation, missing
+run, crossed point and insufficient grants keep the serving head unchanged.
+After shutdown, detached Chromium replays the captured head switch. The
+already-open view lazily reads its old hold, receipt and exact miss; a fresh
+view reads the same receipt and no unresolved hold. Both only GET the pinned
+generation's pages.
 
 The `catalog_holds` test above commits an audited release from a second
 session between reading the accepted run and its invocation points. The
 original snapshot still returns the exact receipt and hold; the successor
 returns the same receipt without that hold. Invalid selectors, a wrong
-deployment and contradictory evidence refuse. To check the private
-static preview, use a fresh `catalog_static_holds` database on the same
-kind of disposable socket-only instance and a separate empty
-`CATALOG_PG_OUTPUT=HTTP_ROOT/catalog`. No CAS is needed for this fixture:
-
-```sh
-cargo test --offline --locked -j 1 -p flow-cli --bin flow \
-  commands::catalog::postgres_fixture::postgres_static_invocation_generations \
-  -- --ignored --exact --nocapture > fixture-holds.log
-# Stop the disposable PostgreSQL instance first.
-python3 -B web/catalog/postgres_browser_test.py HTTP_ROOT fixture-holds.log --invocations
-```
-
-This uses the existing v1 page producer and browser. The test replays the
-two captured roots with only static HTTP running: an open view lazily
-reads the original held generation, while a fresh view reads the
-hold-free successor and the same receipt. Both read only their own
-generation's pages by GET. The invocation path remains an internal fixture,
-not an operator, installed, public, or managed export route.
+deployment and contradictory evidence refuse.
 
 Focused PostgreSQL check (two disposable empty databases named
 `catalog_tasks` and `catalog_assets` on an isolated 16.4 Unix-socket fixture,

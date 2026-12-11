@@ -62,6 +62,7 @@ def check_invocations(host, fixture_log):
     expected = json.loads(fixture_log.read_text().split("CATALOG_PG_INVOCATIONS ", 1)[1].splitlines()[0])
     docroot = host / "catalog"
     pointer = docroot / "catalog-v1.json"
+    assert {path.name for path in host.iterdir()} == {"catalog"}
     successor = pointer.read_bytes()
     assert json.loads(successor) == expected["released"]
     assert expected["held"]["generation"] != expected["released"]["generation"]
@@ -137,6 +138,10 @@ def check_invocations(host, fixture_log):
                 expect(page.locator("#status")).to_contain_text(root["generation"])
                 detail = page.locator("#detail")
                 expect(detail).to_contain_text("Unlisted invocations are unknown.")
+                expect(detail).to_contain_text(
+                    "No visible hold does not prove settlement, physical stop, or permission to retry."
+                )
+                expect(detail.get_by_role("button")).to_have_count(0)
                 expect(detail).to_contain_text("rev-missing / publish — No exact invocation at capture")
                 scoped = detail.locator("details").filter(has_text="rev / publish")
                 summary = scoped.locator("summary")
@@ -153,7 +158,7 @@ def check_invocations(host, fixture_log):
                 assert requests.count(("GET", url + "catalog-v1.json")) == 1
                 assert [target for _, target in requests if "/pages/" in target] == [url + path for path in paths]
                 assert all(method == "GET" and target in allowed for method, target in requests)
-    print("PostgreSQL native static catalog: old hold and hold-free successor with exact receipt, GET-only")
+    print("Installed PostgreSQL static catalog: detached held and released generations with the same exact receipt, GET-only")
 
 
 def main():

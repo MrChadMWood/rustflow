@@ -144,6 +144,8 @@ pub(crate) fn publish_postgres_installed(
     destination: &Path,
     run: &str,
     read: CatalogAcceptedRun,
+    invocations: &[flow_model::native_task::InvocationId],
+    points: &[Option<flow_store::native_task::CatalogInvocationEvidence>],
 ) -> Result<Value, Error> {
     export_selected_with_invocations(
         NativeBackend::Postgres,
@@ -152,7 +154,10 @@ pub(crate) fn publish_postgres_installed(
         read,
         None,
         None,
-        Details::default(),
+        Details {
+            invocations: invocation_detail::project_selection(invocations, points),
+            ..Details::default()
+        },
     )
 }
 
@@ -265,14 +270,7 @@ fn export_sqlite(
         .read_catalog_export(run, &assets, &batches, &invocations)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
     drop(store);
-    let invocation_evidence = invocation_args.map(|_| {
-        let points: Vec<_> = invocations
-            .iter()
-            .zip(&points)
-            .map(|(id, evidence)| invocation_detail::project_point(id, evidence.as_ref()))
-            .collect();
-        json!({"format":"rustflow.catalog-invocation-evidence/1","points":points})
-    });
+    let invocation_evidence = invocation_detail::project_selection(&invocations, &points);
     let observation = observation
         .map(|args| observed::capture(args, installed))
         .transpose()?;

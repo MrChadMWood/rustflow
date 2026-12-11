@@ -302,7 +302,9 @@ fn postgres_static_generation() {
             }
             refuse(changed.to_string().as_bytes(), None, diagnostic);
         }
-        refuse(&vec![b' '; 4097], None, "INVALID_CATALOG_POSTGRES_PROFILE");
+        let mut oversized = profile_bytes.as_bytes().to_vec();
+        oversized.resize(32 * 1024 + 1, b' ');
+        refuse(&oversized, None, "INVALID_CATALOG_POSTGRES_PROFILE");
         refuse(
             profile_bytes.as_bytes(),
             Some("--archive"),
@@ -375,8 +377,14 @@ fn postgres_static_generation() {
 #[test]
 #[ignore = "requires an empty catalog_static_holds database on an isolated PostgreSQL 16.4 Unix socket"]
 fn postgres_static_invocation_generations() {
+    let cli = PathBuf::from(std::env::var_os("CATALOG_PG_FLOW").expect("wheel-installed flow"));
+    let profile_path = PathBuf::from(
+        std::env::var_os("CATALOG_PG_PROFILE").expect("private, unserved fixture profile path"),
+    );
+    let socket_dir = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
     let destination = std::env::var_os("CATALOG_PG_OUTPUT").expect("dedicated static docroot");
     let destination = Path::new(&destination);
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     let connect = |role| connect("catalog_static_holds", role);
     let mut admin = connect("postgres");
     assert_eq!(
@@ -393,9 +401,22 @@ fn postgres_static_invocation_generations() {
     PostgresTasks::initialize(&mut admin, &deployment).unwrap();
     admin
         .batch_execute(
-            "CREATE ROLE catalog_static_hold_reader LOGIN;
-             GRANT USAGE ON SCHEMA flow_native_v1 TO catalog_static_hold_reader;
-             GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO catalog_static_hold_reader",
+            "CREATE ROLE catalog_static_hold_reader LOGIN NOINHERIT;
+             CREATE ROLE catalog_static_hold_limited LOGIN NOINHERIT;
+             REVOKE ALL ON DATABASE catalog_static_holds FROM PUBLIC;
+             GRANT CONNECT ON DATABASE catalog_static_holds
+                TO catalog_static_hold_reader, catalog_static_hold_limited;
+             REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA flow_native_v1 FROM PUBLIC;
+             GRANT USAGE ON SCHEMA flow_native_v1
+                TO catalog_static_hold_reader, catalog_static_hold_limited;
+             GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.attempt,
+                flow_native_v1.worker, flow_native_v1.acceptance
+                TO catalog_static_hold_reader, catalog_static_hold_limited;
+             GRANT SELECT ON flow_native_v1.invocation, flow_native_v1.write_reservation,
+                flow_native_v1.write_exclusion_release, flow_native_v1.dispatch_gate_seal,
+                flow_native_v1.non_start_use, flow_native_v1.deliberate_repeat,
+                flow_native_v1.deliberate_repeat_use, flow_native_v1.once_recovery_use,
+                flow_native_v1.declared_write TO catalog_static_hold_reader;",
         )
         .unwrap();
     drop(admin);
@@ -426,54 +447,113 @@ fn postgres_static_invocation_generations() {
         status: OutcomeStatus::Failed,
         outcome: identity::blob_digest(b"failure"),
     };
-    let receipt = writer.complete(&completion).unwrap();
+    assert_eq!(writer.complete(&completion).unwrap().completion, completion);
     let hold = writer.inspect_hold(id).unwrap().unwrap();
-    let ids = [
-        id.clone(),
-        InvocationId {
-            revision: "rev-missing".into(),
-            ..id.clone()
-        },
-    ];
-    let capture = |held: bool| {
-        let mut reader = connect("catalog_static_hold_reader");
-        let (read, points) =
-            PostgresTasks::read_catalog_export(&mut reader, &deployment, &id.run, &[], &ids)
-                .unwrap();
-        drop(reader);
-        let [Some(point), None] = points.as_slice() else {
-            panic!("expected held invocation and exact miss");
-        };
-        assert_eq!(point.accepted.as_ref(), Some(&receipt));
-        assert_eq!(point.captured_at, read.captured_at);
-        assert_eq!(
-            point.recovery_hold,
-            held.then(|| flow_store::native_task::CatalogRecoveryHold::Scoped(hold.clone()))
-        );
-        let points: Vec<_> = ids
-            .iter()
-            .zip(&points)
-            .map(|(id, evidence)| invocation_detail::project_point(id, evidence.as_ref()))
-            .collect();
-        export_selected_with_invocations(
-            NativeBackend::Postgres,
-            destination,
-            &id.run,
-            read,
-            None,
-            None,
-            Details {
-                invocations: Some(
-                    json!({"format":"rustflow.catalog-invocation-evidence/1","points":points}),
-                ),
-                ..Details::default()
-            },
-        )
-        .unwrap();
-        serde_json::from_slice::<Value>(&fs::read(destination.join("catalog-v1.json")).unwrap())
+    let profile = json!({
+        "version": 1,
+        "socket_dir": socket_dir,
+        "socket_owner_uid": fs::symlink_metadata(&socket_dir).unwrap().uid(),
+        "port": 5432,
+        "database": "catalog_static_holds",
+        "reader_role": "catalog_static_hold_reader",
+        "namespace": deployment.namespace,
+        "deployment_incarnation": deployment.incarnation,
+        "run": id.run,
+        "assets": [],
+        // Reverse order exercises canonicalization. The second key is an exact miss.
+        "invocations": [{"run":id.run,"revision":"rev-missing","task":id.task}, id],
+    });
+    let invoke = |profile: &Value, destination: &Path| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&profile_path)
             .unwrap()
+            .write_all(profile.to_string().as_bytes())
+            .unwrap();
+        let output = Command::new(&cli)
+            .env_clear()
+            .env(
+                "RUSTFLOW_POSTGRES_DSN",
+                "postgres://ambient.invalid/never-use",
+            )
+            .stdin(Stdio::null())
+            .args(["catalog", "export-postgres"])
+            .arg(&profile_path)
+            .arg(destination)
+            .output()
+            .unwrap();
+        fs::remove_file(&profile_path).unwrap();
+        output
     };
-    let held = capture(true);
+    let capture = |profile: &Value, destination: &Path| {
+        let result = invoke(profile, destination);
+        assert!(
+            result.status.success(),
+            "installed export failed: {}",
+            result.status
+        );
+        assert!(
+            result.stderr.is_empty(),
+            "unexpected installed export stderr"
+        );
+        let response: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let raw = fs::read(destination.join("catalog-v1.json")).unwrap();
+        let root: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(root["generation"], response["generation"]);
+        assert_eq!(root["native"], response["native"]);
+        (raw, root)
+    };
+    let mut limited = profile.clone();
+    limited["reader_role"] = json!("catalog_static_hold_limited");
+    let mut run_only = limited.clone();
+    run_only.as_object_mut().unwrap().remove("invocations");
+    let control = profile_path.with_extension("run-only");
+    fs::create_dir(&control).unwrap();
+    capture(&run_only, &control);
+    // This role can export the accepted run, but cannot read the hold relations.
+    let negatives = || {
+        let mut wrong_incarnation = profile.clone();
+        wrong_incarnation["deployment_incarnation"] = json!("wrong-incarnation");
+        let mut wrong_run = profile.clone();
+        wrong_run["run"] = json!("missing-run");
+        for point in wrong_run["invocations"].as_array_mut().unwrap() {
+            point["run"] = json!("missing-run");
+        }
+        let mut crossed = profile.clone();
+        crossed["invocations"][1]["run"] = json!("other-run");
+        let mut duplicate = profile.clone();
+        duplicate["invocations"] = json!([id, id]);
+        let mut overflow = profile.clone();
+        overflow["invocations"] =
+            json!((0..=flow_store::native_task::MAX_CATALOG_INVOCATIONS)
+            .map(|index| json!({"run":id.run,"revision":format!("rev-{index}"),"task":id.task}))
+            .collect::<Vec<_>>());
+        let mut unknown = profile.clone();
+        unknown["invocations"][1]["hold"] = json!("not-an-operand");
+        for (profile, error) in [
+            (&wrong_incarnation, "CATALOG_SELECTION_UNAVAILABLE"),
+            (&wrong_run, "CATALOG_SELECTION_UNAVAILABLE"),
+            (&crossed, "CATALOG_SELECTION_UNAVAILABLE"),
+            (&duplicate, "CATALOG_SELECTION_UNAVAILABLE"),
+            (&overflow, "CATALOG_SELECTION_UNAVAILABLE"),
+            (&limited, "CATALOG_SELECTION_UNAVAILABLE"),
+            (&unknown, "INVALID_CATALOG_POSTGRES_PROFILE"),
+        ] {
+            let output = invoke(profile, destination);
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert!(
+                output.stderr == format!("flow-local: {error}\n").as_bytes(),
+                "expected redacted diagnostic {error}"
+            );
+        }
+    };
+    negatives();
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    let pointer = destination.join("catalog-v1.json");
+    let (held_head, held) = capture(&profile, destination);
     writer
         .release_stopped_and_assessed(
             &StoppedAndAssessed {
@@ -487,7 +567,16 @@ fn postgres_static_invocation_generations() {
         )
         .unwrap();
     drop(writer);
-    let released = capture(false);
+    assert_eq!(fs::read(&pointer).unwrap(), held_head);
+    let (released_head, released) = capture(&profile, destination);
+    negatives();
+    assert_eq!(fs::read(&pointer).unwrap(), released_head);
+    assert_eq!(
+        fs::read_dir(destination.join("generations"))
+            .unwrap()
+            .count(),
+        2
+    );
     assert_ne!(held["generation"], released["generation"]);
     assert_ne!(held["native"]["read_cut"], released["native"]["read_cut"]);
     println!(
@@ -495,5 +584,8 @@ fn postgres_static_invocation_generations() {
         json!({"held":held,"released":released,"attempt":completion.fence.attempt,
                "epoch":completion.fence.epoch.to_string(),"outcome":completion.outcome,
                "reservation_generation":hold.summary.generation.to_string()})
+    );
+    println!(
+        "Installed invocation export retained the old generation; crossed selections and insufficient read grants preserved the serving head"
     );
 }

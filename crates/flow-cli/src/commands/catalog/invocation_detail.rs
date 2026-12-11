@@ -1,4 +1,4 @@
-//! Passive projection of one native SQLite invocation, not a recovery selector.
+//! Passive projection of exact native invocation evidence, not a recovery selector.
 use super::Error;
 use flow_model::{
     native_hold::HoldReason,
@@ -62,6 +62,21 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         .read_catalog_invocation(&invocation)
         .map_err(|_| SOURCE_FAILED)?;
     Ok(project_point(&invocation, evidence.as_ref()))
+}
+
+pub(super) fn project_selection(
+    ids: &[InvocationId],
+    evidence: &[Option<CatalogInvocationEvidence>],
+) -> Option<Value> {
+    if ids.is_empty() {
+        return None;
+    }
+    let points: Vec<_> = ids
+        .iter()
+        .zip(evidence)
+        .map(|(id, point)| project_point(id, point.as_ref()))
+        .collect();
+    Some(json!({"format":"rustflow.catalog-invocation-evidence/1","points":points}))
 }
 
 pub(super) fn project_point(
