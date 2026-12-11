@@ -1517,8 +1517,9 @@ database. Enrollment requires one native incarnation and no prior history
 batches. It binds the deployment, database, cluster and owner to the archive's
 exact path and filesystem identity. Treat the database owner, socket
 provisioning, and archive owner as trusted. Use a dedicated primary; physical
-clones, failover, moving the enrolled root, and resuming a restored database
-with the old binding are outside this path.
+clones, failover, and moving the enrolled root are outside this path. Database
+recovery commands refuse an enrolled database because they cannot transfer
+the archive binding to a restored incarnation.
 
 Each call reserves at most 256 new committed rows, or resumes the entire
 outstanding batch even when the retry passes a smaller limit. It reports

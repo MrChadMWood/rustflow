@@ -132,6 +132,22 @@ fn installed_history_restarts_the_original_bound_batch() {
         json!({"status":"enrolled"})
     );
     assert!(native.reserve_history(2).is_err());
+    let recovery = command()
+        .env(
+            "RUSTFLOW_POSTGRES_DSN",
+            format!("host='{}' dbname={DB} user=postgres", socket.display()),
+        )
+        .args(["recovery-deactivate", "--postgres", "--expect-incarnation"])
+        .arg(&deployment.incarnation)
+        .output()
+        .unwrap();
+    refused(recovery);
+    assert!(PostgresTasks::stage_restore(&mut connect(), &deployment).is_err());
+    let active: bool = admin
+        .query_one("SELECT active FROM flow_native_v1.deployment", &[])
+        .unwrap()
+        .get(0);
+    assert!(active);
 
     // The archive is already durable when the exporter reaches this test-only
     // trigger. Block the ACK, then kill the actual installed publisher.

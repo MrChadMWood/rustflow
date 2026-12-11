@@ -166,7 +166,8 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         .preview_revision()
         .map_err(|_| Error::UnsupportedFormat)?;
     let cutoff = has_cutoff_evidence(tx)?;
-    if ordered_consumption::present(tx)?
+    if outbox::local_history_bound(tx)?
+        || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
         || (placed.is_none() && ordinary_object::exists(tx)?)
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))

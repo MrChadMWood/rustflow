@@ -98,7 +98,8 @@ fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), E
 }
 
 fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
-    if ordered_consumption::present(tx)?
+    if outbox::local_history_bound(tx)?
+        || ordered_consumption::present(tx)?
         || preview_materialization::has_route(tx)?
         || ordinary_object::blocks_restore(tx)?
     {

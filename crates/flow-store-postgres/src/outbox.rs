@@ -86,13 +86,16 @@ impl HistoryOutbox for PostgresTasks {
 }
 
 fn require_unbound(tx: &mut Transaction<'_>) -> Result<(), Error> {
-    validate(
-        tx.query_one(
-            "SELECT to_regclass('flow_native_v1.history_local_archive') IS NULL",
+    validate(!local_history_bound(tx)?)
+}
+
+pub(super) fn local_history_bound(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT to_regclass('flow_native_v1.history_local_archive') IS NOT NULL",
             &[],
         )?
-        .try_get(0)?,
-    )
+        .try_get(0)?)
 }
 
 fn reserve_at(
