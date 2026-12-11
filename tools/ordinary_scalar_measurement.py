@@ -1,4 +1,4 @@
-"""Measure one installed inline-scalar DAG on SQLite and socket-only PostgreSQL."""
+"""Measure installed scalar or JSON object handoff on SQLite and socket-only PostgreSQL."""
 
 import argparse
 import json
@@ -13,10 +13,11 @@ from contextlib import closing, redirect_stdout
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
+from types import SimpleNamespace
 
 from ordinary_object_workload import (
-    PROBE, ROOT, command, file_sha, receipt_oracle, require, sha,
-    trace_assignments, verify_install,
+    PROBE, ROOT, command, file_sha, make_dag, receipt_oracle, require, schedule, sha,
+    trace_assignments, verify_install, verify_report,
 )
 from ordinary_postgres_microbatch import RETAINED, db_json, fixture_settings, new_database, verify_retained
 
@@ -72,8 +73,8 @@ def check_report(report):
                 f"{task}: wrong scalar result")
 
 
-def sqlite_evidence(db, report, sqlite_format):
-    summary, receipts = receipt_oracle(db, EXPECTED)
+def sqlite_evidence(db, report, sqlite_format, expected):
+    summary, receipts = receipt_oracle(db, expected)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         marker, = connection.execute("PRAGMA user_version").fetchone()
         page_size, = connection.execute("PRAGMA page_size").fetchone()
@@ -84,7 +85,7 @@ def sqlite_evidence(db, report, sqlite_format):
     }
 
 
-def postgres_evidence(journey, db, report):
+def postgres_evidence(journey, db, report, expected):
     evidence = db_json(journey, db, f"""
         SELECT json_build_object(
             'logged_relations', (
@@ -98,13 +99,14 @@ def postgres_evidence(journey, db, report):
     """)
     require(evidence["logged_relations"], "native PostgreSQL relations must be persistent and WAL-logged")
     retained = evidence["retained"]
-    verify_retained(retained, report, EXPECTED)
+    verify_retained(retained, report, expected)
     require({row["logical_id"] for row in retained["attempts"]} == {"local-worker-1"},
             "unexpected PostgreSQL worker slot")
     return evidence
 
 
-def sample(journey, index, pair, backend, body_ms, source, sqlite_format):
+def sample(journey, index, pair, backend, body_ms, workload, sqlite_format):
+    source, graph, expected = workload
     setup_started = perf_counter_ns()
     cwd = journey.root / f"sample-{index:02d}"
     cwd.mkdir()
@@ -118,30 +120,45 @@ def sample(journey, index, pair, backend, body_ms, source, sqlite_format):
         db = cwd / "run.sqlite"  # `flow run` requires a missing database on SQLite.
         env = journey.env
         storage = ("--db", db)
+    cas = None
+    if graph is not None:
+        cas = cwd / "cas"
+        cas.mkdir(mode=0o700)
     setup_ns = perf_counter_ns() - setup_started
     args = (dag, *storage, "--workers", "1")
+    if cas is not None:
+        args += ("--artifact-root", cas)
     raw, run_ns = command(journey.flow, ("run", *args), cwd, env, TIMEOUT, f"{backend} run")
     report = json.loads(raw)
-    check_report(report)
+    if cas is None:
+        check_report(report)
+    else:
+        artifacts = verify_report(report, cas, graph, expected)
 
     def retained():
         if backend == "postgres":
-            return postgres_evidence(journey, db, report)
-        return sqlite_evidence(db, report, sqlite_format)
+            return postgres_evidence(journey, db, report, expected)
+        return sqlite_evidence(db, report, sqlite_format, expected)
 
     before_resume = retained()
     raw, resume_ns = command(journey.flow, ("resume", *args), cwd, env, TIMEOUT, f"{backend} resume")
     require(json.loads(raw) == report, "exact completed resume changed the report")
     require(retained() == before_resume, "completed resume changed an attempt or receipt")
     dag.unlink()
+    if cas is not None:
+        hidden_cas = cas.rename(cwd / "offline-cas")
     raw, inspect_ns = command(journey.flow, ("inspect", *storage), cwd, env, TIMEOUT, f"{backend} inspect")
     require(json.loads(raw) == report and retained() == before_resume,
             "source-free inspection changed the report, attempts or receipts")
+    if cas is not None:
+        require(not cas.exists() and verify_report(report, hidden_cas, graph, expected) == artifacts,
+                "completed resume or inspection changed retained objects")
+        before_resume["verified_objects"] = artifacts
     return {
         "index": index, "pair": pair, "backend": backend, "body_ms_per_task": body_ms,
         "setup_ns": setup_ns, "fresh_run_ns": run_ns, "completed_resume_ns": resume_ns,
-        "source_free_inspect_ns": inspect_ns, "fresh_completions": len(EXPECTED),
-        "fresh_completions_per_second": len(EXPECTED) * 1e9 / run_ns,
+        "source_free_inspect_ns": inspect_ns, "fresh_completions": len(expected),
+        "fresh_completions_per_second": len(expected) * 1e9 / run_ns,
         "report": report, "retained": before_resume,
     }
 
@@ -203,7 +220,19 @@ def summaries(samples):
     }
 
 
-def collect(wheel, parent):
+def fixed_workload(body_ms, json_objects):
+    if not json_objects:
+        return DAG.format(seconds=body_ms / 1000).encode(), None, EXPECTED
+    graph = schedule(SimpleNamespace(
+        seed=32, depth=2, width=1, fan_in=1,
+        sleep_min_ms=body_ms, sleep_max_ms=body_ms,
+        payload_min=4096, payload_max=16384,
+    ))
+    source, expected = make_dag(graph)
+    return source, graph, expected
+
+
+def collect(wheel, parent, *, json_objects=False):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
@@ -212,13 +241,15 @@ def collect(wheel, parent):
     wheel_digest = file_sha(wheel)
     require(wheel_digest in PINNED_WHEELS, "wrong retained wheel bytes")
     cut, sqlite_format = PINNED_WHEELS[wheel_digest]
+    require(not json_objects or sqlite_format == 81,
+            "JSON mode needs the pinned format-81 wheel with local PostgreSQL JSON support")
     docker = shutil.which("docker")
     require(docker is not None, "local Docker with cached postgres:16.4 is required")
     sys.path.insert(0, str(ROOT / "tests/installed"))
     from postgres_preview import Journey
 
     loads = {"before_setup": os.getloadavg()}
-    sources = {ms: DAG.format(seconds=ms / 1000).encode() for ms in BODY_MS}
+    workloads = {ms: fixed_workload(ms, json_objects) for ms in BODY_MS}
     samples = []
     with tempfile.TemporaryDirectory(prefix="scalar-", dir=parent) as tmp:
         root = Path(tmp)
@@ -253,12 +284,12 @@ def collect(wheel, parent):
                     for backend in backends:
                         samples.append(sample(
                             journey, len(samples) + 1, pair + 1, backend, duration,
-                            sources[duration], sqlite_format,
+                            workloads[duration], sqlite_format,
                         ))
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == wheel_digest, "wheel changed during collection")
     return {
-        "scope": "local installed scalar comparison; unflushed caches; no tail qualification",
+        "scope": "local installed comparison; unflushed caches; no tail qualification",
         "artifact": identity, "runtime": runtime,
         "inputs_sha256": {name: file_sha(ROOT / name) for name in (
             "tools/ordinary_scalar_measurement.py", "tools/ordinary_object_workload.py",
@@ -284,8 +315,14 @@ def collect(wheel, parent):
             "postgres_container_limits": {key: resources[key] for key in ("CpuQuota", "NanoCpus", "CpusetCpus", "Memory")},
         },
         "setup_ns": {"offline_install_and_help_checks": install_ns, "postgres_start_to_ready": server_ns},
-        "workload": {"workers": 1, "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
-                     "dag_sha256": {ms: sha(source) for ms, source in sources.items()}, "expected": EXPECTED},
+        "workload": {
+            "kind": "json_objects" if json_objects else "scalar",
+            "workers": 1, "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
+            "dag_sha256": {ms: sha(plan[0]) for ms, plan in workloads.items()},
+            "expected": workloads[BODY_MS[0]][2],
+            **({"graph_by_body_ms": {ms: plan[1] for ms, plan in workloads.items()}}
+               if json_objects else {}),
+        },
         "startup_samples": probes, "samples": samples, "summary": summaries(samples),
     }
 
@@ -294,9 +331,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--wheel", required=True, type=Path)
     parser.add_argument("--temp-parent", required=True, type=Path)
+    parser.add_argument("--json-objects", action="store_true",
+                        help="measure the same built-in JSON handoff on both local backends")
     args = parser.parse_args()
     try:
-        data = collect(args.wheel.resolve(), args.temp_parent.resolve())
+        data = collect(args.wheel.resolve(), args.temp_parent.resolve(), json_objects=args.json_objects)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar measurement: {error}\n")
     print(json.dumps(data, indent=2, sort_keys=True))

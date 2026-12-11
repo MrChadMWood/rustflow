@@ -174,6 +174,19 @@ producer.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 
+### Paired local workload observations
+
+`tools/ordinary_scalar_measurement.py` measures the same installed DAG on
+SQLite and dedicated Unix-socket PostgreSQL. Use CPython 3.14, a wheel pinned
+by the driver, cached PostgreSQL 16.4, and a short owner-private scratch
+directory outside the checkout. Add `--json-objects` for the format-81
+wheel's built-in JSON producer-to-consumer handoff with the same-host CAS.
+The driver verifies accepted receipts and exact object bytes, then measures
+completed resume and inspection with the source and CAS offline for the
+inspection. The report records the wheel, workload and observed durability
+settings. These observations do not qualify failover, shared storage, or
+production latency bounds.
+
 To run just that journey with a supplied wheel (no build or full qualification),
 verify the retained artifact manifest before and after. Use the matching ABI:
 
