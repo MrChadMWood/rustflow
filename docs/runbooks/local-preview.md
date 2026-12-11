@@ -508,12 +508,14 @@ evidence but does not report follower status.
 ### Restore missing bytes for one materialization
 
 On SQLite or dedicated local PostgreSQL 16, use this command for one accepted,
-required asset from either a standalone single-output producer or the closed
-dependent scalar chain A → B → producer. For the chain, a single native read
-verifies the preserved input bindings, both original scalar receipts, the
-producer receipt, and its exact output reference. You need the original
-trusted database and private artifact store, plus an
-independent regular file containing the exact accepted bytes (up to 2 KiB).
+required asset from a standalone whole batch of one to four outputs, or the
+sole output of the closed dependent scalar chain A → B → producer. A single
+native read verifies the producer receipt and every required binding and
+artifact reference in the accepted batch before selecting the requested key.
+For the chain it also verifies the preserved input bindings and both original
+scalar receipts. You need the original trusted database and private artifact
+store, plus an independent regular file containing the exact accepted bytes
+of the selected output (up to 2 KiB; the batch limit remains 2 KiB total).
 Use `inspect-materialization` with the same backend selector to find the
 retained commit and artifact reference even when the bytes are missing.
 
@@ -532,7 +534,8 @@ For PostgreSQL, configure `RUSTFLOW_POSTGRES_DSN` for the original database over
 The CLI prints and the SDK returns a version-1 report with `version`, `task`,
 `asset`, `commit`, and the exact retained `artifact` reference. No producer
 source is needed. The command does not run tasks, make a new materialization,
-or change the database.
+or change the database. It restores only the selected object's bytes and
+leaves siblings' receipts and storage entries alone.
 
 RustFlow checks the backup's length and SHA-256 against the retained reference
 before installing it. Repeating the same restore succeeds if the existing
@@ -543,7 +546,7 @@ refused. No backup means no restoration. An unusable acknowledgement does not
 prove the object was not installed; the SDK does not retry automatically.
 
 This is not database recovery or activation. It does not support
-other graph shapes, subset selection, multiple outputs, mixed outcomes,
+other graph shapes, subset selection, mixed outcomes,
 completed-empty outcomes (which have no bytes), or distributed storage. Use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 instead for a task's own accepted artifact result, not a materialized asset.

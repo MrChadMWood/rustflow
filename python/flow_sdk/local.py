@@ -3061,17 +3061,17 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
 def restore_materialization_artifact(
     asset, file, db=None, *, artifact_root, postgres=False
 ):
-    """Restore exact bytes for a supported single-output materialization.
+    """Restore exact bytes for one accepted materialization output.
 
     Select the existing SQLite db or postgres=True for the PostgreSQL database
     configured in RUSTFLOW_POSTGRES_DSN over a trusted local Unix socket.
     Pass the exact asset key, a file containing a copy of the accepted bytes
-    (up to 2 KiB), and the original private artifact store. Only accepted
-    all-required single-output materializations are supported: a standalone
-    producer or the closed dependent scalar A → B → producer chain with
-    verified original input receipts. Other graphs, subset selection, mixed
-    and completed-empty outcomes are outside this operation. No source,
-    task execution, database mutation, or overwrite is involved.
+    (up to 2 KiB), and the original private artifact store. Select one output
+    of a standalone producer's accepted whole batch of one to four required
+    outputs, or the sole output of the closed dependent scalar A → B → producer
+    chain with verified original input receipts. Other graphs, subset
+    selection, mixed and completed-empty outcomes are outside this operation.
+    No source, task execution, database mutation, or overwrite is involved.
 
     Return a version-1 report with the producer task, exact asset key,
     retained commit, and local artifact reference. LocalCommandError means

@@ -545,7 +545,7 @@ def main(argv=None):
     )
     restore_materialization = commands.add_parser(
         "artifact-restore-materialization",
-        help="restore exact bytes for one accepted single-asset materialization",
+        help="restore exact bytes for one accepted materialization output",
         allow_abbrev=False,
     )
     restore_materialization.add_argument(

@@ -13,7 +13,7 @@
 use super::*;
 use flow_model::artifact_ref::ArtifactRef;
 use flow_model::protected_admission::WriteSet;
-use flow_model::result_bundle::{Coverage, ResultBundle};
+use flow_model::result_bundle::{Coverage, NativeMaterialization, ResultBundle};
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
@@ -24,9 +24,9 @@ use flow_store::{
         preview_materialization::{
             DependentScalarPlan, InstalledMaterializationGraphPlan, MaterializationGraphPlan,
             PreviewCompletedEmptyEvidence, PreviewMaterialization, PreviewMaterializationDag,
-            PreviewMaterializationEvidence, PreviewMaterializationReport,
-            PreviewMaterializationSelection, PreviewMixedOutputEvidence, PreviewSuppliedInput,
-            RetainedMaterializationDag, preview_outputs,
+            PreviewMaterializationReport, PreviewMaterializationSelection,
+            PreviewMixedOutputEvidence, PreviewSuppliedInput, RetainedMaterializationDag,
+            preview_outputs, report_materializations,
         },
     },
 };
@@ -395,7 +395,7 @@ impl PostgresTasks {
     }
 
     /// Read the exact accepted local artifact (task, commit, reference) for one
-    /// required output of a standalone producer or the dependent scalar chain.
+    /// required output of a standalone full producer or the dependent scalar chain.
     /// Uses the same read-only snapshot and retained proof as inspection, without opening the
     /// CAS or granting execution or publication authority.
     pub fn preview_materialization_restore_target(
@@ -409,28 +409,30 @@ impl PostgresTasks {
                 .as_ref()
                 .and_then(InstalledMaterializationGraphPlan::dependent_chain)
                 .is_some();
-            if (!graph.full_standalone && !dependent) || plan.assets() != [asset] {
+            if !(graph.full_standalone || dependent && plan.assets().len() == 1)
+                || !plan.requires_whole_materialization(asset)
+            {
                 return Err(Rejection::Conflict.into());
             }
-            let Some(materialized) = read_producer(tx, deployment, graph, active)?.materialized
+            let Some(mut materialized) = read_producer(tx, deployment, graph, active)?.materialized
             else {
                 return Err(Rejection::Conflict.into());
             };
+            let count = plan.assets().len() as i64;
             if !tx
-                .query_one(include_str!("preview_materialization_restore.sql"), &[])?
+                .query_one(
+                    include_str!("preview_materialization_restore.sql"),
+                    &[&count],
+                )?
                 .try_get::<_, bool>(0)?
             {
                 return Err(Error::Invariant);
             }
-            let mut artifacts = materialized.bundle.artifacts();
-            let (Some(reference), None) = (artifacts.next(), artifacts.next()) else {
-                return Err(Error::Invariant);
-            };
-            let record = materialized.evidence.get(asset).ok_or(Error::Invariant)?;
+            let record = materialized.records.remove(asset).ok_or(Error::Invariant)?;
             Ok((
                 plan.invocation.id.task.clone(),
-                record.commit.clone(),
-                reference.clone(),
+                record.commit,
+                record.artifact,
             ))
         })
     }
@@ -1087,11 +1089,11 @@ fn inspect(
     if !plan.assets().iter().any(|key| key == asset) {
         status = "unrequested";
     } else if let Some(MaterializedProducer {
-        mut evidence,
+        records,
         supplied_inputs: inputs,
-        ..
     }) = materialized
     {
+        let mut evidence = report_materializations(records);
         supplied_inputs = inputs;
         if plan.assets().len() == 1 {
             materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
@@ -1121,9 +1123,7 @@ struct ProducerState {
 }
 
 struct MaterializedProducer {
-    evidence: BTreeMap<String, PreviewMaterializationEvidence>,
-    // The typed bundle is retained for restore; the report is only a projection.
-    bundle: ResultBundle,
+    records: BTreeMap<String, NativeMaterialization>,
     supplied_inputs: Option<Vec<PreviewSuppliedInput>>,
 }
 
@@ -1238,8 +1238,8 @@ fn read_producer(
                             );
                             "succeeded"
                         } else {
-                            let evidence = plan
-                                .evidence(commit, &bundle)
+                            let records = plan
+                                .materialized_records(commit, &bundle)
                                 .map_err(|_| Error::Invariant)?;
                             let supplied_inputs = if let Some(chain) = chain {
                                 let [first, second] = scalar_receipts.as_slice() else {
@@ -1254,8 +1254,7 @@ fn read_producer(
                                 None
                             };
                             materialized = Some(MaterializedProducer {
-                                evidence,
-                                bundle,
+                                records,
                                 supplied_inputs,
                             });
                             "succeeded"

@@ -118,6 +118,14 @@ impl PreviewMaterialization {
         self.selection.as_ref()
     }
 
+    /// Whether this key belongs to the ordinary all-required materialization contract.
+    pub fn requires_whole_materialization(&self, asset: &str) -> bool {
+        self.selection.is_none()
+            && !self.is_completed_empty()
+            && self.mixed.is_none()
+            && self.assets.iter().any(|key| key == asset)
+    }
+
     /// Bind an exact single-output no-input invocation.
     pub fn new(task: &str, revision: &str, asset: &str) -> Result<Self> {
         Self::new_batch(task, revision, &[asset.into()])
@@ -460,7 +468,9 @@ impl PreviewMaterialization {
         ))
     }
 
-    fn materialized_records(
+    /// Map the complete accepted bundle to typed records only after checking
+    /// every required output binding and its exact local artifact contract.
+    pub fn materialized_records(
         &self,
         commit: &str,
         bundle: &ResultBundle,
@@ -547,7 +557,8 @@ pub struct PreviewMaterializationEvidence {
     pub artifact: Value,
 }
 
-fn report_materializations(
+#[doc(hidden)]
+pub fn report_materializations(
     records: BTreeMap<String, NativeMaterialization>,
 ) -> BTreeMap<String, PreviewMaterializationEvidence> {
     records
@@ -774,7 +785,7 @@ impl SqliteTaskStore {
     }
 
     /// Read the exact accepted local artifact (task, commit, reference) for one
-    /// required output of a standalone producer or the dependent scalar chain.
+    /// required output of a standalone full producer or the dependent scalar chain.
     /// Checks the same native proof as inspection in one read snapshot. It never accesses the
     /// CAS, changes metadata, or grants execution or publication authority.
     pub fn preview_materialization_restore_target(
@@ -799,9 +810,17 @@ impl SqliteTaskStore {
                 .ok_or(CommandError::Format)?;
             (graph.producer.invocation.id.task, record)
         } else {
-            let (receipt, record, _) =
-                read_single_materialized_producer(&tx, &self.deployment, asset)?;
-            (receipt.completion.fence.invocation.task, record)
+            let (plan, stored, check) = read_standalone_producer(&tx, asset)?;
+            if !plan.requires_whole_materialization(asset) {
+                return Err(Rejection::Conflict.into());
+            }
+            let (inspected, _) =
+                inspect_standalone(&tx, &self.deployment, asset, &plan, &stored, check)?;
+            let ProducerInspection::Materialized(mut records) = inspected else {
+                return Err(Rejection::Conflict.into());
+            };
+            let record = records.remove(asset).ok_or(CommandError::Format)?;
+            (plan.invocation.id.task, record)
         };
         tx.commit()?;
         Ok((task, record.commit, record.artifact))
@@ -872,10 +891,7 @@ pub(super) fn read_bound_preview_check(
 }
 
 fn single_required_output(plan: &PreviewMaterialization, asset: &str) -> bool {
-    plan.assets() == [asset]
-        && plan.selection().is_none()
-        && !plan.is_completed_empty()
-        && plan.mixed.is_none()
+    plan.assets().len() == 1 && plan.requires_whole_materialization(asset)
 }
 
 fn valid_references<'a>(references: impl IntoIterator<Item = &'a ArtifactRef>) -> bool {

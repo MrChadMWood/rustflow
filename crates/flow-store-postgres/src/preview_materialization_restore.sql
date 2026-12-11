@@ -1,11 +1,12 @@
 -- Restore is narrower than inspection. The graph and receipt proof already
 -- established the producer's exact declared scope and accepted bundle.
--- The one retained anchor must match that declaration; no other control route
+-- The retained anchors must match that declaration; no other control route
 -- or recovery history belongs to this materialization ledger.
-SELECT (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.declared_write LIMIT 2) d) = 1
-   AND (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.write_anchor LIMIT 2) a) = 1
-   AND EXISTS (SELECT 1 FROM flow_native_v1.write_anchor a
-               JOIN flow_native_v1.declared_write d USING (kind, name))
+SELECT (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.declared_write LIMIT 5) d) = $1
+   AND (SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.write_anchor LIMIT 5) a) = $1
+   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_anchor a
+                   WHERE NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
+                                     WHERE (d.kind, d.name) = (a.kind, a.name)))
    AND to_regclass('flow_native_v1.preview_rerun_link') IS NULL
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_head)

@@ -1,6 +1,7 @@
 """Verify installed source-free materialization restore on SQLite or socket-only PG16."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from local_preview import ROOT, command, db_snapshot, require
@@ -331,6 +333,135 @@ def check_journey(root, flow, python, env, pg=None):
     )
     unchanged("inspect after restore")
 
+    def verify_sibling_batch(count):
+        payloads = {
+            key: f"output-{index}\n".encode()
+            for index, key in enumerate((ASSET, OTHER, "namespace:third", "namespace:fourth")[:count])
+        }
+        seeded, db, cas, unchanged = seed(
+            f"whole-{count}", assets=tuple(payloads), body=f"return {payloads!r}"
+        )
+        batch = seeded["materializations"]
+        require(seeded["status"] == "succeeded" and set(batch) == set(payloads), seeded)
+        [(task, commit, succeeded, bundle, pending)] = receipts(db, pg)
+        require(
+            task == "producer"
+            and succeeded == pending == 1
+            and {entry["commit"] for entry in batch.values()} == {commit}
+            and {entry["artifact"]["blob_digest"] for entry in batch.values()}
+            == {row["artifact"]["blob_digest"] for row in bundle["outputs"]},
+            "receipt, outbox or exact sibling set does not match the published batch",
+        )
+        selected = next(reversed(payloads))
+        blobs = {key: artifact_path(cas, entry["artifact"]) for key, entry in batch.items()}
+        for key, blob in blobs.items():
+            require(blob.read_bytes() == payloads[key], f"{key} has the wrong accepted bytes")
+        target = blobs[selected]
+        siblings = {key: fingerprint(blob) for key, blob in blobs.items() if key != selected}
+        backup = root / f"batch-{count}-backup"
+        backup.write_bytes(payloads[selected])
+        backup_state = fingerprint(backup)
+        crossed = root / f"batch-{count}-sibling-backup"
+        crossed.write_bytes(payloads[ASSET])
+        entries = set(cas_snapshot(cas))
+        target.unlink()
+        refuse(
+            "sibling backup for selected output",
+            cli(db, cas, crossed, selected), db, cas, unchanged,
+        )
+        refuse(
+            "selected backup for a different accepted key",
+            cli(db, cas, backup, ASSET), db, cas, unchanged,
+        )
+        target.write_bytes(payloads[ASSET])
+        target.chmod(0o400)
+        refuse(
+            "corrupt occupied sibling-batch target",
+            cli(db, cas, backup, selected), db, cas, unchanged,
+        )
+        target.unlink()
+
+        if count == 4:
+            # In a disposable copy, keep the target entry intact and cross only
+            # another binding. Recompute the digest so a bad digest alone
+            # cannot account for the refusal.
+            other = next(
+                output for output in bundle["outputs"]
+                if output["artifact"] == batch[ASSET]["artifact"]
+            )
+            other["binding"] = "asset_binding:sha256:" + "0" * 64
+            encoded = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode()
+            digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
+            if pg:
+                damaged = "restore_crossed_sibling"
+                pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {db}")
+                require(
+                    pg.sql(
+                        damaged,
+                        "UPDATE flow_native_v1.acceptance "
+                        f"SET bundle = decode('{encoded.hex()}', 'hex'), outcome = '{digest}'",
+                    ).strip() == "UPDATE 1",
+                    "did not cross exactly one sibling bundle",
+                )
+            else:
+                damaged = root / "crossed-sibling.sqlite"
+                with (
+                    closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as original,
+                    closing(sqlite3.connect(damaged)) as copy,
+                    copy,
+                ):
+                    original.backup(copy)
+                    require(
+                        copy.execute("UPDATE accepted SET bundle = ?, digest = ?", (encoded, digest))
+                        .rowcount == 1,
+                        "did not cross exactly one sibling bundle",
+                    )
+                damaged.chmod(0o400)
+            damaged_before = snapshot(damaged)
+            refuse(
+                "crossed sibling binding",
+                cli(damaged, cas, backup, selected), damaged, cas, unchanged,
+            )
+            require(snapshot(damaged) == damaged_before, "refusal changed the damaged ledger")
+
+        inspect = [flow, "inspect-materialization", selected, *backend(db)]
+        original_projection = {**seeded, "asset": selected}
+        require(
+            json.loads(invoke("inspect missing batch output", inspect, db)) == original_projection,
+            "loss of one object's bytes changed the whole-batch projection",
+        )
+        expected = dict(
+            version=1, task=task, asset=selected, commit=commit,
+            artifact=batch[selected]["artifact"],
+        )
+        require(
+            json.loads(invoke("restore exact batch output", cli(db, cas, backup, selected), db))
+            == expected,
+            "did not return the original selected output and commit",
+        )
+        restored = cas_snapshot(cas)
+        require(set(restored) == entries, "restore added anything besides the missing object")
+        for key, state in siblings.items():
+            require(
+                fingerprint(blobs[key]) == state and blobs[key].read_bytes() == payloads[key],
+                f"repair touched sibling {key}",
+            )
+        require(target.read_bytes() == payloads[selected], "wrong restored object")
+        require(
+            json.loads(invoke("replay batch restore via SDK", sdk(db, cas, backup, selected), db))
+            == expected and cas_snapshot(cas) == restored,
+            "batch restore replay changed the CAS or acknowledgement",
+        )
+        require(fingerprint(backup) == backup_state, "restore changed the backup")
+        require(
+            json.loads(invoke("inspect repaired batch", inspect, db)) == original_projection,
+            "repair changed the whole-batch projection",
+        )
+        unchanged("repair and replay of one exact batch output")
+
+    for count in (2, 3, 4):
+        verify_sibling_batch(count)
+
     # For every excluded route with accepted bytes, remove its selected blob and
     # supply an exact copy. A size/digest failure cannot masquerade as refusal.
     read = 'Path("producer-input").read_bytes()'
@@ -341,13 +472,6 @@ def check_journey(root, flow, python, env, pg=None):
         (
             "single selected subset",
             {"assets": (OTHER, ASSET), "subset": True, "flags": ("--asset", ASSET)},
-        ),
-        (
-            "multi-output batch",
-            {
-                "assets": (ASSET, OTHER),
-                "body": f"return {{{ASSET!r}: {read}[:-1], {OTHER!r}: b'x'}}",
-            },
         ),
         (
             "mixed batch",
@@ -383,7 +507,6 @@ def check_journey(root, flow, python, env, pg=None):
             evidence = {
                 "single-output graph": lambda: seeded["producer"]["materialization"],
                 "single selected subset": lambda: seeded["materialization"],
-                "multi-output batch": lambda: seeded["materializations"][ASSET],
                 "mixed batch": lambda: seeded["mixed_outputs"]["materialized"][ASSET],
             }[label]()
             require(evidence["commit"], f"{label}: missing accepted commit")

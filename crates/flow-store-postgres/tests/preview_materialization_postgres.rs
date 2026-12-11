@@ -1260,6 +1260,7 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
             let report = PostgresTasks::inspect_preview_materialization(admin, key).unwrap();
             assert_eq!(report.status, "in_flight");
             assert!(report.materialization.is_none() && report.materializations.is_none());
+            assert_no_restore_target(admin, key);
         }
         assert!(
             admin
@@ -1400,7 +1401,14 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
     for key in &keys {
         let report = PostgresTasks::inspect_preview_materialization(&mut reader, key).unwrap();
         assert_eq!((&report.asset, report.status), (key, "succeeded"));
-        assert_no_restore_target(&mut reader, key);
+        assert_eq!(
+            PostgresTasks::preview_materialization_restore_target(&mut reader, key).unwrap(),
+            (
+                "snapshot".into(),
+                completion.commit.clone(),
+                refs[key].clone()
+            )
+        );
         assert!(report.materialization.is_none());
         let evidence = report.materializations.unwrap();
         assert_eq!(evidence.len(), keys.len());
@@ -1417,6 +1425,22 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
     assert!(
         PostgresTasks::inspect_preview_materialization(&mut reader, "warehouse:other").is_err()
     );
+    assert_no_restore_target(&mut reader, "warehouse:other");
+    reader
+        .batch_execute(
+            "UPDATE flow_native_v1.write_anchor SET kind = 'resource'
+             WHERE name = (SELECT min(name) FROM flow_native_v1.write_anchor)",
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::preview_materialization_restore_target(&mut reader, ASSET),
+        Err(Error::Invariant)
+    ));
+    reader
+        .batch_execute(
+            "UPDATE flow_native_v1.write_anchor SET kind = 'asset' WHERE kind = 'resource'",
+        )
+        .unwrap();
     // Matching cardinality is not sufficient: tampering with only one bound
     // key must prevent even an unchanged sibling from reporting evidence.
     reader
@@ -1426,6 +1450,10 @@ fn exact_batch_is_verified_and_published_as_one_native_outcome() {
         .unwrap();
     assert!(matches!(
         PostgresTasks::inspect_preview_materialization(&mut reader, &keys[1]),
+        Err(Error::Invariant)
+    ));
+    assert!(matches!(
+        PostgresTasks::preview_materialization_restore_target(&mut reader, &keys[1]),
         Err(Error::Invariant)
     ));
 }
