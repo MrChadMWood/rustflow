@@ -1,7 +1,7 @@
 -- Closed installed-preview history. Check this before projecting a bounded
 -- plan or interpreting acceptance bundles. The normal schema's keys and
 -- validated foreign keys remain the base of the retained history checks.
-SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy)
+SELECT ($2::boolean OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy))
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_head)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_evaluation)
    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.trigger_request_intent)

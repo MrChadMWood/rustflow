@@ -29,6 +29,30 @@ ACCEPTED = ("succeeded", False)
 CONSUMED = ("succeeded", 42)
 
 
+def copy_postgres(journey, source, target):
+    # No external DSN, TCP listener, shared database, pg_dump --create, or
+    # overwriting a target. Both halves must succeed on the disposable socket.
+    journey.command(
+        "offline dump and load into dedicated PostgreSQL database",
+        [
+            *journey.docker,
+            "exec",
+            journey.name,
+            "sh",
+            "-ec",
+            "dump=$(mktemp); trap 'rm -f \"$dump\"' EXIT; "
+            "pg_dump -h /run/rustflow -U postgres -Fc --no-owner --no-acl "
+            '-f "$dump" "$1"; '
+            "pg_restore -h /run/rustflow -U postgres --no-owner --no-acl "
+            '--exit-on-error --single-transaction -d "$2" "$dump"',
+            "sh",
+            source,
+            target,
+        ],
+        timeout=30,
+    )
+
+
 class Case:
     def __init__(self, root, flow, env, pg, *, linked):
         name = "linked" if linked else "ordinary"
@@ -107,31 +131,6 @@ class Case:
             f"malformed recovery report: {report!r}",
         )
         return report
-
-    def copy_postgres(self):
-        # No external DSN, TCP listener, shared database, pg_dump --create, or
-        # overwriting a target. A custom dump avoids shell pipelines and random
-        # psql restrict keys; each half must succeed on the disposable socket.
-        pg = self.pg
-        pg.command(
-            "offline dump and load into dedicated PG16 database",
-            [
-                *pg.docker,
-                "exec",
-                pg.name,
-                "sh",
-                "-ec",
-                "dump=$(mktemp); trap 'rm -f \"$dump\"' EXIT; "
-                "pg_dump -h /run/rustflow -U postgres -Fc --no-owner --no-acl "
-                '-f "$dump" "$1"; '
-                "pg_restore -h /run/rustflow -U postgres --no-owner --no-acl "
-                '--exit-on-error --single-transaction -d "$2" "$dump"',
-                "sh",
-                self.source,
-                self.target,
-            ],
-            timeout=30,
-        )
 
     @contextmanager
     def isolate(self):
@@ -293,7 +292,7 @@ def check_journey(case):
     exact = case.dag.read_bytes()
     case.dag.unlink()  # Metadata recovery never requires or imports author code.
     if case.pg:
-        case.copy_postgres()
+        copy_postgres(case.pg, case.source, case.target)
         case.pg.crash_and_reopen()
     else:
         require(

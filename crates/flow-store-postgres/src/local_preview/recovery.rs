@@ -1,4 +1,5 @@
-//! Installed local recovery for an unconfigured, dedicated preview database.
+//! Installed recovery for dedicated preview databases, with passive validation
+//! of settled configured JSON on the original inactive deployment.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -12,14 +13,26 @@ use flow_store::{
 };
 use std::time::{Duration, Instant};
 
+mod placed_json;
+
+#[derive(PartialEq, Eq)]
+struct Preview {
+    deployment: Deployment,
+    active: bool,
+    placed: Option<i64>,
+}
+
 impl PostgresTasks {
-    /// Report the exact identity and active bit of an unconfigured preview.
-    /// This is not validation of the retained history or the artifact root.
+    /// Report the exact identity and active bit. For configured JSON this
+    /// checks the settled metadata, without reading the artifact root.
     pub fn local_preview_recovery_status(client: &mut Client) -> Result<(Deployment, bool), Error> {
         let mut tx = read_transaction(client)?;
-        let status = recovery_identity(&mut tx)?;
+        let preview = recovery_identity(&mut tx)?;
+        if let Some(head) = preview.placed {
+            placed_json::validate_settled(&mut tx, &preview.deployment, head)?;
+        }
         tx.commit()?;
-        Ok(status)
+        Ok((preview.deployment, preview.active))
     }
 
     /// Fence the source before taking an offline dump. A live attempt becomes
@@ -30,17 +43,26 @@ impl PostgresTasks {
         expected: &str,
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
-        let (source, active) = lock_preview(&mut tx, expected)?;
-        recovery_history(&mut tx, &source, active)?;
-        if active {
-            tx.batch_execute(
-                "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
-                 UPDATE flow_native_v1.invocation SET state = 'held' WHERE state = 'active';
-                 UPDATE flow_native_v1.deployment SET active = false WHERE singleton;",
+        let source = lock_preview(&mut tx, expected)?;
+        if let Some(head) = source.placed {
+            placed_json::validate_settled(&mut tx, &source.deployment, head)?;
+        } else {
+            recovery_history(&mut tx, &source.deployment, source.active)?;
+            if source.active {
+                tx.batch_execute(
+                    "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
+                     UPDATE flow_native_v1.invocation SET state = 'held' WHERE state = 'active';",
+                )?;
+            }
+        }
+        if source.active {
+            tx.execute(
+                "UPDATE flow_native_v1.deployment SET active = false WHERE singleton",
+                &[],
             )?;
         }
         tx.commit()?;
-        Ok(source)
+        Ok(source.deployment)
     }
 
     /// Validate an already-inactive copy loaded by the operator, including
@@ -52,11 +74,16 @@ impl PostgresTasks {
     ) -> Result<Deployment, Error> {
         validate(valid_key(expected))?;
         let mut tx = read_transaction(client)?;
-        let (copied, active) = recovery_identity(&mut tx)?;
-        require_inactive(&copied, expected, active)?;
-        verify_objects(recovery_history(&mut tx, &copied, false)?, cas)?;
+        let copied = recovery_identity(&mut tx)?;
+        require_inactive(&copied.deployment, expected, copied.active)?;
+        if let Some(head) = copied.placed {
+            let references = placed_json::validate_settled(&mut tx, &copied.deployment, head)?;
+            placed_json::verify_objects(references, cas)?;
+        } else {
+            verify_objects(recovery_history(&mut tx, &copied.deployment, false)?, cas)?;
+        }
         tx.commit()?;
-        Ok(copied)
+        Ok(copied.deployment)
     }
 
     /// Revalidate and activate the isolated copy under a random new identity.
@@ -70,8 +97,12 @@ impl PostgresTasks {
         cas: Option<&LocalArtifacts>,
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
-        let (copied, active) = lock_preview(&mut tx, expected)?;
-        require_inactive(&copied, expected, active)?;
+        let preview = lock_preview(&mut tx, expected)?;
+        if preview.placed.is_some() {
+            return Err(Error::UnsupportedFormat);
+        }
+        let copied = preview.deployment;
+        require_inactive(&copied, expected, preview.active)?;
         // The deployment lock excludes native writers through commit. CAS
         // durability/immutability is a separate operator-owned boundary.
         verify_objects(recovery_history(&mut tx, &copied, false)?, cas)?;
@@ -107,31 +138,36 @@ impl PostgresTasks {
     }
 }
 
-fn recovery_identity(tx: &mut Transaction<'_>) -> Result<(Deployment, bool), Error> {
+fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     require_preview_server(tx)?;
-    let status = preview_identity(tx)?;
+    let (deployment, active) = preview_identity(tx)?;
     let head = placement::read_head_state(tx)?;
+    let placed = head
+        .preview_revision()
+        .map_err(|_| Error::UnsupportedFormat)?;
     if ordered_consumption::present(tx)?
-        || head.installed_preview
-        || head.revision.is_some()
-        || ordinary_object::blocks_restore(tx)?
+        || (placed.is_none() && ordinary_object::blocks_restore(tx)?)
     {
         return Err(Error::UnsupportedFormat);
     }
-    Ok(status)
+    Ok(Preview {
+        deployment,
+        active,
+        placed,
+    })
 }
 
-fn lock_preview(tx: &mut Transaction<'_>, expected: &str) -> Result<(Deployment, bool), Error> {
+fn lock_preview(tx: &mut Transaction<'_>, expected: &str) -> Result<Preview, Error> {
     validate(valid_key(expected))?;
     // Check the deployment again after taking the lock: a configuration or
     // another operator could have committed while the lock was contended.
-    let (deployment, _) = recovery_identity(tx)?;
-    if deployment.incarnation != expected {
+    let mut observed = recovery_identity(tx)?;
+    if observed.deployment.incarnation != expected {
         return Err(Rejection::Inactive.into());
     }
-    let active = restore::lock_deployment(tx, &deployment)?;
+    observed.active = restore::lock_deployment(tx, &observed.deployment)?;
     let current = recovery_identity(tx)?;
-    if current != (deployment.clone(), active) {
+    if current != observed {
         return Err(Rejection::Inactive.into());
     }
     Ok(current)
@@ -153,7 +189,7 @@ fn recovery_history(
     active: bool,
 ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
     if !tx
-        .query_one(include_str!("recovery.sql"), &[&active])?
+        .query_one(include_str!("recovery.sql"), &[&active, &false])?
         .try_get::<_, bool>(0)?
     {
         return Err(Error::Invariant);

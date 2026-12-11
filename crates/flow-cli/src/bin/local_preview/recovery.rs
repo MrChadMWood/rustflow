@@ -169,9 +169,8 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
         Backend::Postgres => {
             let cas = open_cas(NAMESPACE)?;
             let endpoint = SocketEndpoint::from_env()?;
-            // Validation may take the same exclusion lock as activation, even
-            // though it does not change retained state.
-            let mut client = endpoint.connect(matches!(op, Operation::Status))?;
+            let mut client =
+                endpoint.connect(matches!(op, Operation::Status | Operation::Validate))?;
             match op {
                 Operation::Status => PostgresTasks::local_preview_recovery_status(&mut client)
                     .map_err(|_| Error::Recovery)?,

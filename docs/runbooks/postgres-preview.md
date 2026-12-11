@@ -127,8 +127,10 @@ If a required object is missing, use
 with `--postgres`, the original CAS root, and an independent exact backup.
 Restore reads the accepted JSON reference and codec without the source or
 placement file. It does not change SQL history or overwrite occupied corrupt
-bytes. This configured route excludes linked execution, shared storage, and
-database restore.
+bytes. Settled configured JSON also supports
+[passive validation of an offline database load](ordinary-recovery.md#passive-validation-of-configured-postgresql-json).
+This configured route excludes activation of a loaded database, linked
+execution, and shared storage.
 
 ## Rerun named tasks in a separate database
 

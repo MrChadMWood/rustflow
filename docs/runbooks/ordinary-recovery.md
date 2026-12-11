@@ -2,8 +2,9 @@
 
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
-targets and bounded local artifacts. Settled configured SQLite JSON graphs
-support passive copy and validation. Remote workers, S3, high availability
+targets and bounded local artifacts. Settled configured JSON graphs support
+passive copy and validation on SQLite and passive validation of an offline
+dump/load on local PostgreSQL. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -107,8 +108,39 @@ flow recovery-activate --postgres --expect-incarnation "$old"
 flow recovery-status --postgres
 ```
 
-The destination must already be inactive. Do not expose it to workers until
-validation and activation succeed. Leave the original database inactive.
+For this unconfigured route, the destination must already be inactive. Do
+not expose it to workers until validation and activation succeed. Leave the
+original database inactive.
+
+### Passive validation of configured PostgreSQL JSON
+
+This option is for stock built-in JSON v1 on a dedicated Unix-socket
+PostgreSQL database with its exact same-host CAS. Stop the runner first.
+Every invocation must have a terminal accepted receipt. Live or unresolved
+attempts, queued work and waiting retries refuse. A completed retry retains
+its schedule and both admitted fences.
+
+On the **source**, use `flow recovery-status --postgres` to get the original
+incarnation, then `flow recovery-deactivate --postgres --expect-incarnation
+"$old"`. Both check settled metadata without the CAS. Use the same private
+`pg_dump` and `pg_restore` process as above to load a separate empty,
+quarantined database. With the DSN now set to the **loaded database**, run:
+
+```sh
+flow recovery-status --postgres
+flow recovery-validate --postgres --expect-incarnation "$old" \
+  --artifact-root /absolute/private/cas
+flow inspect --postgres
+```
+
+Validation reads each historical attempt against the policy that admitted it,
+checks the retained graph, retry history and receipts, and verifies exact
+referenced JSON bytes. It requires neither the Python source nor the placement
+file. Keep the CAS immutable and retained through validation. The dump does
+not include CAS bytes, and a missing or corrupt object refuses validation.
+The load keeps the original incarnation and remains inactive;
+`recovery-activate` refuses it. Neither the source nor the loaded copy can run
+more tasks through this passive workflow.
 
 ## Artifacts and continuation
 
@@ -139,6 +171,7 @@ Run both journeys with the CPython version matching the wheel:
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 ```
 
@@ -146,3 +179,5 @@ The PostgreSQL journey uses a disposable socket-only server with persistent
 container storage. It abruptly stops and reopens that server after loading the
 inactive copy. This exercises process-loss recovery, not storage-device loss
 or failover to another host.
+The configured PostgreSQL fixture uses a separate disposable 16.4 server to
+verify a passive load, including validation under a SELECT-only SQL role.
