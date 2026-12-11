@@ -104,6 +104,11 @@ the full cut containing this tool and all installed journeys in its inventory.
 A missing journey is rejected before running native checks. Do not edit or
 reuse an already registered checkout to run the maintained gate.
 
+Both wheel lanes exercise the ordinary daily queue, exact sparse backfill,
+and scheduled batch-then-empty capture through the existing installed
+schedule operator fixtures. The fixture binary is built from the same
+checkout; task and operator commands run from a fresh wheel installation.
+
 ```sh
 # Read-only inventory; no build, install or fixture startup:
 python3 -B tools/qualify_local_preview.py --list

@@ -259,6 +259,7 @@ JOURNEYS = (
             journey("ordinary_explain"),
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("ordinary_deferral"),
+            journey("ordinary_daily_schedule"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             journey("ordinary_environment"),
             journey("ordinary_objects"),

@@ -1,0 +1,55 @@
+"""Exercise the installed daily queue, sparse backfill and sparse capture."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from local_preview import ROOT, require
+from ordinary_retry import install_sqlite_venv
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    args = parser.parse_args()
+    wheel = args.wheel.resolve(strict=True)
+    require(wheel.is_file() and wheel.suffix == ".whl", "expected a stock wheel file")
+    with tempfile.TemporaryDirectory(prefix="rf-daily-schedule-") as directory:
+        flow, _ = install_sqlite_venv(Path(directory), wheel)
+        env = {**os.environ, "RF_M405_INSTALLED_FLOW": str(flow)}
+        cargo = [
+            "cargo", "test", "--offline", "--locked", "-j", "2",
+            "-p", "flow-cli", "--test", "schedule_operator",
+        ]
+        for selector, expected in (
+            (
+                "wheel_installed_ordinary_daily",
+                (
+                    "wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members",
+                    "wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains",
+                    "wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch",
+                ),
+            ),
+            (
+                "wheel_installed_public_schedule_batch_then_empty",
+                ("wheel_installed_public_schedule_batch_then_empty",),
+            ),
+        ):
+            result = subprocess.run(
+                [*cargo, selector, "--", "--ignored"],
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            print(result.stdout, end="", flush=True)
+            result.check_returncode()
+            for name in expected:
+                require(f"::{name} ... ok" in result.stdout, f"fixture did not pass: {name}")
+
+
+if __name__ == "__main__":
+    main()
