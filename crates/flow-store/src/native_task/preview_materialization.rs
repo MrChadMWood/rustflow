@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 pub(super) mod dag;
 pub use dag::Plan as PreviewMaterializationDag;
 pub use dag::RetainedPlan as RetainedMaterializationDag;
-pub use dag::{InstalledMaterializationGraphPlan, MaterializationGraphPlan};
+pub use dag::{DependentScalarPlan, InstalledMaterializationGraphPlan, MaterializationGraphPlan};
 
 pub const RUN: &str = "local-materialization-v1";
 const MAX_OUTPUTS: usize = 4;
@@ -510,6 +510,21 @@ pub struct PreviewMaterializationReport {
     pub completed_empty: Option<PreviewCompletedEmptyEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mixed_outputs: Option<PreviewMixedOutputEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supplied_inputs: Option<Vec<PreviewSuppliedInput>>,
+}
+
+/// Exact named input and retained scalar receipt on the closed SQLite chain.
+#[derive(Debug, Serialize)]
+pub struct PreviewSuppliedInput {
+    consumer: String,
+    consumer_attempt: String,
+    consumer_commit: String,
+    input: String,
+    upstream: String,
+    upstream_attempt: String,
+    upstream_commit: String,
+    upstream_outcome: String,
 }
 
 /// Materialized and completed-empty coverage from one accepted native batch.
@@ -602,9 +617,12 @@ impl SqliteTaskStore {
         let dag = dag::Plan::new(plan, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(InstalledMaterializationGraphPlan::Shared(
-                MaterializationGraphPlan::Shared(dag::RetainedPlan::Root(dag)),
-            )),
+            Some(
+                InstalledMaterializationGraphPlan::Shared(MaterializationGraphPlan::Shared(
+                    dag::RetainedPlan::Root(dag),
+                ))
+                .into(),
+            ),
         )
     }
 
@@ -620,9 +638,10 @@ impl SqliteTaskStore {
         let dag = dag::RetainedPlan::gated(plan, prerequisite, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(InstalledMaterializationGraphPlan::Shared(
-                MaterializationGraphPlan::Shared(dag),
-            )),
+            Some(
+                InstalledMaterializationGraphPlan::Shared(MaterializationGraphPlan::Shared(dag))
+                    .into(),
+            ),
         )
     }
 
@@ -639,7 +658,7 @@ impl SqliteTaskStore {
         let dag = MaterializationGraphPlan::artifact_input(plan, prerequisite, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(InstalledMaterializationGraphPlan::Shared(dag)),
+            Some(InstalledMaterializationGraphPlan::Shared(dag).into()),
         )
     }
 
@@ -654,13 +673,25 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = InstalledMaterializationGraphPlan::two_scalar(plan, prerequisites, followers)?;
-        self.submit_materialization_graph(plan, Some(dag))
+        self.submit_materialization_graph(plan, Some(dag.into()))
+    }
+
+    /// Install the closed SQLite scalar chain with both named DATA inputs.
+    pub fn submit_preview_dependent_scalar_materialization_dag(
+        &mut self,
+        plan: &PreviewMaterialization,
+        chain: DependentScalarPlan,
+    ) -> Result<()> {
+        require(ordinary_deferral::enabled(&self.conn)?)?;
+        let dag = dag::SqliteGraphPlan::dependent(chain);
+        let raw = dag.canonical()?;
+        self.submit_materialization_graph(plan, Some(dag.validate(plan, &raw)?))
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
-        dag: Option<InstalledMaterializationGraphPlan>,
+        dag: Option<dag::SqliteGraphPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
         require(
@@ -689,9 +720,13 @@ impl SqliteTaskStore {
         let writes = expected.writes()?;
         let after = dag
             .as_ref()
-            .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
+            .map_or(&[][..], dag::SqliteGraphPlan::producer_after);
+        let invocation = match &dag {
+            Some(dag) => dag.producer_invocation(&expected)?,
+            None => expected.invocation.clone(),
+        };
         let submit = Self::prepare_bound_submission(
-            &plan.invocation,
+            &invocation,
             None,
             after,
             Some(&writes),
@@ -945,7 +980,11 @@ pub(super) fn inspect(
             &graph.producer_row,
             (attempts, receipts, 0, 0),
         )?;
-        inspected.report(&graph.producer, asset)
+        let mut report = inspected.report(&graph.producer, asset)?;
+        if let Some(materialization) = &report.materialization {
+            report.supplied_inputs = graph.supplied_inputs(tx, &materialization.commit)?;
+        }
+        Ok(report)
     } else {
         let (plan, stored, check) = read_standalone_producer(tx, asset)?;
         let (inspected, _) = inspect_standalone(tx, deployment, asset, &plan, &stored, check)?;
@@ -1082,6 +1121,7 @@ impl ProducerInspection {
             materializations: None,
             completed_empty: None,
             mixed_outputs: None,
+            supplied_inputs: None,
         };
         if !plan.assets().iter().any(|key| key == asset) {
             report.status = "unrequested";

@@ -37,9 +37,15 @@ from the consumer's retained admission and the producer's committed output.
 The stock Linux wheel's ordinary runs and materializations instead use
 `SqliteTaskStore`. An ordinary `flow run` can supply data across several
 hops, but an asset declaration on the final task still produces an ordinary
-task result. Stock `flow materialize` accepts an exact asset and commit, but
-allows DATA only on the materializing task, from one or two input-free
-prerequisites. Control-only followers do not extend upstream DATA lineage.
+task result. Stock `flow materialize` accepts an exact asset and commit. The
+SQLite-only three-task shape admits two ordinary scalar tasks linked by
+named DATA inputs to a producer of one required asset. It pins the maps in
+the closed materialization DAG and their digests in the native invocations.
+Claim checks the required scalar acceptances before the materializer can
+reserve its scope. The accepted report exposes `supplied_inputs` alongside
+the exact materialization; it reconstructs both pins from immutable unique
+same-revision acceptances and verifies their bundles in the same read.
+Control-only followers on other materialization shapes do not extend DATA lineage.
 
 The stock SQLite catalog selects the materialization version from that store
 by retained acceptance. Its asset detail has no native graph. Reading more
@@ -49,13 +55,12 @@ receipts have their own exact selectors; ordering and verdicts do not establish
 arbitrary DATA hops. OpenLineage claims and matching artifact references do
 not join those records into a native graph.
 
-A stock **asset** transitive read needs a supported producer path that admits
-an asset-producing task downstream of other DATA consumers. Admission must
-retain each named input's exact producer invocation, attempt, acceptance and
-output slot at the consumer's cut. Acceptance must bind the asset coordinate
-and materialization to its exact producing attempt and output and retain
-historical selections of that binding after later materializations. The read
-path can then validate the same proofs in the native store.
+The next catalog reader can use the same closed-graph verification in a
+read-only native cut, with the selected asset key, materialization ID and
+commit checked against the report before projecting its `supplied_inputs`.
+The ordinary scalar slot here is the sole return value. Multiple output slots,
+later materializations in a shared workspace, and authoritative historical
+catalog selection require broader acceptance and pinning contracts.
 
 The installed boundary probe checks a three-hop ordinary DAG and a separate
 accepted asset with the same artifact reference. With source and CAS paths
@@ -65,6 +70,7 @@ catalog head. This probe does not qualify transitive lineage.
 
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
+python3 -B tests/installed/dependent_materialization.py "$INSTALLED_FLOW"
 ```
 
 For ordinary tasks, the stock

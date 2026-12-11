@@ -1097,6 +1097,7 @@ fn inspect(
         materializations,
         selection: selection.cloned(),
         mixed_outputs,
+        supplied_inputs: None,
         completed_empty,
     })
 }

@@ -17,7 +17,9 @@ use flow_store::{
     native_task::{
         SqliteTaskStore,
         local_preview::{NAMESPACE, failed_outcome, valid_preview_asset_key},
-        preview_materialization::{PreviewMaterialization, PreviewMaterializationReport},
+        preview_materialization::{
+            DependentScalarPlan, PreviewMaterialization, PreviewMaterializationReport,
+        },
     },
 };
 use flow_store_postgres::PostgresTasks;
@@ -52,7 +54,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Usage);
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
-    let (prerequisites, task, followers) = materialization_order(&plan)?;
+    let (prerequisites, task, followers) =
+        materialization_order(&plan, matches!(backend, Backend::Sqlite(_)))?;
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
     validate_semantic_yield(&backend, &plan, task, &prerequisites, semantic_yield)?;
     if plan.completed_empty {
@@ -111,12 +114,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             .map(|root| root.name.clone())
             .collect::<Vec<_>>()
     });
-    let artifact_input = task.inputs.len() == 1;
+    let artifact_input = prerequisites.len() == 1 && task.inputs.len() == 1;
     let prerequisite = prerequisites.first().copied();
-    let inputs = Prerequisites {
-        tasks: &prerequisites,
-        artifact_input,
-    };
     child::verify_declarations(&python, &plan)?;
     let revision = plan.digest()?;
     let publication = if let Some(empty_asset) = &plan.empty_asset {
@@ -125,6 +124,21 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         PreviewMaterialization::new_subset_batch(&task.name, &revision, &task.assets, requested)?
     } else {
         PreviewMaterialization::new_batch(&task.name, &revision, &task.assets)?
+    };
+    let chain = match prerequisites.as_slice() {
+        [first, second] if !second.inputs.is_empty() => Some(DependentScalarPlan::new(
+            &publication,
+            &first.name,
+            &second.name,
+            &second.inputs,
+            &task.inputs,
+        )?),
+        _ => None,
+    };
+    let inputs = Prerequisites {
+        tasks: &prerequisites,
+        artifact_input,
+        chain: chain.as_ref(),
     };
     let bindings = followers
         .iter()
@@ -135,7 +149,12 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             store::require_fresh_sqlite(db)?;
             let cas = initialize_cas(&root)?;
             let mut store = store::initialize_sqlite(db)?;
-            if let Some(roots) = &two_roots {
+            if let Some(chain) = &chain {
+                store.submit_preview_dependent_scalar_materialization_dag(
+                    &publication,
+                    chain.clone(),
+                )?;
+            } else if let Some(roots) = &two_roots {
                 store.submit_preview_two_scalar_materialization_dag(
                     &publication,
                     roots,
@@ -238,6 +257,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         || report.status != expected_status
         || report.selection.as_ref() != publication.selection()
         || report.completed_empty.is_some()
+        || report.supplied_inputs.is_some() != (succeeded && chain.is_some())
         || !match (
             &report.materialization,
             &report.materializations,
@@ -402,7 +422,7 @@ fn selected_assets(plan: &Plan) -> Option<&[String]> {
         .or_else(|| plan.requested_asset.as_ref().map(std::slice::from_ref))
 }
 
-fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
+fn materialization_order(plan: &Plan, allow_chain: bool) -> Result<MaterializationOrder<'_>> {
     if plan.placement.is_some()
         || plan.repair_source.is_some()
         || plan.tasks.len() > 4
@@ -482,6 +502,16 @@ fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
                             .map(String::as_str)
                             .eq([task.name.as_str()])) => {}
         [first, second]
+            if allow_chain
+                && order.len() == 3
+                && producer.assets.len() == 1
+                && [*first, *second, producer]
+                    .iter()
+                    .all(|task| task.after.is_empty())
+                && first.inputs.is_empty()
+                && second.inputs.values().eq([&first.name])
+                && producer.inputs.values().eq([&second.name]) => {}
+        [first, second]
             if [first, second]
                 .iter()
                 .all(|root| root.after.is_empty() && root.inputs.is_empty())
@@ -543,6 +573,7 @@ type MaterializationOutcome = (Option<Completion>, BTreeMap<String, FollowerOutc
 struct Prerequisites<'a> {
     tasks: &'a [&'a Task],
     artifact_input: bool,
+    chain: Option<&'a DependentScalarPlan>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -573,10 +604,15 @@ where
     {
         let artifact_input = prerequisites.artifact_input;
         if task.name == producer.name {
+            let invocation = match prerequisites.chain {
+                Some(chain) => chain.invocation(publication, &task.name)?,
+                None => publication.invocation.clone(),
+            };
             completion = publish(
                 (&mut store, control.as_mut()),
                 &worker,
                 publication,
+                invocation,
                 cas,
                 plan,
                 task,
@@ -585,10 +621,17 @@ where
             )?;
         } else {
             let passes_artifact = artifact_input && task.after.is_empty();
+            let invocation = if let Some(chain) = prerequisites.chain {
+                chain.invocation(publication, &task.name)?
+            } else if passes_artifact {
+                publication.artifact_prerequisite(&task.name)
+            } else {
+                publication.follower(&task.name)
+            };
             let outcome = run_member(
                 (&mut store, control.as_mut()),
                 &worker,
-                publication,
+                invocation,
                 task,
                 plan,
                 python,
@@ -614,7 +657,7 @@ fn member<'a>(plan: &'a Plan, task: &'a Task, invocation: Invocation) -> Entry<'
 fn run_member<S: MaterializationStore + Send>(
     (store, control): (&mut S, Option<&mut S>),
     worker: &str,
-    publication: &PreviewMaterialization,
+    invocation: Invocation,
     task: &Task,
     plan: &Plan,
     python: &Path,
@@ -623,14 +666,9 @@ fn run_member<S: MaterializationStore + Send>(
 where
     Error: From<S::Error>,
 {
-    let invocation = if cas.is_some() {
-        publication.artifact_prerequisite(&task.name)
-    } else {
-        publication.follower(&task.name)
-    };
     let started = Instant::now();
     let Some(claim) = store.claim_materialization(&invocation.id, worker)? else {
-        if task.after.is_empty() {
+        if task.predecessors().is_empty() {
             return Err(Error::Materialization);
         }
         return Ok(FollowerOutcome::Blocked);
@@ -778,6 +816,7 @@ fn publish<S: MaterializationStore + Send>(
     (store, control): (&mut S, Option<&mut S>),
     worker: &str,
     publication: &PreviewMaterialization,
+    invocation: Invocation,
     cas: &LocalArtifacts,
     plan: &Plan,
     task: &Task,
@@ -788,13 +827,13 @@ where
     Error: From<S::Error>,
 {
     let started = Instant::now();
-    let Some(claim) = store.claim_materialization(&publication.invocation.id, worker)? else {
+    let Some(claim) = store.claim_materialization(&invocation.id, worker)? else {
         if task.predecessors().is_empty() {
             return Err(Error::Materialization);
         }
         return Ok(None);
     };
-    let entry = member(plan, task, publication.invocation.clone());
+    let entry = member(plan, task, invocation);
     let prepared = prepare_attempt(control, &claim, started, None, |timing| {
         let reply = exchange(
             store,
@@ -945,6 +984,10 @@ fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
+        super::materialization_order(plan, false)
+    }
 
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
     #[test]

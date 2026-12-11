@@ -468,7 +468,32 @@ most one control-only follower may name the producer in `after` (along with
 either or both roots). Both roots must have committed success receipts before the
 producer can be claimed or reserve assets. A known failure does not stop the
 other independent root, but leaves the producer pending without publication.
-Other data edges and distributed artifact storage are not supported here.
+
+On a fresh SQLite database, one required asset can also be produced after
+**two dependent scalar tasks**. Bind the middle task to the first task and
+the materializer to the middle task using named `inputs`:
+
+```python
+@task
+def raw():
+    return 12
+
+@task(inputs={"rows": "raw"})
+def prepare(rows):
+    return rows + 1
+
+@task(inputs={"rows": "prepare"}, assets=["sales:daily/totals"])
+def totals(rows):
+    return f"total={rows}\n".encode()
+```
+
+This three-task shape allows no extra tasks, `after` edges, retries, or byte
+inputs. Failure or uncertain loss of either prerequisite leaves the producer
+pending without an attempt or asset reservation. On success,
+`inspect-materialization` reports `supplied_inputs` with the two named edges
+and their original task, attempt and commit pins. This read needs only the
+SQLite database. It shows which values were supplied, without claiming
+that task code read them or deriving lineage from matching artifact bytes.
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary

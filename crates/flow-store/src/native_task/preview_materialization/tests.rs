@@ -126,6 +126,91 @@ fn two_scalar_roots() -> [String; 2] {
     ["right".into(), "left".into()]
 }
 
+#[test]
+fn dependent_scalar_claims_validate_original_bindings_and_bundles_before_reserving() {
+    use flow_model::result_bundle::ReturnValue;
+
+    let scratch = Scratch::new("preview-materialization-dependent-scalar");
+    let mut store = SqliteTaskStore::initialize(&scratch.path().join("native"), NAMESPACE).unwrap();
+    let producer = plan();
+    let chain = DependentScalarPlan::new(
+        &producer,
+        "first",
+        "second",
+        &BTreeMap::from([("value".into(), "first".into())]),
+        &BTreeMap::from([("amount".into(), "second".into())]),
+    )
+    .unwrap();
+    store
+        .submit_preview_dependent_scalar_materialization_dag(&producer, chain)
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    let first = producer.follower("first").id;
+    let second = producer.follower("second").id;
+    assert!(store.claim(&second, &worker, 60_000).unwrap().is_none());
+    assert_producer_unstarted(&mut store, &producer, &worker);
+    let first_claim = store.claim(&first, &worker, 60_000).unwrap().unwrap();
+    let first_receipt =
+        complete_scalar(&mut store, first_claim, "initial", ReturnValue::Bool(false));
+
+    let raw: String = store
+        .conn
+        .query_row("SELECT plan FROM preview_materialization_dag", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(InstalledMaterializationGraphPlan::parse(&producer, &raw).is_err());
+    let crossed = raw.replace("\"value\":\"first\"", "\"other\":\"first\"");
+    assert_ne!(raw, crossed);
+    store
+        .conn
+        .execute(
+            "UPDATE preview_materialization_dag SET plan = ?1",
+            [crossed],
+        )
+        .unwrap();
+    assert!(store.claim(&second, &worker, 60_000).is_err());
+    store
+        .conn
+        .execute("UPDATE preview_materialization_dag SET plan = ?1", [raw])
+        .unwrap();
+
+    let second_claim = store.claim(&second, &worker, 60_000).unwrap().unwrap();
+    assert_eq!(second_claim.predecessors[0].commit, first_receipt.commit);
+    complete_scalar(
+        &mut store,
+        second_claim,
+        "prepared",
+        ReturnValue::Integer(31),
+    );
+    store
+        .conn
+        .execute(
+            "UPDATE accepted SET bundle = (SELECT bundle FROM accepted WHERE commit_id = 'initial')
+         WHERE commit_id = 'prepared'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        store
+            .claim(&producer.invocation.id, &worker, 60_000)
+            .is_err()
+    );
+    assert!(store.inspect_preview_materialization(ASSET).is_err());
+    assert!(
+        store
+            .conn
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM write_reservation)
+         AND NOT EXISTS (SELECT 1 FROM attempt WHERE task = 'producer')
+         AND (SELECT highwater FROM write_generation) = 0",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    );
+}
+
 fn complete_scalar(
     store: &mut SqliteTaskStore,
     admission: Admission,

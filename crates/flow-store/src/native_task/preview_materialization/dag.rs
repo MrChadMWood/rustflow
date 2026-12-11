@@ -433,19 +433,6 @@ impl InstalledMaterializationGraphPlan {
         }
     }
 
-    fn ordinary<'a>(
-        &'a self,
-        producer: &'a PreviewMaterialization,
-    ) -> impl Iterator<Item = (Invocation, &'a [String], Role)> + 'a {
-        self.prerequisites(producer)
-            .map(|(invocation, role)| (invocation, &[][..], role))
-            .chain(
-                self.followers()
-                    .iter()
-                    .map(|(task, after)| (producer.follower(task), after.as_slice(), Role::Scalar)),
-            )
-    }
-
     fn prerequisites<'a>(
         &'a self,
         producer: &'a PreviewMaterialization,
@@ -458,6 +445,191 @@ impl InstalledMaterializationGraphPlan {
                 )
             } else {
                 (producer.follower(task), Role::Scalar)
+            }
+        })
+    }
+}
+
+/// The SQLite-only, single-output scalar chain. Names and bindings are
+/// checked against each other before being pinned to native invocations.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DependentScalarPlan {
+    assets: Vec<String>,
+    first: String,
+    second: String,
+    second_inputs: BTreeMap<String, String>,
+    producer_inputs: BTreeMap<String, String>,
+}
+
+impl DependentScalarPlan {
+    pub fn new(
+        producer: &PreviewMaterialization,
+        first: &str,
+        second: &str,
+        second_inputs: &BTreeMap<String, String>,
+        producer_inputs: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let task = producer.invocation.id.task.as_str();
+        let binds = |inputs: &BTreeMap<String, String>, upstream: &str| {
+            matches!(inputs.iter().next(), Some((name, producer)) if
+                inputs.len() == 1 && valid_key(name) && producer == upstream)
+        };
+        require(
+            !producer.is_completed_empty()
+                && producer.mixed_empty_asset().is_none()
+                && producer.selection().is_none()
+                && producer.assets().len() == 1
+                && valid_key(first)
+                && valid_key(second)
+                && first != second
+                && first != task
+                && second != task
+                && binds(second_inputs, first)
+                && binds(producer_inputs, second),
+        )?;
+        Ok(Self {
+            assets: producer.assets().to_vec(),
+            first: first.into(),
+            second: second.into(),
+            second_inputs: second_inputs.clone(),
+            producer_inputs: producer_inputs.clone(),
+        })
+    }
+
+    /// Reconstruct the exact invocation for one admitted chain member.
+    pub fn invocation(&self, producer: &PreviewMaterialization, task: &str) -> Result<Invocation> {
+        let empty = BTreeMap::new();
+        let (mut invocation, inputs) = if task == self.first {
+            (producer.follower(task), &empty)
+        } else if task == self.second {
+            (producer.follower(task), &self.second_inputs)
+        } else {
+            require(task == producer.invocation.id.task)?;
+            (producer.invocation.clone(), &self.producer_inputs)
+        };
+        invocation.inputs = local_preview::input_bindings_digest(inputs)?;
+        Ok(invocation)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DependentScalarBinding {
+    dependent_scalar: DependentScalarPlan,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum SqliteGraphPlan {
+    Shared(InstalledMaterializationGraphPlan),
+    Dependent(DependentScalarBinding),
+}
+
+impl From<InstalledMaterializationGraphPlan> for SqliteGraphPlan {
+    fn from(plan: InstalledMaterializationGraphPlan) -> Self {
+        Self::Shared(plan)
+    }
+}
+
+impl SqliteGraphPlan {
+    pub(super) fn dependent(plan: DependentScalarPlan) -> Self {
+        Self::Dependent(DependentScalarBinding {
+            dependent_scalar: plan,
+        })
+    }
+
+    pub(super) fn producer_after(&self) -> &[String] {
+        match self {
+            Self::Shared(plan) => plan.producer_after(),
+            Self::Dependent(binding) => std::slice::from_ref(&binding.dependent_scalar.second),
+        }
+    }
+
+    pub(super) fn producer_invocation(
+        &self,
+        producer: &PreviewMaterialization,
+    ) -> Result<Invocation> {
+        match self {
+            Self::Shared(_) => Ok(producer.invocation.clone()),
+            Self::Dependent(binding) => binding
+                .dependent_scalar
+                .invocation(producer, &producer.invocation.id.task),
+        }
+    }
+
+    fn assets(&self) -> &[String] {
+        match self {
+            Self::Shared(plan) => plan.assets(),
+            Self::Dependent(binding) => &binding.dependent_scalar.assets,
+        }
+    }
+
+    fn followers(&self) -> &[(String, Vec<String>)] {
+        match self {
+            Self::Shared(plan) => plan.followers(),
+            Self::Dependent(_) => &[],
+        }
+    }
+
+    fn scalar_gate(&self, producer: &InvocationId, id: &InvocationId) -> usize {
+        match self {
+            Self::Shared(plan) if producer == id && plan.has_two_scalar_inputs() => 2,
+            Self::Dependent(_) if producer == id => 2,
+            Self::Dependent(binding) if binding.dependent_scalar.second == id.task => 1,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn canonical(&self) -> Result<String> {
+        match self {
+            Self::Shared(plan) => plan.canonical(),
+            Self::Dependent(binding) => {
+                serde_json::to_string(binding).map_err(|_| CommandError::Format)
+            }
+        }
+    }
+
+    pub(super) fn validate(self, producer: &PreviewMaterialization, raw: &str) -> Result<Self> {
+        match self {
+            Self::Shared(plan) => plan.validate(producer, raw).map(Self::Shared),
+            Self::Dependent(binding) => {
+                let plan = &binding.dependent_scalar;
+                let expected = Self::dependent(
+                    DependentScalarPlan::new(
+                        producer,
+                        &plan.first,
+                        &plan.second,
+                        &plan.second_inputs,
+                        &plan.producer_inputs,
+                    )
+                    .map_err(|_| CommandError::Format)?,
+                );
+                require(raw == expected.canonical()?)?;
+                Ok(expected)
+            }
+        }
+    }
+
+    fn prerequisites<'a>(
+        &'a self,
+        producer: &PreviewMaterialization,
+    ) -> Result<Vec<(Invocation, &'a [String], Role)>> {
+        Ok(match self {
+            Self::Shared(plan) => plan
+                .prerequisites(producer)
+                .map(|(invocation, role)| (invocation, &[][..], role))
+                .collect(),
+            Self::Dependent(binding) => {
+                let plan = &binding.dependent_scalar;
+                vec![
+                    (plan.invocation(producer, &plan.first)?, &[], Role::Scalar),
+                    (
+                        plan.invocation(producer, &plan.second)?,
+                        std::slice::from_ref(&plan.first),
+                        Role::Scalar,
+                    ),
+                ]
             }
         })
     }
@@ -485,8 +657,8 @@ impl InstalledMaterializationGraphPlan {
         deployment: &Deployment,
         producer: &PreviewMaterialization,
     ) -> Result<()> {
-        for (invocation, _) in self.prerequisites(producer) {
-            submit_ordinary(tx, deployment, &invocation, &[])?;
+        for (invocation, after, _) in self.prerequisites(producer)? {
+            submit_ordinary(tx, deployment, &invocation, after)?;
         }
         Ok(())
     }
@@ -521,7 +693,7 @@ pub(super) struct Graph {
     pub(super) producer: PreviewMaterialization,
     pub(super) producer_row: StoredInvocation,
     ordinary: Vec<(StoredInvocation, Role)>,
-    two_scalar_gate: bool,
+    plan: SqliteGraphPlan,
 }
 
 impl Graph {
@@ -531,16 +703,21 @@ impl Graph {
             "SELECT run,revision,task,plan FROM preview_materialization_dag WHERE singleton = 1",
             [], |r| Ok((read_id(r)?, r.get::<_, String>(3)?)),
         ).optional()? else { return Ok(None) };
-        let retained: InstalledMaterializationGraphPlan =
+        let retained: SqliteGraphPlan =
             serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
-        let producer = PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
-            .map_err(|_| CommandError::Format)?;
+        if matches!(retained, SqliteGraphPlan::Dependent(_)) && !ordinary_deferral::enabled(tx)? {
+            return Err(CommandError::Format);
+        }
+        let mut producer =
+            PreviewMaterialization::new_batch(&id.task, &id.revision, retained.assets())
+                .map_err(|_| CommandError::Format)?;
         let expected = retained.validate(&producer, &raw)?;
         let after = expected.producer_after();
+        let prerequisites = expected.prerequisites(&producer)?;
         if id != producer.invocation.id
             || !tx.query_row(
                 "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 5)",
-                [1 + after.len() as i64 + expected.followers().len() as i64],
+                [1 + prerequisites.len() as i64 + expected.followers().len() as i64],
                 |r| r.get::<_, bool>(0),
             )?
         {
@@ -551,6 +728,7 @@ impl Graph {
             .writes(NAMESPACE)
             .map_err(|_| CommandError::Format)?;
         let assets = producer.retained_assets()?;
+        producer.invocation = expected.producer_invocation(&producer)?;
         let producer_row = check_binding(
             tx,
             &producer.invocation,
@@ -559,8 +737,14 @@ impl Graph {
             Some(&producer.contract.canonical_json()),
             assets.as_deref(),
         )?;
-        let ordinary = expected
-            .ordinary(&producer)
+        let ordinary = prerequisites
+            .into_iter()
+            .chain(
+                expected
+                    .followers()
+                    .iter()
+                    .map(|(task, after)| (producer.follower(task), after.as_slice(), Role::Scalar)),
+            )
             .map(|(invocation, after, role)| {
                 check_binding(tx, &invocation, after, None, None, None).map(|stored| (stored, role))
             })
@@ -569,7 +753,7 @@ impl Graph {
             producer,
             producer_row,
             ordinary,
-            two_scalar_gate: expected.has_two_scalar_inputs(),
+            plan: expected,
         }))
     }
 
@@ -598,6 +782,61 @@ impl Graph {
             .find(|(stored, _)| stored.invocation.id == *id)
             .map(|(_, role)| *role)
             .ok_or(CommandError::Format)
+    }
+
+    /// This is called only after the complete closed graph and its accepted
+    /// output bundle were verified in this same read transaction.
+    pub(super) fn supplied_inputs(
+        &self,
+        tx: &Connection,
+        materialization_commit: &str,
+    ) -> Result<Option<Vec<PreviewSuppliedInput>>> {
+        let SqliteGraphPlan::Dependent(binding) = &self.plan else {
+            return Ok(None);
+        };
+        let plan = &binding.dependent_scalar;
+        let mut consumer = lookup(tx, NAMESPACE, materialization_commit)?
+            .ok_or(CommandError::Format)?
+            .completion;
+        let mut inputs = Vec::with_capacity(2);
+        for (row, names) in [
+            (&self.producer_row, &plan.producer_inputs),
+            (&self.ordinary[1].0, &plan.second_inputs),
+        ] {
+            let id = &row.invocation.id;
+            let evidence =
+                predecessors::successful(tx, id, &row.predecessors)?.ok_or(CommandError::Format)?;
+            let [evidence] = evidence.as_slice() else {
+                return Err(CommandError::Format);
+            };
+            let (name, task) = names.iter().next().ok_or(CommandError::Format)?;
+            let upstream = lookup(tx, NAMESPACE, &evidence.commit)?
+                .ok_or(CommandError::Format)?
+                .completion;
+            require(
+                &consumer.fence.invocation == id
+                    && &evidence.task == task
+                    && upstream.fence.invocation.task == *task
+                    && upstream.fence.invocation.run == id.run
+                    && upstream.fence.invocation.revision == id.revision
+                    && upstream.fence.deployment == consumer.fence.deployment
+                    && upstream.status == OutcomeStatus::Succeeded
+                    && upstream.outcome == evidence.outcome,
+            )?;
+            inputs.push(PreviewSuppliedInput {
+                consumer: consumer.fence.invocation.task,
+                consumer_attempt: consumer.fence.attempt,
+                consumer_commit: consumer.commit,
+                input: name.clone(),
+                upstream: task.clone(),
+                upstream_attempt: upstream.fence.attempt.clone(),
+                upstream_commit: upstream.commit.clone(),
+                upstream_outcome: upstream.outcome.clone(),
+            });
+            consumer = upstream;
+        }
+        inputs.reverse();
+        Ok(Some(inputs))
     }
 }
 
@@ -780,12 +1019,11 @@ pub(in crate::native_task) fn check_claim(
         single_producer_role(tx, id)?;
         return Ok(true);
     };
-    if !matches!(graph.role(id)?, Role::Producer) || !graph.two_scalar_gate {
-        return Ok(true);
-    }
+    graph.role(id)?;
+    let gates = graph.plan.scalar_gate(&graph.producer.invocation.id, id);
     // Graph::read binds prerequisites first, then the optional descendant.
     let mut ready = true;
-    for (stored, role) in &graph.ordinary[..2] {
+    for (stored, role) in &graph.ordinary[..gates] {
         let (_, outcome) = ordinary_state(tx, deployment, stored, *role)?;
         ready &= outcome == Some(OutcomeStatus::Succeeded);
     }

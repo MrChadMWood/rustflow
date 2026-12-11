@@ -102,4 +102,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="native-lineage-boundary-") as scratch:
         journey(flow, Path(scratch))
     print("Stock SQLite: three DATA hops as ordinary results; exact one-hop asset retained offline; "
-          "stock multi-hop materialization and crossed/missing catalog selections refused.")
+          "a longer byte-input materialization chain and crossed/missing catalog selections refused.")

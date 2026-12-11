@@ -2377,6 +2377,41 @@ def _check_materialization_report(
     ):
         raise ValueError
     fields = {"version", "task", "asset", "status"}
+    if "supplied_inputs" in report:
+        if (
+            report.keys() != fields | {"materialization", "supplied_inputs"}
+            or report["status"] != "succeeded"
+        ):
+            raise ValueError
+        materialization = report["materialization"]
+        _check_materialization_evidence(materialization)
+        edges = report["supplied_inputs"]
+        if type(edges) is not list or len(edges) != 2:
+            raise ValueError
+        for edge in edges:
+            names = ("consumer", "input", "upstream")
+            pins = ("consumer_attempt", "consumer_commit", "upstream_attempt", "upstream_commit")
+            if (
+                type(edge) is not dict
+                or edge.keys() != {*names, *pins, "upstream_outcome"}
+                or not all(_identifier(edge[name]) for name in names)
+                or not all(_native_key(edge[pin]) for pin in pins)
+                or not _digest(edge["upstream_outcome"])
+            ):
+                raise ValueError
+        first, second = edges
+        if (
+            first["consumer"] != second["upstream"]
+            or first["consumer_attempt"] != second["upstream_attempt"]
+            or first["consumer_commit"] != second["upstream_commit"]
+            or second["consumer"] != report["task"]
+            or second["consumer_commit"] != materialization["commit"]
+            or len({first["upstream"], first["consumer"], second["consumer"]}) != 3
+            or selected is not None or completed_empty or empty_asset is not None
+            or (declared_assets is not None and declared_assets != [asset])
+        ):
+            raise ValueError
+        return
     if "mixed_outputs" in report:
         if (
             not (empty_asset is not None or inspect_mixed)
@@ -2486,7 +2521,7 @@ def _check_dag_materialization_report(
             raise ValueError
         statuses[name] = status
     expected = ("succeeded", "failed")
-    if any(statuses[name] == "failed" for name in prerequisites):
+    if any(statuses[name] != "succeeded" for name in prerequisites):
         expected = ("pending",)
     producer = report["producer"]
     _check_materialization_report(producer, declared_assets[0], task, declared_assets, expected)
@@ -2591,7 +2626,7 @@ def _mixed_producer(tasks, empty_asset):
     )
 
 
-def _materialization_graph(tasks):
+def _materialization_graph(tasks, *, allow_sqlite_chain=False):
     _reject_subsettable(tasks)
     if len(tasks) == 1:
         entry = tasks[0]
@@ -2615,6 +2650,19 @@ def _materialization_graph(tasks):
             "multi-task materialize requires one producer with one to four declared assets"
         )
     producer = producers[0]
+    if (
+        allow_sqlite_chain and len(tasks) == 3 and len(producer["assets"]) == 1
+        and len(producer["inputs"]) == 1 and not any(entry.get("after") for entry in tasks)
+    ):
+        by_name = {entry["name"]: entry for entry in tasks}
+        second = by_name[next(iter(producer["inputs"].values()))]
+        if len(second["inputs"]) == 1:
+            first = by_name[next(iter(second["inputs"].values()))]
+            if not first["inputs"]:
+                return (
+                    producer, {first["name"]: (), second["name"]: (first["name"],)},
+                    (first["name"], second["name"]),
+                )
     ordinary = {
         entry["name"]: entry.get("after", ()) for entry in tasks if entry is not producer
     }
@@ -2741,6 +2789,9 @@ def materialize(
     and both receipts must commit before the producer can claim or reserve
     assets. The producer cannot declare after. An optional control-only follower
     must name the producer in after and may also name either or both roots.
+    SQLite also supports two ordinary scalar tasks chained by named DATA
+    inputs to a producer of one required asset, with no after edges or followers.
+    The accepted producer report retains both supplied-input receipt pins.
     In the other shapes, followers must depend on the producer directly or
     transitively through after and may also name the prerequisite. No task may
     declare retry. One worker runs the graph.
@@ -2836,9 +2887,13 @@ def materialize(
         entry = _subset_producer(plan["tasks"], asset)
         plan["requested_asset"] = asset
     else:
-        entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
+        entry, ordinary, prerequisites = _materialization_graph(
+            plan["tasks"], allow_sqlite_chain=not postgres,
+        )
     declared = entry["assets"]
-    artifact_prerequisite = prerequisites[0] if len(entry["inputs"]) == 1 else None
+    artifact_prerequisite = (
+        prerequisites[0] if len(prerequisites) == 1 and len(entry["inputs"]) == 1 else None
+    )
     if not completed_empty:
         plan["artifacts"] = True
     args = _execution_args("materialize", backend, 1)
