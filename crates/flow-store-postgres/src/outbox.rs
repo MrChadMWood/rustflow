@@ -8,6 +8,9 @@ use flow_model::{
 use flow_store::native_history::{DurableBatch, HistoryOutbox, check_ack};
 use postgres::Transaction;
 
+#[cfg(target_os = "linux")]
+mod local_archive;
+
 impl PostgresTasks {
     /// Return a bounded page of pending commit IDs, which identify immutable
     /// receipts. A discovery result may be delivered again until acknowledged.
@@ -63,21 +66,8 @@ impl HistoryOutbox for PostgresTasks {
         validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
         self.command(|tx| {
             lock_history(tx)?;
-            if let Some(row) = tx.query_opt("SELECT id FROM flow_native_v1.history_batch WHERE manifest_hash IS NULL", &[])? {
-                let id: String = row.try_get(0)?;
-                return load_batch(tx, &self.deployment.namespace, &id);
-            }
-            let events = events(tx, None, limit)?;
-            if events.is_empty() { return Ok(None); }
-            let source = self.deployment.clone();
-            let id = OutcomeBatch::identity(&source, &events).ok_or(Error::Invariant)?;
-            tx.execute("INSERT INTO flow_native_v1.history_batch (id, incarnation) VALUES ($1, $2)", &[&id, &source.incarnation])?;
-            let members: Vec<_> = events.iter().map(|event| &event.event_id).collect();
-            if tx.execute(
-                "UPDATE flow_native_v1.outcome_outbox SET history_batch = $1 WHERE history_batch IS NULL AND commit_id = ANY($2)",
-                &[&id, &members],
-            )? != events.len() as u64 { return Err(Error::Invariant); }
-            Ok(Some(OutcomeBatch { batch_id: id, source, events, manifest: None }))
+            require_unbound(tx)?;
+            reserve_at(tx, &self.deployment, limit)
         })
     }
 
@@ -87,19 +77,77 @@ impl HistoryOutbox for PostgresTasks {
     }
 
     fn acknowledge_history(&mut self, durable: &DurableBatch) -> Result<(), Error> {
-        let published = durable.batch();
         self.command(|tx| {
             lock_history(tx)?;
-            let stored = load_batch(tx, &self.deployment.namespace, &published.batch_id)?.ok_or(Error::Invariant)?;
-            let pin = check_ack(&stored, published).ok_or(Error::Invariant)?;
-            let size = i64::try_from(pin.size).map_err(|_| Error::Invariant)?;
-            if stored.manifest.is_none() && tx.execute(
-                "UPDATE flow_native_v1.history_batch SET manifest_hash = $2, manifest_size = $3 WHERE id = $1 AND manifest_hash IS NULL",
-                &[&published.batch_id, &pin.sha256, &size],
-            )? != 1 { return Err(Error::Invariant); }
-            Ok(())
+            require_unbound(tx)?;
+            acknowledge_at(tx, &self.deployment, durable)
         })
     }
+}
+
+fn require_unbound(tx: &mut Transaction<'_>) -> Result<(), Error> {
+    validate(
+        tx.query_one(
+            "SELECT to_regclass('flow_native_v1.history_local_archive') IS NULL",
+            &[],
+        )?
+        .try_get(0)?,
+    )
+}
+
+fn reserve_at(
+    tx: &mut Transaction<'_>,
+    source: &Deployment,
+    limit: u32,
+) -> Result<Option<OutcomeBatch>, Error> {
+    if let Some(row) = tx.query_opt(
+        "SELECT id FROM flow_native_v1.history_batch WHERE manifest_hash IS NULL",
+        &[],
+    )? {
+        let id: String = row.try_get(0)?;
+        return load_batch(tx, &source.namespace, &id);
+    }
+    let events = events(tx, None, limit)?;
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let id = OutcomeBatch::identity(source, &events).ok_or(Error::Invariant)?;
+    tx.execute(
+        "INSERT INTO flow_native_v1.history_batch (id, incarnation) VALUES ($1, $2)",
+        &[&id, &source.incarnation],
+    )?;
+    let members: Vec<_> = events.iter().map(|event| &event.event_id).collect();
+    if tx.execute(
+        "UPDATE flow_native_v1.outcome_outbox SET history_batch = $1 WHERE history_batch IS NULL AND commit_id = ANY($2)",
+        &[&id, &members],
+    )? != events.len() as u64 {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(OutcomeBatch {
+        batch_id: id,
+        source: source.clone(),
+        events,
+        manifest: None,
+    }))
+}
+
+fn acknowledge_at(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    durable: &DurableBatch,
+) -> Result<(), Error> {
+    let published = durable.batch();
+    let stored =
+        load_batch(tx, &deployment.namespace, &published.batch_id)?.ok_or(Error::Invariant)?;
+    let pin = check_ack(&stored, published).ok_or(Error::Invariant)?;
+    let size = i64::try_from(pin.size).map_err(|_| Error::Invariant)?;
+    if stored.manifest.is_none() && tx.execute(
+        "UPDATE flow_native_v1.history_batch SET manifest_hash = $2, manifest_size = $3 WHERE id = $1 AND manifest_hash IS NULL",
+        &[&published.batch_id, &pin.sha256, &size],
+    )? != 1 {
+        return Err(Error::Invariant);
+    }
+    Ok(())
 }
 
 fn lock_history(tx: &mut Transaction<'_>) -> Result<(), Error> {

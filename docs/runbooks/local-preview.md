@@ -1475,10 +1475,70 @@ reservation could be verified.
 could not be verified. The command does not recover or acknowledge exports,
 inventory files, or grant permission to delete anything.
 
+### Export outcome history from dedicated local PostgreSQL
+
+On Linux, `flow history enroll-postgres` binds one active, unlinked ordinary
+preview deployment to one private local archive. Initialize the preview
+through the ordinary PostgreSQL task path first. Use a dedicated PostgreSQL
+16+ server with TCP disabled (`listen_addresses = ''`), `fsync` enabled,
+and an owner-provisioned Unix socket with peer authentication. The login
+must own both the database and `flow_native_v1`, and be able to execute
+`pg_catalog.pg_control_system()` to identify the cluster. The history
+commands do not provision roles, servers, or databases.
+
+Use a `0700` socket directory with a `0700` socket, or a `0750` directory
+with a `0770` socket of the same group. Both must have the configured
+server OS owner and trusted parents. Create an empty, durable `0700`
+archive directory owned by the CLI operator under trusted parents. Save a
+mode-`0600` profile with the exact namespace and incarnation of the active
+deployment, for example:
+
+```json
+{
+  "version": 1,
+  "namespace": "EXACT_NAMESPACE",
+  "incarnation": "EXACT_INCARNATION",
+  "socket_dir": "/srv/rustflow/pg-socket",
+  "socket_owner_uid": 1000,
+  "port": 5432,
+  "database": "flow_preview",
+  "owner_role": "flow_owner",
+  "archive": "/srv/rustflow/pg-history"
+}
+```
+
+```sh
+flow history enroll-postgres /srv/rustflow/pg-history.json
+flow history export-next-postgres /srv/rustflow/pg-history.json --limit 128
+```
+
+The profile selects the socket explicitly; ambient DSNs do not select the
+database. Enrollment requires one native incarnation and no prior history
+batches. It binds the deployment, database, cluster and owner to the archive's
+exact path and filesystem identity. Treat the database owner, socket
+provisioning, and archive owner as trusted. Use a dedicated primary; physical
+clones, failover, moving the enrolled root, and resuming a restored database
+with the old binding are outside this path.
+
+Each call reserves at most 256 new committed rows, or resumes the entire
+outstanding batch even when the retry passes a smaller limit. It reports
+`no_work` or an `acknowledged` manifest pin. Publication verifies and syncs the
+Parquet file and manifest before recording the pin in PostgreSQL. Retry an
+interrupted export with the same profile: an unacknowledged reservation
+retains its original members and reuses any exact published objects. If the
+ACK committed but the reply was lost, the next export may advance; the
+original pin is retained in the native history record. Preserve the archive
+and database after an unconfirmed enrollment or damaged object; there is no
+automatic rebind, overwrite, or cleanup.
+
+This path exports native outcome history only. PostgreSQL archive compaction,
+reclamation and joining the archive to a live catalog are outside its scope.
+
 ### Inspect one detached history batch
 
 Keep the `manifest` pin (`path`, `sha256`, `size`) from an acknowledged
-`flow history export-next` response. You can also use `archive.manifest`
+`flow history export-next` or `flow history export-next-postgres` response.
+You can also use `archive.manifest`
 from a verified previous or head root in `inspect-retention`. Save just
 that pin as an owner-private JSON file (mode `0600`).
 

@@ -36,7 +36,12 @@ impl SocketReader {
             && pg_name(&self.reader_role)
     }
 
-    pub(crate) fn connect(&self, application: &str, source: Error) -> Result<Client, Error> {
+    fn connect_local(
+        &self,
+        application: &str,
+        source: Error,
+        read_only: bool,
+    ) -> Result<Client, Error> {
         let socket = self.socket_dir.join(format!(".s.PGSQL.{}", self.port));
         trusted_parents(&socket, self.socket_owner_uid).map_err(|_| source)?;
         let dir = fs::symlink_metadata(&self.socket_dir).map_err(|_| source)?;
@@ -56,7 +61,7 @@ impl SocketReader {
 
         // No DSN, password, service file, PG* defaults or network fallback.
         // The owner provisions local peer authentication and the SQL grants.
-        let mut client = Config::new()
+        Config::new()
             .host_path(&self.socket_dir)
             .port(self.port)
             .dbname(&self.database)
@@ -65,12 +70,24 @@ impl SocketReader {
             .application_name(application)
             .notice_callback(|_| ())
             .connect_timeout(Duration::from_secs(3))
-            .options(
-                "-c search_path=pg_catalog -c default_transaction_read_only=on \
+            .options(&format!(
+                "-c search_path=pg_catalog -c default_transaction_read_only={} \
                  -c statement_timeout=5000 -c lock_timeout=2000",
-            )
+                if read_only { "on" } else { "off" },
+            ))
             .connect(NoTls)
-            .map_err(|_| source)?;
+            .map_err(|_| source)
+    }
+
+    pub(crate) fn connect_owner(&self, application: &str, source: Error) -> Result<Client, Error> {
+        if !self.is_valid() {
+            return Err(source);
+        }
+        self.connect_local(application, source, false)
+    }
+
+    pub(crate) fn connect(&self, application: &str, source: Error) -> Result<Client, Error> {
+        let mut client = self.connect_local(application, source, true)?;
         // Reject obvious owner/admin configurations, without treating this
         // check as a substitute for the owner's least-privilege grants.
         let allowed: bool = client

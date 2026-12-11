@@ -2050,10 +2050,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "RUSTFLOW_TEST_POSTGRES=\"${RUSTFLOW_TEST_POSTGRES:?set the disposable PostgreSQL outbox DSN}\" cargo test --offline --locked -p flow-store-postgres --test outbox_postgres outbox_commit_order_and_rollback -- --ignored --exact",
-        "covers": "One acceptance inserts a lower-sorting event inside an uncommitted transaction. A separate writer commits a higher-sorting event, which the exporter reserves, publishes and acknowledges. After releasing the earlier transaction, a fresh exporter discovers its event in a separate batch. A rolled-back acceptance does not become discoverable.",
-        "limitations": "Native PostgreSQL 16.4 on a dedicated local fixture with a local Parquet archive. No shared-host archive, power loss, or installed exporter qualification.",
-        "inputs": "Linux, cached locked Cargo inputs, local archive scratch and a fresh disposable PostgreSQL database per docs/development/native-task-postgres-outbox.md."
+        "command": "INSTALLED_FLOW=\"${INSTALLED_FLOW:?set the exact wheel-installed flow}\" bash tests/installed/postgres_history.sh",
+        "covers": "The native exporter publishes and acknowledges a higher-sorting committed event before a lower-sorting transaction commits. A fresh exporter then finds the lower event; a rollback does not surface. In a separate database the installed owner exporter uses the same reservation and publisher. Before ACK, interruption preserves the original batch. A smaller-limit retry resumes the exact files, alternate archive authority and damaged evidence refuse, and detached inspection after PostgreSQL stops returns the same typed rows.",
+        "limitations": "Dedicated local PostgreSQL 16.4 and one owner-enrolled local Parquet archive. No physical clone, failover, shared-host archive, power-loss proof, compaction, reclamation or live catalog join.",
+        "inputs": "Linux, exact wheel-installed flow, cached PostgreSQL 16.4 image and locked Cargo inputs, and private local archive scratch per docs/development/native-task-postgres-outbox.md."
       }
     },
     {

@@ -59,6 +59,7 @@ impl SidecarFormat {
 }
 
 mod catalog;
+mod local_archive;
 pub use super::CatalogSuppliedInputSelection;
 pub use catalog::retention::{
     CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
@@ -67,6 +68,7 @@ pub use catalog::{
     CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogObservation,
     CatalogObservationSelection, CatalogPublicationError, CatalogRequest,
 };
+pub use local_archive::LocalHistoryArchive;
 
 #[cfg(test)]
 pub(super) mod restore_handoff;
@@ -476,19 +478,25 @@ fn read_marker(dir: &File, name: &str, scope: &str) -> Result<Identity> {
 }
 
 fn read_marker_links(dir: &File, name: &str, scope: &str, links: u8) -> Result<Identity> {
+    let (marker, bytes) = read_marker_bytes(dir, name, links, 33)?;
+    if bytes != scope.as_bytes() {
+        return Err(CommandError::Format);
+    }
+    Ok(marker)
+}
+
+fn read_marker_bytes(dir: &File, name: &str, links: u8, limit: u64) -> Result<(Identity, Vec<u8>)> {
     let stat = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
     let marker = Identity::from(regular_links(stat, links)?);
     let file: File = fs::openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty())
         .map_err(io_error)?
         .into();
     let mut bytes = Vec::new();
-    (&file).take(33).read_to_end(&mut bytes)?;
-    if bytes != scope.as_bytes()
-        || marker != regular_links(fs::fstat(&file).map_err(io_error)?, links)?.into()
-    {
+    (&file).take(limit).read_to_end(&mut bytes)?;
+    if marker != regular_links(fs::fstat(&file).map_err(io_error)?, links)?.into() {
         return Err(CommandError::Format);
     }
-    Ok(marker)
+    Ok((marker, bytes))
 }
 
 /// Enroll only a fresh pairing under the same lock the unregistered path

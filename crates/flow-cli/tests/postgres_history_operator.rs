@@ -1,0 +1,256 @@
+#![cfg(target_os = "linux")]
+
+use flow_model::native_task::Deployment;
+use flow_store::native_history::{HistoryArchive, HistoryOutbox};
+use flow_store_postgres::PostgresTasks;
+use postgres::{Config, NoTls};
+use rustix::process::{Pid, Signal, kill_process_group};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+const DB: &str = "catalog_static_history";
+
+#[test]
+#[ignore = "requires tests/installed/postgres_history.sh"]
+fn installed_history_restarts_the_original_bound_batch() {
+    let cli = PathBuf::from(std::env::var_os("CATALOG_PG_FLOW").unwrap());
+    let socket = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
+    let work = socket.parent().unwrap();
+    let connect = || {
+        Config::new()
+            .host_path(&socket)
+            .user("postgres")
+            .dbname(DB)
+            .connect_timeout(Duration::from_secs(3))
+            .connect(NoTls)
+            .unwrap()
+    };
+    let source = work.join("history-dag.py");
+    fs::write(
+        &source,
+        "from flow_sdk.local import task\n\
+         @task\n\
+         def first():\n    return False\n\
+         @task\n\
+         def second():\n    return None\n\
+         @task(after=['first', 'second'])\n\
+         def third():\n    return 42\n",
+    )
+    .unwrap();
+    let command = || {
+        let mut command = Command::new(&cli);
+        command.env_clear().current_dir(work);
+        command
+    };
+    let seeded = command()
+        .env(
+            "RUSTFLOW_POSTGRES_DSN",
+            format!("host='{}' dbname={DB} user=postgres", socket.display()),
+        )
+        .args(["run", "--postgres"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        seeded.status.success() && seeded.stderr.is_empty(),
+        "{seeded:?}"
+    );
+    fs::remove_file(source).unwrap();
+    let mut admin = connect();
+    let row = admin
+        .query_one(
+            "SELECT namespace, incarnation FROM flow_native_v1.deployment",
+            &[],
+        )
+        .unwrap();
+    let deployment = Deployment {
+        namespace: row.get(0),
+        incarnation: row.get(1),
+    };
+    let mut native = PostgresTasks::attach(connect(), deployment.clone()).unwrap();
+    let archive = work.join("history-archive");
+    let away = work.join("history-away");
+    let detached = work.join("history-detached");
+    for path in [&archive, &detached] {
+        fs::create_dir(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let profile = work.join("pg-history.json");
+    let mut configured = json!({
+        "version":1, "namespace":deployment.namespace, "incarnation":deployment.incarnation,
+        "socket_dir":socket, "socket_owner_uid":fs::metadata(&socket).unwrap().uid(),
+        "port":5432, "database":DB, "owner_role":"postgres", "archive":archive,
+    });
+    let write_profile = |value: &Value| {
+        fs::write(&profile, value.to_string()).unwrap();
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write_profile(&configured);
+    let history = |operation: &str| {
+        let mut command = command();
+        command
+            .env(
+                "RUSTFLOW_POSTGRES_DSN",
+                "postgres://ambient.invalid/ignored",
+            )
+            .args(["history", operation])
+            .arg(&profile);
+        command
+    };
+    let export = |limit: &str| {
+        let mut command = history("export-next-postgres");
+        command.args(["--limit", limit]);
+        command
+    };
+    let checked = |output: std::process::Output| {
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let refused = |output: std::process::Output| {
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+    };
+    refused(export("2").output().unwrap());
+    assert_eq!(fs::read_dir(&archive).unwrap().count(), 0);
+    assert_eq!(
+        checked(history("enroll-postgres").output().unwrap()),
+        json!({"status":"enrolled"})
+    );
+    assert!(native.reserve_history(2).is_err());
+
+    // The archive is already durable when the exporter reaches this test-only
+    // trigger. Block the ACK, then kill the actual installed publisher.
+    admin
+        .batch_execute(
+            "CREATE FUNCTION public.fixture_before_history_ack() RETURNS trigger
+         LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(9182); RETURN NEW; END $$;
+         CREATE TRIGGER fixture_before_history_ack BEFORE UPDATE ON flow_native_v1.history_batch
+         FOR EACH ROW EXECUTE FUNCTION public.fixture_before_history_ack();
+         SELECT pg_advisory_lock(9182);",
+        )
+        .unwrap();
+    let mut exporter = export("2").process_group(0).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pid =
+        loop {
+            if let Some(row) = admin.query_opt(
+            "SELECT pid FROM pg_stat_activity WHERE application_name = 'rustflow_local_history'
+                AND wait_event_type = 'Lock' AND lower(wait_event) = 'advisory'", &[],
+        ).unwrap() {
+            break row.get::<_, i32>(0);
+        }
+            assert!(exporter.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+    kill_process_group(Pid::from_child(&exporter), Signal::KILL).unwrap();
+    assert!(!exporter.wait().unwrap().success());
+    assert!(
+        admin
+            .query_one("SELECT pg_terminate_backend($1, 3000)", &[&pid])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    admin
+        .batch_execute(
+            "SELECT pg_advisory_unlock(9182);
+         DROP TRIGGER fixture_before_history_ack ON flow_native_v1.history_batch;
+         DROP FUNCTION public.fixture_before_history_ack()",
+        )
+        .unwrap();
+    let id: String = admin
+        .query_one(
+            "SELECT id FROM flow_native_v1.history_batch WHERE manifest_hash IS NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let reserved = native.history_batch(&id).unwrap().unwrap();
+    assert_eq!(reserved.events.len(), 2);
+    let files = HistoryArchive::open(&archive)
+        .unwrap()
+        .read_batch_references(&reserved)
+        .unwrap()
+        .unwrap();
+    let manifest = archive.join(&files.manifest.path);
+    let parquet = archive.join(&files.parquet.path);
+    let immutable = || {
+        [
+            fs::metadata(&manifest).unwrap().ino(),
+            fs::metadata(&parquet).unwrap().ino(),
+        ]
+    };
+    let inodes = immutable();
+
+    // Even the same directory inode and exact existing files cannot authorize
+    // ACK at an alternate locator. The native raw API refuses another archive.
+    fs::rename(&archive, &away).unwrap();
+    configured["archive"] = json!(away);
+    write_profile(&configured);
+    refused(export("1").output().unwrap());
+    fs::rename(&away, &archive).unwrap();
+    configured["archive"] = json!(archive);
+    write_profile(&configured);
+    let outside = HistoryArchive::open(&detached).unwrap();
+    let duplicate = outside.publish(&reserved).unwrap();
+    assert!(
+        HistoryArchive::open(&archive)
+            .unwrap()
+            .publish(&reserved)
+            .is_err()
+    );
+    assert!(native.acknowledge_history(&duplicate).is_err());
+    assert_eq!(native.history_batch(&id).unwrap().unwrap(), reserved);
+
+    let original = archive.join("fixture-original-parquet");
+    fs::rename(&parquet, &original).unwrap();
+    fs::write(&parquet, b"damaged fixture").unwrap();
+    refused(export("1").output().unwrap());
+    assert_eq!(fs::read(&parquet).unwrap(), b"damaged fixture");
+    assert_eq!(native.history_batch(&id).unwrap().unwrap(), reserved);
+    fs::rename(original, &parquet).unwrap();
+
+    let result = checked(export("1").output().unwrap());
+    assert_eq!(
+        result,
+        json!({"status":"acknowledged","manifest":files.manifest})
+    );
+    assert_eq!(immutable(), inodes);
+    let accepted = native.history_batch(&id).unwrap().unwrap();
+    assert_eq!(accepted.events, reserved.events);
+    assert_eq!(accepted.manifest, Some(files.manifest.clone()));
+    let second = checked(export("1").output().unwrap());
+    assert_eq!(second["status"], "acknowledged");
+    assert_ne!(second["manifest"], result["manifest"]);
+    assert_eq!(
+        checked(export("1").output().unwrap()),
+        json!({"status":"no_work"})
+    );
+    // Detached overlay was deliberately published outside the authority above.
+    // Replace that fixture with the exact acknowledged archive object copies.
+    for pin in [&files.manifest, &files.parquet] {
+        fs::copy(archive.join(&pin.path), detached.join(&pin.path)).unwrap();
+    }
+    let ack = work.join("history-ack.json");
+    fs::write(&ack, serde_json::to_vec(&files.manifest).unwrap()).unwrap();
+    fs::set_permissions(ack, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(
+        work.join("history-events.json"),
+        serde_json::to_vec(&accepted.events).unwrap(),
+    )
+    .unwrap();
+}

@@ -602,12 +602,14 @@ def main(argv=None):
     evaluate_check = check_commands.add_parser("evaluate", allow_abbrev=False)
     evaluate_check.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
     history = commands.add_parser(
-        "history", help="enroll, export, pack, or inspect local SQLite outcome history", allow_abbrev=False
+        "history", help="enroll, export, or inspect local outcome history", allow_abbrev=False
     )
     history_commands = history.add_subparsers(dest="operation", required=True)
     for verb, help_text in (
         ("enroll", "enroll a fresh history destination for an exact active deployment"),
         ("export-next", "resume or export one durable Parquet batch"),
+        ("enroll-postgres", "bind one dedicated PostgreSQL deployment to its private archive"),
+        ("export-next-postgres", "resume or export one batch to the enrolled PostgreSQL archive"),
         ("inspect-retention", "verify the immediately previous and current managed roots"),
         ("pack", "pack 2–4 acknowledged batches in an enrolled archive"),
         ("pack-two", "pack exactly two acknowledged batches in an enrolled archive"),
@@ -616,8 +618,9 @@ def main(argv=None):
         operation.add_argument(
             "profile", metavar="PROFILE", help="absolute owner-private history profile"
         )
-        if verb == "export-next":
+        if verb in ("export-next", "export-next-postgres"):
             operation.add_argument("--limit", required=True, metavar="ROWS", help="1–256 new rows")
+        if verb == "export-next":
             operation.add_argument(
                 "--run", metavar="RUN", help="reserve outcomes for one exact accepted run"
             )
@@ -857,9 +860,9 @@ def main(argv=None):
             ], None
         elif options.command == "history":
             args = ["history", options.operation, options.profile]
-            if options.operation == "export-next":
+            if options.operation in ("export-next", "export-next-postgres"):
                 args.extend(("--limit", options.limit))
-                if options.run is not None:
+                if options.operation == "export-next" and options.run is not None:
                     args.extend(("--run", options.run))
             elif options.operation == "inspect-retention":
                 args.append(options.previous_root_pin)

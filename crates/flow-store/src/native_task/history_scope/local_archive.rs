@@ -1,0 +1,76 @@
+//! Descriptor-pinned archive for the dedicated SQL history operator.
+use super::*;
+use crate::native_history::DurableBatch;
+use flow_model::native_history::OutcomeBatch;
+
+const BINDING_FORMAT: &str = "rustflow.pg-local-history/1";
+const MARKER_PREFIX: &str = "pg1:";
+
+pub struct LocalHistoryArchive(DestinationLock);
+
+impl LocalHistoryArchive {
+    pub fn acquire(path: &Path, enroll: bool) -> Result<Self> {
+        if !exact_locator(path) || dir_stat(&open_directory(path)?)?.st_mode & 0o077 != 0 {
+            return Err(CommandError::Format);
+        }
+        let guard = Self(DestinationLock::acquire(path, enroll)?);
+        // Exclude both other enrollments and ordinary HistoryArchive writers.
+        guard.0.dir.try_lock().map_err(io_error)?;
+        if enroll {
+            empty_except(&guard.0.dir, &[LOCK.as_bytes()])?;
+        } else {
+            guard.binding()?;
+        }
+        Ok(guard)
+    }
+
+    /// Publish the exclusive marker before recording the binding in SQL.
+    /// A torn enrollment is unusable, including through the unmanaged writer.
+    pub fn seal(&self, nonce: &str) -> Result<String> {
+        if !valid_nonce(nonce.as_bytes()) {
+            return Err(CommandError::Format);
+        }
+        self.0.verify()?;
+        empty_except(&self.0.dir, &[LOCK.as_bytes()])?;
+        write_marker(&self.0.dir, MARKER, &format!("{MARKER_PREFIX}{nonce}"))?;
+        self.binding()
+    }
+
+    pub fn binding(&self) -> Result<String> {
+        let (archive, lock) = self.0.verify()?;
+        if dir_stat(&self.0.dir)?.st_mode & 0o077 != 0 {
+            return Err(CommandError::Format);
+        }
+        let (marker, contents) =
+            read_marker_bytes(&self.0.dir, MARKER, 1, MARKER_PREFIX.len() as u64 + 33)?;
+        if !contents
+            .strip_prefix(MARKER_PREFIX.as_bytes())
+            .is_some_and(valid_nonce)
+        {
+            return Err(CommandError::Format);
+        }
+        let bytes = serde_json::to_vec(&(
+            BINDING_FORMAT,
+            &self.0.path,
+            archive,
+            lock,
+            marker,
+            contents,
+        ))
+        .map_err(|_| CommandError::Format)?;
+        Ok(blob_digest(&bytes))
+    }
+
+    pub fn publish(
+        &self,
+        batch: &OutcomeBatch,
+        finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<()>,
+    ) -> Result<DurableBatch> {
+        HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
+            .publish_checked(batch, finalize)
+    }
+}
+
+fn valid_nonce(bytes: &[u8]) -> bool {
+    bytes.len() == 32 && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}

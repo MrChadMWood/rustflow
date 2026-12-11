@@ -1,0 +1,121 @@
+//! One owner-enrolled archive for a dedicated local preview database.
+use super::*;
+use crate::{Rejection, local_preview};
+use flow_store::native_task::{CommandError, history_scope::LocalHistoryArchive};
+use std::path::Path;
+
+impl PostgresTasks {
+    pub fn enroll_local_history(&self, root: &Path) -> Result<(), Error> {
+        self.command(|tx| {
+            lock_history(tx)?;
+            require_unbound(tx)?;
+            require_local_owner(tx, &self.deployment)?;
+            if !tx
+                .query_one(
+                    "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.history_batch)
+                        AND (SELECT count(*) FROM flow_native_v1.deployment_incarnation) = 1",
+                    &[],
+                )?
+                .try_get::<_, bool>(0)?
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let identity = tx.query_one(
+                "SELECT c.system_identifier::text, d.oid::text,
+                        replace(gen_random_uuid()::text, '-', '')
+                 FROM pg_catalog.pg_control_system() c CROSS JOIN pg_catalog.pg_database d
+                 WHERE d.datname = current_database()",
+                &[],
+            )?;
+            let server: &str = identity.try_get(0)?;
+            let database: &str = identity.try_get(1)?;
+            let nonce: &str = identity.try_get(2)?;
+            // Install the file marker before committing the SQL binding. If
+            // interrupted here the marked archive refuses ordinary publication.
+            let archive = LocalHistoryArchive::acquire(root, true).map_err(|_| Error::Invariant)?;
+            let pin = archive.seal(nonce).map_err(|_| Error::Invariant)?;
+            tx.batch_execute(
+                "CREATE TABLE flow_native_v1.history_local_archive (
+                    singleton boolean PRIMARY KEY CHECK (singleton),
+                    incarnation text NOT NULL REFERENCES flow_native_v1.deployment_incarnation (id),
+                    server_id text NOT NULL,
+                    database_oid oid NOT NULL,
+                    owner_oid oid NOT NULL,
+                    archive_pin text NOT NULL
+                )",
+            )?;
+            tx.execute(
+                "INSERT INTO flow_native_v1.history_local_archive
+                 VALUES (true, $1, $2, $3::text::oid, current_user::regrole::oid, $4)",
+                &[&self.deployment.incarnation, &server, &database, &pin],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn export_local_history(
+        &self,
+        root: &Path,
+        limit: u32,
+    ) -> Result<Option<ObjectPin>, Error> {
+        validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+        let archive = LocalHistoryArchive::acquire(root, false).map_err(|_| Error::Invariant)?;
+        let guarded = |tx: &mut Transaction<'_>| {
+            lock_history(tx)?;
+            require_local_owner(tx, &self.deployment)?;
+            let pin = archive.binding().map_err(|_| Error::Invariant)?;
+            validate(
+                tx.query_one(
+                    "SELECT EXISTS (
+                    SELECT 1 FROM flow_native_v1.history_local_archive a
+                    JOIN pg_catalog.pg_database d ON d.oid = a.database_oid
+                    CROSS JOIN pg_catalog.pg_control_system() c
+                    WHERE a.singleton AND a.incarnation = $1 AND a.archive_pin = $2
+                      AND a.owner_oid = current_user::regrole::oid
+                      AND d.datname = current_database() AND a.server_id = c.system_identifier::text
+                )",
+                    &[&self.deployment.incarnation, &pin],
+                )?
+                .try_get(0)?,
+            )
+        };
+        let batch = self.command(|tx| {
+            guarded(tx)?;
+            reserve_at(tx, &self.deployment, limit)
+        })?;
+        let Some(batch) = batch else { return Ok(None) };
+        let durable = archive
+            .publish(&batch, |link| {
+                self.command(|tx| {
+                    guarded(tx)?;
+                    link().map_err(|_| Error::Invariant)
+                })
+                .map_err(|_| CommandError::Format)
+            })
+            .map_err(|_| Error::Invariant)?;
+        self.command(|tx| {
+            guarded(tx)?;
+            acknowledge_at(tx, &self.deployment, &durable)
+        })?;
+        Ok(durable.batch().manifest.clone())
+    }
+}
+
+fn require_local_owner(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<(), Error> {
+    local_preview::require_preview_server(tx)?;
+    local_preview::require_unlinked_preview(tx, deployment)?;
+    validate(
+        tx.query_one(
+            "SELECT session_user = current_user
+            AND inet_client_addr() IS NULL AND inet_server_addr() IS NULL
+            AND current_setting('listen_addresses') = ''
+            AND current_setting('fsync') = 'on'
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_database
+                        WHERE datname = current_database() AND datdba = current_user::regrole)
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
+                        WHERE nspname = 'flow_native_v1' AND nspowner = current_user::regrole)",
+            &[],
+        )?
+        .try_get(0)?,
+    )
+}

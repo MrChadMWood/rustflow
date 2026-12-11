@@ -1,4 +1,4 @@
-//! Installed owner entry point for one enrolled SQLite history scope.
+//! Installed owner entry points for enrolled local history.
 use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_model::{
     Error,
@@ -19,6 +19,8 @@ const CONFIG: Error = Error("INVALID_HISTORY_PROFILE");
 mod detached_batch;
 #[path = "history_operator/packed.rs"]
 mod packed;
+#[path = "history_operator/postgres.rs"]
+mod postgres;
 #[path = "history_operator/retention.rs"]
 mod retention;
 
@@ -72,6 +74,11 @@ fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<Scop
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    if let [mode, args @ ..] = args
+        && (mode == "enroll-postgres" || mode == "export-next-postgres")
+    {
+        return postgres::execute(mode == "enroll-postgres", args);
+    }
     if let [mode, operands @ ..] = args
         && mode == "inspect-batch"
     {

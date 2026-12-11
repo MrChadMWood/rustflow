@@ -25,6 +25,28 @@ external systems.
 its own exact batch membership from the same outbox. Delivery acknowledgement
 does not remove the event from the history sink.
 
+The [installed dedicated PostgreSQL history operator](../runbooks/local-preview.md#export-outcome-history-from-dedicated-local-postgresql)
+uses those same reservation and acknowledgement transactions and the same
+Parquet publisher. Its opt-in SQL binding is checked under the history lock
+before reserve, final file links, and ACK. After enrollment the raw
+`HistoryOutbox` reserve and ACK paths refuse; passive batch lookup and the
+independent delivery acknowledgement are still available. The bound publisher
+uses the archive directory descriptor and the same exclusion marker used to
+deny ordinary publication. It holds both locks through publication and ACK.
+
+From the repository root, use the exact wheel-installed executable:
+
+```bash
+INSTALLED_FLOW=/absolute/path/to/venv/bin/flow bash tests/installed/postgres_history.sh
+```
+
+The fixture also runs the delayed-commit native check below in a separate
+database. It kills the installed exporter after durable publication, before
+ACK, then retries with a smaller limit. The original batch and files survive;
+an alternate root and a raw ACK from another archive are refused. After
+stopping the server it checks the exact detached rows against the original
+native batch and the caller-retained acknowledged manifest pin.
+
 ## Standalone real-server verification
 
 `bash tools/test-native-postgres.sh` runs `outbox_commit_order_and_rollback`

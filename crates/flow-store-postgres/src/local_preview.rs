@@ -402,6 +402,17 @@ pub(super) fn require_preview(
     Ok(())
 }
 
+pub(super) fn require_unlinked_preview(
+    tx: &mut impl TransactionSql,
+    expected: &Deployment,
+) -> Result<(), Error> {
+    require_preview(tx, expected)?;
+    if rerun_target::check_link_presence(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
 pub(super) fn require_preview_server(tx: &mut impl TransactionSql) -> Result<(), Error> {
     let supported: bool = tx
         .query_one(
