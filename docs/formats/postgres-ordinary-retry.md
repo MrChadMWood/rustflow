@@ -40,9 +40,18 @@ their audits and does not rebind the preview marker; it is not a preview restart
 
 The native attach check requires the retry columns and constraints including
 `invocation_state_v4`, which also reserves a separate cooperative deferral
-state. Earlier layouts are not reinterpreted or upgraded in
-place. This does not implement backoff, jitter, arbitrary exception retry,
-external-effect replay, or general continuation.
+state. It also requires the exact, always-enabled
+`protect_invocation_loss_policy` trigger. Earlier layouts missing that guard
+are refused without in-place reinterpretation. This does not implement
+backoff, jitter, arbitrary exception retry, external-effect replay, or general
+continuation.
+
+An authored loss policy is separate from classified retry. Submission pins
+the policy in `invocation.retry_safe`; exact resume compares it with the
+authored invocation and its revision. Source-free inspection and lease expiry
+use the retained row. The trigger rejects updates in either direction,
+including after acceptance. This preserves the original authority even when
+the same epoch-one history could be valid under either Hold or RetrySafe.
 
 ## Focused live test
 
@@ -55,3 +64,9 @@ RUSTFLOW_TEST_POSTGRES_PREVIEW_RETRY='host=/path/to/private/socket port=5432 dbn
   cargo test --locked -p flow-store-postgres --test local_preview_postgres \
   ordinary_retry_exact_restart_fences_and_restore -- --ignored
 ```
+
+The `retained_loss_policy_fences_expiry_and_exact_resume` test uses a second
+fresh database via `RUSTFLOW_TEST_POSTGRES_LOSS_POLICY` and the full Unix socket
+path via `RUSTFLOW_TEST_POSTGRES_SOCKET`. It checks policy edit and mismatched
+resume refusal, offline snapshots, Hold at expiry, and fresh fenced acceptance
+for the originally opted-in invocation.

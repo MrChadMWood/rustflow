@@ -437,7 +437,8 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass($6) AND t.tgname = $1
           AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
+          AND (t.tgenabled = 'A' OR ($1 <> 'protect_invocation_loss_policy'
+              AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
           AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
@@ -450,7 +451,15 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
               THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
     )";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 6] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 7] = [
+        (
+            "protect_invocation_loss_policy",
+            "flow_native_v1.protect_invocation_loss_policy()",
+            17,
+            "CREATE TRIGGER protect_invocation_loss_policy AFTER UPDATE ON flow_native_v1.invocation FOR EACH ROW WHEN ((old.retry_safe IS DISTINCT FROM new.retry_safe)) EXECUTE FUNCTION flow_native_v1.protect_invocation_loss_policy()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.invocation",
+        ),
         (
             "close_object_graph_shared_ordered_v1",
             "flow_native_v1.close_object_graph()",

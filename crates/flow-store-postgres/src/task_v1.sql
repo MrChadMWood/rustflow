@@ -113,6 +113,19 @@ CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND once_only AND gated_dispatch;
 
+-- Expiry and passive inspection have no source plan to re-derive the policy.
+-- Check the final row so even a change by a BEFORE trigger cannot repin it.
+CREATE FUNCTION flow_native_v1.protect_invocation_loss_policy() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'invocation loss policy is immutable';
+END;
+$$;
+CREATE TRIGGER protect_invocation_loss_policy AFTER UPDATE ON flow_native_v1.invocation
+FOR EACH ROW WHEN (OLD.retry_safe IS DISTINCT FROM NEW.retry_safe)
+EXECUTE FUNCTION flow_native_v1.protect_invocation_loss_policy();
+ALTER TABLE flow_native_v1.invocation ENABLE ALWAYS TRIGGER protect_invocation_loss_policy;
+
 -- A committed attempt row is also the durable dispatch intent. Ending it
 -- preserves the dispatch identity and does not assert that external work stopped.
 CREATE TABLE flow_native_v1.attempt (

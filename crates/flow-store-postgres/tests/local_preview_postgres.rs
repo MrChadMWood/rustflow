@@ -76,7 +76,157 @@ fn state<'a>(tasks: &'a [TaskSnapshot], name: &str) -> &'a TaskState {
     &tasks.iter().find(|task| task.name == name).unwrap().state
 }
 
+fn refuse_loss_policy_edit(admin: &mut Client, name: &str, retry_safe: bool) {
+    let error = admin
+        .execute(
+            "UPDATE flow_native_v1.invocation SET retry_safe=$2 WHERE task=$1",
+            &[&name, &retry_safe],
+        )
+        .unwrap_err();
+    assert_eq!(error.code().map(|code| code.code()), Some("RF001"));
+    let retained: bool = admin
+        .query_one(
+            "SELECT retry_safe FROM flow_native_v1.invocation WHERE task=$1",
+            &[&name],
+        )
+        .unwrap()
+        .get(0);
+    assert_ne!(retained, retry_safe);
+}
+
 mod configured_placement;
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
+fn retained_loss_policy_fences_expiry_and_exact_resume() {
+    use flow_store_postgres::owned_control::{Control, PreviewSchedule};
+    use std::{collections::BTreeMap, path::Path, time::Instant};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_LOSS_POLICY").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let mut admin = connect(&url);
+    let hold = task("hold");
+    let mut retry_safe = task("retry_safe");
+    retry_safe.loss_policy = LossPolicy::RetrySafe;
+    let deadlines = BTreeMap::new();
+    let open = |hold: &Invocation, retry_safe: &Invocation, fresh| {
+        let tasks = [hold, retry_safe].map(|invocation| PreviewSubmission {
+            invocation,
+            predecessors: &[],
+            retry: None,
+        });
+        Control::open_scalar_preview(
+            Path::new(&socket),
+            &config,
+            &tasks,
+            None,
+            PreviewSchedule {
+                deadlines: &deadlines,
+                checkpoint_root: None,
+            },
+            fresh,
+            Instant::now() + Duration::from_secs(5),
+        )
+    };
+    let launcher = call(open(&hold, &retry_safe, true));
+    let deployment = launcher.deployment().clone();
+    let mut original = call(PostgresTasks::open_local_preview(connect(&url)));
+    let first = call(original.register_worker("original"));
+    let hold_fence = call(original.claim(&hold.id, &first, 60_000))
+        .unwrap()
+        .fence;
+    let retry_fence = call(original.claim(&retry_safe.id, &first, 60_000))
+        .unwrap()
+        .fence;
+
+    refuse_loss_policy_edit(&mut admin, "hold", true);
+    refuse_loss_policy_edit(&mut admin, "retry_safe", false);
+    admin
+        .execute("UPDATE flow_native_v1.attempt SET deadline_ms=1", &[])
+        .unwrap();
+    drop(original);
+
+    // Use the same revision and change only one claimed plan pin. Offline
+    // inspection can use the protected row; resume still verifies the plan.
+    let forged_hold = Invocation {
+        loss_policy: LossPolicy::RetrySafe,
+        ..hold.clone()
+    };
+    let forged_retry = Invocation {
+        loss_policy: LossPolicy::Hold,
+        ..retry_safe.clone()
+    };
+    for (asked_hold, asked_retry) in [(&forged_hold, &retry_safe), (&hold, &forged_retry)] {
+        assert!(matches!(
+            open(asked_hold, asked_retry, false),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    }
+    call(open(&hold, &retry_safe, false));
+    let mut replacement = call(PostgresTasks::open_local_preview(connect(&url)));
+    let expired = call(replacement.local_preview_snapshot());
+    assert!(matches!(state(&expired, "hold"), TaskState::Held));
+    assert!(matches!(state(&expired, "retry_safe"), TaskState::Queued));
+    assert!(call(replacement.local_preview_has_work()));
+    assert_eq!(call(replacement.recover_expired(&hold.id)), Recovery::Held);
+    assert_eq!(
+        call(replacement.recover_expired(&retry_safe.id)),
+        Recovery::Ready
+    );
+    assert_eq!(
+        call(replacement.ready(None, MAX_TASKS)).ready,
+        [retry_safe.id.clone()]
+    );
+
+    let next = call(replacement.register_worker("replacement"));
+    assert!(call(replacement.claim(&hold.id, &next, 60_000)).is_none());
+    let successor = call(replacement.claim(&retry_safe.id, &next, 60_000)).unwrap();
+    assert_eq!(successor.fence.epoch, 2);
+    assert_ne!(
+        successor.fence.worker_incarnation,
+        retry_fence.worker_incarnation
+    );
+    for fence in [hold_fence, retry_fence] {
+        assert!(matches!(
+            replacement.complete(&Completion {
+                commit: format!("stale:{}", fence.attempt),
+                fence,
+                status: OutcomeStatus::Failed,
+                outcome: failed_outcome(),
+            }),
+            Err(Error::Rejected(Rejection::Stale))
+        ));
+    }
+    succeed(&mut replacement, successor, ReturnValue::Bool(false));
+    let settled = call(replacement.local_preview_snapshot());
+    assert!(matches!(state(&settled, "hold"), TaskState::Held));
+    assert!(
+        matches!(state(&settled, "retry_safe"), TaskState::Succeeded { worker, .. } if worker == &next)
+    );
+    assert!(!call(replacement.local_preview_has_work()));
+
+    // The same trigger name and body in origin-only mode is insufficient.
+    admin
+        .batch_execute(
+            "ALTER TABLE flow_native_v1.invocation ENABLE TRIGGER protect_invocation_loss_policy",
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::attach(connect(&url), deployment),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::inspect_local_preview(&mut admin),
+        Err(Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        open(&hold, &retry_safe, false),
+        Err(Error::UnsupportedFormat)
+    ));
+}
 
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
@@ -720,6 +870,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         state(&call(read.local_preview_snapshot()), "lost"),
         TaskState::InFlight
     ));
+    refuse_loss_policy_edit(&mut admin, "lost", true);
 
     // Model expiry between the runner's recovery scan and exit check without
     // depending on the wall clock or scheduler to hit the window.
@@ -746,6 +897,7 @@ fn local_preview_exact_reopen_and_retained_evidence() {
     assert_eq!(retained_state, "active");
     assert_eq!(call(first.expired(MAX_TASKS)), vec![lost.id.clone()]);
     assert_eq!(call(first.recover_expired(&lost.id)), Recovery::Held);
+    assert!(call(first.claim(&lost.id, &one, 60_000)).is_none());
     assert!(!call(read.local_preview_has_work()));
     drop(first);
 
@@ -776,6 +928,16 @@ fn local_preview_exact_reopen_and_retained_evidence() {
     assert!(matches!(state(&rows, "blocked"), TaskState::Queued));
     assert!(matches!(state(&rows, "lost"), TaskState::Held));
 
+    // A completed epoch-one invocation is compatible with either authored
+    // policy. Refuse rewriting that authority instead of guessing its
+    // original value from the accepted attempt or from absent task source.
+    refuse_loss_policy_edit(&mut admin, "root", true);
+    assert!(matches!(
+        state(&call(read.local_preview_snapshot()), "root"),
+        TaskState::Succeeded { worker, .. } if worker == &one
+    ));
+    assert!(!call(read.local_preview_has_work()));
+
     let failure = failed_outcome();
     for (damage, repair, value) in [
         (
@@ -786,11 +948,6 @@ fn local_preview_exact_reopen_and_retained_evidence() {
         (
             "UPDATE flow_native_v1.invocation SET definition = inputs WHERE task = 'root'",
             "UPDATE flow_native_v1.invocation SET definition = revision WHERE task = 'root'",
-            None,
-        ),
-        (
-            "UPDATE flow_native_v1.invocation SET retry_safe = true WHERE task = 'root'",
-            "UPDATE flow_native_v1.invocation SET retry_safe = false WHERE task = 'root'",
             None,
         ),
         (
