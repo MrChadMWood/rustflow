@@ -235,13 +235,21 @@ def check_native(db, pg, live, status, batch, empty, *, fault_installed=True):
         retained["reservation"] == [[*identity, 1, int(status == "succeeded")]],
         "wrong scope release",
     )
+    [live_attempt] = live["attempt"]
+    live_deadline = live_attempt[6]
+    # SQLite renews the lease during materialization. The attempt and
+    # reservation must stay exact even when the acknowledged deadline moves.
+    require(
+        live_deadline == deadline if pg else 0 < live_deadline <= deadline,
+        "the retained attempt lost or shortened its live lease",
+    )
     require(
         live
         == {
             "writes": writes,
             "reservation": [[*identity, 1, 0]],
             "attempt": [
-                [*identity, attempt, worker, deadline, "active" if pg else "dispatch"]
+                [*identity, attempt, worker, live_deadline, "active" if pg else "dispatch"]
             ],
         },
         "claim was not reserved before effects or the exact claim changed",
