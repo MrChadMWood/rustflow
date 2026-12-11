@@ -10,6 +10,10 @@ use flow_model::result_bundle::{
 
 #[cfg(target_os = "linux")]
 pub(super) mod version_check_gate;
+#[cfg(target_os = "linux")]
+mod local_text_check;
+#[cfg(target_os = "linux")]
+pub use local_text_check::LocalTextCheck;
 
 pub(super) fn local_outputs(bundle: &ResultBundle) -> Option<&[OutputEvidence]> {
     bundle

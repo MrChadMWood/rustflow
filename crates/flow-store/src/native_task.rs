@@ -78,6 +78,8 @@ mod materialization;
 #[cfg(target_os = "linux")]
 pub mod preview_materialization;
 pub use materialization::NativeMaterialization;
+#[cfg(target_os = "linux")]
+pub use materialization::LocalTextCheck;
 mod combined_provenance;
 #[cfg(target_os = "linux")]
 mod combined_reconciliation;

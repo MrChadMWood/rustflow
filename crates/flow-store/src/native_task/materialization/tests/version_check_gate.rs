@@ -484,4 +484,8 @@ fn assert_catalog_exact_versions(
         )
         .unwrap();
     assert!(matches!(query(&original), Err(CommandError::Format)));
+    assert!(matches!(
+        reader.read_exact_version_check(&original),
+        Err(CommandError::Format)
+    ));
 }

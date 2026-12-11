@@ -30,7 +30,20 @@ pub type CatalogVersionCheckEvidence =
     (NativeMaterialization, Option<(Receipt, Vec<ProposedCheck>)>);
 
 impl SqliteTaskStore {
-    pub(super) fn read_catalog_version_check_at(
+    /// Read the selected accepted subject and evaluation in one passive cut.
+    /// Does not join the read to a run catalog or access artifact storage.
+    pub fn read_exact_version_check(
+        &self,
+        selection: &CatalogExactCheckSelection,
+    ) -> Result<Option<CatalogVersionCheckEvidence>> {
+        selection.validate()?;
+        let tx = self.conn.unchecked_transaction()?;
+        let evidence = self.read_catalog_version_check_at(&tx, selection)?;
+        tx.commit()?;
+        Ok(evidence)
+    }
+
+    pub(in crate::native_task) fn read_catalog_version_check_at(
         &self,
         tx: &rusqlite::Transaction<'_>,
         selection: &CatalogExactCheckSelection,

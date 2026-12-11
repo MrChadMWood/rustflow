@@ -2310,6 +2310,9 @@ this slot. The evaluation can come from retained capture history; the
 ordinary exact-check submission port still requires a same-run/revision
 predecessor and ordinary work has no default check gate.
 
+For a standalone native evaluator and passive point read, see the
+[owner-pinned local text check](../local-exact-text-check.md).
+
 Missing or inapplicable evidence leaves the original intent pending and
 no root that a worker could claim. An exact PASS admits that one root and
 retains the selected slot and evaluation commit with the admission ACK,
