@@ -1,4 +1,4 @@
-"""Exercise raw and typed local capture from a fresh, offline wheel install."""
+"""Exercise raw and typed local capture and durable history from an offline wheel."""
 
 import argparse
 import hashlib
@@ -63,6 +63,56 @@ def batch_pin(receipt, reader):
         "materializations": receipt["materializations"],
         "reader": reader,
     }
+
+
+def export_capture_history(capture, deployment, *, accepted_count):
+    profile = {
+        "version": 1,
+        "namespace": deployment["namespace"],
+        "incarnation": deployment["incarnation"],
+        "native_db": str(capture.workspace / "native.sqlite"),
+    }
+    for name in ("archive", "control", "destination"):
+        directory = capture.root / f"history-{name}"
+        directory.mkdir(mode=0o700)
+        profile[name] = str(directory)
+    archive = Path(profile["archive"])
+    config = capture.root / "history.json"
+    config.touch(mode=0o600)
+
+    def history(verb, *args):
+        config.write_text(json.dumps(profile), encoding="utf-8")
+        return json.loads(command(
+            f"history {verb}", [capture.flow, "history", verb, config, *args],
+            capture.root, capture.env,
+        ))
+
+    def verify_pin(pin):
+        body = (archive / pin["path"]).read_bytes()
+        require(len(body) == pin["size"] and digest(body) == pin["sha256"],
+                f"wrong retained archive bytes for {pin['path']}")
+        return body
+
+    enrolled = history("enroll")
+    require(enrolled["status"] == "enrolled" and enrolled["scope"], "history not enrolled")
+    profile["scope"] = enrolled["scope"]
+    exported = history("export-next", "--limit", "256")
+    require(exported["status"] == "acknowledged", "capture history was not acknowledged")
+    manifest = json.loads(verify_pin(exported["manifest"]))
+    events = manifest["member_ids"]
+    require(
+        manifest["namespace"] == deployment["namespace"]
+        and manifest["reserved_incarnation"] == deployment["incarnation"]
+        and len(events) == len(set(events)) == accepted_count,
+        "archive did not retain one outcome per accepted capture",
+    )
+    verify_pin(manifest["parquet"])
+    files = set(archive.iterdir())
+    require(history("export-next", "--limit", "1") == {"status": "no_work"},
+            "acknowledged capture history was exported again")
+    require(set(archive.iterdir()) == files, "an empty cycle changed the archive")
+    verify_pin(exported["manifest"])
+    verify_pin(manifest["parquet"])
 
 
 class Capture:
@@ -405,6 +455,8 @@ def capture_journey(root, flow, env):
     original.replace(blob)
     fetch(3, second["commit"], second_id, expected_bytes=raw_b)
     require(snapshot() == retained, "capture fetch changed durable SQLite bytes")
+    # Archive after the batch, explicit empty and successor have all settled.
+    export_capture_history(capture, initialized, accepted_count=3)
 
 
 def typed_capture_journey(root, flow, env):

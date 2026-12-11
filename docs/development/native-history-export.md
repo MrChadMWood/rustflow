@@ -267,6 +267,11 @@ not a global enrollment or copied-database detection service.
    the native outbox had no reservation or unassigned work in that cycle.
    The limit (1–256) applies only to new reservations.
 
+The maintained `tests/installed/incremental_capture.py` journey enrolls the
+capture workspace after an accepted batch, explicit empty and successor. It
+verifies the exact manifest and Parquet pins and checks that another export
+does not repeat the three accepted outcomes.
+
 `HISTORY_SCOPE_UNAVAILABLE` means the command could not acquire the exact
 enrolled scope (for example, contention or a stale profile). It does not
 report outbox state. `HISTORY_EXPORT_UNCONFIRMED` or a lost response does
