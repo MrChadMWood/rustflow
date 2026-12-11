@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from ordinary_objects import check_consumer, check_object
-from ordinary_placed_json_retry import CLASSIFIED, DAG, INDEPENDENT, TASKS
+from ordinary_placed_json_retry import CLASSIFIED, TASKS, Authoring
 from ordinary_rerun import check_effects
 from ordinary_resume import wait_for
 from ordinary_retry import now_ms, wait_until_eligible
@@ -25,9 +25,10 @@ import sys
 from pathlib import Path
 from flow_sdk.local import LocalRunIncomplete, resume
 
-source, cas, placement = sys.argv[1:]
+source, cas, placement, yaml = sys.argv[1:]
 try:
-    report = resume(source, postgres=True, artifact_root=cas, placement=json.loads(Path(placement).read_bytes()))
+    report = resume(source, postgres=True, artifact_root=cas, placement=json.loads(Path(placement).read_bytes()),
+                    yaml=yaml or None)
 except LocalRunIncomplete as error:
     print(json.dumps(error.report))
     sys.exit(1)
@@ -36,7 +37,7 @@ print(json.dumps(report))
 
 
 class Case:
-    def __init__(self, journey, name, body, retry=RETRY, *, independent=False):
+    def __init__(self, journey, name, body, retry=RETRY, *, independent=False, yaml=False):
         self.journey, self.name = journey, name
         journey.sql("postgres", f"CREATE DATABASE {name}")
         self.cwd = journey.root / name
@@ -46,13 +47,8 @@ class Case:
         )
         self.cas.mkdir(mode=0o700)
         self.env = journey.flow_env(name)
-        self.text = DAG.replace("RETRY_PIN", f", retry={retry!r}" if retry else "")
-        self.text = self.text.replace("RECOVERY_BODY", body)
-        self.tasks = TASKS
-        if independent:
-            self.text += INDEPENDENT
-            self.tasks = (*self.tasks, "independent")
-        self.source.write_text(self.text, encoding="utf-8")
+        self.authoring = Authoring(self.source, retry, body, independent=independent, yaml=yaml)
+        self.tasks = (*TASKS, "independent") if independent else TASKS
         (self.cwd / "seed").write_text("original" * (80 * 1024), encoding="utf-8")
 
     def place(self, expected=None, *, qualified=True):
@@ -70,7 +66,7 @@ class Case:
         if action == "inspect":
             return [self.journey.flow, action, "--postgres"]
         return [self.journey.flow, action, self.source, "--postgres",
-                "--artifact-root", self.cas, "--placement", self.policy]
+                "--artifact-root", self.cas, "--placement", self.policy, *self.authoring.args()]
 
     def report(self, action, *, code=0):
         return json.loads(self.journey.command(
@@ -121,12 +117,11 @@ def check_replacement(case):
     case.place(qualified=False)
     case.refuse("run", "impossible configuration")
     case.place()
-    case.source.write_text(case.text.replace(repr(RETRY), repr({**RETRY, "max_retries": 2})),
-                           encoding="utf-8")
+    case.authoring.write({**RETRY, "max_retries": 2})
     case.refuse("run", "fixed one-retry policy")
     require(case.journey.sql(case.name, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t"
             and not list(case.cas.iterdir()), "fresh refusal wrote state")
-    case.source.write_text(case.text, encoding="utf-8")
+    case.authoring.write(RETRY)
 
     release = case.cwd / "release"
     with subprocess.Popen(case.args("run"), cwd=case.cwd, env=case.env, stdout=subprocess.PIPE,
@@ -144,7 +139,7 @@ def check_replacement(case):
                     "independent branch did not complete")
             case.place(1)
             sdk = [case.journey.flow.with_name("python"), "-I", "-c", SDK,
-                   case.source, case.cas, case.policy]
+                   case.source, case.cas, case.policy, case.authoring.manifest or ""]
             with subprocess.Popen(sdk, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as replacement:
                 try:
@@ -172,15 +167,10 @@ def check_replacement(case):
             "retry or input was rebound")
     case.place(2, qualified=False)
     case.refuse("resume", "impossible configuration")
+    case.place(1)
+    case.refuse("resume", "could not confirm placement activation")
     case.place(2)
-    for changed in (
-        case.text + "\n# source drift\n",
-        case.text.replace(repr(RETRY), repr({"delay_ms": DELAY + 1})),
-        case.text.replace('output_codec="json"', 'output_codec={"id":"json","max_bytes":2097152}'),
-    ):
-        case.source.write_text(changed, encoding="utf-8")
-        case.refuse("resume", "could not confirm placement activation")
-    case.source.write_text(case.text, encoding="utf-8")
+    case.authoring.refuse_drift(case, "could not confirm placement activation")
     backup = case.cwd / "original-object"
     blob.rename(backup)
     try:
@@ -192,6 +182,7 @@ def check_replacement(case):
     finally:
         backup.replace(blob)
     require(case.native() == pending, "refused changes replaced policy or retry history")
+    check_effects(case.cwd, {"producer": 1, "recover": 1, "independent": 1})
     (case.cwd / "seed").write_text("wrong if recomputed", encoding="utf-8")
     require(now_ms() < due, "early replacement missed the delay")
     early = case.report("resume", code=1)
@@ -215,7 +206,7 @@ def check_replacement(case):
             and settled["pins"] == before["pins"] and settled["codec"] == before["codec"],
             "success revised the policy, initial receipt or native retry history")
     check_effects(case.cwd, {"producer": 1, "recover": 2, "consumer": 1, "independent": 1})
-    case.source.unlink()
+    case.authoring.remove()
     case.policy.unlink()
     case.cas.rename(case.cwd / "offline-cas")
     require(case.report("inspect") == final and case.native() == settled,
@@ -257,19 +248,21 @@ def check_loss(case):
     print("PostgreSQL placed JSON retry: unknown loss stayed held")
 
 
-def check(journey):
+def check(journey, *, yaml=False):
     body = CLASSIFIED.replace("if count == 2:", "if count == 1:").replace(
         "if count <= 2:", "if count == 1:",
     )
-    check_replacement(Case(journey, "pg_retry_replace", body, independent=True))
-    check_exhaustion(Case(journey, "pg_retry_exhausted", "    raise RetryTask()", {"delay_ms": 1000}))
-    check_loss(Case(journey, "pg_retry_loss", "    import os\n    os._exit(23)"))
+    check_replacement(Case(journey, "pg_retry_replace", body, independent=True, yaml=yaml))
+    check_exhaustion(Case(journey, "pg_retry_exhausted", "    raise RetryTask()", {"delay_ms": 1000},
+                          yaml=yaml))
+    check_loss(Case(journey, "pg_retry_loss", "    import os\n    os._exit(23)", yaml=yaml))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default=POSTGRES_IMAGE)
+    parser.add_argument("--yaml", action="store_true", help="declare the same DAG in YAML")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     docker = shutil.which("docker")
@@ -288,8 +281,9 @@ def main():
         ).strip()
         require(image.startswith("sha256:"), "expected a cached image ID")
         with journey.server(image, expected_major=expected_postgres_major()) as version:
-            check(journey)
-    print(f"PASS installed placed PostgreSQL JSON retry (server_version_num={version}): {wheel}")
+            check(journey, yaml=args.yaml)
+    print(f"PASS installed placed PostgreSQL JSON retry ({'YAML' if args.yaml else 'Python'}, "
+          f"server_version_num={version}): {wheel}")
 
 
 if __name__ == "__main__":

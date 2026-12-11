@@ -94,8 +94,8 @@ retained bytes for pending consumers. Inspection is metadata-only and works
 with both files and the CAS offline. A failed producer or a missing or
 corrupt required blob prevents the consumer body from running.
 
-YAML JSON is available on unconfigured `run` and `resume`. Configured
-placement, linked rerun/repair, named output slots, pickle, and custom codecs
+YAML JSON is available on `run` and `resume`, with or without configured
+placement. Linked rerun/repair, named output slots, pickle, and custom codecs
 are outside this route.
 
 ### Explain and configure placement
@@ -122,10 +122,38 @@ before committing the replacement. Existing claims and accepted results keep
 their original authority. Retained inspection needs neither authoring file
 nor the placement JSON.
 
-The SDK accepts `yaml=...` and `placement=...` together on `explain`, `run`,
-and `resume`. Use this placement route for ordinary `all_success` tasks;
-it does not combine with `all_done`, deadlines, artifacts, or linked
-execution. Leave the worker count unset when supplying placement.
+The SDK accepts `yaml=...` and `placement=...` together on scalar/control
+`explain`, `run`, and `resume`. Use placement with ordinary `all_success`
+tasks; it does not combine with `all_done`, deadlines, or linked execution.
+Leave the worker count unset when supplying placement.
+
+### Replace the cohort of a placed JSON DAG
+
+For a YAML DAG with a built-in JSON v1 `output_codec`, pass both
+`--artifact-root` and `--placement` on `run` and `resume`:
+
+```sh
+flow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS" \
+  --placement placement.json
+flow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS" \
+  --placement replacement.json
+```
+
+On dedicated Unix-socket PostgreSQL use `--postgres` in place of `--db`.
+Set `expected_revision` in the replacement policy to the active
+`placement_revision`. An admitted attempt keeps its original fence.
+A changed YAML file, Python file, or codec contract, missing or corrupt
+required bytes, or a stale revision prevents the replacement from admitting
+new work. Inspection still works with the authoring files, policy and CAS
+offline.
+
+To retry a classified failure, add `retry: {delay_ms: 1000}` to the
+dependent's YAML declaration and raise `RetryTask` in its Python body.
+The next attempt uses the replacement cohort and the same accepted input
+after the original eligibility time. Unknown outcomes remain held.
+Placed JSON on SQLite supports the existing bounded retry budget and
+backoff options; PostgreSQL permits one fixed-delay retry. Placed JSON does
+not support `--max-attempts` or prospective `explain`.
 
 ### Run a control-only join after a definitive failure
 

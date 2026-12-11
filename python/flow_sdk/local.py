@@ -87,7 +87,7 @@ _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix milli
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
-_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without --max-attempts"
+_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary run/resume with built-in JSON v1, without --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
@@ -1514,11 +1514,10 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
-    if yaml is not None and (objects or artifact_root is not None) and (
-        not objects or artifact_root is None or placement is not None
-        or command not in ("run", "resume")
+    if yaml is not None and (
+        objects != (artifact_root is not None) or (objects and command not in ("run", "resume"))
     ):
-        raise ValueError("YAML output_codec requires unconfigured run or resume with --artifact-root")
+        raise ValueError("YAML output_codec requires ordinary run or resume with --artifact-root")
     placed_json = placement is not None and artifact_root is not None
     if placed_json and (
         not objects or any(
@@ -2263,10 +2262,9 @@ def run(
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     Pass ``yaml=PATH`` to use an ordinary YAML DAG over unadorned functions.
-    YAML can explicitly declare built-in JSON v1 ``output_codec`` for
-    unconfigured execution with a private artifact root. Scalar YAML
-    supports configured placement; ``deadline_at_ms`` requires
-    unconfigured scalar execution.
+    YAML can explicitly declare built-in JSON v1 ``output_codec`` with a
+    private artifact root, with or without placement. ``deadline_at_ms``
+    requires unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
@@ -2280,12 +2278,14 @@ def run(
     ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
-    Local Unix-socket PostgreSQL runs support built-in JSON v1 with a private
-    artifact_root, but not retries, deadlines or max_attempts.
+    Unconfigured local Unix-socket PostgreSQL JSON runs do not support
+    retries, deadlines or max_attempts.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root for ordinary Python built-in JSON v1 on
-    SQLite or local Unix-socket PostgreSQL, without retries or max_attempts.
+    placement can use artifact_root for ordinary built-in JSON v1 on SQLite
+    or local Unix-socket PostgreSQL, without max_attempts. Configured JSON
+    permits classified retries: SQLite supports bounded fixed or exponential
+    policies; PostgreSQL supports one fixed-delay retry.
     A configured report includes the active
     placement_revision.
     In a scalar Python SQLite DAG, with or without placement, one root can
@@ -3240,8 +3240,8 @@ def resume(
     require the original local CAS bytes for pending consumers.
     For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
-    YAML continuation supports configured placement for scalar/control plans.
-    For unconfigured YAML JSON, pass the original artifact root as well.
+    For YAML JSON, pass the original artifact root as well. If placed, pass
+    the complete replacement policy with the current expected revision.
     YAML does not support deferral.
 
     A due deferral receives its retained checkpoint. With placement, the

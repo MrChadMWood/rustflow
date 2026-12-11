@@ -208,7 +208,7 @@ add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
 
 #### Place a Python JSON object graph
 
-On stock SQLite or dedicated local Unix-socket PostgreSQL, a Python DAG using
+On stock SQLite or dedicated local Unix-socket PostgreSQL, an ordinary DAG using
 built-in JSON v1 managed returns may combine `--placement` with
 `--artifact-root`. Use the same private artifact root
 for each command. Scalar tasks can coexist in the graph. Placement rules name
@@ -250,9 +250,10 @@ Worker loss remains held; codec and storage failures do not schedule retries.
 Configured PostgreSQL JSON accepts `retry={"delay_ms": 1000}` for one
 fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 
-Configured JSON supports required-success graphs. It does not include
-`--max-attempts`, legacy byte artifacts, pickle, custom codecs, YAML,
-prospective object `explain`, linked execution, or shared storage.
+Configured JSON supports required-success graphs, including
+[ordinary YAML declarations](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
+It does not include `--max-attempts`, legacy byte artifacts, pickle, custom
+codecs, prospective object `explain`, linked execution, or shared storage.
 PostgreSQL placed JSON byte restoration does not restore the database.
 
 ### Bounded local bytes on SQLite

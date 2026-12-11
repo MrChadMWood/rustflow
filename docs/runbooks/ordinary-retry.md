@@ -81,10 +81,12 @@ put the same literal policy under its producer instead of decorating the
 function. Pass `--yaml` on run and resume (or `yaml=` in the SDK); the original
 manifest bytes must match as well as the Python bytes. The policy is not
 supported on YAML selected rerun or linked resume.
+For YAML JSON, see [retry after replacing a placed cohort](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
 
 ### Use a bounded retry budget on ordinary SQLite
 
-For an unconfigured SQLite scalar or managed-object run, opt into more retries with
+For an unconfigured SQLite scalar run or an ordinary SQLite managed-object run
+(including placed JSON), opt into more retries with
 `retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"}`.
 `max_retries` counts retries **after** the initial attempt (one through three;
 default one). `backoff` is `"fixed"` (default) or `"exponential"`. The latter
@@ -100,7 +102,7 @@ failure even if codec code raised `RetryTask`. Object plans with any retry
 declaration cannot use linked rerun.
 
 Non-default policies are refused on PostgreSQL, legacy bytes-artifact,
-configured placement, materialization, and linked rerun routes. There is no
+configured scalar placement, materialization, and linked rerun routes. There is no
 jitter. Uncertain loss still does not authorize repetition.
 
 ### Set an absolute cutoff on a task

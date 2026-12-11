@@ -120,7 +120,7 @@ retain their separate execution limits.
 
 ## Place built-in JSON objects on the same host
 
-An ordinary required-success Python DAG can combine `--postgres`,
+An ordinary required-success Python or YAML DAG can combine `--postgres`,
 `--artifact-root /absolute/private/cas` and `--placement FILE` for built-in
 JSON v1. Use a dedicated database and the same private CAS for run and
 exact resume. See [placed JSON](local-preview.md#place-a-python-json-object-graph)
@@ -129,7 +129,9 @@ accepted input bytes outside SQL and rechecks the exact task cut in the
 policy transaction before registering workers. A previously admitted worker
 can still accept its result with its original fence after policy replacement.
 With configured JSON placement, `@task(retry={"delay_ms": 1000})` opts a task
-into one fixed-delay retry on an explicit `RetryTask` failure. The original
+into one fixed-delay retry on an explicit `RetryTask` failure. A
+[placed YAML declaration](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag)
+uses `retry: {delay_ms: 1000}`. The original
 fence can record the failure after replacement; early resume preserves the
 original eligibility time and accepted inputs. The next attempt uses current
 placement. Unknown loss stays held. Extended policies and retries on the

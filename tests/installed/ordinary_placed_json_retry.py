@@ -53,6 +53,19 @@ def consumer(result):
     assert result == {"items": ["original" * (80 * 1024), False, None]}
     return 42
 """
+MANIFEST = """\
+schema_version: 1
+dag_id: placed_json_retry
+producers:
+  producer: {callable: tasks.producer, output_codec: PRODUCER_CODEC}
+  recover:
+    callable: tasks.recover
+    inputs: {value: {task: producer, output: result}}
+    output_codec: json
+RETRY_PIN  consumer:
+    callable: tasks.consumer
+    inputs: {result: {task: recover, output: result}}
+"""
 CLASSIFIED = """\
     if count == 2:
         from time import monotonic, sleep
@@ -70,9 +83,10 @@ import sys
 from pathlib import Path
 from flow_sdk.local import LocalRunIncomplete, resume
 
-source, db, cas, placement = sys.argv[1:]
+source, db, cas, placement, yaml = sys.argv[1:]
 try:
-    report = resume(source, db, artifact_root=cas, placement=json.loads(Path(placement).read_bytes()))
+    report = resume(source, db, artifact_root=cas, placement=json.loads(Path(placement).read_bytes()),
+                    yaml=yaml or None)
 except LocalRunIncomplete as error:
     print(json.dumps(error.report))
     sys.exit(1)
@@ -80,21 +94,64 @@ print(json.dumps(report))
 """
 
 
+class Authoring:
+    def __init__(self, source, retry, body, *, independent, yaml):
+        self.source = source
+        self.manifest = source.with_suffix(".yaml") if yaml else None
+        self.retry, self.body, self.independent = retry, body, independent
+        self.write(retry)
+
+    def write(self, retry, *, producer_limit=None):
+        codec = {"id": "json", "max_bytes": producer_limit} if producer_limit else "json"
+        text = DAG.replace("RECOVERY_BODY", self.body)
+        if self.independent:
+            text += INDEPENDENT
+        if self.manifest is None:
+            text = text.replace('output_codec="json"', f"output_codec={codec!r}", 1)
+            text = text.replace("RETRY_PIN", f", retry={retry!r}" if retry else "")
+        else:
+            text = "".join(line for line in text.splitlines(keepends=True) if not line.startswith("@task"))
+            text = text.replace("import RetryTask, task\n", "import RetryTask\n")
+            manifest = MANIFEST.replace("PRODUCER_CODEC", json.dumps(codec))
+            manifest = manifest.replace("RETRY_PIN", f"    retry: {json.dumps(retry)}\n" if retry else "")
+            if self.independent:
+                manifest += "  independent: {callable: tasks.independent}\n"
+            self.manifest.write_text(manifest, encoding="utf-8")
+        self.source.write_text(text, encoding="utf-8")
+
+    def args(self):
+        return ["--yaml", self.manifest] if self.manifest else []
+
+    def refuse_drift(self, case, error):
+        for path in (self.source, self.manifest):
+            if path is None:
+                continue
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n# exact source drift\n")
+            case.refuse("resume", error)
+            path.write_bytes(original)
+        self.write({**self.retry, "delay_ms": self.retry["delay_ms"] + 1})
+        case.refuse("resume", error)
+        self.write(self.retry, producer_limit=2097152)
+        case.refuse("resume", error)
+        self.write(self.retry)
+
+    def remove(self):
+        self.source.unlink()
+        if self.manifest is not None:
+            self.manifest.unlink()
+
+
 class Case:
-    def __init__(self, root, flow, python, env, retry, body, *, independent=False):
+    def __init__(self, root, flow, python, env, retry, body, *, independent=False, yaml=False):
         root.mkdir()
         self.cwd, self.flow, self.python, self.env = root, flow, python, env
         self.source, self.db, self.cas, self.policy = (
             root / name for name in ("dag.py", "run.sqlite", "cas", "policy.json")
         )
         self.cas.mkdir(mode=0o700)
-        self.text = DAG.replace("RETRY_PIN", f", retry={retry!r}" if retry else "")
-        self.text = self.text.replace("RECOVERY_BODY", body)
-        self.tasks = TASKS
-        if independent:
-            self.text += INDEPENDENT
-            self.tasks = (*self.tasks, "independent")
-        self.source.write_text(self.text, encoding="utf-8")
+        self.authoring = Authoring(self.source, retry, body, independent=independent, yaml=yaml)
+        self.tasks = (*TASKS, "independent") if independent else TASKS
         (root / "seed").write_text("original" * (80 * 1024), encoding="utf-8")
 
     def place(self, revision=None, *, qualified=True):
@@ -109,7 +166,7 @@ class Case:
 
     def args(self, action):
         return [self.flow, action, self.source, "--db", self.db,
-                "--artifact-root", self.cas, "--placement", self.policy]
+                "--artifact-root", self.cas, "--placement", self.policy, *self.authoring.args()]
 
     def report(self, action, *, code=0):
         args = [self.flow, "inspect", "--db", self.db] if action == "inspect" else self.args(action)
@@ -157,14 +214,17 @@ def waiting(report, native, intervals):
 
 
 def check_replacement(case):
+    retry = case.authoring.retry
+    exponential = retry.get("backoff") == "exponential"
+    next_delay = 2 * DELAY if exponential else DELAY
     case.place(qualified=False)
     case.refuse("run", b"impossible configuration")
     case.place()
     case.refuse("run", b"without retries", postgres=True)
-    case.source.write_text(case.text.replace("'max_retries': 2", "'max_retries': 0"), encoding="utf-8")
-    case.refuse("run", b"max_retries")
+    case.authoring.write({**retry, "max_retries": 0})
+    case.refuse("run", b"YAML_INVALID_RETRY_POLICY" if case.authoring.manifest else b"max_retries")
     require(not case.db.exists() and not list(case.cas.iterdir()), "fresh refusal wrote state")
-    case.source.write_text(case.text, encoding="utf-8")
+    case.authoring.write(retry)
 
     first = case.report("run", code=1)
     original = case.native()
@@ -174,7 +234,7 @@ def check_replacement(case):
             and first["tasks"]["independent"]["status"] == "succeeded"
             and first["tasks"]["independent"]["value"] is None,
             "known failure stranded the independent branch or accepted a result")
-    require(next(row for row in original["pins"] if row[0] == "recover")[-3:] == (DELAY, 2, 1),
+    require(next(row for row in original["pins"] if row[0] == "recover")[-3:] == (DELAY, 2, exponential),
             "native retry policy changed")
     (case.cwd / "seed").write_text("wrong if recomputed", encoding="utf-8")
 
@@ -183,21 +243,19 @@ def check_replacement(case):
     case.place(9)
     case.refuse("resume", b"could not confirm placement activation")
     case.place(1)
-    for edited in (
-        case.text + "\n# source drift\n",
-        case.text.replace("'max_retries': 2", "'max_retries': 1"),
-        case.text.replace('output_codec="json"', 'output_codec={"id":"json","max_bytes":2097152}'),
-    ):
-        case.source.write_text(edited, encoding="utf-8")
-        case.refuse("resume", b"could not confirm placement activation")
-    case.source.write_text(case.text, encoding="utf-8")
+    case.authoring.refuse_drift(case, b"could not confirm placement activation")
     saved = case.cwd / "original-object"
     blob.rename(saved)
     try:
         case.refuse("resume", b"verified bytes in a trusted root")
+        exact = saved.read_bytes()
+        blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+        blob.chmod(0o400)
+        case.refuse("resume", b"verified bytes in a trusted root")
     finally:
-        saved.rename(blob)
+        saved.replace(blob)
     require(case.native() == original, "failed preflight changed native pins, receipts or attempts")
+    check_effects(case.cwd, {"producer": 1, "recover": 1, "independent": 1})
 
     require(now_ms() < eligible, "early replacement missed the first delay")
     early = case.report("resume", code=1)
@@ -205,6 +263,8 @@ def check_replacement(case):
     require(early == {**first, "placement_revision": 2}, "early replacement changed task state")
     require({**after_early, "head": original["head"], "workers": original["workers"]} == original,
             "early replacement changed more than placement")
+    case.refuse("resume", b"could not confirm placement activation")
+    require(case.native() == after_early, "stale replacement changed the active cohort")
     wait_until_eligible(eligible, max_delay_ms=DELAY)
 
     case.place(2)
@@ -215,7 +275,8 @@ def check_replacement(case):
             wait_for(case.cwd / "started", old)
             in_flight = case.native()
             case.place(3)
-            sdk = [case.python, "-I", "-c", SDK, case.source, case.db, case.cas, case.policy]
+            sdk = [case.python, "-I", "-c", SDK, case.source, case.db, case.cas, case.policy,
+                   case.authoring.manifest or ""]
             with subprocess.Popen(sdk, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as replacement:
                 try:
@@ -237,9 +298,9 @@ def check_replacement(case):
         _, stderr = old.communicate(timeout=20)
         require(old.returncode == 1, f"retired worker did not record the failure: {stderr!r}")
     after_second = case.native()
-    due = waiting(second, after_second, [DELAY, 2 * DELAY])
+    due = waiting(second, after_second, [DELAY, next_delay])
     require(after_second["accepted"] == original["accepted"], "replacement changed accepted input")
-    wait_until_eligible(due, max_delay_ms=2 * DELAY)
+    wait_until_eligible(due, max_delay_ms=next_delay)
 
     case.place(4)
     final = case.report("resume")
@@ -261,12 +322,12 @@ def check_replacement(case):
             and (settled["pins"], settled["codec"]) == (original["pins"], original["codec"]),
             "settlement changed retained policy, codec, or accepted input")
     check_effects(case.cwd, {"producer": 1, "recover": 3, "consumer": 1, "independent": 1})
-    case.source.unlink()
+    case.authoring.remove()
     case.policy.unlink()
     case.cas.rename(case.cwd / "offline-cas")
     require(case.report("inspect") == final and case.native() == settled,
             "source-free inspection changed settled evidence")
-    print("placed JSON retry: retained both delays and original input across revisions 1–5")
+    print("placed JSON retry: retained retry timing and original input across revisions 1–5")
 
 
 def check_terminal(case, *, lost=False):
@@ -311,18 +372,22 @@ def check_exhaustion(case, delay):
     print("placed JSON retry: exhausted budget did not reopen")
 
 
-def check(root, flow, python, env):
-    check_replacement(Case(root / "replacement", flow, python, env, RETRY, CLASSIFIED, independent=True))
-    check_terminal(Case(root / "zero", flow, python, env, None, "    raise RetryTask()"))
+def check(root, flow, python, env, *, yaml=False):
+    retry = {"delay_ms": DELAY, "max_retries": 2} if yaml else RETRY
+    check_replacement(Case(root / "replacement", flow, python, env, retry, CLASSIFIED,
+                           independent=True, yaml=yaml))
+    check_terminal(Case(root / "zero", flow, python, env, None, "    raise RetryTask()", yaml=yaml))
     delay = 1000
     check_exhaustion(Case(root / "exhausted", flow, python, env, {"delay_ms": delay},
-                          "    raise RetryTask()"), delay)
-    check_terminal(Case(root / "loss", flow, python, env, RETRY, "    import os\n    os._exit(23)"), lost=True)
+                          "    raise RetryTask()", yaml=yaml), delay)
+    check_terminal(Case(root / "loss", flow, python, env, retry, "    import os\n    os._exit(23)",
+                        yaml=yaml), lost=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
+    parser.add_argument("--yaml", action="store_true", help="declare the same DAG in YAML")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -334,8 +399,8 @@ def main():
         require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        check(root, flow, python, env)
-    print(f"PASS installed ordinary placed JSON retry (SQLite): {wheel}")
+        check(root, flow, python, env, yaml=args.yaml)
+    print(f"PASS installed ordinary placed JSON retry (SQLite, {'YAML' if args.yaml else 'Python'}): {wheel}")
 
 
 if __name__ == "__main__":

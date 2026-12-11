@@ -126,10 +126,11 @@ def check_scope(case):
         *case.authoring, *(["--postgres"] if case.pg else ["--from-db", case.db]),
         "--artifact-root", case.cas, "--task", "z_consumer", "--dry-run",
     ]
-    scope_error = "YAML output_codec requires unconfigured run or resume with --artifact-root"
+    scope_error = "YAML output_codec requires ordinary run or resume with --artifact-root"
     for verb, args, error in (
         ("run", [*case.authoring, *case.storage], scope_error),
-        ("run", [*case.execution, "--placement", placement], scope_error),
+        ("run", [*case.execution, "--placement", placement, "--max-attempts", "1"],
+         "without --max-attempts" if not case.pg else "no --max-attempts"),
         ("resume-linked", case.execution, scope_error),
         ("rerun", rerun, scope_error),
         ("rerun", [*rerun, "--repair-source", python, "--repair-task", "z_consumer"],
