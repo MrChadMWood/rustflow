@@ -132,14 +132,20 @@ def stage_daily_python(root, python, engine):
     ))
     executable, stdlib = Path(executable), Path(stdlib)
     check(executable.is_absolute() and stdlib.is_absolute(), "expected absolute Python paths")
-    for binary in [executable, *sorted((stdlib / "lib-dynload").glob("*.so"))]:
+    # The headless runner never imports Tk. Some compatible Python builds
+    # ship the optional extension without its system GUI libraries.
+    extensions = sorted(
+        binary for binary in (stdlib / "lib-dynload").glob("*.so")
+        if not binary.name.startswith("_tkinter.")
+    )
+    for binary in [executable, *extensions]:
         stage_dependencies(root, binary, absolute_libraries=True)
     installed = root / executable.relative_to("/")
     installed.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(executable, installed)
     installed.chmod(0o555)
     shutil.copytree(stdlib, root / stdlib.relative_to("/"),
-                    ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
+                    ignore=shutil.ignore_patterns("site-packages", "__pycache__", "_tkinter.*.so"))
     venv = root / "daily-venv"
     (venv / "bin").mkdir(parents=True)
     (venv / "bin/python").symlink_to(executable)
