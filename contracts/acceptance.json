@@ -176,10 +176,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "FLOW_BINARY=\"$FLOW\" FLOW_PINNED_OBSERVATION_TEST_BINARY=\"$PINNED_READER\" PYTHONPATH=python python3.14 -B -m unittest tools.tests.test_standard_observation_journey && python3.14 -ISB -c 'import sys; sys.path.insert(0, \".\"); from tools.tests.installed_observation_reader import main; main()' --live",
-        "covers": "The native CLI and installed opt-in reader ingest RunEvent, JobEvent and DatasetEvent in a local catalog. Local unsealed tails do not advance applied progress; a sealed rotation applies once across overlapping requests, and late events preserve slots and raw facets. A retained S3 version wins over a newer object at the same key with one exact GET and no replay GET. Malformed segments preserve prior progress. Imported COMPLETE grants no native authority.",
-        "limitations": "Bounded Linux fixture with local SQLite and disposable HTTPS MinIO. It covers sealed local files, not live mutable tailing, the full producer/facet/provider matrix, or a public S3 selector/listener.",
-        "inputs": "Exact staged native CLI (FLOW), a built indexed_lineage_snapshot native test executable (PINNED_READER), and the opt-in reader and setup executable from the same source cut; cached HTTPS MinIO and Botocore, Linux role/network isolation, and CPython 3.14. See docs/development/openlineage-observation.md."
+        "command": "FLOW_INSTALLED_OBSERVATION=\"$INSTALLED_FLOW\" \"$INSTALLED_PYTHON\" -B -m unittest tools.tests.test_standard_observation_journey && python3.14 -ISB -c 'import sys; sys.path.insert(0, \".\"); from tools.tests.installed_observation_reader import main; main()' --live",
+        "covers": "The stock installed CLI and SDK enroll a local source and ingest RunEvent, JobEvent and DatasetEvent. Incomplete tails do not advance applied progress; sealed rotation applies once across overlapping requests, and late events retain their original bytes and provenance. Malformed or crossed inputs preserve applied progress and observation replay requires no live source. A separate opt-in S3 reader selects the exact retained version with one GET and no replay GET. Imported COMPLETE grants no native authority.",
+        "limitations": "One registered stock local source on Linux x86-64, Btrfs and the verified SQLite build. Separate S3 coverage uses disposable HTTPS MinIO. Live mutable tailing, the full producer/facet/provider matrix and a public S3 selector/listener remain unqualified.",
+        "inputs": "Exact wheel-installed flow and Python with the matching installed SDK, private Btrfs TMPDIR, plus same-cut opt-in reader and setup fixture, cached HTTPS MinIO and Botocore, and Linux role/network isolation for S3. See docs/development/openlineage-observation.md."
       }
     },
     {
@@ -2114,10 +2114,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "PYTHONPATH=python FLOW_BINARY=\"${FLOW_BINARY:?set the exact source-built flow binary}\" python3 -B tools/project.py test-tools --case test_standard_observation_journey.StandardObservationJourney.test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths --case test_standard_observation_journey.StandardObservationJourney.test_ordered_replacement_is_whole_and_history_remains",
-        "inputs": "Run from the repository root with the source SDK, Python 3, private TMPDIR and an absolute FLOW_BINARY pointing to the matching source-built flow CLI, not a wheel. See docs/development/openlineage-observation.md. These selectors do not require the separate pinned reader binary.",
+        "command": "FLOW_INSTALLED_OBSERVATION=\"$INSTALLED_FLOW\" \"$INSTALLED_PYTHON\" -B -m unittest tools.tests.test_standard_observation_journey.StandardObservationJourney.test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths tools.tests.test_standard_observation_journey.StandardObservationJourney.test_ordered_replacement_is_whole_and_history_remains",
+        "inputs": "Run from the repository root with matching stock wheel-installed flow and Python, the installed SDK and a private Btrfs TMPDIR. See docs/development/openlineage-observation.md.",
         "covers": "Accept a newly published segment with older event times after a COMPLETE record, using publication progress rather than an event-time watermark. With the producer removed, fresh SQLite inspection retains COMPLETE and exposes the late edge with its original timestamp and one exact occurrence ID; offline intent replay returns the original receipts without duplication. A higher ordinal at an older event time replaces a whole facet while the superseded raw event remains readable.",
-        "limitations": "Bounded local indexed OpenLineage ingestion and retained SQLite observation history only. Does not verify late-event Parquet export, compaction, static catalog export, remote providers or an installed observation route."
+        "limitations": "Bounded stock local indexed OpenLineage ingestion and retained SQLite observation history. Late-event Parquet export, compaction, static catalog export and remote providers are outside this binding."
       }
     },
     {

@@ -115,7 +115,20 @@ class PublicScheduleBinding(unittest.TestCase):
                     f'-p flow-cli --test schedule_operator {case} -- --ignored --exact'
                 )
                 if acceptance_id == 'R32-E':
+                    daily_source = target.with_suffix('') / 'ordinary_catchup.rs'
+                    for name in (
+                        'catchup_preserves_request_order_and_holds',
+                        'pending_recovers_selectors_after_reply_loss',
+                        'skip_competes_with_admission',
+                        'skip_preserves_original_and_drains',
+                    ):
+                        self.assertRegex(
+                            daily_source.read_text(),
+                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_daily_{name}\(\)',
+                        )
                     expected += (
+                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
+                        '-p flow-cli --test schedule_operator wheel_installed_ordinary_daily -- --ignored'
                         f' && {mapped_ordered_load} --ordered-sensor "$installed_flow_local"'
                         f' && {mapped_ordered_load} --cross-run-sensor-static '
                         '"$installed_flow_local" "$detached"'
