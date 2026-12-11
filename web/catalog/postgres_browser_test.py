@@ -18,8 +18,12 @@ def check_materialization(host, fixture_log):
     assert root["native"] == expected["native"] and root["native"]["cut_kind"] == "selected-native-sha256"
     assert root["observation"] is None and root["archives"] == []
     assert root["coverage"]["archive_watermark"] is None and root["coverage"]["observed_watermark"] is None
+    assert set(path.name for path in host.iterdir()) == {"catalog"}
     for path in (host / "catalog").rglob("*.json"):
-        assert b"postgres-catalog-private-payload" not in path.read_bytes()
+        body = path.read_bytes()
+        assert all(marker not in body for marker in (
+            b"postgres-catalog-private-payload", b"ambient.invalid", b"catalog_static_reader",
+        ))
 
     with server(host) as url, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
@@ -32,7 +36,8 @@ def check_materialization(host, fixture_log):
             expect(snapshot).to_contain_text("One selected PostgreSQL run")
             expect(snapshot).to_contain_text("Native: partial; archive: unknown; observed: unknown")
             expect(snapshot).to_contain_text(expected["native"]["read_cut"])
-            for kind, entity in [("asset", "sales:Daily"), ("run", "local-materialization-v1")]:
+            for kind in ("asset", "run"):
+                entity = expected[kind]
                 page.get_by_label("Collection").select_option(kind)
                 page.get_by_label("Exact ID").fill(entity)
                 page.get_by_role("button", name="Find").click()
@@ -41,14 +46,16 @@ def check_materialization(host, fixture_log):
                 if kind == "asset":
                     expect(detail).to_contain_text(expected["materialization"])
                 else:
-                    expect(detail).to_contain_text(f'{expected["attempt"]}: accepted success (task producer)')
+                    expect(detail).to_contain_text(
+                        f'{expected["attempt"]}: accepted success (task {expected["task"]})'
+                    )
                 expect(detail.locator("h3 + p").last).to_have_text("Unknown")
                 expect(detail.get_by_role("button")).to_have_count(0)
             fixed = {url, *(url + f for f in ("catalog-v1.json", "catalog.js", "source.js", "catalog.css"))}
             prefix = url + f'generations/{root["generation"]}/pages/'
             assert sum(target == url + "catalog-v1.json" for _, target in requests) == 1
             assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
-    print("PostgreSQL operator static catalog: exact CLI generation, accepted run and materialization, GET-only")
+    print("Installed PostgreSQL static catalog: detached exact run, attempt and materialization, GET-only")
 
 
 def check_invocations(host, fixture_log):

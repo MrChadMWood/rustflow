@@ -6,21 +6,12 @@ use flow_model::{
     native_task::{Completion, Invocation, InvocationId, LossPolicy, OutcomeStatus, TaskCommands},
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
-#[cfg(feature = "operator-postgres-static-catalog")]
-use flow_store::{
-    native_artifacts::LocalArtifacts,
-    native_task::{
-        local_preview::NAMESPACE,
-        preview_materialization::{PreviewMaterialization, RUN},
-    },
-};
+use flow_store::native_task::preview_materialization::RUN;
 use flow_store_postgres::PostgresTasks;
 use std::time::Duration;
-#[cfg(feature = "operator-postgres-static-catalog")]
 use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, symlink},
     process::{Command, Stdio},
-    time::Instant,
 };
 
 fn connect(database: &str, role: &str) -> Client {
@@ -36,15 +27,15 @@ fn connect(database: &str, role: &str) -> Client {
 }
 
 #[test]
-#[cfg(feature = "operator-postgres-static-catalog")]
 #[ignore = "requires an empty catalog_static database on an isolated PostgreSQL 16.4 Unix socket"]
 fn postgres_static_generation() {
-    let cli = PathBuf::from(std::env::var_os("CATALOG_PG_FLOW").expect("source-built flow"));
+    let cli = PathBuf::from(std::env::var_os("CATALOG_PG_FLOW").expect("wheel-installed flow"));
     let profile_path = PathBuf::from(
         std::env::var_os("CATALOG_PG_PROFILE").expect("private, unserved fixture profile path"),
     );
     assert!(cli.is_absolute());
-    let cas = std::env::var_os("CATALOG_PG_CAS").expect("dedicated empty private CAS root");
+    let cas = PathBuf::from(std::env::var_os("CATALOG_PG_CAS").expect("private CAS root"));
+    let work = cas.parent().unwrap();
     let destination =
         PathBuf::from(std::env::var_os("CATALOG_PG_OUTPUT").expect("dedicated static docroot"));
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -58,39 +49,52 @@ fn postgres_static_generation() {
         "160004"
     );
     let asset = "sales:Daily";
-    let plan = PreviewMaterialization::new(
-        "producer",
-        &identity::blob_digest(b"static revision"),
-        asset,
+    let socket_dir = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
+    let source = work.join("producer.py");
+    fs::write(
+        &source,
+        "from flow_sdk.local import task\n\
+         @task(assets=['sales:Daily'])\n\
+         def producer():\n    return b'postgres-catalog-private-payload'\n",
     )
     .unwrap();
-    let mut writer =
-        PostgresTasks::initialize_preview_materialization(connect("postgres"), &plan).unwrap();
-    let deployment = writer.deployment().clone();
-    let worker = writer.register_worker("fixture-worker").unwrap();
-    let claim = writer
-        .claim_preview_materialization(&plan.invocation.id, &worker, 60000)
-        .unwrap()
+    let materialize = Command::new(&cli)
+        .env_clear()
+        .env(
+            "RUSTFLOW_POSTGRES_DSN",
+            format!(
+                "host='{}' dbname=catalog_static user=postgres",
+                socket_dir.display()
+            ),
+        )
+        .current_dir(work)
+        .stdin(Stdio::null())
+        .args(["materialize", "--postgres", "--artifact-root"])
+        .arg(&cas)
+        .arg(&source)
+        .output()
         .unwrap();
-    let cas_path = Path::new(&cas);
-    let artifacts = LocalArtifacts::initialize(cas_path, NAMESPACE).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let artifact = artifacts
-        .install(&b"postgres-catalog-private-payload"[..], 1024, deadline)
+    assert!(
+        materialize.status.success() && materialize.stderr.is_empty(),
+        "installed materialize failed: {}",
+        materialize.status
+    );
+    let report: Value = serde_json::from_slice(&materialize.stdout).unwrap();
+    assert_eq!(report["task"], "producer");
+    assert_eq!(report["asset"], asset);
+    assert_eq!(report["status"], "succeeded");
+    let row = admin
+        .query_one(
+            "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE active",
+            &[],
+        )
         .unwrap();
-    let bundle = plan.bundle(artifact).unwrap();
-    let completion = Completion {
-        fence: claim.fence,
-        commit: "static-materialized".into(),
-        status: bundle.status(),
-        outcome: bundle.outcome_digest(),
+    let deployment = flow_model::native_task::Deployment {
+        namespace: row.get(0),
+        incarnation: row.get(1),
     };
-    writer
-        .complete_local_materializations(&completion, &bundle, &artifacts, 1024, deadline)
-        .unwrap();
-    drop(writer);
-    drop(artifacts);
-    fs::rename(cas_path, cas_path.with_extension("offline")).unwrap();
+    fs::remove_file(source).unwrap();
+    fs::rename(&cas, cas.with_extension("offline")).unwrap();
     admin
         .batch_execute(
             "CREATE ROLE catalog_static_reader LOGIN NOINHERIT;
@@ -129,6 +133,16 @@ fn postgres_static_generation() {
         .unwrap()
         .get(0);
     assert!(acl_ok, "fixture role has excess grants");
+    assert_eq!(
+        reader
+            .execute(
+                "UPDATE flow_native_v1.deployment SET active = false WHERE false",
+                &[]
+            )
+            .unwrap_err()
+            .code(),
+        Some(&::postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
     let expected = PostgresTasks::inspect_preview_materialization(&mut reader, asset)
         .unwrap()
         .materialization
@@ -137,7 +151,10 @@ fn postgres_static_generation() {
         PostgresTasks::read_accepted_catalog_run(&mut reader, &deployment, RUN, &[asset.into()])
             .unwrap();
     assert_eq!(read.tasks.len(), 1);
-    assert_eq!(read.tasks[0].receipt.completion, completion);
+    let completion = &read.tasks[0].receipt.completion;
+    assert_eq!(completion.status, OutcomeStatus::Succeeded);
+    assert_eq!(report["materialization"]["commit"], completion.commit);
+    assert_eq!(report["materialization"]["id"], expected.id);
     assert_eq!(read.assets, [(asset.into(), expected.id.clone())]);
     drop(reader);
     let baseline = project_with_invocations(
@@ -150,7 +167,6 @@ fn postgres_static_generation() {
         Details::default(),
     )
     .unwrap();
-    let socket_dir = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
     let profile = json!({
         "version": 1,
         "socket_dir": socket_dir,
@@ -172,6 +188,11 @@ fn postgres_static_generation() {
             .env("PGUSER", "ambient")
             .env("PGDATABASE", "ambient")
             .env("PGSERVICE", "ambient")
+            .env(
+                "RUSTFLOW_POSTGRES_DSN",
+                "postgres://ambient.invalid/never-use",
+            )
+            .current_dir(work)
             .stdin(Stdio::null())
             .args(["catalog", "export-postgres"]);
         command
@@ -198,9 +219,24 @@ fn postgres_static_generation() {
         output
     };
     let assert_refused = |output: std::process::Output, diagnostic| {
-        assert!(!output.status.success(), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), diagnostic);
+        assert!(
+            !output.status.success(),
+            "invalid export unexpectedly succeeded"
+        );
+        assert!(output.stdout.is_empty(), "invalid export emitted stdout");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if diagnostic == "INVALID_ARGUMENTS" {
+            assert!(
+                !stderr.contains("--archive")
+                    && stderr.ends_with("flow: error: invalid command arguments; see --help\n"),
+                "invalid arguments were not redacted"
+            );
+        } else {
+            assert!(
+                stderr.trim() == format!("flow-local: {diagnostic}"),
+                "expected redacted diagnostic {diagnostic}"
+            );
+        }
     };
     let refuse = |bytes: &[u8], argument, diagnostic| {
         assert_refused(invoke(bytes, argument), diagnostic);
@@ -296,8 +332,19 @@ fn postgres_static_generation() {
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
 
     let output = invoke(profile_bytes.as_bytes(), None);
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(
+        output.status.success(),
+        "installed export failed: {}",
+        output.status
+    );
+    assert!(output.stderr.is_empty(), "installed export emitted stderr");
+    for marker in [
+        "postgres-catalog-private-payload",
+        "ambient.invalid",
+        "catalog_static_reader",
+    ] {
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(marker));
+    }
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["native"], baseline.root["native"]);
     let pointer = destination.join("catalog-v1.json");
@@ -317,7 +364,11 @@ fn postgres_static_generation() {
     println!(
         "CATALOG_PG_EXPECT {}",
         json!({"native": result["native"], "generation":result["generation"],
+               "run": RUN, "asset": asset, "task": report["task"], "commit": completion.commit,
                "materialization": expected.id, "attempt": completion.fence.attempt})
+    );
+    println!(
+        "Installed PostgreSQL materialize + export; invalid profiles and selections preserved the head and sole generation"
     );
 }
 

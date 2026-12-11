@@ -1,7 +1,10 @@
-//! Source-only, one-shot export using an owner-provisioned Unix-socket reader.
-use super::{Details, Error, NativeBackend, export_selected_with_invocations};
+//! One-shot export using an owner-provisioned Unix-socket reader.
+use super::catalog::publish_postgres_installed;
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
-use flow_model::native_task::{Deployment, valid_key};
+use flow_model::{
+    Error,
+    native_task::{Deployment, valid_key},
+};
 use flow_store::native_task::{local_preview::valid_preview_asset_key, preview_materialization};
 use flow_store_postgres::PostgresTasks;
 use serde::Deserialize;
@@ -67,7 +70,7 @@ impl Profile {
     }
 }
 
-pub(super) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
+pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
     let [profile, destination] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
@@ -79,22 +82,13 @@ pub(super) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         namespace: profile.namespace,
         incarnation: profile.deployment_incarnation,
     };
-    let (read, _) = PostgresTasks::read_catalog_export(
+    let read = PostgresTasks::read_accepted_catalog_run(
         &mut client,
         &deployment,
         &profile.run,
         &profile.assets,
-        &[],
     )
     .map_err(|_| SELECTION)?;
     drop(client);
-    export_selected_with_invocations(
-        NativeBackend::Postgres,
-        Path::new(destination),
-        &profile.run,
-        read,
-        None,
-        None,
-        Details::default(),
-    )
+    publish_postgres_installed(Path::new(destination), &profile.run, read)
 }

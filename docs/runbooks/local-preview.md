@@ -1137,6 +1137,22 @@ Serve the dedicated directory over static HTTP after the command exits.
 Both databases and the artifact store can be offline. Omit `--observation`
 for a native-only generation.
 
+#### Browse a dedicated PostgreSQL run with the engine stopped
+
+From the stock Linux wheel, export one exact accepted native run and, for
+`local-materialization-v1`, up to four selected accepted asset keys:
+
+```sh
+flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"
+```
+
+Use the [owner-private reader profile and SQL grants](../../web/catalog/README.md#export-accepted-native-postgresql-metadata-linux)
+with a verified Unix socket and a separate SELECT-only peer login. The
+profile pins the active deployment and selection. This command does not use
+`RUSTFLOW_POSTGRES_DSN` or the execution role. Serve the dedicated output
+directory over static HTTP once the export exits; the browser needs neither
+the source database nor the artifact store.
+
 #### Publish the supplied inputs of one exact SQLite materialization
 
 For the three-task scalar materialization chain, take `id` and `commit` from

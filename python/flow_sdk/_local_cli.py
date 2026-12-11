@@ -184,6 +184,12 @@ def main(argv=None):
         "--supplied-inputs", action="append", nargs=3, metavar=("ASSET", "MATERIALIZATION_ID", "COMMIT"),
         help="select the exact accepted SQLite scalar-chain asset and its supplied DATA inputs",
     )
+    export_postgres = catalog_commands.add_parser(
+        "export-postgres", help="publish a retained run from a dedicated PostgreSQL reader",
+        allow_abbrev=False,
+    )
+    export_postgres.add_argument("profile", metavar="PROFILE", help="absolute owner-private reader profile")
+    export_postgres.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
     export_capture = catalog_commands.add_parser(
         "export-capture", help="publish an exact retained SQLite delivery cut", allow_abbrev=False
     )
@@ -978,6 +984,10 @@ def main(argv=None):
                 [pins] = options.supplied_inputs
                 args.extend(("--supplied-inputs", *pins))
             request = args, None
+        elif options.command == "catalog" and options.operation == "export-postgres":
+            request = [
+                "__catalog_export_postgres", options.profile, os.path.abspath(options.directory),
+            ], None
         elif options.command == "catalog":
             request = [
                 "__catalog_export_capture",

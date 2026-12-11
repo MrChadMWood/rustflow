@@ -38,8 +38,6 @@ mod invocation_detail;
 #[cfg(target_os = "linux")]
 pub(crate) mod managed;
 mod observed;
-#[cfg(feature = "operator-postgres-static-catalog")]
-mod postgres;
 #[cfg(test)]
 mod postgres_fixture;
 #[cfg(all(
@@ -52,7 +50,11 @@ mod reconciled_sensor;
 #[derive(Clone, Copy)]
 enum NativeBackend {
     Sqlite,
-    #[cfg(any(test, feature = "operator-postgres-static-catalog"))]
+    #[cfg(any(test, target_os = "linux"))]
+    #[allow(
+        dead_code,
+        reason = "installed flow-local and native invocation fixture"
+    )]
     Postgres,
 }
 
@@ -60,7 +62,7 @@ impl NativeBackend {
     fn selection_domain(self) -> &'static str {
         match self {
             Self::Sqlite => "rustflow.sqlite-accepted-catalog/1",
-            #[cfg(any(test, feature = "operator-postgres-static-catalog"))]
+            #[cfg(any(test, target_os = "linux"))]
             Self::Postgres => "rustflow.postgres-accepted-catalog/1",
         }
     }
@@ -68,7 +70,7 @@ impl NativeBackend {
     fn label(self) -> &'static str {
         match self {
             Self::Sqlite => "SQLite",
-            #[cfg(any(test, feature = "operator-postgres-static-catalog"))]
+            #[cfg(any(test, target_os = "linux"))]
             Self::Postgres => "PostgreSQL",
         }
     }
@@ -94,12 +96,6 @@ fn catalog_archive_browser_fixture() {
 }
 
 pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
-    #[cfg(feature = "operator-postgres-static-catalog")]
-    if let [verb, rest @ ..] = args
-        && verb == "export-postgres"
-    {
-        return postgres::execute(rest);
-    }
     if let [verb, keys @ ..] = args
         && verb == "check-sqlite"
     {
@@ -140,6 +136,24 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     export_sqlite(Path::new(db), Path::new(destination), run, rest, false)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn publish_postgres_installed(
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+) -> Result<Value, Error> {
+    export_selected_with_invocations(
+        NativeBackend::Postgres,
+        destination,
+        run,
+        read,
+        None,
+        None,
+        Details::default(),
+    )
 }
 
 #[cfg(target_os = "linux")]

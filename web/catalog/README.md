@@ -44,8 +44,8 @@ asset's `unpartitioned` row shows its exact accepted version and displays
 Schema and Checks as **Unknown**. `None reported` for Checks is reserved for
 an explicit empty list in the snapshot. No lineage, current availability, or
 logical data change is inferred. Archive and observation coverage are unknown
-by default. This is not a warehouse query or a general indexed catalog for
-PostgreSQL, inactive restores, or past as-of reads.
+by default. See [the dedicated PostgreSQL export](#export-accepted-native-postgresql-metadata-linux)
+for its separate source provisioning.
 
 ### Export one exact native consumption point
 
@@ -772,20 +772,19 @@ cargo test --offline --locked -p flow-store-postgres --lib \
   -- --ignored --exact
 ```
 
-### Opt in to a source-built PostgreSQL export (Linux)
+### Export accepted native PostgreSQL metadata (Linux)
 
 ```sh
-cargo build --offline --locked -j1 -p flow-cli --bin flow \
-  --features operator-postgres-static-catalog
-"$CARGO_TARGET_DIR/debug/flow" catalog export-postgres "$OWNER_PROFILE" "$HTTP_ROOT/catalog"
+flow catalog export-postgres "$OWNER_PROFILE" "$HTTP_ROOT/catalog"
 ```
 
-Set `CARGO_TARGET_DIR` to an absolute local build directory. This feature is
-off by default and is not a stock-wheel route. Use an existing trusted
+Use the `flow` console from the stock Linux wheel and an existing trusted
 destination directory dedicated to static export. The owner supplies an
 absolute path to a private, regular, operator-owned JSON file (use mode `0600`,
-with trusted, symlink-free parents). This profile is the whole source selection;
-there are no connection or selection overrides on the command line. For example:
+with trusted, symlink-free parents). The owner records the exact namespace
+and active incarnation from the deployment's native status and uses the run
+and asset keys from the accepted execution. This profile is the whole source
+selection; the command takes no connection or selection overrides. For example:
 
 ```json
 {
@@ -824,16 +823,20 @@ This path takes one exact accepted run (bounded to 64 accepted tasks and 64
 total attempts). `assets` must be an explicit array; use `[]` for run-only
 export or name up to four distinct unpartitioned preview materializations on
 `local-materialization-v1`. For a run-only read, the adapter needs `SELECT`
-on `deployment`, `acceptance`, `attempt` and `worker` in `flow_native_v1`;
-the fixture script and its Rust test show the additional grants for the
-checked materialization shape. No broad schema read grant is needed for that
-fixture. A mismatched or inactive deployment, invalid selector, missing run or
+on `deployment`, `acceptance`, `attempt` and `worker` in `flow_native_v1`.
+The fixture's [grant list](../../crates/flow-cli/src/commands/catalog/postgres_fixture.rs)
+shows the additional grants for the standalone materialization. A mismatched
+or inactive deployment, invalid selector, missing run or
 missing selected asset refuses before publication. The CLI closes the
 read-only repeatable-read session before handing the result to the **same**
 v1 projection, sealing and publication code used by the SQLite CLI. The
 PostgreSQL-domain read-cut digest describes selected evidence, not a reusable
 snapshot token or watermark. The route is native-only: no archive or
 observation joins, managed/packed export, or invocation point selectors.
+It covers dedicated local previews; shared, remote and production PostgreSQL
+catalogs are outside this boundary. Serve only the output directory over
+static HTTP. The database, CAS, task source and RustFlow processes can all
+be offline while browsing.
 
 To reproduce the checked materialization and internal invocation journeys with
 cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
@@ -841,18 +844,21 @@ cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
 ```sh
 # Set CATALOG_BROWSER_PYTHON if Playwright is not in python3.
 # Optionally set PLAYWRIGHT_CHROMIUM_EXECUTABLE to the prepared Chromium binary.
-bash web/catalog/postgres_operator_fixture.sh
+INSTALLED_FLOW=/absolute/path/to/fresh-venv/bin/flow bash web/catalog/postgres_operator_fixture.sh
 ```
 
 The script uses fresh databases, no external network or image pull, and a
-private Unix socket. The materialization test seeds one accepted result, disconnects its
-local CAS, then invokes the real CLI with the separate SELECT-only role and
-compares its cut to the internal reader. Bad selectors and roles neither
-create a generation at an empty destination nor change an existing root.
-After PostgreSQL stops and is removed, Chromium loads the exact CLI generation
-over plain static HTTP, verifies accepted attempt and materialization identity
-and unknown lineage, and requests only GETs for that generation. The fixture
-maps seed and reader logins to the same OS UID for disposable setup only;
+private Unix socket. The wheel-installed console runs one materialization
+and returns its exact accepted materialization ID and commit. The fixture
+disconnects the CAS and deletes the task source before exporting with the
+separate SELECT-only peer login. The test checks the grants and confirms that
+an UPDATE is denied, then compares the CLI cut to the native reader. Wrong
+incarnation, ungranted or writable role and crossed selection neither create a
+generation at an empty destination nor change an existing root. After
+PostgreSQL stops and is removed, Chromium loads a detached copy over plain
+static HTTP, verifies the exact accepted attempt and materialization and
+unknown lineage, and makes only GET requests for that generation. The fixture
+maps writer and reader logins to the same OS UID for disposable setup only;
 do not reuse its HBA setup on a real deployment.
 
 For **fixture-only** exact invocation evidence, the internal

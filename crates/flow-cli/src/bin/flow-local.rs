@@ -19,6 +19,8 @@ mod history_operator;
 )]
 mod catalog_publication {
     pub(super) mod catalog;
+    #[path = "catalog/postgres.rs"]
+    pub(super) mod postgres;
 }
 #[cfg(target_os = "linux")]
 #[path = "../named_operator.rs"]
@@ -79,6 +81,8 @@ fn main() -> std::process::ExitCode {
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
         #[cfg(not(test))]
         Some("__catalog_export_sqlite") => catalog_publication::catalog::export_sqlite_installed,
+        #[cfg(not(test))]
+        Some("__catalog_export_postgres") => catalog_publication::postgres::execute,
         #[cfg(not(test))]
         Some("__catalog_export_capture") => catalog_publication::catalog::export_capture,
         #[cfg(not(test))]

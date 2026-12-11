@@ -61,8 +61,6 @@ sqlite-deferral-worker-test = []
 operator-publication-owner = ["flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]
-# Source-built Linux static export using an owner-provisioned local PostgreSQL reader.
-operator-postgres-static-catalog = []
 # Compiles only the ignored Linux static publication fixture, not a CLI route.
 sqlite-reconciled-sensor-static-fixture = ["flow-store/sqlite-sensor-settled-reader-fixture"]
 # Private source-built operator; never bundled with the stock wheel.

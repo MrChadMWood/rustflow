@@ -5,6 +5,8 @@ umask 077
 uid=$(id -u)
 gid=$(id -g)
 test "$uid" != 0
+: "${INSTALLED_FLOW:?set INSTALLED_FLOW to the absolute wheel-installed flow}"
+[[ $INSTALLED_FLOW = /* && -x $INSTALLED_FLOW ]]
 work=$(mktemp -d /tmp/opencode/r32-static-pg-fixture.XXXXXX)
 echo "Fixture evidence: $work"
 exec > >(tee "$work/result.log") 2>&1
@@ -14,15 +16,7 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 
 mkdir -m700 "$work/s" "$work/cas" "$work/http" "$work/holds-http"
 mkdir -m700 "$work/http/catalog" "$work/holds-http/catalog"
-cargo build --offline --locked -j1 -p flow-cli --bin flow
-if "$CARGO_TARGET_DIR/debug/flow" catalog export-postgres "$work/owner.json" \
-    "$work/http/catalog" > "$work/default.stdout" 2> "$work/default.stderr"; then
-    echo "Unexpected export-postgres success without the source opt-in" >&2
-    exit 1
-fi
-grep -Fx INVALID_ARGUMENTS "$work/default.stderr"
-test ! -s "$work/default.stdout"
-cargo build --offline --locked -j1 -p flow-cli --bin flow --features operator-postgres-static-catalog
+"$INSTALLED_FLOW" --version
 
 # No TCP interface, host port or network pull. The same host UID is allowed
 # the operator and seed-only roles on this disposable server via peer maps.
@@ -67,13 +61,13 @@ EOF
 '
 
 export CATALOG_PG_SOCKET="$work/s" CATALOG_PG_CAS="$work/cas"
-export CATALOG_PG_PROFILE="$work/owner.json" CATALOG_PG_FLOW="$CARGO_TARGET_DIR/debug/flow"
+export CATALOG_PG_PROFILE="$work/owner.json" CATALOG_PG_FLOW="$INSTALLED_FLOW"
 export CATALOG_PG_OUTPUT="$work/http/catalog"
-cargo test --offline --locked -j1 -p flow-cli --bin flow --features operator-postgres-static-catalog \
+cargo test --offline --locked -j1 -p flow-cli --bin flow \
     commands::catalog::postgres_fixture::postgres_static_generation \
     -- --ignored --exact --nocapture | tee "$work/fixture.log"
 CATALOG_PG_OUTPUT="$work/holds-http/catalog" \
-    cargo test --offline --locked -j1 -p flow-cli --bin flow --features operator-postgres-static-catalog \
+    cargo test --offline --locked -j1 -p flow-cli --bin flow \
     commands::catalog::postgres_fixture::postgres_static_invocation_generations \
     -- --ignored --exact --nocapture | tee "$work/fixture-holds.log"
 
@@ -83,7 +77,9 @@ docker rm -f "$container" >/dev/null
 container=
 test ! -e "$work/cas"
 echo "PostgreSQL stopped and removed; CAS disconnected before Chromium"
+mkdir -m700 "$work/detached"
+cp -a "$work/http/catalog" "$work/detached/catalog"
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
-    "$work/http" "$work/fixture.log"
+    "$work/detached" "$work/fixture.log"
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
     "$work/holds-http" "$work/fixture-holds.log" --invocations

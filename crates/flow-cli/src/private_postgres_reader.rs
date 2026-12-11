@@ -1,4 +1,4 @@
-//! Shared trust checks for owner-provisioned, source-only PostgreSQL operators.
+//! Shared trust checks for owner-provisioned PostgreSQL operators.
 use flow_model::Error;
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use postgres::{Client, Config, NoTls, config::SslMode};
@@ -63,6 +63,7 @@ impl SocketReader {
             .user(&self.reader_role)
             .ssl_mode(SslMode::Disable)
             .application_name(application)
+            .notice_callback(|_| ())
             .connect_timeout(Duration::from_secs(3))
             .options(
                 "-c search_path=pg_catalog -c default_transaction_read_only=on \

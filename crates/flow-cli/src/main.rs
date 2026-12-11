@@ -10,8 +10,6 @@ mod global_args;
 mod observation_local_profile;
 #[cfg(target_os = "linux")]
 mod private_operator_config;
-#[cfg(all(target_os = "linux", feature = "operator-postgres-static-catalog"))]
-mod private_postgres_reader;
 #[cfg(target_os = "linux")]
 mod schedule_operator;
 
