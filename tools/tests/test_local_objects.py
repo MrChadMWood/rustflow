@@ -160,7 +160,10 @@ class ObjectTests(unittest.TestCase):
                 lambda: local.run(self.source, postgres=True, artifact_root=self.root, max_attempts=1),
                 lambda: local.resume(self.source, postgres=True),
                 lambda: local.resume(self.source, postgres=True, artifact_root=self.root, max_attempts=1),
-                lambda: local.resume_linked(self.source, postgres=True, artifact_root=self.root),
+                lambda: local.resume_linked(self.source, postgres=True),
+                lambda: local.resume_linked(
+                    self.source, postgres=True, artifact_root=self.root, repair_source=self.source,
+                ),
                 lambda: local.resume(self.source, self.db),
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
