@@ -111,8 +111,9 @@ already accepted receipt remains available after the cutoff.
 
 The cutoff task cannot also declare classified retry or `retry_safe`.
 Other tasks may use their normal retry policies; their eligibility and
-lease remain separate. Recovery copy/restore commands refuse cutoff-bearing
-graphs. Resume the original database.
+lease remain separate. Resume the original database for execution.
+[Settled cutoff graphs can be deactivated and validated on an offline copy](ordinary-recovery.md#passive-validation-of-settled-scalar-cutoffs);
+activation of that copy is refused.
 
 Configured scalar runs, unconfigured JSON, linked runs, and materialization
 retain their separate execution limits.

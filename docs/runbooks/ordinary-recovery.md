@@ -99,9 +99,6 @@ the original incarnation and placement history and stays inactive;
 
 ## PostgreSQL
 
-Cutoff-bearing scalar plans support resume on the original PostgreSQL store.
-The commands in this section refuse restore of those plans.
-
 Keep the source DSN selected while running `recovery-status` and
 `recovery-deactivate` with `--postgres`. Record the inactive incarnation. Use
 PostgreSQL's `pg_dump` and `pg_restore` to transfer the inactive database into a
@@ -119,7 +116,35 @@ flow recovery-status --postgres
 
 For this unconfigured route, the destination must already be inactive. Do
 not expose it to workers until validation and activation succeed. Leave the
-original database inactive.
+original database inactive. Stop before activation for either passive route
+below.
+
+### Passive validation of settled scalar cutoffs
+
+An unconfigured, unlinked scalar PostgreSQL graph with an absolute task cutoff
+can be deactivated, dumped and loaded for passive validation. Each task must
+have a terminal accepted receipt or be past its retained cutoff with no prior
+dispatch or receipt. Status, deactivation and validation refuse live, held,
+queued or otherwise unresolved work. A dispatched task does not become
+settled just because its cutoff passed.
+
+On the source, run `flow recovery-status --postgres`, then
+`flow recovery-deactivate --postgres --expect-incarnation "$old"` with the
+reported incarnation. Use the offline `pg_dump` and `pg_restore` procedure
+above. Point `RUSTFLOW_POSTGRES_DSN` at the isolated inactive copy and run:
+
+```sh
+flow recovery-validate --postgres --expect-incarnation "$old"
+flow inspect --postgres
+```
+
+Validation checks the original authority, attempts, cutoff and acceptance
+times, and exact retained receipts. No Python source or artifact root is
+needed. A never-dispatched task is classified from its cutoff at the captured
+database time; verification creates no attempt or receipt and says nothing
+about external effects. The original incarnation stays inactive.
+`recovery-activate` refuses this route: the persisted cutoff remains absolute,
+and a different server clock must not make expired work runnable again.
 
 ### Passive validation of configured PostgreSQL JSON
 

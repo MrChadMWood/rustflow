@@ -1,5 +1,6 @@
 //! Installed recovery for dedicated preview databases, with passive validation
-//! of settled configured JSON on the original inactive deployment.
+//! of settled configured JSON and scalar cutoff graphs on the original
+//! inactive deployment.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -14,22 +15,40 @@ use flow_store::{
 use std::time::{Duration, Instant};
 
 mod placed_json;
+mod scalar_cutoff;
 
 #[derive(PartialEq, Eq)]
 struct Preview {
     deployment: Deployment,
     active: bool,
     placed: Option<i64>,
+    cutoff: bool,
+}
+
+impl Preview {
+    fn validate_history(
+        &self,
+        tx: &mut Transaction<'_>,
+    ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
+        if let Some(head) = self.placed {
+            placed_json::validate_settled(tx, &self.deployment, head)
+        } else if self.cutoff {
+            scalar_cutoff::validate_settled(tx, &self.deployment)?;
+            Ok(BTreeMap::new())
+        } else {
+            recovery_history(tx, &self.deployment, self.active)
+        }
+    }
 }
 
 impl PostgresTasks {
-    /// Report the exact identity and active bit. For configured JSON this
+    /// Report the exact identity and active bit. For passive-only routes this
     /// checks the settled metadata, without reading the artifact root.
     pub fn local_preview_recovery_status(client: &mut Client) -> Result<(Deployment, bool), Error> {
         let mut tx = read_transaction(client)?;
         let preview = recovery_identity(&mut tx)?;
-        if let Some(head) = preview.placed {
-            placed_json::validate_settled(&mut tx, &preview.deployment, head)?;
+        if preview.placed.is_some() || preview.cutoff {
+            preview.validate_history(&mut tx)?;
         }
         tx.commit()?;
         Ok((preview.deployment, preview.active))
@@ -37,23 +56,20 @@ impl PostgresTasks {
 
     /// Fence the source before taking an offline dump. A live attempt becomes
     /// held, not stopped. Ready work and known-failure retry schedules remain.
-    /// This is idempotent for the exact inactive incarnation.
+    /// Passive-only routes require settled history instead. This is
+    /// idempotent for the exact inactive incarnation.
     pub fn deactivate_local_preview(
         client: &mut Client,
         expected: &str,
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let source = lock_preview(&mut tx, expected)?;
-        if let Some(head) = source.placed {
-            placed_json::validate_settled(&mut tx, &source.deployment, head)?;
-        } else {
-            recovery_history(&mut tx, &source.deployment, source.active)?;
-            if source.active {
-                tx.batch_execute(
-                    "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
-                     UPDATE flow_native_v1.invocation SET state = 'held' WHERE state = 'active';",
-                )?;
-            }
+        source.validate_history(&mut tx)?;
+        if source.placed.is_none() && !source.cutoff && source.active {
+            tx.batch_execute(
+                "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
+                 UPDATE flow_native_v1.invocation SET state = 'held' WHERE state = 'active';",
+            )?;
         }
         if source.active {
             tx.execute(
@@ -76,11 +92,7 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         let copied = recovery_identity(&mut tx)?;
         require_inactive(&copied.deployment, expected, copied.active)?;
-        let references = if let Some(head) = copied.placed {
-            placed_json::validate_settled(&mut tx, &copied.deployment, head)?
-        } else {
-            recovery_history(&mut tx, &copied.deployment, false)?
-        };
+        let references = copied.validate_history(&mut tx)?;
         tx.commit()?;
         // Validation proves the pinned bytes for the captured inactive cut.
         // It is not an activation grant and does not hold SQL open during CAS reads.
@@ -104,7 +116,9 @@ impl PostgresTasks {
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
-        if preview.placed.is_some() {
+        // Expired, never-dispatched work is still stored as ready with its
+        // original cutoff. A new server clock must not reopen that edge.
+        if preview.placed.is_some() || preview.cutoff {
             return Err(Error::UnsupportedFormat);
         }
         let copied = preview.deployment;
@@ -151,9 +165,11 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     let placed = head
         .preview_revision()
         .map_err(|_| Error::UnsupportedFormat)?;
+    let cutoff = has_cutoff_evidence(tx)?;
     if ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
-        || (placed.is_none() && ordinary_object::blocks_restore(tx)?)
+        || (placed.is_none() && ordinary_object::exists(tx)?)
+        || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
     {
         return Err(Error::UnsupportedFormat);
     }
@@ -161,6 +177,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         deployment,
         active,
         placed,
+        cutoff,
     })
 }
 

@@ -11,6 +11,7 @@ from control_dag import PATH_SENTINEL, SOURCE_SENTINEL, install_import_probe, na
 from local_preview import ROOT, require
 from ordinary_deadline import BLOCKED, HELD, LIVE_MS, PREAMBLE, ROOT_TASK, expired, report
 from ordinary_recovery import copy_postgres
+from ordinary_resume import wait_for
 from ordinary_rerun import check_effects
 from ordinary_retry import now_ms, wait_until_eligible
 from postgres_preview import Journey
@@ -67,8 +68,8 @@ class Case:
     def snapshot(self):
         return self.pg.snapshot(self.db)
 
-    def history(self):
-        return json.loads(self.pg.sql(self.db, """
+    def history(self, db=None):
+        return json.loads(self.pg.sql(db or self.db, """
             SELECT json_build_object(
                 'invocations', (SELECT jsonb_object_agg(task, to_jsonb(i)) FROM flow_native_v1.invocation i),
                 'attempts', (SELECT jsonb_object_agg(task, to_jsonb(a)) FROM flow_native_v1.attempt a),
@@ -115,11 +116,22 @@ def check_live(pg):
     case = Case(pg, "live", LIVE.format(cutoff=cutoff) + INDEPENDENT)
     # One owner accepts the independent task before starting the overrun.
     # Loss of the exchange may return 2; inspect is the durable authority.
-    result = subprocess.run(
+    with subprocess.Popen(
         [pg.flow, "run", *case.arguments], cwd=case.cwd, env=pg.flow_env(case.db),
-        capture_output=True, timeout=25,
-    )
-    assert result.returncode in (1, 2), result.returncode
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as runner:
+        try:
+            wait_for(case.cwd / "overrun.effect", runner)
+            authority = recovery_identity(pg, case.db)
+            assert authority["active"] and case.history()["attempts"]["overrun"]["state"] == "active"
+            assert not case.command("recovery-status", "--postgres", code=2)
+            recover(pg, case.db, "deactivate", authority["incarnation"], code=2)
+            assert recovery_identity(pg, case.db) == authority
+            runner.communicate(timeout=25)
+            assert runner.returncode in (1, 2), runner.returncode
+        finally:
+            if runner.poll() is None:
+                runner.kill()
     wait_until_eligible(cutoff, max_delay_ms=LIVE_MS)
     expected = {
         "a_timely": ("succeeded", False), "child": BLOCKED,
@@ -146,21 +158,114 @@ def check_live(pg):
     assert report(case.command("resume", *case.arguments, code=1), expected) == observed
     assert case.snapshot() == before
     check_effects(case.cwd, {"a_timely": 1, "independent": 1, "overrun": 1})
-    target = "inactive_cutoff"
+    recover(pg, case.db, "deactivate", authority["incarnation"], code=2)
+    assert case.snapshot() == before
+    target = "inactive_held_cutoff"
     pg.sql("postgres", f"CREATE DATABASE {target}")
     copy_postgres(pg, case.db, target)
-    authority = pg.sql(target, """
-        UPDATE flow_native_v1.deployment SET active = false;
-        SELECT incarnation FROM flow_native_v1.deployment
-    """).splitlines()[-1]
+    pg.sql(target, "UPDATE flow_native_v1.deployment SET active = false")
     before = pg.snapshot(target)
     for operation in ("validate", "activate"):
-        assert not pg.command(
-            f"refuse cutoff restore {operation}",
-            [pg.flow, f"recovery-{operation}", "--postgres", "--expect-incarnation", authority],
-            env=pg.flow_env(target), code=2,
-        )
+        recover(pg, target, operation, authority["incarnation"], code=2)
     assert pg.snapshot(target) == before
+
+
+def recovery_identity(pg, db):
+    return json.loads(pg.sql(db, """
+        SELECT json_build_object('version', 1, 'namespace', namespace,
+            'incarnation', incarnation, 'active', active) FROM flow_native_v1.deployment
+    """))
+
+
+def recover(pg, db, operation, expected, *, code=0):
+    out = pg.command(
+        f"{db}: recovery-{operation}",
+        [pg.flow, f"recovery-{operation}", "--postgres", "--expect-incarnation", expected],
+        env=pg.flow_env(db), code=code,
+    )
+    if code:
+        assert not out
+        return None
+    return json.loads(out)
+
+
+def check_settled_recovery(pg):
+    cutoff = now_ms() + LIVE_MS
+    body = ROOT_TASK + f"""
+@task(deadline_at_ms={cutoff})
+def timely():
+    record("timely")
+    return False
+"""
+    case = Case(pg, "settled_cutoff", body)
+    success = {"timely": ("succeeded", False)}
+    timed = {"work": expired(1)}
+    observed = report(case.command("run", *case.arguments, code=1), success, timed=timed)
+    retained = case.history()
+    assert set(retained["attempts"]) == set(retained["receipts"]) == {"timely"}
+    assert retained["invocations"]["timely"]["deadline_at_ms"] == cutoff
+    assert retained["invocations"]["work"]["epoch"] == 0
+    assert retained["invocations"]["work"]["deadline_at_ms"] == 1
+    assert 0 < retained["receipts"]["timely"]["cutoff_accepted_at_ms"] < cutoff
+    original = recovery_identity(pg, case.db)
+    old = original["incarnation"]
+    inactive = {**original, "active": False}
+    assert json.loads(case.command("recovery-status", "--postgres")) == original
+    recover(pg, case.db, "validate", old, code=2)
+    assert recover(pg, case.db, "deactivate", old) == inactive
+    assert case.history() == retained
+    source_snapshot = case.snapshot()
+
+    target = "loaded_cutoff"
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    copy_postgres(pg, case.db, target)
+    case.source.unlink()
+    before = pg.snapshot(target)
+    env = pg.flow_env(target)
+    status = [pg.flow, "recovery-status", "--postgres"]
+    assert json.loads(pg.command("inactive cutoff status", status, env=env)) == inactive
+    assert recover(pg, target, "validate", old) == inactive
+    recover(pg, target, "validate", "wrong-incarnation", code=2)
+    recover(pg, target, "activate", old, code=2)
+    inspected = pg.command("offline cutoff inspect", [pg.flow, "inspect", "--postgres"], env=env)
+    assert report(inspected, success, timed=timed) == observed
+    assert case.history(target) == retained
+    assert pg.snapshot(target) == before and case.snapshot() == source_snapshot
+    check_effects(case.cwd, {"timely": 1})
+    check_damaged_copies(pg, target, old)
+
+
+def check_damaged_copies(pg, source, authority):
+    invocation = "flow_native_v1.invocation"
+    acceptance = "flow_native_v1.acceptance"
+    changes = {
+        "missing_cutoff_sample": f"UPDATE {acceptance} SET cutoff_accepted_at_ms = NULL",
+        "late_cutoff_sample": f"""
+            UPDATE {acceptance} SET cutoff_accepted_at_ms =
+                (SELECT deadline_ms FROM flow_native_v1.attempt WHERE task = 'timely')
+        """,
+        "crossed_worker": """
+            INSERT INTO flow_native_v1.deployment_incarnation VALUES ('other-incarnation');
+            UPDATE flow_native_v1.worker SET deployment = 'other-incarnation'
+        """,
+        "corrupt_scalar_bundle": f"UPDATE {acceptance} SET bundle = decode('00', 'hex')",
+        "queued_cutoff_task": f"""
+            ALTER TABLE {invocation} DISABLE TRIGGER protect_absolute_cutoff;
+            UPDATE {invocation} SET deadline_at_ms = 9223372036854775807 WHERE task = 'work';
+            ALTER TABLE {invocation} ENABLE TRIGGER protect_absolute_cutoff
+        """,
+        "substituted_cutoff_guard": """
+            CREATE OR REPLACE FUNCTION flow_native_v1.protect_absolute_cutoff() RETURNS trigger
+            LANGUAGE plpgsql SET search_path TO pg_catalog AS $$ BEGIN RETURN NEW; END; $$
+        """,
+    }
+    for db, change in changes.items():
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+        copy_postgres(pg, source, db)
+        pg.sql(db, change)
+        before = pg.snapshot(db)
+        recover(pg, db, "validate", authority, code=2)
+        assert pg.snapshot(db) == before
 
 
 def check_yaml(pg):
@@ -195,6 +300,7 @@ def main():
         with pg.server(args.image) as version:
             check_past(pg, site_packages)
             check_live(pg)
+            check_settled_recovery(pg)
             check_yaml(pg)
     print(f"PASS installed PostgreSQL {version} absolute task cutoff: {wheel}")
 

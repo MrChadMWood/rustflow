@@ -391,12 +391,7 @@ pub(super) fn exists(tx: &mut impl TransactionSql) -> Result<bool, Error> {
 // Both restore routes deliberately exclude managed objects. Do not treat a
 // partial cut missing its object plan as a restorable unbounded scalar graph.
 pub(super) fn blocks_restore(tx: &mut Transaction<'_>) -> Result<bool, Error> {
-    Ok(tx.query_one(
-        "SELECT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)
-             OR EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE deadline_at_ms IS NOT NULL)
-             OR EXISTS (SELECT 1 FROM flow_native_v1.acceptance WHERE cutoff_accepted_at_ms IS NOT NULL)",
-        &[],
-    )?.try_get(0)?)
+    Ok(exists(tx)? || local_preview::has_cutoff_evidence(tx)?)
 }
 
 pub(super) fn read(

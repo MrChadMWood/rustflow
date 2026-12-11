@@ -337,6 +337,16 @@ fn has_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
+pub(super) fn has_cutoff_evidence(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE deadline_at_ms IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM flow_native_v1.acceptance WHERE cutoff_accepted_at_ms IS NOT NULL)",
+            &[],
+        )?
+        .try_get(0)?)
+}
+
 pub(super) fn insert_plan(
     tx: &mut impl TransactionSql,
     tasks: &[PreviewSubmission<'_>],
@@ -481,13 +491,23 @@ pub(super) fn read_tasks_with_objects(
     required: Option<&InvocationId>,
     objects: Option<&ordinary_object::RetainedPlan>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
+    let now = clock_ms(tx)?;
+    read_tasks_at(tx, deployment, required, objects, now)
+}
+
+fn read_tasks_at(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    required: Option<&InvocationId>,
+    objects: Option<&ordinary_object::RetainedPlan>,
+    now: i64,
+) -> Result<Vec<TaskSnapshot>, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
     if (head.is_some() && objects.is_some_and(|plan| !plan.local_cas()))
         || ((head.is_some() || objects.is_some()) && has_link(tx)?)
     {
         return Err(Error::Invariant);
     }
-    let now = clock_ms(tx)?;
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
