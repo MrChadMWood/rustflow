@@ -241,6 +241,19 @@ fn exercise(reconcile: bool) {
     };
     let occurrence = command.occurrence();
     assert_eq!(occurrence.request.key, KEY);
+    assert_eq!(
+        store
+            .lookup_daily_schedule_skip(&schedule, occurrence)
+            .unwrap(),
+        None
+    );
+    assert!(is_conflict(store.skip_daily_schedule_occurrence(
+        &schedule,
+        &occurrence.evaluation_id,
+        KEY,
+        "The private fixture has no skip authority",
+        &mut |_| Ok(()),
+    )));
     let typed = OccurrenceRoot::Batch {
         binding: &binding,
         allow_replay: false,

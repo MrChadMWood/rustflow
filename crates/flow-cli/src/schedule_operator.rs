@@ -13,7 +13,7 @@ use flow_model::{
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
-    native_task::SqliteTaskStore,
+    native_task::{CommandError, SqliteTaskStore},
     schedule_wake::{
         CallerCommandFiles, DailyWakeStore, RetainedWakeAdmission, WakeError, WakeInput,
         WakeProgress, prepare_wake,
@@ -41,6 +41,11 @@ enum Operation<'a> {
     InspectDay {
         evaluation_id: &'a str,
         day: i64,
+    },
+    Skip {
+        evaluation_id: &'a str,
+        request_key: &'a str,
+        reason: &'a str,
     },
 }
 
@@ -107,6 +112,18 @@ pub(crate) fn execute_with_cut(
                 path,
             )
         }
+        [mode, path, evaluation_id, request_key, flag, reason]
+            if mode == "skip-task" && flag == "--reason" =>
+        {
+            (
+                Operation::Skip {
+                    evaluation_id: evaluation_id.to_str().ok_or(INVALID)?,
+                    request_key: request_key.to_str().ok_or(INVALID)?,
+                    reason: reason.to_str().ok_or(INVALID)?,
+                },
+                path,
+            )
+        }
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
     let config = read_profile(Path::new(path))?;
@@ -164,6 +181,37 @@ fn execute_operation(
     let calendar = config.calendar(&mut meter)?;
     let schedule = config.schedule(&calendar, derived, &mut meter)?;
     config.validate_database(uid)?;
+    if let Operation::Skip {
+        evaluation_id,
+        request_key,
+        reason,
+    } = operation
+    {
+        if config.ordinary_root.is_none() {
+            return Err(INVALID);
+        }
+        let mut store = SqliteTaskStore::open(&config.native_db)
+            .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
+        if store.deployment() != &deployment {
+            return Err(INVALID);
+        }
+        store
+            .skip_daily_schedule_occurrence(
+                &schedule,
+                evaluation_id,
+                request_key,
+                reason,
+                &mut meter,
+            )
+            .map_err(|error| match error {
+                CommandError::Rejected(_) | CommandError::Schedule(_) => {
+                    Error("DAILY_OPERATOR_SKIP_REFUSED")
+                }
+                _ => Error("DAILY_OPERATOR_SKIP_UNCONFIRMED"),
+            })?;
+        return Ok(json!({"status":"skipped","evaluation_id":evaluation_id,
+            "request_key":request_key,"reason":reason}));
+    }
     if matches!(
         operation,
         Operation::Inspect { .. } | Operation::InspectDay { .. }
@@ -351,6 +399,7 @@ fn execute_operation(
                     .map_err(wake_error)?;
                     let (status, invocation) = match admission {
                         ScheduleAdmission::Waiting => ("waiting", None),
+                        ScheduleAdmission::Skipped => ("skipped", None),
                         ScheduleAdmission::Admitted(invocation) => {
                             if let Some(typed) = &typed {
                                 capture_receipt = Some(typed.finish(
@@ -412,8 +461,16 @@ fn inspect_day(
             let admission = store
                 .lookup_daily_admission(schedule, &occurrence)
                 .map_err(|_| INSPECTION_FAILED)?;
-            json!({"kind":"occurrence", "due_utc":due_utc, "request_key":occurrence.request.key,
-                "invocation":admission})
+            let skip = store
+                .lookup_daily_schedule_skip(schedule, &occurrence)
+                .map_err(|_| INSPECTION_FAILED)?;
+            if let Some(reason) = skip {
+                json!({"kind":"skipped", "due_utc":due_utc, "request_key":occurrence.request.key,
+                    "reason":reason, "invocation":null})
+            } else {
+                json!({"kind":"occurrence", "due_utc":due_utc, "request_key":occurrence.request.key,
+                    "invocation":admission})
+            }
         }
     };
     Ok(resolution(Some(

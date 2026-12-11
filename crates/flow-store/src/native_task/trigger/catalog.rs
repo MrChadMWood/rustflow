@@ -51,6 +51,7 @@ enum OccurrenceRoot<'a> {
     },
 }
 
+pub(in crate::native_task) mod disposition;
 #[cfg(target_os = "linux")]
 mod scheduled_batch;
 #[cfg(target_os = "linux")]
@@ -309,6 +310,15 @@ impl SqliteTaskStore {
             if binding.payload != request.payload {
                 return Err(CommandError::Format);
             }
+            if !binding.pending
+                && let Some(skip) = disposition::read_skip(tx, trigger, request_key)?
+            {
+                if binding.run_id.is_some() || !disposition::ordinary_scalar(schedule.target()) {
+                    return Err(CommandError::Format);
+                }
+                skip.require_evaluation(evaluation_id)?;
+                return Ok(ScheduleAdmission::Skipped);
+            }
             if let Some(stored_id) = binding.run_id {
                 if id != stored_id || binding.pending {
                     return Err(CommandError::Format);
@@ -338,7 +348,7 @@ impl SqliteTaskStore {
                 return Err(CommandError::Format);
             }
             if matches!(root, OccurrenceRoot::Ordinary(_))
-                && schedule.target().output_contract == super::super::local_preview::output_contract()
+                && disposition::ordinary_scalar(schedule.target())
             {
                 let revision = evaluation.validated_next_revision().ok_or(CommandError::Format)?;
                 let ordinal = i64::try_from(request_ordinal).map_err(|_| CommandError::Format)?;
@@ -815,15 +825,33 @@ pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
     check: Option<&flow_model::native_task::InvocationId>,
 ) -> Result<()> {
     use flow_core::schedule::{SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX};
+    let supports_skip = disposition::enabled(tx)?;
+    let (skip_candidates, intent_shape) = if supports_skip {
+        (
+            "OR i.skip_evaluation_id IS NOT NULL",
+            "NOT (
+                (i.pending = 1 AND r.run_id IS NULL AND a.ordinal IS NULL AND i.skip_evaluation_id IS NULL)
+                OR (i.pending = 0 AND r.run_id IS NOT NULL AND a.ordinal IS NOT NULL AND i.skip_evaluation_id IS NULL)
+                OR (i.pending = 0 AND r.run_id IS NULL AND a.ordinal IS NULL AND i.skip_evaluation_id IS NOT NULL
+                    AND s.trigger_key IS NOT NULL)
+            )",
+        )
+    } else {
+        (
+            "",
+            "(a.ordinal IS NULL) != (i.pending = 1 AND r.run_id IS NULL)",
+        )
+    };
     let bad: bool = tx.query_row(
-        "SELECT EXISTS (
+        &format!(
+            "SELECT EXISTS (
         SELECT 1 FROM trigger_request_intent i
         LEFT JOIN daily_schedule_registration s USING (trigger_key)
         LEFT JOIN trigger_logical_run r USING (trigger_key, request_key)
         LEFT JOIN daily_schedule_admission a USING (trigger_key, request_key)
         WHERE (s.trigger_key IS NOT NULL OR substr(CAST(i.request_key AS BLOB), 1, length(?1)) = ?1
-               OR substr(i.payload, 1, length(?2)) = ?2)
-          AND (a.ordinal IS NULL) != (i.pending = 1 AND r.run_id IS NULL)
+               OR substr(i.payload, 1, length(?2)) = ?2 {skip_candidates})
+          AND ({intent_shape})
         UNION ALL SELECT 1 FROM trigger_request_intent i
           JOIN daily_schedule_registration s USING (trigger_key)
           WHERE i.pending = 1 AND (i.trigger_key, i.request_key) NOT IN (
@@ -832,7 +860,8 @@ pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
           )
         UNION ALL SELECT 1 FROM invocation i WHERE substr(i.run, 1, length(?3)) = ?3
           AND NOT EXISTS (SELECT 1 FROM trigger_logical_run r WHERE r.run_id = i.run)
-    )",
+    )"
+        ),
         params![
             SCHEDULE_TICK_KEY_PREFIX.as_bytes(),
             SCHEDULE_REQUEST_PREFIX,
@@ -867,6 +896,9 @@ pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
         let mut ordinal = 0i64;
         let mut prior_settled = true;
         let reserved_capture = reserved_capture_cut(&cut);
+        if supports_skip {
+            disposition::validate_history(tx, &trigger, &cut)?;
+        }
         if reserved_capture {
             // A typed cut pins a single occurrence to its original authority.
             // An unadmitted registration cannot be carried into a new one.

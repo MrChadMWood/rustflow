@@ -1,5 +1,7 @@
 //! Stock multi-day Python catch-up, with a separate immutable handoff per step.
 use super::*;
+use flow_core::schedule::{PendingScheduleOccurrence, ScheduleAdmission};
+use flow_store::schedule_wake::{OccurrenceCommand, WakeInput, WakeProgress, prepare_wake};
 use std::time::{Duration, Instant};
 
 const OBSERVED: i64 = 4 * DAY;
@@ -121,6 +123,18 @@ def work():
     fn read(&self) -> SqliteTaskStore {
         SqliteTaskStore::open_read_only(&self.db).unwrap()
     }
+
+    fn provision(&self, profile: &Path) -> CatalogTaskCut {
+        let provision = self.call("provision-task", profile, &[]);
+        let target = &provision["target"];
+        let text = |key: &str| target[key].as_str().unwrap().to_owned();
+        CatalogTaskCut {
+            task: text("task"),
+            definition: text("definition"),
+            inputs: text("inputs"),
+            output_contract: text("output_contract"),
+        }
+    }
 }
 
 #[test]
@@ -128,15 +142,7 @@ def work():
 fn wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds() {
     let owner = Operator::new();
     let first = owner.step("page-one", OBSERVED, Some(0));
-    let provision = owner.call("provision-task", &first, &[]);
-    let target = &provision["target"];
-    let text = |key: &str| target[key].as_str().unwrap().to_owned();
-    let cut = CatalogTaskCut {
-        task: text("task"),
-        definition: text("definition"),
-        inputs: text("inputs"),
-        output_contract: text("output_contract"),
-    };
+    let cut = owner.provision(&first);
     let untouched = owner.step("not-due", 0, Some(0));
     assert_eq!(
         owner.call("wake-once", &untouched, &[])["status"],
@@ -387,6 +393,22 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
     let held = owner.call("resolve-task", &first, &[evaluation, DAY_THREE]);
     assert_eq!(held["status"], "held");
     assert_eq!(held["hold"]["epoch"], 1);
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "skip-task",
+            &first,
+            &[
+                evaluation,
+                DAY_THREE,
+                "--reason",
+                "Held is already admitted"
+            ],
+            false,
+        ),
+        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+    );
     assert_eq!(owner.admission(&waiting)["status"], "inconclusive");
 
     let while_held = owner.profile("while-held", spec.clone());
@@ -421,4 +443,253 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
         fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
         "entry\n".repeat(6)
     );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock ordinary daily skip"]
+fn wheel_installed_ordinary_daily_skip_preserves_original_and_drains() {
+    let mut owner = Operator::new();
+    let first = owner.step("before-skip", OBSERVED, Some(0));
+    let cut = owner.provision(&first);
+    let early = owner.call("wake-once", &first, &[]);
+    assert_eq!(early["status"], "admitted");
+    let eval_one = early["evaluation"]["id"].as_str().unwrap();
+    let original_cursor = owner.read().trigger_cursor(TRIGGER).unwrap();
+    let second = owner.step("queued-skip", OBSERVED, Some(1));
+    let queued = owner.call("wake-once", &second, &[]);
+    assert_eq!(queued["status"], "waiting");
+    assert_eq!(queued["selected"]["request_key"], DAY_THREE);
+    let eval_two = queued["evaluation"]["id"].as_str().unwrap();
+    let original = owner
+        .read()
+        .lookup_trigger_evaluation(TRIGGER, eval_two)
+        .unwrap()
+        .unwrap();
+    let head = owner.read().trigger_cursor(TRIGGER).unwrap();
+    let reason = "  Owner request: skip café maintenance  ";
+
+    let refuse = |profile, evaluation, key, reason| {
+        run(
+            &owner.flow,
+            "schedule",
+            "skip-task",
+            profile,
+            &[evaluation, key, "--reason", reason],
+            false,
+        )
+    };
+    let mut other = owner.base.clone();
+    other["trigger"] = json!("daily-other");
+    let other = owner.profile("other-trigger-skip", other);
+    owner.call("provision-task", &other, &[]);
+    let mut crossed = owner.base.clone();
+    crossed["last_day"] = json!(6);
+    let crossed = owner.profile("other-schedule-pin", crossed);
+    for (profile, evaluation, key, reason) in [
+        (&first, eval_one, DAY_TWO, reason), // Already admitted, even before launch.
+        (&second, eval_one, DAY_THREE, reason), // Crossed evaluation.
+        (&other, eval_two, DAY_THREE, reason), // Another registered trigger.
+        (&crossed, eval_two, DAY_THREE, reason), // Same trigger, different schedule pin.
+        (&second, eval_two, DAY_THREE, "  "), // No explicit reason.
+    ] {
+        assert_eq!(
+            refuse(profile, evaluation, key, reason),
+            "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        );
+    }
+    assert_eq!(owner.inspect(&second, eval_two, "3")["kind"], "occurrence");
+
+    // Use the already-used handoff: skip is a native intent mutation, not a
+    // new evaluation or permission to overwrite the retained wake/admission.
+    let handoff = second.with_extension("");
+    let slots = ["wake.command", "occurrence.command"];
+    let files = slots.map(|name| fs::read(handoff.join(name)).unwrap());
+    let selector = [eval_two, DAY_THREE, "--reason", reason];
+    owner.discard_reply("skip-task", &second, &selector);
+    let decision = json!({"kind":"skipped","due_utc":3*DAY,"request_key":DAY_THREE,
+        "reason":reason,"invocation":null});
+    assert_eq!(owner.inspect(&second, eval_two, "3"), decision);
+    assert_eq!(
+        owner.call("skip-task", &second, &selector),
+        json!({"status":"skipped","evaluation_id":eval_two,"request_key":DAY_THREE,"reason":reason})
+    );
+    assert_eq!(
+        refuse(&second, eval_two, DAY_THREE, "new reason"),
+        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+    );
+    assert_eq!(
+        slots.map(|name| fs::read(handoff.join(name)).unwrap()),
+        files
+    );
+    let resolved = owner.call("resolve", &second, &[]);
+    assert_eq!(resolved["acceptance"]["result"]["id"], eval_two);
+    assert_eq!(resolved["admission"]["status"], "inconclusive");
+
+    let mut meter = |_| Ok(());
+    let calendar =
+        PinnedCalendar::from_tzif(&utc_tzif(), -DAY, 9 * DAY, LIMITS, &mut meter).unwrap();
+    let schedule = DailyCivilSchedule::new(
+        TRIGGER,
+        DailyCivilSpec {
+            first_day: 1,
+            last_day: 5,
+            second_of_day: 0,
+            max_lateness_seconds: (2 * DAY) as u32,
+        },
+        &calendar,
+        &cut,
+        LIMITS,
+        &mut meter,
+    )
+    .unwrap();
+    let mut native = SqliteTaskStore::open(&owner.db).unwrap();
+    let wake = prepare_wake(
+        native.deployment(),
+        &schedule,
+        WakeInput {
+            original_cursor: &original_cursor,
+            observed_utc: OBSERVED,
+            page_days: 2,
+            evaluation_id: Some(eval_two),
+        },
+        &mut meter,
+    )
+    .unwrap();
+    assert!(matches!(
+        wake.wake(&mut native, &schedule, 0, 5, &mut meter).unwrap(),
+        WakeProgress::EvaluationReplay
+    ));
+    let occurrence = OccurrenceCommand::from_retained(
+        native.deployment(),
+        *schedule.pin(),
+        PendingScheduleOccurrence {
+            evaluation_id: eval_two.to_owned(),
+            request: original.requests[0].clone(),
+        },
+    );
+    assert_eq!(
+        occurrence
+            .admit(&mut native, &schedule, &mut meter)
+            .unwrap(),
+        ScheduleAdmission::Skipped
+    );
+    assert!(
+        native
+            .lookup_trigger_run(TRIGGER, DAY_THREE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(native.trigger_cursor(TRIGGER).unwrap(), head);
+    assert_eq!(
+        native.lookup_trigger_evaluation(TRIGGER, eval_two).unwrap(),
+        Some(original.clone())
+    );
+    // The skip doesn't affect the earlier admitted invocation or open the slot.
+    let blocked = owner.step("skip-while-prior-open", OBSERVED, None);
+    let waiting = owner.call("wake-once", &blocked, &[]);
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(waiting["selected"]["request_key"], DAY_FOUR);
+    assert_eq!(
+        owner.call("launch-task", &first, &[eval_one, DAY_TWO])["returned"],
+        false
+    );
+
+    // Restore retains the disposition and pending history under a fresh incarnation.
+    native.deactivate().unwrap();
+    let restored_db = owner.scratch.0.join("restored.sqlite");
+    let mut restored = SqliteTaskStore::restore_inactive(&owner.db, &restored_db).unwrap();
+    let replacement = restored.activate_restored().unwrap();
+    owner.base["incarnation"] = json!(replacement.incarnation);
+    owner.base["native_db"] = json!(restored_db);
+    owner.db = restored_db;
+    let fourth = owner.step("after-skip-four", FINAL_CUT, None);
+    assert_eq!(owner.inspect(&fourth, eval_two, "3"), decision);
+    let next = owner.call("wake-once", &fourth, &[]);
+    assert_eq!(next["status"], "admitted");
+    assert_eq!(next["selected"]["request_key"], DAY_FOUR);
+    assert_eq!(next["selected"]["evaluation_id"], eval_two);
+    let eval_three = next["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(
+        owner.call("launch-task", &fourth, &[eval_two, DAY_FOUR])["returned"],
+        false
+    );
+    let fifth = owner.step("after-skip-five", FINAL_CUT, None);
+    let next = owner.call("wake-once", &fifth, &[]);
+    assert_eq!(next["status"], "admitted");
+    assert_eq!(next["selected"]["request_key"], DAY_FIVE);
+    assert_eq!(next["selected"]["evaluation_id"], eval_three);
+    assert_eq!(
+        owner.call("launch-task", &fifth, &[eval_three, DAY_FIVE])["returned"],
+        false
+    );
+    assert_eq!(owner.inspect(&fifth, eval_two, "3"), decision);
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run(TRIGGER, DAY_THREE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        owner
+            .read()
+            .lookup_trigger_evaluation(TRIGGER, eval_two)
+            .unwrap(),
+        Some(original)
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(3)
+    );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock ordinary daily skip"]
+fn wheel_installed_ordinary_daily_skip_competes_with_admission() {
+    let owner = Operator::new();
+    let first = owner.step("race-first", OBSERVED, Some(0));
+    owner.provision(&first);
+    let wake = owner.call("wake-once", &first, &[]);
+    let eval_one = wake["evaluation"]["id"].as_str().unwrap();
+    let queued = owner.step("race-queued", OBSERVED, Some(1));
+    let waiting = owner.call("wake-once", &queued, &[]);
+    assert_eq!(waiting["status"], "waiting");
+    let evaluation = waiting["selected"]["evaluation_id"].as_str().unwrap();
+    owner.call("launch-task", &first, &[eval_one, DAY_TWO]);
+
+    let reason = "Operator skip competes for the pending intent";
+    let skip = owner
+        .command(
+            "skip-task",
+            &queued,
+            &[evaluation, DAY_THREE, "--reason", reason],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let admission = owner.step("race-drain", OBSERVED, None);
+    let wake = owner.call("wake-once", &admission, &[]);
+    let skip = skip.wait_with_output().unwrap();
+    let decision = owner.inspect(&queued, evaluation, "3");
+    let run = owner.read().lookup_trigger_run(TRIGGER, DAY_THREE).unwrap();
+    if skip.status.success() {
+        assert!(skip.stderr.is_empty());
+        assert_eq!(decision["kind"], "skipped");
+        assert_eq!(decision["reason"], reason);
+        assert!(run.is_none());
+        match wake["status"].as_str().unwrap() {
+            "admitted" => assert_eq!(wake["selected"]["request_key"], DAY_FOUR),
+            "skipped" => assert_eq!(wake["selected"]["request_key"], DAY_THREE),
+            _ => panic!("unexpected wake after skip: {wake}"),
+        }
+    } else {
+        assert_eq!(
+            String::from_utf8(skip.stderr).unwrap().trim(),
+            "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        );
+        assert_eq!(wake["status"], "admitted");
+        assert_eq!(wake["selected"]["request_key"], DAY_THREE);
+        assert_eq!(decision["invocation"]["run"], run.unwrap().id);
+    }
 }

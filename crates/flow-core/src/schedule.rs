@@ -85,11 +85,13 @@ pub enum ScheduleWake {
     Exhausted,
 }
 
-/// The original root identity on replay; neither outcome is a worker grant.
+/// The original root identity on replay; no outcome is a worker grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleAdmission {
     Admitted(flow_model::native_task::InvocationId),
     Waiting,
+    /// The owner settled this intent without admitting a root.
+    Skipped,
 }
 
 /// Identity of the exact evaluation bytes bound by a native admission record.

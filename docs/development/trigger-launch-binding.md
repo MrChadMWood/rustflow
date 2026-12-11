@@ -107,6 +107,20 @@ under its own name; do not repoint an earlier profile to a later directory.
   even if the overlap slot has since opened. A later expressly authorized
   step uses a fresh handoff. Replaying a used handoff does not enqueue a
   substitute or rerun a body.
+- `flow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`
+  permanently skips one retained queued occurrence of the profile's ordinary
+  root. Use the original evaluation and logical request key from `inspect-day`
+  or a waiting wake. The reason is retained verbatim (1–1024 UTF-8 bytes,
+  nonblank, without control characters). `inspect-day` reports `kind: skipped`,
+  the exact reason and original key, and a null invocation. This decision is
+  distinct from a missed deadline or civil gap. An admitted root, including
+  one that has not launched or is held, cannot be skipped.
+- If the skip reply is lost, inspect the original day or repeat the exact skip
+  with the same profile, evaluation, key, and reason. A changed reason is
+  refused. Skip and admission serialize on the native intent; the winner
+  determines whether there is a run. A fresh wake continues with the oldest
+  remaining pending occurrence once the admission slot is open. A skip
+  neither advances the cursor nor changes the status of an earlier admission.
 
 This is explicit local daily catch-up. Generic backfill membership,
 cross-host scheduling, and automatic release of held tasks are outside this route.

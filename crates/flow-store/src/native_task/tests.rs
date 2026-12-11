@@ -17,23 +17,32 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     initial_revision INTEGER NOT NULL CHECK (initial_revision > 0),
     initial_commit TEXT NOT NULL REFERENCES source_capture (commit_id)
 ) STRICT, WITHOUT ROWID";
-    let scope_ddl = |conn: &Connection| -> String {
+    const BASE_INTENT: &str = "CREATE TABLE trigger_request_intent (
+    position INTEGER PRIMARY KEY AUTOINCREMENT CHECK (position > 0),
+    trigger_key TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    payload BLOB NOT NULL CHECK (length(payload) BETWEEN 1 AND 4096),
+    pending INTEGER NOT NULL DEFAULT 1 CHECK (pending IN (0, 1)),
+    UNIQUE (trigger_key, request_key)
+) STRICT";
+    let ddl = |conn: &Connection, table: &str| -> String {
         conn.query_row(
-            "SELECT sql FROM sqlite_schema WHERE name = 'ordered_capture_scope'",
-            [],
+            "SELECT sql FROM sqlite_schema WHERE name = ?1",
+            [table],
             |row| row.get(0),
         )
         .unwrap()
     };
     let base = Connection::open_in_memory().unwrap();
-    base.execute_batch(SCHEMA).unwrap(); // Also the non-Linux format-70 installer.
-    assert_eq!(scope_ddl(&base), FORMER_SCOPE);
+    base.execute_batch(SCHEMA).unwrap(); // Also the non-Linux installer.
+    assert_eq!(ddl(&base, "ordered_capture_scope"), FORMER_SCOPE);
+    assert_eq!(ddl(&base, "trigger_request_intent"), BASE_INTENT);
 
     let scratch = Scratch::new("checked-scope-storage-format");
     for (schema, marker) in [
         (NativeSchema::FreshnessFixture, 76),
         (NativeSchema::SensorFixture, 77),
-        (NativeSchema::Configured, 80),
+        (NativeSchema::Configured, 81),
     ] {
         let path = scratch.path().join(format!("{marker}.sqlite"));
         drop(SqliteTaskStore::initialize_schema(&path, "deployment", schema).unwrap());
@@ -45,13 +54,44 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(actual, marker);
-        let ddl = scope_ddl(&reopened.conn);
-        if marker == 80 {
-            assert!(ddl.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
-            assert!(ddl.contains("check_pin TEXT"));
+        let scope = ddl(&reopened.conn, "ordered_capture_scope");
+        let intent = ddl(&reopened.conn, "trigger_request_intent");
+        if marker == 81 {
+            assert!(scope.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
+            assert!(scope.contains("check_pin TEXT"));
+            assert!(intent.contains("skip_evaluation_id TEXT"));
+            assert!(intent.contains("skip_reason TEXT"));
         } else {
-            assert_eq!(ddl, FORMER_SCOPE);
+            assert_eq!(scope, FORMER_SCOPE);
+            assert_eq!(intent, BASE_INTENT);
+            trigger::validate_schedule_history(&reopened.conn, "deployment").unwrap();
         }
+    }
+
+    let former_stock = scratch.path().join("80.sqlite");
+    let conn = Connection::open(&former_stock).unwrap();
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal, "wal");
+    let schema = ordinary_deferral::schema(SCHEMA.to_owned()).unwrap();
+    let schema = mapped_admission::schema(schema).unwrap();
+    let schema = ordered_consumption::checked_scope_schema(schema).unwrap();
+    conn.execute_batch(&schema).unwrap();
+    conn.pragma_update(None, "application_id", APPLICATION_ID)
+        .unwrap();
+    assert_eq!(ddl(&conn, "trigger_request_intent"), BASE_INTENT);
+    for marker in [80, 81] {
+        // Even relabelling the old Linux schema as 81 cannot make it open.
+        conn.pragma_update(None, "user_version", marker).unwrap();
+        assert!(matches!(
+            SqliteTaskStore::open(&former_stock),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            SqliteTaskStore::open_read_only(&former_stock),
+            Err(CommandError::Format)
+        ));
     }
 }
 

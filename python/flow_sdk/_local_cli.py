@@ -584,6 +584,7 @@ def main(argv=None):
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("inspect-day", "read one civil day's decision from an exact ordinary schedule evaluation"),
+        ("skip-task", "permanently skip one queued ordinary daily occurrence"),
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
         ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
@@ -592,12 +593,14 @@ def main(argv=None):
         operation.add_argument(
             "profile", metavar="PROFILE", help="absolute owner-private profile path"
         )
-        if verb in ("inspect", "launch-task", "resolve-task"):
+        if verb in ("inspect", "launch-task", "resolve-task", "skip-task"):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("request_key", metavar="REQUEST_KEY")
         elif verb == "inspect-day":
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("day", metavar="EPOCH_DAY", type=int)
+        if verb == "skip-task":
+            operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
     if options.command == "run":
         if options.retained is None:
@@ -818,12 +821,14 @@ def main(argv=None):
             ], None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
-            if options.operation in ("inspect", "launch-task", "resolve-task"):
+            if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
                 args.extend((options.evaluation_id, options.request_key))
             elif options.operation == "inspect-day":
                 args.extend((options.evaluation_id, str(options.day)))
             if options.operation in ("provision-task", "launch-task"):
                 args.extend(local._python_args())
+            if options.operation == "skip-task":
+                args.extend(("--reason", options.reason))
             request = args, None
         elif options.command == "catalog" and options.operation == "publish-managed":
             request = ["__catalog_publish_managed", options.profile, options.request], None

@@ -349,7 +349,7 @@ fn composed_format_discriminates_parents_and_restores_named_receipt() {
     let version: i32 = sql
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 80);
+    assert_eq!(version, 81);
     for parent in [60, 64, 65, 66, 67, 68, 69, 70, 72, 73, 74, 75, 76, 77, 78] {
         sql.pragma_update(None, "user_version", parent).unwrap();
         assert!(matches!(

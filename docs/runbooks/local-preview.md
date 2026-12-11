@@ -841,7 +841,18 @@ empty, mode-0700 `commands_dir`. Set `wake.after_revision` to `0` and
 wake examines at most one page and admits at most one root.
 `flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` reads the
 retained decision for one day, including whether an eligible occurrence
-is queued or admitted. An unresolved earlier root blocks later launches
+is queued, admitted, or explicitly skipped. To permanently skip a queued
+occurrence before any admission, use its original evaluation ID and request key:
+
+```sh
+flow schedule skip-task "$profile" "$evaluation_id" "$request_key" --reason "Upstream maintenance"
+flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"
+```
+
+Inspection retains the exact reason and original request key. If the reply
+was lost, inspect the day or repeat the same skip with the exact reason.
+An admitted occurrence cannot be skipped. Fresh wakes drain remaining days
+oldest-first. An unresolved earlier root blocks later launches
 for that schedule. If a wake reply is lost, resolve its original profile
 before starting a fresh wake.
 
