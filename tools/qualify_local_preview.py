@@ -403,6 +403,11 @@ JOURNEYS = (
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
+            journey("ordinary_postgres_deferral", "--yaml", name="yaml-postgres-checkpoint"),
+            journey(
+                "ordinary_postgres_deferral", "--yaml", "--placed",
+                name="yaml-postgres-placed-checkpoint",
+            ),
             postgres("ordinary_linked_json"),
             postgres("ordinary_placed_upstream"),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),

@@ -51,6 +51,13 @@ class QualificationTests(unittest.TestCase):
             qualify.journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
             journeys,
         )
+        self.assertIn(
+            qualify.journey(
+                "ordinary_postgres_deferral", "--yaml", "--placed",
+                name="yaml-postgres-placed-checkpoint",
+            ),
+            journeys,
+        )
         loss_policy = next(
             spec for spec in dict(qualify.NATIVE)["native-postgres"]
             if spec.name == "preview-retained-loss-policy"
