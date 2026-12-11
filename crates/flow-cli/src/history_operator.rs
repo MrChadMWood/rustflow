@@ -75,9 +75,12 @@ fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<Scop
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if let [mode, args @ ..] = args
-        && (mode == "enroll-postgres" || mode == "export-next-postgres")
+        && matches!(
+            mode.to_str(),
+            Some("enroll-postgres" | "export-next-postgres" | "read-ack-postgres")
+        )
     {
-        return postgres::execute(mode == "enroll-postgres", args);
+        return postgres::execute(mode, args);
     }
     if let [mode, operands @ ..] = args
         && mode == "inspect-batch"

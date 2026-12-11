@@ -62,22 +62,7 @@ impl PostgresTasks {
         let archive = LocalHistoryArchive::acquire(root, false).map_err(|_| Error::Invariant)?;
         let guarded = |tx: &mut Transaction<'_>| {
             lock_history(tx)?;
-            require_local_owner(tx, &self.deployment)?;
-            let pin = archive.binding().map_err(|_| Error::Invariant)?;
-            validate(
-                tx.query_one(
-                    "SELECT EXISTS (
-                    SELECT 1 FROM flow_native_v1.history_local_archive a
-                    JOIN pg_catalog.pg_database d ON d.oid = a.database_oid
-                    CROSS JOIN pg_catalog.pg_control_system() c
-                    WHERE a.singleton AND a.incarnation = $1 AND a.archive_pin = $2
-                      AND a.owner_oid = current_user::regrole::oid
-                      AND d.datname = current_database() AND a.server_id = c.system_identifier::text
-                )",
-                    &[&self.deployment.incarnation, &pin],
-                )?
-                .try_get(0)?,
-            )
+            require_bound_archive(tx, &self.deployment, &archive)
         };
         let batch = self.command(|tx| {
             guarded(tx)?;
@@ -99,6 +84,48 @@ impl PostgresTasks {
         })?;
         Ok(durable.batch().manifest.clone())
     }
+
+    /// Resolve only a positive, fully verified ACK for this exact batch.
+    pub fn read_local_history_ack(&self, root: &Path, id: &str) -> Result<ObjectPin, Error> {
+        validate(valid_digest(id))?;
+        let archive = LocalHistoryArchive::acquire(root, false).map_err(|_| Error::Invariant)?;
+        self.inspect(|tx| {
+            let binding = require_bound_archive(tx, &self.deployment, &archive)?;
+            let batch = load_batch(tx, &self.deployment.namespace, id)?.ok_or(Error::Invariant)?;
+            if batch.source != self.deployment || batch.manifest.is_none() {
+                return Err(Error::Invariant);
+            }
+            archive
+                .verify_acknowledged(&batch)
+                .map_err(|_| Error::Invariant)?;
+            validate(archive.binding().map_err(|_| Error::Invariant)? == binding)?;
+            batch.manifest.ok_or(Error::Invariant)
+        })
+    }
+}
+
+fn require_bound_archive(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    archive: &LocalHistoryArchive,
+) -> Result<String, Error> {
+    require_local_owner(tx, deployment)?;
+    let pin = archive.binding().map_err(|_| Error::Invariant)?;
+    validate(
+        tx.query_one(
+            "SELECT EXISTS (
+                SELECT 1 FROM flow_native_v1.history_local_archive a
+                JOIN pg_catalog.pg_database d ON d.oid = a.database_oid
+                CROSS JOIN pg_catalog.pg_control_system() c
+                WHERE a.singleton AND a.incarnation = $1 AND a.archive_pin = $2
+                  AND a.owner_oid = current_user::regrole::oid
+                  AND d.datname = current_database() AND a.server_id = c.system_identifier::text
+            )",
+            &[&deployment.incarnation, &pin],
+        )?
+        .try_get(0)?,
+    )?;
+    Ok(pin)
 }
 
 fn require_local_owner(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<(), Error> {

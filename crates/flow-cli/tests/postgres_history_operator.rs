@@ -10,13 +10,21 @@ use std::{
     fs,
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
+        net::UnixListener,
         process::CommandExt,
     },
     path::PathBuf,
     process::Command,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "../../flow-store-postgres/tests/support/renewal_ack.rs"]
+mod fixture;
+#[path = "../../flow-store-postgres/tests/support/hold_commit.rs"]
+#[allow(dead_code)]
+mod relay;
 
 const DB: &str = "catalog_static_history";
 
@@ -112,6 +120,11 @@ fn installed_history_restarts_the_original_bound_batch() {
         command.args(["--limit", limit]);
         command
     };
+    let read_ack = |id: &str| {
+        let mut command = history("read-ack-postgres");
+        command.arg(id);
+        command
+    };
     let checked = |output: std::process::Output| {
         assert!(
             output.status.success() && output.stderr.is_empty(),
@@ -197,6 +210,17 @@ fn installed_history_restarts_the_original_bound_batch() {
         .get(0);
     let reserved = native.history_batch(&id).unwrap().unwrap();
     assert_eq!(reserved.events.len(), 2);
+    let locator: String = admin
+        .query_one(
+            "SELECT b.id FROM flow_native_v1.outcome_outbox o
+         JOIN flow_native_v1.history_batch b ON b.id = o.history_batch
+         WHERE o.commit_id = $1 AND b.incarnation = $2",
+            &[&reserved.events[0].event_id, &deployment.incarnation],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(locator, id);
+    refused(read_ack(&id).output().unwrap());
     let files = HistoryArchive::open(&archive)
         .unwrap()
         .read_batch_references(&reserved)
@@ -238,13 +262,88 @@ fn installed_history_restarts_the_original_bound_batch() {
     refused(export("1").output().unwrap());
     assert_eq!(fs::read(&parquet).unwrap(), b"damaged fixture");
     assert_eq!(native.history_batch(&id).unwrap().unwrap(), reserved);
-    fs::rename(original, &parquet).unwrap();
+    fs::rename(&original, &parquet).unwrap();
 
-    let result = checked(export("1").output().unwrap());
+    // Resume the existing reservation through the test-only wire relay.
+    // Attach and reservation each commit once; exact files need no new links,
+    // so the third COMMIT is the ACK. Observe it independently before closing
+    // both reply streams, while the installed CLI is still waiting.
+    let proxy = work.join("p");
+    fs::create_dir(&proxy).unwrap();
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o700)).unwrap();
+    let proxy_socket = proxy.join(".s.PGSQL.5432");
+    let listener = UnixListener::bind(&proxy_socket).unwrap();
+    fs::set_permissions(&proxy_socket, fs::Permissions::from_mode(0o700)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    configured["socket_dir"] = json!(proxy);
+    write_profile(&configured);
+    let upstream = socket.join(".s.PGSQL.5432");
+    let snapshot = |admin: &mut postgres::Client| -> (String, String) {
+        let row = admin.query_one(
+            "SELECT
+              (SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('xmin', xmin::text) ORDER BY id)
+                 FROM flow_native_v1.history_batch b)::text,
+              (SELECT jsonb_agg(to_jsonb(o) || jsonb_build_object('xmin', xmin::text) ORDER BY commit_id)
+                 FROM flow_native_v1.outcome_outbox o)::text",
+            &[],
+        ).unwrap();
+        (row.get(0), row.get(1))
+    };
+    let before_read = thread::scope(|scope| {
+        let (closed, _wait_closed) = mpsc::sync_channel(1);
+        let relayer = scope.spawn(|| {
+            let mut committed = None;
+            relay::at_commit(listener, &upstream, 3, closed, |_, _| {
+                let ack = admin.query_one(
+                    "SELECT manifest_hash, manifest_size FROM flow_native_v1.history_batch WHERE id = $1",
+                    &[&locator],
+                ).unwrap();
+                assert_eq!(ack.get::<_, String>(0), files.manifest.sha256);
+                assert_eq!(ack.get::<_, i64>(1), files.manifest.size as i64);
+                committed = Some(snapshot(&mut admin));
+            });
+            committed.unwrap()
+        });
+        let lost = export("1").output().unwrap();
+        assert_eq!(lost.stderr, b"flow-local: HISTORY_EXPORT_UNCONFIRMED\n");
+        refused(lost);
+        relayer.join().unwrap()
+    });
+    configured["socket_dir"] = json!(socket);
+    write_profile(&configured);
+    let result = checked(read_ack(&locator).output().unwrap());
     assert_eq!(
         result,
-        json!({"status":"acknowledged","manifest":files.manifest})
+        json!({"status":"acknowledged","batch_id":id,"manifest":files.manifest})
     );
+    assert_eq!(checked(read_ack(&id).output().unwrap()), result);
+    let unknown = format!("sha256:{}", "0".repeat(64));
+    refused(read_ack(&unknown).output().unwrap());
+    refused(read_ack("latest").output().unwrap());
+    configured["incarnation"] = json!("wrong-incarnation");
+    write_profile(&configured);
+    refused(read_ack(&id).output().unwrap());
+    configured["incarnation"] = json!(deployment.incarnation);
+    fs::rename(&archive, &away).unwrap();
+    configured["archive"] = json!(away);
+    write_profile(&configured);
+    refused(read_ack(&id).output().unwrap());
+    fs::rename(&away, &archive).unwrap();
+    configured["archive"] = json!(archive);
+    write_profile(&configured);
+    let saved = archive.join("fixture-saved-manifest");
+    fs::rename(&manifest, &saved).unwrap();
+    refused(read_ack(&id).output().unwrap());
+    fs::write(&manifest, b"damaged manifest").unwrap();
+    refused(read_ack(&id).output().unwrap());
+    assert_eq!(fs::read(&manifest).unwrap(), b"damaged manifest");
+    fs::rename(saved, &manifest).unwrap();
+    fs::rename(&parquet, &original).unwrap();
+    fs::write(&parquet, b"damaged parquet").unwrap();
+    refused(read_ack(&id).output().unwrap());
+    assert_eq!(fs::read(&parquet).unwrap(), b"damaged parquet");
+    fs::rename(original, &parquet).unwrap();
+    assert_eq!(snapshot(&mut admin), before_read);
     assert_eq!(immutable(), inodes);
     let accepted = native.history_batch(&id).unwrap().unwrap();
     assert_eq!(accepted.events, reserved.events);
@@ -262,7 +361,7 @@ fn installed_history_restarts_the_original_bound_batch() {
         fs::copy(archive.join(&pin.path), detached.join(&pin.path)).unwrap();
     }
     let ack = work.join("history-ack.json");
-    fs::write(&ack, serde_json::to_vec(&files.manifest).unwrap()).unwrap();
+    fs::write(&ack, serde_json::to_vec(&result["manifest"]).unwrap()).unwrap();
     fs::set_permissions(ack, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(
         work.join("history-events.json"),

@@ -42,10 +42,15 @@ INSTALLED_FLOW=/absolute/path/to/venv/bin/flow bash tests/installed/postgres_his
 
 The fixture also runs the delayed-commit native check below in a separate
 database. It kills the installed exporter after durable publication, before
-ACK, then retries with a smaller limit. The original batch and files survive;
-an alternate root and a raw ACK from another archive are refused. After
-stopping the server it checks the exact detached rows against the original
-native batch and the caller-retained acknowledged manifest pin.
+ACK, then retries with a smaller limit through the test-only Unix socket
+relay. The relay sees the ACK `CommandComplete(COMMIT)` and idle
+`ReadyForQuery`, verifies the committed pin through a separate session, and
+disconnects without delivering either reply. Installed exact ACK readback
+verifies the original pin and typed rows. The fixture compares SQL membership
+and row versions before and after readback and checks that the archive files
+were reused. Pending, unknown, wrong-root, wrong-incarnation and damaged
+readback evidence refuse. After stopping PostgreSQL the fixture verifies
+detached rows using the readback pin.
 
 ## Standalone real-server verification
 

@@ -66,5 +66,5 @@ assert report["status"] == "verified", report
 assert report["batch_member_count"] == 2, report
 assert report["manifest"] == read("history-ack.json"), report
 assert report["events"] == read("history-events.json"), report
-print("PASS installed dedicated PostgreSQL history: original batch resumed, ACK bound to archive, exact detached rows")
+print("PASS installed dedicated PostgreSQL history: original ACK verified after commit reply loss, exact detached rows")
 PY

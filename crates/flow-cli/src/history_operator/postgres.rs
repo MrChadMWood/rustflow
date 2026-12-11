@@ -1,4 +1,4 @@
-//! Owner-only export from a dedicated, already initialized local PostgreSQL preview.
+//! Owner-only history operations for a dedicated PostgreSQL preview.
 use super::*;
 use crate::private_postgres_reader::SocketReader;
 use flow_store_postgres::PostgresTasks;
@@ -17,17 +17,31 @@ struct Profile {
     archive: PathBuf,
 }
 
-pub(super) fn execute(enroll: bool, args: &[OsString]) -> Result<Value, Error> {
-    let (profile, limit) = match args {
-        [profile] if enroll => (profile, None),
-        [profile, flag, limit] if !enroll && flag == "--limit" => {
+enum Operation<'a> {
+    Enroll,
+    Export(u32),
+    ReadAck(&'a str),
+}
+
+pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value, Error> {
+    let (profile, operation) = match (mode.to_str(), args) {
+        (Some("enroll-postgres"), [profile]) => (profile, Operation::Enroll),
+        (Some("export-next-postgres"), [profile, flag, limit]) if flag == "--limit" => {
             let limit = limit
                 .to_str()
                 .and_then(|word| word.parse::<u32>().ok())
                 .filter(|limit| (1..=MAX_DISCOVERY_PAGE).contains(limit))
                 .ok_or(CONFIG)?;
-            (profile, Some(limit))
+            (profile, Operation::Export(limit))
         }
+        (Some("read-ack-postgres"), [profile, id]) => (
+            profile,
+            Operation::ReadAck(
+                id.to_str()
+                    .filter(|id| flow_model::native_task::valid_digest(id))
+                    .ok_or(Error("INVALID_HISTORY_BATCH_SELECTION"))?,
+            ),
+        ),
         _ => return Err(CONFIG),
     };
     let uid = rustix::process::geteuid().as_raw();
@@ -51,16 +65,23 @@ pub(super) fn execute(enroll: bool, args: &[OsString]) -> Result<Value, Error> {
         incarnation: profile.incarnation,
     };
     let store = PostgresTasks::attach(client, deployment).map_err(|_| source)?;
-    if let Some(limit) = limit {
-        match store.export_local_history(&profile.archive, limit) {
+    match operation {
+        Operation::Export(limit) => match store.export_local_history(&profile.archive, limit) {
             Ok(Some(manifest)) => Ok(json!({"status":"acknowledged","manifest":manifest})),
             Ok(None) => Ok(json!({"status":"no_work"})),
             Err(_) => Err(Error("HISTORY_EXPORT_UNCONFIRMED")),
+        },
+        Operation::Enroll => {
+            store
+                .enroll_local_history(&profile.archive)
+                .map_err(|_| Error("HISTORY_ENROLL_UNCONFIRMED"))?;
+            Ok(json!({"status":"enrolled"}))
         }
-    } else {
-        store
-            .enroll_local_history(&profile.archive)
-            .map_err(|_| Error("HISTORY_ENROLL_UNCONFIRMED"))?;
-        Ok(json!({"status":"enrolled"}))
+        Operation::ReadAck(id) => {
+            let manifest = store
+                .read_local_history_ack(&profile.archive, id)
+                .map_err(|_| Error("HISTORY_ACK_UNCONFIRMED"))?;
+            Ok(json!({"status":"acknowledged","batch_id":id,"manifest":manifest}))
+        }
     }
 }

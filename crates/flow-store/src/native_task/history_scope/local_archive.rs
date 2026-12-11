@@ -69,6 +69,18 @@ impl LocalHistoryArchive {
         HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
             .publish_checked(batch, finalize)
     }
+
+    /// Read the acknowledged objects through the same pinned directory, without
+    /// running publication or recovery. Verify the typed rows against SQL too.
+    pub fn verify_acknowledged(&self, batch: &OutcomeBatch) -> Result<()> {
+        let pin = batch.manifest.as_ref().ok_or(CommandError::Format)?;
+        let (manifest, events) =
+            HistoryArchive::from_bound_directory(self.0.dir.try_clone()?).read_pinned_batch(pin)?;
+        if !manifest.matches(batch) || events != batch.events {
+            return Err(CommandError::Format);
+        }
+        Ok(())
+    }
 }
 
 fn valid_nonce(bytes: &[u8]) -> bool {

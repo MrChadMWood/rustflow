@@ -610,6 +610,7 @@ def main(argv=None):
         ("export-next", "resume or export one durable Parquet batch"),
         ("enroll-postgres", "bind one dedicated PostgreSQL deployment to its private archive"),
         ("export-next-postgres", "resume or export one batch to the enrolled PostgreSQL archive"),
+        ("read-ack-postgres", "verify one exact acknowledged PostgreSQL history batch"),
         ("inspect-retention", "verify the immediately previous and current managed roots"),
         ("pack", "pack 2–4 acknowledged batches in an enrolled archive"),
         ("pack-two", "pack exactly two acknowledged batches in an enrolled archive"),
@@ -628,6 +629,8 @@ def main(argv=None):
             operation.add_argument(
                 "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
             )
+        elif verb == "read-ack-postgres":
+            operation.add_argument("batch_id", metavar="BATCH_ID", help="exact retained sha256 batch ID")
         elif verb in ("pack", "pack-two"):
             operation.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with manifest pins")
     inspect_batch = history_commands.add_parser(
@@ -866,6 +869,8 @@ def main(argv=None):
                     args.extend(("--run", options.run))
             elif options.operation == "inspect-retention":
                 args.append(options.previous_root_pin)
+            elif options.operation == "read-ack-postgres":
+                args.append(options.batch_id)
             elif options.operation in ("pack", "pack-two"):
                 args.append(options.ack_pins)
             request = args, None

@@ -1527,18 +1527,54 @@ outstanding batch even when the retry passes a smaller limit. It reports
 Parquet file and manifest before recording the pin in PostgreSQL. Retry an
 interrupted export with the same profile: an unacknowledged reservation
 retains its original members and reuses any exact published objects. If the
-ACK committed but the reply was lost, the next export may advance; the
-original pin is retained in the native history record. Preserve the archive
+ACK committed but the reply was lost, the next export may advance. Use exact
+ACK readback to check the original batch before starting another export. Preserve the archive
 and database after an unconfirmed enrollment or damaged object; there is no
 automatic rebind, overwrite, or cleanup.
 
 This path exports native outcome history only. PostgreSQL archive compaction,
 reclamation and joining the archive to a live catalog are outside its scope.
 
+### Read back one exact PostgreSQL history ACK
+
+```sh
+flow history read-ack-postgres /srv/rustflow/pg-history.json "$BATCH_ID"
+```
+
+Use the original owner profile and an exact `sha256:<64 hex digits>` batch
+ID. The command returns `acknowledged` and the retained `manifest` pin only
+after checking the native ACK and verifying the manifest and typed Parquet
+rows in the enrolled archive. It does not reserve or acknowledge anything.
+An error, including `HISTORY_ACK_UNCONFIRMED`, leaves the outcome unconfirmed.
+Missing, pending, damaged or mismatched evidence does not prove rollback or
+authorize repeating the operation.
+
+Retain the batch ID with your export records. A successful export's retained
+manifest pin names `batch-<64 hex digits>.json`; prefix those digits with
+`sha256:` to recover its locator. If the export reply was lost, the owner can
+obtain the locator from a **known member's exact native commit ID**. On the
+same dedicated database and owner login from the profile, use a read-only
+`psql` session with `commit_id` and `incarnation` set to those exact values:
+
+```sql
+BEGIN READ ONLY;
+SELECT b.id
+FROM flow_native_v1.outcome_outbox AS o
+JOIN flow_native_v1.history_batch AS b ON b.id = o.history_batch
+WHERE o.commit_id = :'commit_id' AND b.incarnation = :'incarnation';
+COMMIT;
+```
+
+This query supplies a locator even for a pending reservation. Run
+`read-ack-postgres` with that exact ID to verify acknowledgment. It cannot
+identify the lost batch without an exact locator or a known member. Directory
+contents and the newest batch are not evidence of which export acknowledged.
+
 ### Inspect one detached history batch
 
 Keep the `manifest` pin (`path`, `sha256`, `size`) from an acknowledged
-`flow history export-next` or `flow history export-next-postgres` response.
+`flow history export-next`, `flow history export-next-postgres`, or
+`flow history read-ack-postgres` response.
 You can also use `archive.manifest`
 from a verified previous or head root in `inspect-retention`. Save just
 that pin as an owner-private JSON file (mode `0600`).
