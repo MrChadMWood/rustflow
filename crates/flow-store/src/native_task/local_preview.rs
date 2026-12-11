@@ -15,6 +15,7 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 // Reserved per-file namespace; each fresh database has its own incarnation.
 pub const NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
