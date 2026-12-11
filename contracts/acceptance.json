@@ -301,7 +301,12 @@
         "R32-M3-03"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placed_json_retry.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_postgres_placed_json_retry.py \"$wheel\" --image postgres:16.4",
+        "covers": "For a configured A→B→C JSON chain with independent scalar D, classified B failures retain their original eligibility across replacement. A and D stay accepted with their original receipts, and C runs only after B accepts. The fixtures verify exact original input bytes and no repeat of either accepted branch.",
+        "limitations": "Installed same-host Python with built-in JSON and local CAS. The case uses explicitly configured retries; uncertain effects remain held. Shared-host replacement, other codecs and unconfigured failure repair are outside this binding.",
+        "inputs": "An exact source-built Linux preview wheel, its matching CPython, and a cached PostgreSQL 16.4 image for the dedicated Unix-socket lane."
+      }
     },
     {
       "acceptance_id": "R32-S02",

@@ -19,6 +19,13 @@ from ordinary_retry import now_ms, wait_until_eligible
 
 DELAY = 5000
 RETRY = {"delay_ms": DELAY, "max_retries": 2, "backoff": "exponential"}
+TASKS = ("producer", "recover", "consumer")
+INDEPENDENT = """
+@task
+def independent():
+    record("independent")
+    return None
+"""
 DAG = """\
 from pathlib import Path
 from flow_sdk.local import RetryTask, task
@@ -74,7 +81,7 @@ print(json.dumps(report))
 
 
 class Case:
-    def __init__(self, root, flow, python, env, retry, body):
+    def __init__(self, root, flow, python, env, retry, body, *, independent=False):
         root.mkdir()
         self.cwd, self.flow, self.python, self.env = root, flow, python, env
         self.source, self.db, self.cas, self.policy = (
@@ -83,6 +90,10 @@ class Case:
         self.cas.mkdir(mode=0o700)
         self.text = DAG.replace("RETRY_PIN", f", retry={retry!r}" if retry else "")
         self.text = self.text.replace("RECOVERY_BODY", body)
+        self.tasks = TASKS
+        if independent:
+            self.text += INDEPENDENT
+            self.tasks = (*self.tasks, "independent")
         self.source.write_text(self.text, encoding="utf-8")
         (root / "seed").write_text("original" * (80 * 1024), encoding="utf-8")
 
@@ -90,7 +101,7 @@ class Case:
         slot = f"worker_{revision or 0}"
         value = {
             "profiles": {slot: {"capabilities": ["json"] if qualified else []}},
-            "requires": {name: ["json"] for name in ("producer", "recover", "consumer")},
+            "requires": {name: ["json"] for name in self.tasks},
         }
         if revision is not None:
             value["expected_revision"] = revision
@@ -159,7 +170,10 @@ def check_replacement(case):
     original = case.native()
     eligible = waiting(first, original, [DELAY])
     blob = check_object(first["tasks"]["producer"], "json", case.cas)
-    require([row[0] for row in original["accepted"]] == ["producer"], "failure accepted a result")
+    require([row[0] for row in original["accepted"]] == ["independent", "producer"]
+            and first["tasks"]["independent"]["status"] == "succeeded"
+            and first["tasks"]["independent"]["value"] is None,
+            "known failure stranded the independent branch or accepted a result")
     require(next(row for row in original["pins"] if row[0] == "recover")[-3:] == (DELAY, 2, 1),
             "native retry policy changed")
     (case.cwd / "seed").write_text("wrong if recomputed", encoding="utf-8")
@@ -231,20 +245,22 @@ def check_replacement(case):
     final = case.report("resume")
     check_object(final["tasks"]["recover"], "json", case.cas)
     check_consumer(final["tasks"]["consumer"])
-    require(final["tasks"]["producer"] == first["tasks"]["producer"], "producer ran again")
+    require(all(final["tasks"][task] == first["tasks"][task] for task in ("producer", "independent")),
+            "an already accepted branch ran again")
     settled = case.native()
     require(
         [(task, epoch, state, revision, slot) for task, epoch, state, _, revision, slot in settled["attempts"]]
-        == [("consumer", 1, "accepted", 5, "worker_4"), ("producer", 1, "accepted", 1, "worker_0"),
+        == [("consumer", 1, "accepted", 5, "worker_4"), ("independent", 1, "accepted", 1, "worker_0"),
+            ("producer", 1, "accepted", 1, "worker_0"),
             ("recover", 1, "retry_failed", 1, "worker_0"), ("recover", 2, "retry_failed", 3, "worker_2"),
             ("recover", 3, "accepted", 5, "worker_4")],
         "attempt history crossed placement or retry budget",
     )
     require(settled["failures"] == after_second["failures"]
-            and original["accepted"][0] in settled["accepted"]
+            and all(row in settled["accepted"] for row in original["accepted"])
             and (settled["pins"], settled["codec"]) == (original["pins"], original["codec"]),
             "settlement changed retained policy, codec, or accepted input")
-    check_effects(case.cwd, {"producer": 1, "recover": 3, "consumer": 1})
+    check_effects(case.cwd, {"producer": 1, "recover": 3, "consumer": 1, "independent": 1})
     case.source.unlink()
     case.policy.unlink()
     case.cas.rename(case.cwd / "offline-cas")
@@ -296,7 +312,7 @@ def check_exhaustion(case, delay):
 
 
 def check(root, flow, python, env):
-    check_replacement(Case(root / "replacement", flow, python, env, RETRY, CLASSIFIED))
+    check_replacement(Case(root / "replacement", flow, python, env, RETRY, CLASSIFIED, independent=True))
     check_terminal(Case(root / "zero", flow, python, env, None, "    raise RetryTask()"))
     delay = 1000
     check_exhaustion(Case(root / "exhausted", flow, python, env, {"delay_ms": delay},

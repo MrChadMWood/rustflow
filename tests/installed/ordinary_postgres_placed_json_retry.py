@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from ordinary_objects import check_consumer, check_object
-from ordinary_placed_json_retry import CLASSIFIED, DAG
+from ordinary_placed_json_retry import CLASSIFIED, DAG, INDEPENDENT, TASKS
 from ordinary_rerun import check_effects
 from ordinary_resume import wait_for
 from ordinary_retry import now_ms, wait_until_eligible
@@ -36,7 +36,7 @@ print(json.dumps(report))
 
 
 class Case:
-    def __init__(self, journey, name, body, retry=RETRY):
+    def __init__(self, journey, name, body, retry=RETRY, *, independent=False):
         self.journey, self.name = journey, name
         journey.sql("postgres", f"CREATE DATABASE {name}")
         self.cwd = journey.root / name
@@ -48,6 +48,10 @@ class Case:
         self.env = journey.flow_env(name)
         self.text = DAG.replace("RETRY_PIN", f", retry={retry!r}" if retry else "")
         self.text = self.text.replace("RECOVERY_BODY", body)
+        self.tasks = TASKS
+        if independent:
+            self.text += INDEPENDENT
+            self.tasks = (*self.tasks, "independent")
         self.source.write_text(self.text, encoding="utf-8")
         (self.cwd / "seed").write_text("original" * (80 * 1024), encoding="utf-8")
 
@@ -56,7 +60,7 @@ class Case:
             "profiles": {
                 f"worker_{expected or 0}": {"capabilities": ["json"] if qualified else []}
             },
-            "requires": {name: ["json"] for name in ("producer", "recover", "consumer")},
+            "requires": {name: ["json"] for name in self.tasks},
         }
         if expected is not None:
             value["expected_revision"] = expected
@@ -103,13 +107,13 @@ def stable_after_replacement(before, after):
     return {**after, "head": before["head"], "workers": before["workers"]} == before
 
 
-def waiting(report, state, delay):
+def waiting(report, state, delay, *, accepted=("producer",)):
     [failure] = [row for row in state["attempts"] if row[2] == "retry_scheduled"]
     require(failure[:3] == ["recover", 1, "retry_scheduled"]
             and failure[-1] - failure[-2] == delay, "changed retry decision")
     require(report["tasks"]["recover"] == {"status": "retry_waiting", "eligible_at_ms": failure[-1]}
             and report["tasks"]["consumer"] == {"status": "pending"}, "invalid pending report")
-    require([row[0] for row in state["accepted"]] == ["producer"], "failed attempt accepted a result")
+    require(tuple(row[0] for row in state["accepted"]) == accepted, "unexpected accepted results")
     return failure
 
 
@@ -135,6 +139,9 @@ def check_replacement(case):
             require(original[1:3] == [1, "active"] and original[4:6] == [1, "worker_0"],
                     "wrong original admission")
             blob = check_object(first["tasks"]["producer"], "json", case.cas)
+            require(first["tasks"]["independent"]["status"] == "succeeded"
+                    and first["tasks"]["independent"]["value"] is None,
+                    "independent branch did not complete")
             case.place(1)
             sdk = [case.journey.flow.with_name("python"), "-I", "-c", SDK,
                    case.source, case.cas, case.policy]
@@ -159,7 +166,7 @@ def check_replacement(case):
         require(old.returncode == 1, f"retired worker did not record the classified failure: {stderr!r}")
 
     pending = case.native()
-    failure = waiting(current, pending, DELAY)
+    failure = waiting(current, pending, DELAY, accepted=("independent", "producer"))
     due = failure[-1]
     require(failure[3:6] == original[3:6] and pending["accepted"] == before["accepted"],
             "retry or input was rebound")
@@ -196,15 +203,18 @@ def check_replacement(case):
     final = case.report("resume")
     check_object(final["tasks"]["recover"], "json", case.cas)
     check_consumer(final["tasks"]["consumer"])
-    require(final["tasks"]["producer"] == first["tasks"]["producer"], "accepted input changed")
+    require(all(final["tasks"][task] == first["tasks"][task] for task in ("producer", "independent")),
+            "an already accepted branch ran again")
     settled = case.native()
-    require(settled["attempts"][2] == failure
-            and settled["attempts"][3][0:3] == ["recover", 2, "complete"]
-            and settled["attempts"][3][4:6] == [4, "worker_3"]
-            and settled["accepted"][1] == before["accepted"][0]
+    attempts = {(row[0], row[1]): row for row in settled["attempts"]}
+    retry = attempts["recover", 2]
+    require(len(attempts) == 5 and attempts["recover", 1] == failure
+            and retry[2] == "complete" and retry[4:6] == [4, "worker_3"]
+            and all(attempts[row[0], row[1]] == row for row in before["attempts"] if row[0] != "recover")
+            and all(row in settled["accepted"] for row in before["accepted"])
             and settled["pins"] == before["pins"] and settled["codec"] == before["codec"],
             "success revised the policy, initial receipt or native retry history")
-    check_effects(case.cwd, {"producer": 1, "recover": 2, "consumer": 1})
+    check_effects(case.cwd, {"producer": 1, "recover": 2, "consumer": 1, "independent": 1})
     case.source.unlink()
     case.policy.unlink()
     case.cas.rename(case.cwd / "offline-cas")
@@ -251,7 +261,7 @@ def check(journey):
     body = CLASSIFIED.replace("if count == 2:", "if count == 1:").replace(
         "if count <= 2:", "if count == 1:",
     )
-    check_replacement(Case(journey, "pg_retry_replace", body))
+    check_replacement(Case(journey, "pg_retry_replace", body, independent=True))
     check_exhaustion(Case(journey, "pg_retry_exhausted", "    raise RetryTask()", {"delay_ms": 1000}))
     check_loss(Case(journey, "pg_retry_loss", "    import os\n    os._exit(23)"))
 
