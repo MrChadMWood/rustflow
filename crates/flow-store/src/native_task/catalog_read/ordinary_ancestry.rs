@@ -300,10 +300,10 @@ fn accepted(
         .query_row(
             "SELECT a.commit_id
              FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
-         JOIN outcome_outbox o USING (commit_id)
-         JOIN attempt t USING (run, revision, task, epoch)
-         WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
-           AND i.state = 'accepted' AND t.state = 'accepted'
+             JOIN outcome_outbox o USING (commit_id)
+             JOIN attempt t USING (run, revision, task, epoch)
+             WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
+               AND i.state = 'accepted' AND t.state = 'accepted'
                AND a.epoch = 1 AND a.succeeded = 1 AND a.bundled = 1
                AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
                AND a.named_input IS NULL AND a.named_bundle = 0

@@ -76,8 +76,8 @@ fn accepted(
              FROM flow_native_v1.attempt t JOIN flow_native_v1.invocation i USING (run, revision, task)
              JOIN flow_native_v1.placement_policy p ON p.revision = t.placement_revision
              JOIN flow_native_v1.worker w ON w.incarnation = t.worker
-             WHERE t.id = $1 AND p.revision <= $2 AND $3 = 'local:' || t.id",
-            &[&completion.fence.attempt, &head, &commit],
+             WHERE t.id = $1 AND w.deployment = $2 AND p.revision <= $3 AND $4 = 'local:' || t.id",
+            &[&completion.fence.attempt, &deployment.incarnation, &head, &commit],
         )?.ok_or(Rejection::Conflict)?;
         validate(
             check_accepted(

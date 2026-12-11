@@ -325,6 +325,7 @@ JOURNEYS = (
                     "ordinary_multi_repair",
                     "ordinary_recovery",
                     "ordinary_placed_json_recovery",
+                    "ordinary_placed_upstream",
                     "ordinary_artifact_recompute",
                     "ordinary_artifact_restore",
                     "ordinary_artifact",
@@ -397,6 +398,7 @@ JOURNEYS = (
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             postgres("ordinary_linked_json"),
+            postgres("ordinary_placed_upstream"),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
             journey("ordinary_postgres_placed_json_retry", "--yaml", name="yaml-postgres-placed-json-retry"),
             *map(
