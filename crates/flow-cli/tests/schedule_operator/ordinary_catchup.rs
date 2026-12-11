@@ -152,6 +152,274 @@ def work():
 }
 
 #[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock daily civil backfill"]
+fn wheel_installed_ordinary_daily_sparse_backfill_keeps_civil_gap_and_fold() {
+    // Repository-pinned IANA bytes. All epochs below are independent Havana
+    // wall-clock expectations for 2024; no host zoneinfo is read by the fixture.
+    const HAVANA: &[u8] =
+        include_bytes!("../../../../tests/fixtures/calendar/monthly/America_Havana.tzif");
+    const SPRING: &str = "daily-havana-spring";
+    const GAP_DAY: i64 = 19_792; // March 10
+    const GAP_SETTLED: i64 = 1_710_048_600; // 05:30Z, conservative gap bound
+    const AFTER_GAP_DUE: i64 = 1_710_131_400; // March 11 04:30Z
+    const AFTER_GAP_KEY: &str = "schedule-tick-v1:1710117000";
+    const FALL: &str = "daily-havana-fall";
+    const FOLD_DAY: i64 = 20_030; // November 3
+    const EARLY_FOLD: i64 = 1_730_608_200; // 04:30Z
+    const LATE_FOLD: i64 = 1_730_611_800; // 05:30Z
+    const FOLD_KEY: &str = "schedule-tick-v1:1730593800";
+    const AFTER_FOLD_DUE: i64 = 1_730_698_200; // November 4 05:30Z
+    const AFTER_FOLD_KEY: &str = "schedule-tick-v1:1730680200";
+
+    let mut owner = Operator::new();
+    owner.base["tzif"] = json!(HAVANA);
+    owner.base["horizon_start_utc"] = json!(1_704_067_200); // 2024-01-01T00:00Z
+    owner.base["horizon_end_utc"] = json!(1_735_689_600); // 2025-01-01T00:00Z
+    owner.base["second_of_day"] = json!(1800); // 00:30 in the pinned calendar
+    owner.base["max_lateness_seconds"] = json!(3600);
+    owner.base["trigger"] = json!(SPRING);
+    owner.base["first_day"] = json!(GAP_DAY);
+    owner.base["last_day"] = json!(GAP_DAY + 1);
+    let gap = owner.step("civil-gap", GAP_SETTLED, Some(0));
+    let cut = owner.provision(&gap);
+    let early = owner.step("civil-gap-early", GAP_SETTLED - 1, Some(0));
+    assert_eq!(
+        owner.call("wake-once", &early, &[])["evaluation"],
+        Value::Null
+    );
+    assert_eq!(owner.read().trigger_cursor(SPRING).unwrap().revision, 0);
+    let wake = owner.call("wake-once", &gap, &[]);
+    assert_eq!(wake["status"], "no_candidate");
+    let eval = wake["evaluation"]["id"].as_str().unwrap();
+    let gap_day = GAP_DAY.to_string();
+    assert_eq!(
+        owner.inspect(&gap, eval, &gap_day),
+        json!({"kind":"civil_gap","settled_utc":GAP_SETTLED})
+    );
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_evaluation(SPRING, eval)
+            .unwrap()
+            .unwrap()
+            .requests
+            .is_empty()
+    );
+    let spring = owner.pinned_profile("civil-spring-pinned", owner.base.clone(), &cut);
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-select",
+            &spring,
+            &[&format!("{eval}:{GAP_DAY}")],
+            false
+        ),
+        "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+    );
+    let after_gap = owner.step("civil-after-gap", AFTER_GAP_DUE, Some(1));
+    let wake = owner.call("wake-once", &after_gap, &[]);
+    let eval = wake["evaluation"]["id"].as_str().unwrap();
+    let (file, selection) = owner.select(&spring, &[&format!("{eval}:{}", GAP_DAY + 1)]);
+    assert_eq!(
+        selection["selection"]["members"][0]["due_utc"],
+        AFTER_GAP_DUE
+    );
+    assert_eq!(
+        selection["selection"]["members"][0]["request_key"],
+        AFTER_GAP_KEY
+    );
+    let spring_result = owner.call(
+        "backfill-launch",
+        &spring,
+        &[
+            file.to_str().unwrap(),
+            selection["pin"].as_str().unwrap(),
+            &(GAP_DAY + 1).to_string(),
+        ],
+    );
+    assert_eq!(spring_result["returned"], false);
+
+    owner.base["trigger"] = json!(FALL);
+    owner.base["first_day"] = json!(FOLD_DAY);
+    owner.base["last_day"] = json!(FOLD_DAY + 1);
+    // A delayed wake at the later wall-clock occurrence is exactly at the
+    // earlier occurrence's catch-up deadline. It cannot open a second request.
+    let fold = owner.step("civil-fold", LATE_FOLD, Some(0));
+    let cut = owner.provision(&fold);
+    let wake = owner.call("wake-once", &fold, &[]);
+    let fold_eval = wake["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(wake["status"], "admitted");
+    assert_eq!(wake["selected"]["request_key"], FOLD_KEY);
+    let fold_day = FOLD_DAY.to_string();
+    let decision = owner.inspect(&fold, fold_eval, &fold_day);
+    assert_eq!(decision["due_utc"], EARLY_FOLD);
+    let retained = owner
+        .read()
+        .lookup_trigger_evaluation(FALL, fold_eval)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        retained
+            .requests
+            .iter()
+            .map(|r| r.key.as_str())
+            .collect::<Vec<_>>(),
+        [FOLD_KEY]
+    );
+    let repeated = owner.step("civil-fold-repeat", LATE_FOLD, Some(1));
+    assert_eq!(
+        owner.call("wake-once", &repeated, &[])["evaluation"],
+        Value::Null
+    );
+    assert_eq!(owner.read().trigger_cursor(FALL).unwrap().revision, 1);
+    let after_fold = owner.step("civil-after-fold", AFTER_FOLD_DUE, Some(1));
+    let later = owner.call("wake-once", &after_fold, &[]);
+    let later_eval = later["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(later["status"], "waiting");
+    let head = owner.read().trigger_cursor(FALL).unwrap();
+    let pinned = owner.pinned_profile("civil-fall-pinned", owner.base.clone(), &cut);
+    let later_day = (FOLD_DAY + 1).to_string();
+    let (file, sealed) = owner.select(
+        &pinned,
+        &[
+            &format!("{fold_eval}:{fold_day}"),
+            &format!("{later_eval}:{later_day}"),
+        ],
+    );
+    let file = file.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    let row = &sealed["selection"]["members"][0];
+    assert_eq!(
+        row,
+        &json!({"day":FOLD_DAY,"due_utc":EARLY_FOLD,
+                           "evaluation_id":fold_eval,"request_key":FOLD_KEY})
+    );
+    assert_eq!(sealed["selection"]["members"][1]["due_utc"], AFTER_FOLD_DUE);
+    assert_eq!(
+        sealed["selection"]["members"][1]["request_key"],
+        AFTER_FOLD_KEY
+    );
+
+    let mut changed_bytes = owner.base.clone();
+    // Change an abbreviation byte, leaving the tested offsets intact.
+    let abbr = HAVANA
+        .windows(4)
+        .position(|bytes| bytes == b"LMT\0")
+        .unwrap();
+    changed_bytes["tzif"][abbr] = json!(b'X');
+    let mut changed_horizon = owner.base.clone();
+    changed_horizon["horizon_start_utc"] = json!(1_704_067_200 - DAY);
+    for (name, profile) in [
+        ("civil-changed-bytes", changed_bytes),
+        ("civil-changed-horizon", changed_horizon),
+    ] {
+        let changed = owner.pinned_profile(name, profile, &cut);
+        assert_eq!(
+            run(
+                &owner.flow,
+                "schedule",
+                "inspect-day",
+                &changed,
+                &[fold_eval, &fold_day],
+                false
+            ),
+            "flow-local: DAILY_OPERATOR_INSPECTION_FAILED"
+        );
+        assert_eq!(
+            run(
+                &owner.flow,
+                "schedule",
+                "backfill-inspect",
+                &changed,
+                &[file, pin],
+                false
+            ),
+            "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+        );
+        assert_eq!(
+            run(
+                &owner.flow,
+                "schedule",
+                "backfill-skip",
+                &changed,
+                &[
+                    file,
+                    pin,
+                    &later_day,
+                    "--reason",
+                    "Must not cross the calendar pin"
+                ],
+                false
+            ),
+            "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+        );
+    }
+
+    let civil_call = |mode, zone, args: &[&str]| -> Value {
+        let output = owner
+            .command(mode, &pinned, args)
+            .env("TZ", zone)
+            .env("TZDIR", owner.scratch.0.join("no-host-zoneinfo"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let receipt = civil_call("backfill-launch", "GMT+11", &[file, pin, &fold_day]);
+    assert_eq!(receipt["returned"], false);
+    assert_eq!(
+        receipt["receipt"]["completion"]["fence"]["invocation"],
+        wake["selected"]["invocation"]
+    );
+    let reason = "Do not run the post-fold occurrence";
+    civil_call(
+        "backfill-skip",
+        "GMT-9",
+        &[file, pin, &later_day, "--reason", reason],
+    );
+    fs::rename(
+        owner.scratch.0.join("plan.json"),
+        owner.scratch.0.join("plan.offline"),
+    )
+    .unwrap();
+    fs::rename(
+        owner.scratch.0.join("inputs.json"),
+        owner.scratch.0.join("inputs.offline"),
+    )
+    .unwrap();
+    let stopped = civil_call("backfill-inspect", "GMT-9", &[file, pin]);
+    assert_eq!(stopped["selection"], sealed["selection"]);
+    assert_eq!(stopped["progress"][0]["execution"], receipt);
+    assert_eq!(
+        stopped["progress"][1]["execution"],
+        json!({"status":"skipped","invocation":null,"reason":reason})
+    );
+    assert_eq!(
+        civil_call("backfill-launch", "UTC0", &[file, pin, &fold_day]),
+        receipt
+    );
+    let read = owner.read();
+    assert_eq!(read.trigger_cursor(FALL).unwrap(), head);
+    assert_eq!(
+        read.lookup_trigger_evaluation(FALL, fold_eval).unwrap(),
+        Some(retained)
+    );
+    assert!(
+        read.lookup_trigger_run(FALL, AFTER_FOLD_KEY)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(2)
+    );
+}
+
+#[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with stock sparse daily backfill disposition"]
 fn wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains() {
     let owner = Operator::new();

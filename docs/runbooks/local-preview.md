@@ -955,6 +955,23 @@ days with no retained request are refused. Use the owner-private schedule
 profile with `ordinary_root` and the exact `definition`, `inputs`, and
 `output_contract` values returned under `target` by `provision-task`.
 
+Civil time comes from the profile's exact `tzif` bytes and finite
+`horizon_start_utc`/`horizon_end_utc`. The stock schedule operator accepts
+supported TZif v1, v2 and v3 files, including supported POSIX footer rules for
+bounded horizons. It never looks up the host timezone. Keep the original
+bytes and horizon: changing either prevents reuse of the registration and
+its backfill selection, even when the new calendar gives the same due dates.
+
+There is one scheduled local clock label per civil day. On a fall fold, the
+earlier UTC instant is due; the repeated label creates no second request and
+does not extend the catch-up deadline. `inspect-day` and the selection show
+the chosen `due_utc` in UTC seconds. The `schedule-tick-v1:` key encodes the
+**local** label as epoch seconds, so its number can differ from `due_utc`.
+On a spring gap, `inspect-day` shows `civil_gap` with `settled_utc`;
+the schedule does not shift the clock label to create a request, and the gap
+cannot be selected. The first valid day after a transition uses the pinned
+offset for that day.
+
 ```sh
 umask 077
 flow schedule backfill-select "$profile" "$evaluation_a:$day_a" "$evaluation_b:$day_b" > "$selection"

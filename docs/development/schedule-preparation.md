@@ -14,6 +14,17 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_daily_sparse_backfill -- --ignored
 ```
 
+The installed civil-backfill regression uses the repository's retained
+`America/Havana` TZif fixture at 00:30 local time in short March and November
+2024 ranges. It exercises a gap-only accepted evaluation, selection refusal
+for the gap, and an earliest-fold request caught up at the later clock
+occurrence. Sealed members and native receipts preserve the chosen UTC due
+instants and original local-label keys. Changed TZif bytes or horizon are
+refused, and differing host `TZ` values do not affect launch or stopped
+readback. The profile calendar uses the bounded TZif compiler with support
+for POSIX footer rules; v1 and empty-footer calendars retain their exact
+explicit-transition identity.
+
 `flow_core::schedule::DailyCivilSchedule` prepares native trigger evidence for
 one immutable daily civil schedule and one exact target cut. The internal
 caller supplies the trigger key, full finite local date range, local second of

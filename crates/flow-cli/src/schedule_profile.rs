@@ -181,7 +181,7 @@ impl Config {
         &self,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<PinnedCalendar, Error> {
-        PinnedCalendar::from_tzif(
+        PinnedCalendar::from_tzif_with_future_rules(
             &self.tzif,
             self.horizon_start_utc,
             self.horizon_end_utc,
