@@ -1,4 +1,4 @@
-"""Exercise the installed daily and weekly queues, backfill and daily capture."""
+"""Exercise the installed civil schedules, backfill and daily capture."""
 
 import argparse
 import os
@@ -39,6 +39,13 @@ def main():
                 (
                     "wheel_installed_ordinary_weekly_retains_only_its_weekday_and_drains_in_order",
                     "wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff",
+                ),
+            ),
+            (
+                "wheel_installed_ordinary_monthly",
+                (
+                    "wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_dispositions",
+                    "wheel_installed_ordinary_monthly_proves_gap_fold_and_cutoff",
                 ),
             ),
             (
