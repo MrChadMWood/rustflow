@@ -1,4 +1,4 @@
-//! Dedicated Unix-socket owners for the ordinary scalar worker loop.
+//! Dedicated Unix-socket owners for ordinary scalar and placed JSON execution.
 
 use super::{
     Error, Graph, Mode, Preparation, Publication, Result,
@@ -15,6 +15,7 @@ use flow_model::{
     native_task::{Admission, Completion, Deployment, Fence, InvocationId, Receipt, Rejection},
     result_bundle::ResultBundle,
 };
+use flow_store::native_artifacts::LocalArtifacts;
 use flow_store_postgres::{
     Error as PgError,
     owned_control::{Acceptance, Control},
@@ -32,6 +33,7 @@ const PLAN_BUDGET: Duration = Duration::from_secs(5);
 pub(super) struct Cohort {
     launcher: Control,
     pub(super) workers: Vec<Worker>,
+    placed_json: bool,
 }
 
 impl Cohort {
@@ -44,18 +46,7 @@ impl Cohort {
         let (socket, config) = endpoint.owned_unix();
         // Four distinct owners for each worker and one launcher for plan
         // admission or verification and the final bounded status read.
-        let owners = 1 + 4 * workers as u64;
-        let pool = LocalAdmission::new(Limits {
-            tasks: workers as u64,
-            stage_bytes: 0,
-            fds: owners * CONTROL_FDS + 1,
-            providers: 0,
-            control_slots: owners,
-            control_fds: owners * CONTROL_FDS,
-            attempt_fds: 1,
-            provider_fds: 0,
-        })
-        .map_err(|_| Error::LeaseLost)?;
+        let pool = capacity(workers)?;
         let launcher = ReservedControl::reserve(&pool, Instant::now() + PLAN_BUDGET, |until| {
             Control::open_scalar_preview(
                 &socket,
@@ -71,16 +62,69 @@ impl Cohort {
                 (_, error) => error.into(),
             })
         })?;
-        let workers = (0..workers)
-            .map(|_| Worker::attach(&pool, &socket, &config, launcher.deployment()))
+        Self::attach_workers(&pool, &socket, &config, launcher, workers, false)
+    }
+
+    pub(super) fn attach_placed_json(
+        endpoint: &SocketEndpoint,
+        deployment: Deployment,
+        workers: usize,
+    ) -> Result<Self> {
+        let (socket, config) = endpoint.owned_unix();
+        let pool = capacity(workers)?;
+        let launcher = ReservedControl::attach_with(&pool, None, |until| {
+            Control::attach(
+                &socket,
+                config.clone().application_name("rustflow-json-report"),
+                deployment,
+                until,
+            )
+        })?;
+        Self::attach_workers(&pool, &socket, &config, launcher, workers, true)
+    }
+
+    fn attach_workers(
+        pool: &LocalAdmission,
+        socket: &Path,
+        config: &Config,
+        launcher: Control,
+        count: usize,
+        placed_json: bool,
+    ) -> Result<Self> {
+        let workers = (0..count)
+            .map(|_| Worker::attach(pool, socket, config, launcher.deployment(), placed_json))
             .collect::<Result<_>>()?;
-        Ok(Self { launcher, workers })
+        Ok(Self {
+            launcher,
+            workers,
+            placed_json,
+        })
     }
 
     pub(super) fn report(&mut self) -> Result<u8> {
-        let tasks = self.launcher.preview_snapshot(deadline())?;
-        Ok(u8::from(!report(tasks, None, None)?))
+        let (revision, tasks) = if self.placed_json {
+            let (revision, tasks) = self.launcher.placed_json_snapshot(deadline())?;
+            (Some(revision), tasks)
+        } else {
+            (None, self.launcher.preview_snapshot(deadline())?)
+        };
+        Ok(u8::from(!report(tasks, None, revision)?))
     }
+}
+
+fn capacity(workers: usize) -> Result<LocalAdmission> {
+    let owners = 1 + 4 * workers as u64;
+    LocalAdmission::new(Limits {
+        tasks: workers as u64,
+        stage_bytes: 0,
+        fds: owners * CONTROL_FDS + 1,
+        providers: 0,
+        control_slots: owners,
+        control_fds: owners * CONTROL_FDS,
+        attempt_fds: 1,
+        provider_fds: 0,
+    })
+    .map_err(|_| Error::LeaseLost)
 }
 
 pub(super) struct Worker {
@@ -89,6 +133,7 @@ pub(super) struct Worker {
     acceptance: Acceptance,
     readback: RefCell<Acceptance>,
     retired: bool,
+    placed_json: bool,
 }
 
 impl Worker {
@@ -97,36 +142,34 @@ impl Worker {
         socket: &Path,
         config: &Config,
         deployment: &Deployment,
+        placed_json: bool,
     ) -> Result<Self> {
+        let config_for = |name| {
+            let route = if placed_json { "json" } else { "scalar" };
+            let mut config = config.clone();
+            config.application_name(format!("rustflow-{route}-{name}"));
+            config
+        };
         let attach = |name| {
             ReservedControl::attach_with(pool, None, |until| {
-                Acceptance::attach(
-                    socket,
-                    config.clone().application_name(name),
-                    deployment.clone(),
-                    until,
-                )
+                Acceptance::attach(socket, &config_for(name), deployment.clone(), until)
             })
         };
         Ok(Self {
             commands: RefCell::new(ReservedControl::attach_with(pool, None, |until| {
-                Control::attach(
-                    socket,
-                    config.clone().application_name("rustflow-scalar-commands"),
-                    deployment.clone(),
-                    until,
-                )
+                Control::attach(socket, &config_for("commands"), deployment.clone(), until)
             })?),
             renewal: RefCell::new(ReservedControl::attach_unix(
                 pool,
                 socket,
-                config.clone().application_name("rustflow-scalar-renewal"),
+                &config_for("renewal"),
                 deployment.clone(),
                 None,
             )?),
-            acceptance: attach("rustflow-scalar-acceptance")?,
-            readback: RefCell::new(attach("rustflow-scalar-readback")?),
+            acceptance: attach("acceptance")?,
+            readback: RefCell::new(attach("readback")?),
             retired: false,
+            placed_json,
         })
     }
 
@@ -165,11 +208,25 @@ impl Worker {
         id: &InvocationId,
         worker: &str,
         started: Instant,
+        revision: Option<i64>,
     ) -> Result<Option<Admission>> {
-        self.commands
-            .get_mut()
-            .claim_ordinary(id, worker, LEASE_MS, started + EXCHANGE_BUDGET)
-            .map_err(|_| Error::LeaseLost)
+        let until = started + EXCHANGE_BUDGET;
+        let control = self.commands.get_mut();
+        match (self.placed_json, revision) {
+            (true, Some(revision)) => {
+                control.claim_placed_json(id, worker, LEASE_MS, revision, until)
+            }
+            (false, None) => control.claim_ordinary(id, worker, LEASE_MS, until),
+            _ => return Err(Error::Contract),
+        }
+        .map_err(|_| Error::LeaseLost)
+    }
+
+    pub(super) fn placement_revision(&mut self) -> Result<i64> {
+        if !self.placed_json {
+            return Err(Error::Contract);
+        }
+        Ok(self.commands.get_mut().placed_json_revision(deadline())?)
     }
 
     pub(super) fn supervise<T>(
@@ -186,7 +243,7 @@ impl Worker {
             Some(stop),
             |watch| prepare(Preparation::Renewing(watch)),
         )?;
-        if artifact {
+        if artifact && !self.placed_json {
             return Err(Error::Contract);
         }
         Ok((value, Publication::Fenced(window)))
@@ -202,10 +259,13 @@ impl Worker {
             return Err(Error::LeaseLost);
         };
         let cutoff = exchange_deadline(watch.window()?)?;
-        self.commands
-            .borrow_mut()
-            .lookup_preview_predecessor(commit, with_bundle, cutoff)?
-            .ok_or(Error::Native)
+        let mut commands = self.commands.borrow_mut();
+        if self.placed_json {
+            commands.lookup_placed_json_predecessor(commit, with_bundle, cutoff)?
+        } else {
+            commands.lookup_preview_predecessor(commit, with_bundle, cutoff)?
+        }
+        .ok_or(Error::Native)
     }
 
     pub(super) fn record_retry(&mut self, fence: &Fence, timing: Publication) -> Result<bool> {
@@ -218,12 +278,37 @@ impl Worker {
         &mut self,
         completion: &Completion,
         bundle: Option<&ResultBundle>,
+        artifact: Option<(&LocalArtifacts, Option<u64>)>,
         timing: Publication,
     ) -> Result<Receipt> {
         let until = publication_deadline(timing)?;
-        let result = self
-            .acceptance
-            .complete_preview_inline(completion, bundle, until);
+        let result = match (self.placed_json, artifact) {
+            (true, Some((cas, Some(limit)))) => {
+                let Publication::Fenced(window) = timing else {
+                    return Err(Error::Contract);
+                };
+                self.acceptance.complete_placed_json_object(
+                    completion,
+                    bundle.ok_or(Error::Contract)?,
+                    cas,
+                    limit,
+                    window.verification_deadline(),
+                    || window.io_deadline().min(deadline()),
+                )
+            }
+            (true, None) => self
+                .acceptance
+                .complete_placed_json_inline(completion, bundle, until),
+            (false, None) => self
+                .acceptance
+                .complete_preview_inline(completion, bundle, until),
+            _ => return Err(Error::Contract),
+        };
+        // A definite CAS refusal was made before sending an acceptance. Keep
+        // the owner available for the common runner's fenced output failure.
+        if matches!(result, Err(PgError::Artifact(_))) {
+            return Err(Error::Artifact);
+        }
         self.accepted_response(result)
     }
 
@@ -244,10 +329,13 @@ impl Worker {
         completion: &Completion,
         bundle: Option<&ResultBundle>,
     ) -> bool {
-        matches!(
-            self.readback.borrow_mut().lookup_preview_inline(completion, bundle, deadline()),
-            Ok(Some(receipt)) if receipt.completion == *completion
-        )
+        let mut readback = self.readback.borrow_mut();
+        let receipt = if self.placed_json {
+            readback.lookup_placed_json(completion, bundle, deadline())
+        } else {
+            readback.lookup_preview_inline(completion, bundle, deadline())
+        };
+        matches!(receipt, Ok(Some(receipt)) if receipt.completion == *completion)
     }
 }
 

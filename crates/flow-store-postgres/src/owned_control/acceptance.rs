@@ -61,7 +61,65 @@ impl Acceptance {
         checkpoint::validate_preview_inline(&self.0.deployment, completion, bundle)?;
         self.0.snapshot(until, |tx, deployment| {
             local_preview::require_preview(tx, deployment)?;
-            checkpoint::lookup_preview_inline(tx, deployment, completion, bundle)
+            checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn complete_placed_json_inline(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        until: Instant,
+    ) -> Result<Receipt, Error> {
+        let prepared = checkpoint::prepare_placed_json(completion, bundle, false)?;
+        self.0.command(until, |tx, deployment| {
+            ordinary_object::placed_json(tx, deployment)?;
+            prepared.decide(tx, deployment)
+        })
+    }
+
+    /// Verify the exact local bytes outside SQL. A fresh bounded SQL budget
+    /// for acceptance is still capped by the caller's confirmed lease window.
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn complete_placed_json_object(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        artifacts: &flow_store::native_artifacts::LocalArtifacts,
+        byte_limit: u64,
+        artifact_deadline: Instant,
+        sql_deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
+        let prepared = checkpoint::prepare_placed_json(completion, Some(bundle), true)?;
+        let reference = bundle::local_return(bundle).ok_or(Rejection::Invalid)?;
+        let limit = self.0.snapshot(sql_deadline(), |tx, deployment| {
+            ordinary_object::placed_json(tx, deployment)?
+                .return_limit(tx, deployment, completion, bundle, byte_limit)
+        })?;
+        artifacts
+            .verify_durable(reference, limit, artifact_deadline)
+            .map_err(Error::Artifact)?;
+        self.0.command(sql_deadline(), |tx, deployment| {
+            ordinary_object::placed_json(tx, deployment)?;
+            prepared.decide(tx, deployment)
+        })
+    }
+
+    /// Read-only reconciliation of the original receipt and canonical bundle.
+    /// It neither needs current object bytes nor can it accept a missing result.
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn lookup_placed_json(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        until: Instant,
+    ) -> Result<Option<Receipt>, Error> {
+        let local = bundle.and_then(bundle::local_return).is_some();
+        checkpoint::prepare_placed_json(completion, bundle, local)?;
+        self.0.snapshot(until, |tx, deployment| {
+            ordinary_object::placed_json(tx, deployment)?;
+            checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
         })
     }
 

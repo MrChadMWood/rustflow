@@ -104,4 +104,65 @@ impl Control {
             local_preview::snapshot_in(tx, deployment)
         })
     }
+
+    #[cfg(target_os = "linux")]
+    pub fn placed_json_snapshot(
+        &mut self,
+        until: Instant,
+    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
+        self.snapshot(until, |tx, deployment| {
+            ordinary_object::placed_json(tx, deployment)?;
+            let revision = placement::read_head(tx)?.ok_or(Error::Invariant)?;
+            Ok((revision, local_preview::snapshot_in(tx, deployment)?))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn placed_json_revision(&mut self, until: Instant) -> Result<i64, Error> {
+        self.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            placement::read_head_state(tx)?
+                .preview_revision()?
+                .ok_or(Error::Invariant)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn claim_placed_json(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        revision: i64,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        validate(id.run == RUN && revision > 0)?;
+        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
+            return Ok(None);
+        };
+        self.command(until, |tx, deployment| {
+            let head = placement::lock_head_state(tx, false)?;
+            ordinary_object::placed_json(tx, deployment)?;
+            // Replacement is a harmless miss, not a denied claim that would
+            // retire the command session before the worker can observe the head.
+            if head.preview_revision()? != Some(revision) {
+                return Ok(None);
+            }
+            request.decide(tx, deployment)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn lookup_placed_json_predecessor(
+        &mut self,
+        commit: &str,
+        with_bundle: bool,
+        until: Instant,
+    ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
+        validate(valid_key(commit))?;
+        self.snapshot(until, |tx, deployment| {
+            ordinary_object::placed_json(tx, deployment)?;
+            checkpoint::lookup_placed_json_predecessor(tx, deployment, commit, with_bundle)
+        })
+    }
 }

@@ -381,7 +381,7 @@ pub(super) fn prepare_preview_inline<'a>(
     unix,
     any(test, feature = "unix-control", feature = "remote-pg-startup")
 ))]
-pub(super) fn lookup_preview_inline(
+pub(super) fn lookup_preview_result(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     completion: &Completion,
@@ -400,6 +400,68 @@ pub(super) fn lookup_preview_inline(
         ordinary_object::validate_replay(tx, deployment, completion, bundle, true)?;
     }
     Ok(accepted)
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub(super) fn prepare_placed_json<'a>(
+    completion: &'a Completion,
+    bundle: Option<&'a ResultBundle>,
+    local_return: bool,
+) -> Result<PreparedAcceptance<'a>, Error> {
+    validate(
+        completion.fence.deployment.namespace == NAMESPACE
+            && completion.fence.invocation.run == RUN
+            && match bundle {
+                Some(bundle) => {
+                    bundle.workspace() == NAMESPACE
+                        && bundle.status() == completion.status
+                        && bundle.outcome_digest() == completion.outcome
+                        && (if local_return {
+                            bundle::local_return(bundle).is_some()
+                        } else {
+                            bundle.is_inline_ordinary()
+                        })
+                }
+                None => {
+                    !local_return
+                        && completion.status == OutcomeStatus::Failed
+                        && ordinary_object::matches_failure(&completion.outcome)
+                }
+            },
+    )?;
+    let route = if local_return {
+        Evidence::VerifiedLocalReturn
+    } else {
+        Evidence::Standard
+    };
+    PreparedAcceptance::new(completion, None, bundle, None, route, None)
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub(super) fn lookup_placed_json_predecessor(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    commit: &str,
+    with_bundle: bool,
+) -> Result<Option<(Receipt, Option<ResultBundle>)>, Error> {
+    let Some(row) = tx.query_opt(LOOKUP, &[&commit])? else {
+        return Ok(None);
+    };
+    let bundle = row
+        .try_get::<_, Option<&[u8]>>(11)?
+        .map(|bytes| ResultBundle::parse(bytes).map_err(|_| Error::Invariant))
+        .transpose()?;
+    let accepted = receipt(row, &deployment.namespace);
+    let local = bundle.as_ref().and_then(bundle::local_return).is_some();
+    prepare_placed_json(&accepted.completion, bundle.as_ref(), local)?;
+    // Compare the canonical bytes and original fence and validate the retained
+    // codec against the exact invocation before exposing any input reference.
+    lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
+        .ok_or(Error::Invariant)?;
+    if with_bundle && bundle.is_none() {
+        return Err(Error::Invariant);
+    }
+    Ok(Some((accepted, bundle.filter(|_| with_bundle))))
 }
 
 #[cfg(all(
@@ -421,7 +483,7 @@ pub(super) fn lookup_preview_predecessor(
         .transpose()?;
     let accepted = receipt(row, &deployment.namespace);
     validate_preview_inline(deployment, &accepted.completion, bundle.as_ref())?;
-    lookup_preview_inline(tx, deployment, &accepted.completion, bundle.as_ref())?
+    lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?
         .ok_or(Error::Invariant)?;
     if with_bundle && bundle.is_none() {
         return Err(Error::Invariant);

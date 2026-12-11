@@ -61,7 +61,8 @@ another run, provision another empty dedicated database.
 
 ## Renewal and lost replies
 
-Unconfigured scalar `flow run` and `flow resume` use a renewable 35-second
+Unconfigured scalar and configured built-in JSON `flow run` and `flow resume`
+use a renewable 35-second
 lease, refreshed about every 10 seconds while the same attempt prepares and
 executes. The child exchange and supervision have independent limits described
 under [Linux process controls](local-preview.md#linux-process-and-resource-controls).
@@ -79,7 +80,8 @@ exited.
 If acceptance's reply is lost, the worker may confirm the exact original
 receipt and result from its readback connection. It retires after that attempt.
 Other workers may continue; if queued work remains after the cohort exits, use
-`flow resume dag.py --postgres` with the original source. If exact readback
+`flow resume dag.py --postgres` with the original source. For configured JSON,
+also supply the same artifact root and the replacement placement file. If exact readback
 cannot confirm the reply, the runner exits with an error. Use `flow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
@@ -95,8 +97,8 @@ the hold.
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
 
-Configured workers, linked runs, artifact and object returns, and
-materialization retain their existing execution limits.
+Configured scalar runs, unconfigured JSON, linked runs, and materialization
+retain their separate execution limits.
 
 ## Place built-in JSON objects on the same host
 
@@ -114,8 +116,13 @@ fence can record the failure after replacement; early resume preserves the
 original eligibility time and accepted inputs. The next attempt uses current
 placement. Unknown loss stays held. Extended policies and retries on the
 unconfigured PostgreSQL JSON route are outside this contract.
-This uses the bounded local object runner, without the scalar route's
-renewal or lost-reply readback. If a required object is missing, use
+Configured JSON uses the bounded renewal, acceptance, and readback owners
+described above. Replacement controls future claims; an admitted attempt keeps
+its original fence and can renew through replacement. The worker verifies
+staged object bytes outside SQL before fenced acceptance. Readback compares
+the original receipt and canonical bundle, so a lost reply can be confirmed
+without reading the CAS. An absent receipt still does not authorize repeat.
+If a required object is missing, use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 with `--postgres`, the original CAS root, and an independent exact backup.
 Restore reads the accepted JSON reference and codec without the source or
@@ -348,6 +355,7 @@ wheel=$(python3 -B tools/build_local_preview.py --offline --out-dir "$out")
 python3 -B tests/installed/local_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel"
 python3 -B tests/installed/postgres_preview.py "$wheel" --renewal
+python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"

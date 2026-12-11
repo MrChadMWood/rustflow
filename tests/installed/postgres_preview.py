@@ -522,13 +522,13 @@ def _exact_bytes(stream, length):
 
 
 @contextmanager
-def _hold_worker_commit_ready(journey, role):
-    """Suppress one idle ReadyForQuery on the selected native worker session."""
+def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
+                              before_reply=None, withhold=True):
+    """Intercept one idle ReadyForQuery on the selected native worker session."""
     ready = Event()
     retired = Event()
     done = Event()
-    directory = journey.root / f"proxy-{role}"
-    directory.mkdir(mode=0o700)
+    directory = Path(tempfile.mkdtemp(prefix=f"proxy-{role}-", dir=journey.root))
     address = directory / ".s.PGSQL.5432"
 
     def exchange(client):
@@ -540,7 +540,7 @@ def _hold_worker_commit_ready(journey, role):
             length = int.from_bytes(header, "big")
             require(8 <= length <= 8192, "unexpected Unix-socket startup size")
             startup = _exact_bytes(client, length - 4)
-            selected = f"application_name\0rustflow-scalar-{role}\0".encode() in startup
+            selected = f"application_name\0rustflow-{route}-{role}\0".encode() in startup
             upstream.sendall(header + startup)
 
             def requests():
@@ -568,10 +568,14 @@ def _hold_worker_commit_ready(journey, role):
                     payload = _exact_bytes(upstream, length - 4)
                     if selected and frame[:1] == b"C" and payload == b"COMMIT\0":
                         commits += 1
-                    if selected and commits == 2 and frame[:1] == b"Z" and payload == b"I":
+                    if (selected and commits == commit_number and frame[:1] == b"Z"
+                            and payload == b"I" and not ready.is_set()):
+                        if before_reply is not None:
+                            before_reply()
                         ready.set()
-                        require(done.wait(10), "client did not finish the withheld reply case")
-                        break
+                        if withhold:
+                            require(done.wait(10), "client did not finish the withheld reply case")
+                            break
                     client.sendall(frame + payload)
             except (EOFError, BrokenPipeError, ConnectionResetError):
                 pass

@@ -3,7 +3,7 @@
 use super::{PreviewStore, SocketEndpoint};
 use crate::runner::{
     AttemptResult, Error, Graph, Launch, Mode, Preparation, Publication, child, execute, finish,
-    object_reference, run, wire::Plan,
+    object_reference, run, run_workers, wire::Plan,
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
@@ -64,11 +64,18 @@ def consumer(value):
         run(
             endpoint.initialize().unwrap(),
             Mode::Run,
-            &python,
             Launch::new(2, None, None),
             &graph,
             Some(&cas),
-            |deployment| endpoint.open_worker(deployment),
+            |store, workers| run_workers(
+                &store,
+                &python,
+                workers,
+                &graph,
+                None,
+                Some(&cas),
+                |deployment| endpoint.open_worker(deployment),
+            ),
         )
         .unwrap(),
         0

@@ -399,6 +399,22 @@ pub(super) fn read(
     }))
 }
 
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub(super) fn placed_json(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<RetainedPlan, Error> {
+    local_preview::require_preview(tx, deployment)?;
+    let plan = read(tx, deployment)?.ok_or(Rejection::Conflict)?;
+    validate(
+        plan.local_cas()
+            && placement::read_head_state(tx)?
+                .preview_revision()?
+                .is_some(),
+    )?;
+    Ok(plan)
+}
+
 pub(super) fn matches_failure(digest: &str) -> bool {
     digest == failed_outcome() || ObjectFailure::from_digest(digest).is_some()
 }
