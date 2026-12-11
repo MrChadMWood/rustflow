@@ -148,3 +148,13 @@ backend/duration, the median and range are useful context; p95 and p99 would
 essentially describe the last sample. No tail, scale or general backend
 performance claim follows. This does not measure CPU use, WAL traffic, queue
 fairness, shared workers, artifact I/O, fault recovery or full M6-02.
+
+## Integrated reproduction
+
+The driver at `8d61567614f7014b23380d963bbc3c5224ebfcb9` repeated the same
+20-run protocol on the same wheel. All fresh, completed-resume and source-free
+inspection checks passed again. Fresh run medians were 419 ms and 1,361 ms
+(SQLite and PostgreSQL, respectively) at 5 ms per task, and 913 ms and
+1,915 ms at 150 ms per task. Keep the runs separate: host load differed and
+neither run flushed caches. Reproduction JSON SHA-256:
+`cbabb4c4904268e582b4a5f17f6604b40091d1bcbb685685707d39516df04b3b`.
