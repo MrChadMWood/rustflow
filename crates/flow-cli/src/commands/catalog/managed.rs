@@ -12,6 +12,9 @@ pub(crate) fn publish(
     guard: &mut ScopeGuard,
     request: &CatalogRequest,
 ) -> Result<ObjectPin, CatalogPublicationError> {
+    if request.packed_layout.is_some() {
+        return guard.publish_packed_catalog(request, FRONTEND);
+    }
     guard.publish_catalog(request, |read, manifests| {
         // The scope calls the formatter only for a fresh capture, never for
         // a registered intent (including one whose response was lost).
@@ -143,6 +146,7 @@ fn private_managed_catalog_formats_and_preserves_exact_same_run_generations() {
         batches: vec![first.batch_id.clone()],
         observation: None,
         checked_capture_profile: None,
+        packed_layout: None,
     };
     assert!(
         publish(

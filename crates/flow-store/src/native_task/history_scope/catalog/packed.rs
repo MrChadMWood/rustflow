@@ -1,31 +1,201 @@
-//! Private Linux fixture reader for sidecar format 5. The layout is the
-//! sole row source; the original ACKs/copies remain proof, not scan inputs.
+//! A managed packed projection uses the verified layout as its only row
+//! source. The original ACKs and copies retain their independent identities.
 
 use super::*;
+#[cfg(test)]
 use crate::native_task::require_active;
-use flow_model::native_history::OutcomeEvent;
+use flow_model::{native_history::OutcomeEvent, native_task::InvocationId};
 
+#[cfg(test)]
 pub(in crate::native_task::history_scope) mod inactive_fixture;
+#[cfg(test)]
 pub(in crate::native_task::history_scope) mod static_fixture;
 
+#[cfg(test)]
 pub(in crate::native_task::history_scope) const ROOT_FORMAT: &str =
     "rustflow.packed-catalog-fixture/1";
 
+const PAGE_FORMAT: &str = "rustflow.static-catalog/1";
+
+#[cfg(test)]
 type Rows = [Vec<OutcomeEvent>; 2];
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    batch_id: String,
+    outcomes: Vec<ProjectedOutcome>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectedOutcome {
+    event_id: String,
+    invocation: InvocationId,
+    epoch: String,
+    succeeded: bool,
+    outcome_digest: String,
+}
+
+impl From<OutcomeEvent> for ProjectedOutcome {
+    fn from(event: OutcomeEvent) -> Self {
+        Self {
+            event_id: event.event_id,
+            invocation: event.invocation,
+            epoch: event.epoch.to_string(),
+            succeeded: event.succeeded,
+            outcome_digest: event.outcome_digest,
+        }
+    }
+}
+
+fn member(generation: &str, dir: &str, bytes: &[u8]) -> Result<Value> {
+    let digest = blob_digest(bytes);
+    Ok(json!({"path":member_path(generation, dir, &digest)?,
+        "sha256":&digest[7..],"size":bytes.len()}))
+}
+
+fn encode_page(generation: &str, kind: &str, data: Value) -> Result<(String, Vec<u8>, Value)> {
+    let bytes = serde_json::to_vec(&json!({"format":PAGE_FORMAT,"generation":generation,
+        "type":kind,"kind":"run","data":data}))
+    .map_err(|_| CommandError::Format)?;
+    require(!bytes.is_empty() && bytes.len() <= MAX_BYTES)?;
+    let reference = member(generation, "pages", &bytes)?;
+    let path = reference["path"].as_str().ok_or(CommandError::Format)?;
+    Ok((path.into(), bytes, reference))
+}
+
+fn selection_cut(
+    deployment: &Deployment,
+    run: &str,
+    acks: &[(&str, &ObjectPin)],
+) -> Result<String> {
+    let bytes = serde_json::to_vec(&json!([
+        "rustflow.sqlite-packed-static-selection/1",
+        deployment,
+        run,
+        acks
+    ]))
+    .map_err(|_| CommandError::Format)?;
+    Ok(blob_digest(&bytes)[7..].into())
+}
+
+pub(super) fn project(
+    req: &CatalogRequest,
+    read: CatalogAcceptedRun,
+    manifests: &[Vec<u8>],
+    rows: Vec<Vec<OutcomeEvent>>,
+    frontend: Option<CatalogFrontend>,
+) -> Result<CatalogCandidate> {
+    let generation = &req.generation;
+    let run = &req.run;
+    let layout = req.packed_layout.as_ref().ok_or(CommandError::Format)?;
+    require(
+        req.assets.is_empty() && rows.len() == read.archives.len() && rows.len() == manifests.len(),
+    )?;
+    let groups = rows
+        .into_iter()
+        .zip(&read.archives)
+        .map(|(events, batch)| {
+            require(events.iter().all(|event| event.invocation.run == *run))?;
+            Ok(Group {
+                batch_id: batch.batch_id.clone(),
+                outcomes: events.into_iter().map(ProjectedOutcome::from).collect(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (detail_path, detail, detail_ref) = encode_page(
+        generation,
+        "detail",
+        json!({"id":run,"label":run,"source_url":null,"attempts":null,
+            "status":"Selected packed outcomes only; unlisted outcomes unknown",
+            "lineage":null,"packed_history":groups}),
+    )?;
+    let (index_path, index, index_ref) = encode_page(
+        generation,
+        "index",
+        json!([{"id":run,"label":run,"detail":detail_ref}]),
+    )?;
+    let archives = manifests
+        .iter()
+        .map(|bytes| member(generation, "manifests", bytes))
+        .collect::<Result<Vec<_>>>()?;
+    let acks = read
+        .archives
+        .iter()
+        .map(|batch| {
+            let manifest = batch.manifest.as_ref().ok_or(CommandError::Format)?;
+            Ok((batch.batch_id.as_str(), manifest))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let cut = selection_cut(&read.deployment, run, &acks)?;
+    let format = PAGE_FORMAT;
+    #[cfg(test)]
+    let format = if frontend.is_none() {
+        ROOT_FORMAT
+    } else {
+        format
+    };
+    Ok(CatalogCandidate {
+        frontend,
+        root: json!({"format":format,"mode":"export","generation":generation,
+            "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
+                "read_cut":cut,"cut_kind":"selected-native-sha256"},
+            "freshness":{"captured_at":read.captured_at,"stale_after_seconds":null},
+            "coverage":{"native":"partial","archive":"partial","observed":"unknown",
+                "archive_watermark":null,"observed_watermark":null,
+                "note":"Selected packed outcomes only. Original ACK copies are evidence, not row sources. No completeness or watermark claimed."},
+            "observation":null,"archives":archives,"packed_layout":layout,
+            "indexes":{"asset":[],"run":[{"first":run,"last":run,"ref":index_ref}],"observed":[]}}),
+        pages: vec![(index_path, index), (detail_path, detail)],
+    })
+}
+
+pub(super) fn read_stock_layout(
+    archive: &HistoryArchive,
+    pin: &ObjectPin,
+    batches: &[OutcomeBatch],
+) -> Result<Vec<Vec<OutcomeEvent>>> {
+    let acks = batches
+        .iter()
+        .map(|batch| batch.manifest.clone().ok_or(CommandError::Format))
+        .collect::<Result<Vec<_>>>()?;
+    let groups = archive.read_pinned_pack(pin, &acks)?;
+    require(groups.len() == batches.len())?;
+    groups
+        .into_iter()
+        .zip(batches)
+        .map(|(group, batch)| {
+            require(group.manifest.matches(batch) && group.events == batch.events)?;
+            Ok(group.events)
+        })
+        .collect()
+}
 
 pub(super) fn verify_layout(
     archive: &HistoryArchive,
     request: &CatalogRequest,
     capture: &Capture,
     batches: &[OutcomeBatch],
+    format: SidecarFormat,
 ) -> Result<()> {
     require(request.packed_layout == capture.packed_layout)?;
     if let Some(layout) = &capture.packed_layout {
-        read_layout(archive, layout, batches)?;
+        #[cfg(test)]
+        {
+            require(capture.packed_fixture == format.packed_fixture())?;
+            if format.packed_fixture() {
+                read_layout(archive, layout, batches)?;
+                return Ok(());
+            }
+        }
+        require(format == SidecarFormat::Managed)?;
+        read_stock_layout(archive, layout, batches)?;
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn read_layout(
     archive: &HistoryArchive,
     pin: &ObjectPin,
@@ -37,6 +207,7 @@ fn read_layout(
 /// Select the completed, actually served generation in a newly opened
 /// scope. An unresolved switch, unregistered head, or invalid packed
 /// layout is an error, never a reason to try an original/earlier root.
+#[cfg(test)]
 pub(in crate::native_task::history_scope) fn read_head(
     paths: Locators,
     scope: &str,

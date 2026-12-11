@@ -41,6 +41,16 @@ enum SidecarFormat {
     PackedCatalogFixture = 5,
 }
 
+impl SidecarFormat {
+    fn packed_fixture(self) -> bool {
+        #[cfg(test)]
+        if self == Self::PackedCatalogFixture {
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 impl SidecarFormat {
     fn has_restore(self) -> bool {

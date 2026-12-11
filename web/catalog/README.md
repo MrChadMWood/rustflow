@@ -1289,6 +1289,16 @@ M5 task.
   is read-only. This verifies reader pinning while the generation files remain
   available; it establishes no retention window or compaction authority.
 
+### Installed managed packed history
+
+Run `"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_packed_browser_test.py "$INSTALLED_FLOW"`
+with the stock wheel and Chromium. The managed publisher joins one exact run
+and 2–4 ACKed batch IDs to the retained `packed_layout` pin from `flow history
+pack`. The v1 browser reads the pinned run detail and generation-local ACK
+manifest copies over GET. It verifies the entire selected membership before
+displaying exact outcomes, with no Parquet or engine access. The fixture also
+reopens previous ordinary and packed generations and exercises refusals.
+
 ### Private stopped schema and transform fixture
 
 Build the Linux capture fixture into a private Cargo target, then pass its

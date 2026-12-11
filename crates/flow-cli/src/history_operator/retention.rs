@@ -47,7 +47,11 @@ fn published_root(published: PublishedRoot) -> Value {
             })
         })
         .collect();
-    json!({"root": published.root, "pages": published.pages, "archives": archives})
+    let mut root = json!({"root": published.root, "pages": published.pages, "archives": archives});
+    if let Some(layout) = published.packed_layout {
+        root["packed_layout"] = json!(layout);
+    }
+    root
 }
 
 fn archive_pins(archive: BatchArchiveReferences) -> Value {

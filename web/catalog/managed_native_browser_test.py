@@ -391,7 +391,7 @@ def verify_retention(invoke, state, destination, previous, head):
     assert inspect() == report and snapshot() == before
 
 
-def detach(destination, output, raw, selected, manifests):
+def detach(destination, output, raw, selected, manifests, *, attempts=2):
     root = json.loads(raw)
     gen = root["generation"]
     assert (destination / "generations" / gen / "root.json").read_bytes() == raw
@@ -414,7 +414,11 @@ def detach(destination, output, raw, selected, manifests):
     [row] = json.loads(member(index["ref"], "pages"))["data"]
     assert row["id"] == RUN
     detail = json.loads(member(row["detail"], "pages"))["data"]
-    assert detail["id"] == RUN and len(detail["attempts"]) == 2
+    assert detail["id"] == RUN
+    if root.get("packed_layout"):
+        assert detail["attempts"] is None
+    else:
+        assert len(detail["attempts"]) == attempts
     pages = [index["ref"]["path"], row["detail"]["path"]]
     for observed in root["indexes"]["observed"]:
         pages.append(observed["ref"]["path"])

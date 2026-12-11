@@ -347,6 +347,9 @@ async function start() {
     field(summary, "Archive watermark", coverage.archive_watermark);
     field(summary, "Observed watermark", coverage.observed_watermark);
     field(summary, "Scope and limitations", coverage.note);
+    if (root.packed_layout) {
+        field(summary, "Packed history layout", `${root.packed_layout.sha256} — ${root.packed_layout.size} bytes`);
+    }
     if (observation) {
         const {scope, as_of_cut, applied_progress: applied, latest_source_turn: latest} = observation;
         field(summary, "Observation cut (independent)", `${scope.workspace_id} / ${scope.incarnation} / ${as_of_cut}`);
@@ -357,7 +360,7 @@ async function start() {
         field(summary, "Latest source turn (diagnostic only)", latest ? `${latest.status} / ${latest.receipt.intent_id}` : null);
         el("observed-option").hidden = el("observed-option").disabled = false;
     }
-    for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes (reference only)`);
+    for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes`);
     if (!root.archives.length) add(el("manifests"), "li", "No manifest references pinned.");
 
     let trail = [];
@@ -400,7 +403,19 @@ async function start() {
             field(info, "Checks", p.checks === null ? null : p.checks.join("; ") || "None reported");
         });
         else if (kind === "run") {
-            if (v.reconciled_sensor) showReconciledSensor(detail, v.reconciled_sensor);
+            if (v.packed_history) list(detail, "Verified packed outcomes", v.packed_history, (li, group) => {
+                add(li, "strong", group.batch_id);
+                list(li, "Accepted outcomes", group.outcomes, (entry, event) => {
+                    const keys = add(entry, "dl", "");
+                    field(keys, "Event", event.event_id);
+                    field(keys, "Revision", event.invocation.revision);
+                    field(keys, "Task", event.invocation.task);
+                    field(keys, "Epoch", event.epoch);
+                    field(keys, "Accepted outcome", event.succeeded ? "Succeeded" : "Failed");
+                    field(keys, "Outcome digest", event.outcome_digest);
+                });
+            });
+            else if (v.reconciled_sensor) showReconciledSensor(detail, v.reconciled_sensor);
             else {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);

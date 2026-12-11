@@ -19,6 +19,8 @@ pub struct PublishedRoot {
     pub root: ObjectPin,
     pub pages: Vec<ObjectPin>,
     pub archives: Vec<CatalogArchiveRoot>,
+    /// The verified layout transitively pins the packed Parquet object.
+    pub packed_layout: Option<ObjectPin>,
 }
 
 #[derive(Debug)]
@@ -240,10 +242,6 @@ fn verify_published(
     deployment: &Deployment,
     (request, capture, candidate, _): Intent,
 ) -> Result<PublishedRoot> {
-    // This report describes only original-archive selections. There is no
-    // packed retention/restore inventory in the alternate test format.
-    #[cfg(test)]
-    require(request.packed_layout.is_none() && capture.packed_layout.is_none())?;
     require(capture.deployment == *deployment && request.batches.len() == capture.archives.len())?;
     let mut archives = Vec::with_capacity(request.batches.len());
     for (id, retained) in request.batches.iter().zip(&capture.archives) {
@@ -261,11 +259,25 @@ fn verify_published(
             },
         });
     }
+    if request.packed_layout.is_some() || capture.packed_layout.is_some() {
+        let batches = archives
+            .iter()
+            .map(|entry| entry.batch.clone())
+            .collect::<Vec<_>>();
+        packed::verify_layout(
+            archive,
+            &request,
+            &capture,
+            &batches,
+            SidecarFormat::Managed,
+        )?;
+    }
     verify_candidate(dst, &request.generation, &capture, &candidate)?;
     Ok(PublishedRoot {
         root: candidate.root,
         pages: candidate.pages,
         archives,
+        packed_layout: capture.packed_layout,
     })
 }
 

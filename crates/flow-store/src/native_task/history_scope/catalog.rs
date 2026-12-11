@@ -1,12 +1,10 @@
 //! Private catalog capture, registration and expected-head switch.
 
 use super::*;
-#[cfg(test)]
-use crate::native_task::outbox::load_batch;
 use crate::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
-    MAX_CATALOG_BATCHES, TransactionBehavior, require,
+    MAX_CATALOG_BATCHES, TransactionBehavior, outbox::load_batch, require,
 };
 use flow_model::{
     identity::is_event_id,
@@ -18,7 +16,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-#[cfg(test)]
 pub(super) mod packed;
 pub(super) mod retention;
 
@@ -65,9 +62,8 @@ pub struct CatalogRequest {
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_capture_profile: Option<String>,
-    #[cfg(test)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) packed_layout: Option<ObjectPin>,
+    pub packed_layout: Option<ObjectPin>,
 }
 
 /// Owner-supplied identities for a separately acquired stock observation cut.
@@ -177,9 +173,11 @@ struct Capture {
     archives: Vec<Archive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<Value>,
-    #[cfg(test)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     packed_layout: Option<ObjectPin>,
+    #[cfg(test)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    packed_fixture: bool,
 }
 
 impl Capture {
@@ -219,7 +217,27 @@ impl ScopeGuard {
         request: &CatalogRequest,
         render: impl FnOnce(CatalogAcceptedRun, &[Vec<u8>]) -> Result<CatalogCandidate>,
     ) -> Publication {
+        require(request.packed_layout.is_none() || self.opened.format.packed_fixture())?;
         self.catalog(request, render, |_| Ok(()))
+    }
+
+    /// Serve the exact ACKed rows from one retained stock pack through the
+    /// ordinary managed generation protocol and bundled static reader.
+    pub fn publish_packed_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        frontend: CatalogFrontend,
+    ) -> Publication {
+        require(self.opened.format == SidecarFormat::Managed && request.packed_layout.is_some())?;
+        self.catalog(
+            request,
+            |read, manifests| {
+                let layout = request.packed_layout.as_ref().ok_or(CommandError::Format)?;
+                let rows = packed::read_stock_layout(&self.archive, layout, &read.archives)?;
+                packed::project(request, read, manifests, rows, Some(frontend))
+            },
+            |_| Ok(()),
+        )
     }
 
     pub(super) fn catalog(
@@ -265,7 +283,6 @@ impl ScopeGuard {
                     .run
                     == request.run,
         )?;
-        #[cfg(test)]
         require(request.packed_layout.is_none())?;
         let request = CatalogRequest {
             checked_capture_profile: Some(selection.profile_digest.into()),
@@ -310,7 +327,6 @@ impl ScopeGuard {
                 && selection.delivery.deployment == self.deployment
                 && selection.delivery.consumer_invocation.run == request.run,
         )?;
-        #[cfg(test)]
         require(request.packed_layout.is_none())?;
         let request = CatalogRequest {
             checked_capture_profile: Some(profile_digest.into()),
@@ -333,10 +349,10 @@ impl ScopeGuard {
     ) -> Publication {
         request.validate()?;
         require(request.observation.is_none() || self.opened.format == SidecarFormat::Managed)?;
-        #[cfg(test)]
         require(
             request.packed_layout.is_none()
-                || self.opened.format == SidecarFormat::PackedCatalogFixture,
+                || self.opened.format == SidecarFormat::Managed
+                || self.opened.format.packed_fixture(),
         )?;
         let reader = self.open_active_native(true)?;
         let mut sidecar = self
@@ -365,7 +381,6 @@ impl ScopeGuard {
                 self.opened.control.sync_all().map_err(io_error)?;
                 let (read, selected) = read_snapshot(&reader)?;
                 let (archives, manifests) = self.catalog_archives(id, &read.archives)?;
-                #[cfg(test)]
                 let layout_batches = request
                     .packed_layout
                     .as_ref()
@@ -387,8 +402,10 @@ impl ScopeGuard {
                         .get("observation")
                         .filter(|cut| !cut.is_null())
                         .cloned(),
-                    #[cfg(test)]
                     packed_layout: request.packed_layout.clone(),
+                    #[cfg(test)]
+                    packed_fixture: request.packed_layout.is_some()
+                        && self.opened.format.packed_fixture(),
                 };
                 capture.verify_observation(request)?;
                 verify_root(id, &capture, &rendered.root)?;
@@ -400,12 +417,12 @@ impl ScopeGuard {
                 )?;
                 self.opened.control.sync_all().map_err(io_error)?;
                 boundary(Boundary::Captured)?;
-                #[cfg(test)]
                 packed::verify_layout(
                     &self.archive,
                     request,
                     &capture,
                     layout_batches.as_deref().unwrap_or_default(),
+                    self.opened.format,
                 )?;
                 let candidate = prepare(dst, id, rendered, &capture, &manifests)?;
                 self.open_active_native(true)?;
@@ -434,22 +451,40 @@ impl ScopeGuard {
         require(capture.deployment == reader.deployment && capture.archives == archives)?;
         let generation = verify_candidate(dst, id, &capture, &candidate)?;
         if complete {
-            #[cfg(test)]
-            packed::verify_layout(&self.archive, request, &capture, &batches)?;
+            packed::verify_layout(
+                &self.archive,
+                request,
+                &capture,
+                &batches,
+                self.opened.format,
+            )?;
             return Ok(candidate.root);
         }
         require(last_head(&sidecar)? == request.expected)?;
         let mut writer = self.open_active_native(false)?;
         let mut visible = false;
-        let switched = writer.write(|_, _| {
+        let switched = writer.write(|tx, deployment| {
             self.verify_authority()?;
             let already_visible = head_matches(dst, Some(&candidate.root))?;
             if !already_visible {
                 require(head_matches(dst, request.expected.as_ref())?)?;
                 boundary(Boundary::Renaming)?;
             }
-            #[cfg(test)]
-            packed::verify_layout(&self.archive, request, &capture, &batches)?;
+            if request.packed_layout.is_some() {
+                for batch in &batches {
+                    require(
+                        load_batch(tx, &deployment.namespace, &batch.batch_id)?.as_ref()
+                            == Some(batch),
+                    )?;
+                }
+            }
+            packed::verify_layout(
+                &self.archive,
+                request,
+                &capture,
+                &batches,
+                self.opened.format,
+            )?;
             if already_visible {
                 visible = true;
                 return Ok(());
@@ -551,11 +586,12 @@ impl CatalogRequest {
         if let Some(selection) = &self.observation {
             require(self.checked_capture_profile.is_none() && selection.is_valid())?;
         }
-        #[cfg(test)]
         if let Some(layout) = &self.packed_layout {
             require(
-                self.batches.len() == 2
+                (2..=crate::native_history::MAX_PACK_BATCHES).contains(&self.batches.len())
+                    && self.assets.is_empty()
                     && self.observation.is_none()
+                    && self.checked_capture_profile.is_none()
                     && crate::native_history::compaction::valid_layout_pin(layout),
             )?;
         }
@@ -817,14 +853,13 @@ fn write_file(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn verify_root(id: &str, capture: &Capture, root: &Value) -> Result<()> {
-    #[cfg(test)]
     let layout = capture.packed_layout.as_ref();
-    #[cfg(not(test))]
-    let layout: Option<&ObjectPin> = None;
-    let format = match layout {
-        #[cfg(test)]
-        Some(_) => packed::ROOT_FORMAT,
-        _ => "rustflow.static-catalog/1",
+    let format = "rustflow.static-catalog/1";
+    #[cfg(test)]
+    let format = if capture.packed_fixture {
+        packed::ROOT_FORMAT
+    } else {
+        format
     };
     require(match layout {
         Some(pin) => root.get("packed_layout") == Some(&json!(pin)),

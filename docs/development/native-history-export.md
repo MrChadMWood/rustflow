@@ -512,6 +512,36 @@ links, the prior catalog head, and a pending export across both boundaries.
 After removing the workspace it reads just the selected run from packs
 that also contain independently ACKed batches for other runs.
 
+#### Installed managed packed serving (R32-H, R32-P19)
+
+The [managed packed request](../runbooks/local-preview.md#serve-packed-history-in-the-managed-catalog)
+binds all 2–4 batches to one exact same-run SQLite read, bounded by the
+existing 64-outcome run limit. The enrolled publisher reads the stock pack
+and checks its typed rows against the selected ACKed SQL batches. The normal
+expected-head switch verifies the same proof under the native fence.
+Reopening a registered intent reuses its sealed projection and revalidates
+the referenced archive objects; a completed retry cannot move the head.
+The retention report verifies and exposes the layout pin alongside the
+original manifest/data references for the immediately previous and current
+completed roots.
+
+The same static v1 reader pins the generation, opens the run detail and its
+exact generation-local ACK copies, and checks batch order, membership and
+selection identity before displaying rows. The root's layout pin identifies
+the source of the sealed projection. The browser does not load Parquet or
+claim archive-wide coverage. Checked capture, observed lineage, and asset
+selections are separate requests.
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_packed_browser_test.py "$INSTALLED_FLOW"
+```
+
+The fixture publishes an ordinary root followed by two- and four-batch packed
+generations, rejects crossed, missing and damaged proofs without changing
+the served root, and browses all retained views from static files with the
+source workspace and archive removed. The browser rejects missing, crossed
+or corrupt sealed ACK copies before displaying packed rows.
+
 #### Private two-batch compaction and guarded generation switch (R32-H, R32-P19)
 
 The Linux SQLite fixture now packs two SQL-ACKed batches from the same

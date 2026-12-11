@@ -1349,6 +1349,28 @@ or catalog. Use a layout pin from a successful pack response: a self-generated
 layout pin does not prove that the packed rows were verified against the
 original ACKs.
 
+### Serve packed history in the managed catalog
+
+Use `flow catalog publish-managed PROFILE REQUEST` with the same enrolled
+profile used to create the pack. In the owner-private request, set
+`packed_layout` to the exact `layout` object returned by `flow history pack`.
+Under `batches`, list all 2–4 original `batch_id` values in ascending order.
+Select the exact `run`, leave `assets` empty, and omit `observation` and
+`--capture-pins`. Each selected batch must belong entirely to that run,
+which can have at most 64 accepted outcomes. Use the ordinary `generation`
+and `expected` fields; keep the original request for retry.
+
+The publisher verifies the original ACKs, archive files and packed rows
+against the native selection. The existing destination reader files must
+match the bundled reader for this wheel. A successful publication seals
+the selected packed outcomes in the run's indexed static detail and keeps
+previous generations available. The browser verifies the sealed detail and
+original manifest copies using GET; it needs neither SQLite nor the archive
+layout or Parquet files. Unlisted outcomes are unknown.
+
+`flow history inspect-retention` reports the verified `packed_layout` pin
+for a packed generation. Original batch files and pack files stay retained.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

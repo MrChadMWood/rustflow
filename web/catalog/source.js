@@ -37,6 +37,12 @@ function reference(v, gen, directory, cap) {
         && uint(v.size) && v.size > 0 && v.size <= cap;
 }
 
+function archivePin(v, prefix, suffix, cap) {
+    return shape(v, "path", "sha256", "size") && digest(v.sha256)
+        && v.path === `${prefix}${v.sha256.slice(7)}${suffix}`
+        && uint(v.size) && v.size > 0 && v.size <= cap;
+}
+
 async function readJson(url, ref = null) {
     const cap = ref?.size ?? LIMIT;
     const response = await fetch(url, {
@@ -70,7 +76,9 @@ async function readJson(url, ref = null) {
 }
 
 function rootSchema(v) {
-    check(shape(v, "format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation")
+    const fields = ["format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation"];
+    if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
+    check(shape(v, ...fields)
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
     check(shape(n, "workspace", "incarnation", "read_cut", "cut_kind") && entityId(n.workspace) && entityId(n.incarnation)
@@ -91,6 +99,15 @@ function rootSchema(v) {
         check(i[kind].every((p, k, a) => k === 0 || a[k - 1].last < p.first), "Overlapping catalog ranges");
     }
     const o = v.observation;
+    if (Object.hasOwn(v, "packed_layout")) {
+        check(v.mode === "export" && n.cut_kind === "selected-native-sha256"
+            && archivePin(v.packed_layout, "layout-", ".json", 256 * 1024)
+            && c.native === "partial" && c.archive === "partial" && c.observed === "unknown"
+            && c.archive_watermark === null && c.observed_watermark === null
+            && o === null && i.asset.length === 0 && i.run.length === 1
+            && i.run[0].first === i.run[0].last && nativeKey(i.run[0].first)
+            && v.archives.length >= 2 && list(v.archives, 4, r => reference(r, gen, "manifests", LIMIT)));
+    }
     if (o === null) check(i.observed.length === 0);
     else {
         check(shape(o, "scope", "as_of_cut", "applied_progress", "latest_source_turn") && decimal(o.as_of_cut)
@@ -108,6 +125,36 @@ function rootSchema(v) {
         }
     }
     return v;
+}
+
+async function verifyPackedHistory(groups, run, root, base) {
+    const row = v => shape(v, "event_id", "invocation", "epoch", "succeeded", "outcome_digest")
+        && nativeKey(v.event_id) && invocationId(v.invocation) && v.invocation.run === run
+        && positiveI64(v.epoch) && typeof v.succeeded === "boolean" && digest(v.outcome_digest);
+    check(list(groups, 4, g => shape(g, "batch_id", "outcomes") && digest(g.batch_id)
+        && list(g.outcomes, 64, row) && g.outcomes.length > 0
+        && g.outcomes.every((v, i, a) => i === 0 || a[i - 1].event_id < v.event_id))
+        && groups.length === root.archives.length
+        && groups.every((g, i, a) => i === 0 || a[i - 1].batch_id < g.batch_id));
+    const ids = groups.flatMap(g => g.outcomes.map(v => v.event_id));
+    check(ids.length <= 64 && new Set(ids).size === ids.length);
+    const acks = [];
+    for (const [i, group] of groups.entries()) {
+        const ref = root.archives[i];
+        const manifest = await readJson(new URL(ref.path, base), ref);
+        check(shape(manifest, "format", "batch_id", "namespace", "reserved_incarnation", "member_ids", "parquet")
+            && manifest.format === "rustflow.native-outcome-batch.v1" && manifest.batch_id === group.batch_id
+            && manifest.namespace === root.native.workspace && nativeKey(manifest.reserved_incarnation)
+            && archivePin(manifest.parquet, "outcomes-", ".parquet", 1024 * 1024)
+            && Array.isArray(manifest.member_ids) && manifest.member_ids.length === group.outcomes.length
+            && manifest.member_ids.every((id, index) => id === group.outcomes[index].event_id));
+        acks.push([group.batch_id, {
+            path: `batch-${group.batch_id.slice(7)}.json`, sha256: `sha256:${ref.sha256}`, size: ref.size,
+        }]);
+    }
+    const deployment = {namespace: root.native.workspace, incarnation: root.native.incarnation};
+    const selection = ["rustflow.sqlite-packed-static-selection/1", deployment, run, acks];
+    check(await sha256(new TextEncoder().encode(canonical(selection))) === root.native.read_cut);
 }
 
 // This is the typed native point projection, not an interpretation of attempt
@@ -470,6 +517,7 @@ export async function openCatalog() {
             const hasCaptureLineage = runField("capture_lineage");
             const hasReconciledSensor = runField("reconciled_sensor");
             const hasOrderedPass = runField("ordered_pass");
+            const hasPackedHistory = runField("packed_history");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
@@ -478,12 +526,19 @@ export async function openCatalog() {
             if (hasCaptureLineage) fields.push("capture_lineage");
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             if (hasOrderedPass) fields.push("ordered_pass");
+            if (hasPackedHistory) fields.push("packed_history");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
             check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
+            check(hasPackedHistory === Boolean(root.packed_layout));
+            if (hasPackedHistory) {
+                check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id
+                    && v.attempts === null && v.lineage === null && v.source_url === null);
+                await verifyPackedHistory(v.packed_history, id, root, base);
+            }
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));

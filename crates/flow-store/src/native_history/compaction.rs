@@ -49,7 +49,6 @@ pub(crate) fn layout_path(digest: &str) -> Option<String> {
     valid_digest(digest).then(|| format!("layout-{}.json", &digest[7..]))
 }
 
-#[cfg(test)]
 pub(crate) fn valid_layout_pin(reference: &ObjectPin) -> bool {
     check_pin(reference, MAX_LAYOUT_BYTES, layout_path).is_ok()
 }

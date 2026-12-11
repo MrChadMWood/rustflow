@@ -4,39 +4,7 @@
 
 use super::*;
 use crate::native_history::compaction::valid_layout_pin;
-use flow_model::native_task::InvocationId;
 use std::collections::BTreeSet;
-
-const PAGE_FORMAT: &str = "rustflow.static-catalog/1";
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Group {
-    batch_id: String,
-    outcomes: Vec<ProjectedOutcome>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectedOutcome {
-    event_id: String,
-    invocation: InvocationId,
-    epoch: String,
-    succeeded: bool,
-    outcome_digest: String,
-}
-
-impl From<OutcomeEvent> for ProjectedOutcome {
-    fn from(event: OutcomeEvent) -> Self {
-        Self {
-            event_id: event.event_id,
-            invocation: event.invocation,
-            epoch: event.epoch.to_string(),
-            succeeded: event.succeeded,
-            outcome_digest: event.outcome_digest,
-        }
-    }
-}
 
 impl TryFrom<ProjectedOutcome> for OutcomeEvent {
     type Error = CommandError;
@@ -62,100 +30,19 @@ struct Member {
     size: u64,
 }
 
-fn member(generation: &str, dir: &str, bytes: &[u8]) -> Result<Value> {
-    let digest = blob_digest(bytes);
-    Ok(json!({"path":member_path(generation, dir, &digest)?,
-        "sha256":&digest[7..],"size":bytes.len()}))
-}
-
-fn encode_page(generation: &str, kind: &str, data: Value) -> Result<(String, Vec<u8>, Value)> {
-    let bytes = serde_json::to_vec(&json!({"format":PAGE_FORMAT,"generation":generation,
-        "type":kind,"kind":"run","data":data}))
-    .map_err(|_| CommandError::Format)?;
-    require(!bytes.is_empty() && bytes.len() <= MAX_BYTES)?;
-    let reference = member(generation, "pages", &bytes)?;
-    let path = reference["path"].as_str().ok_or(CommandError::Format)?;
-    Ok((path.into(), bytes, reference))
-}
-
-fn selection_cut(
-    deployment: &Deployment,
-    run: &str,
-    acks: &[(&str, &ObjectPin)],
-) -> Result<String> {
-    let bytes = serde_json::to_vec(&json!([
-        "rustflow.sqlite-packed-static-selection/1",
-        deployment,
-        run,
-        acks
-    ]))
-    .map_err(|_| CommandError::Format)?;
-    Ok(blob_digest(&bytes)[7..].into())
-}
-
 pub(in crate::native_task::history_scope) fn project(
     archive: &HistoryArchive,
     req: &CatalogRequest,
     read: CatalogAcceptedRun,
     manifests: &[Vec<u8>],
 ) -> Result<CatalogCandidate> {
-    let generation = &req.generation;
-    let run = &req.run;
     let layout = req.packed_layout.as_ref().ok_or(CommandError::Format)?;
     require(req.assets.is_empty() && manifests.len() == 2)?;
     // Use the checked packed scan, not the SQL events or original files as
     // a second row source. The guard independently verifies before intent
     // and switch/replay and owns all writes.
     let rows = read_layout(archive, layout, &read.archives)?;
-    let groups = rows
-        .into_iter()
-        .zip(&read.archives)
-        .map(|(events, batch)| {
-            require(events.iter().all(|event| event.invocation.run == *run))?;
-            Ok(Group {
-                batch_id: batch.batch_id.clone(),
-                outcomes: events.into_iter().map(ProjectedOutcome::from).collect(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let (detail_path, detail, detail_ref) = encode_page(
-        generation,
-        "detail",
-        json!({"id":run,"label":run,"source_url":null,"attempts":null,
-            "status":"Selected packed outcomes only; unlisted outcomes unknown",
-            "lineage":null,"packed_history":groups}),
-    )?;
-    let (index_path, index, index_ref) = encode_page(
-        generation,
-        "index",
-        json!([{"id":run,"label":run,"detail":detail_ref}]),
-    )?;
-    let archives = manifests
-        .iter()
-        .map(|bytes| member(generation, "manifests", bytes))
-        .collect::<Result<Vec<_>>>()?;
-    let acks = read
-        .archives
-        .iter()
-        .map(|batch| {
-            let manifest = batch.manifest.as_ref().ok_or(CommandError::Format)?;
-            Ok((batch.batch_id.as_str(), manifest))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let cut = selection_cut(&read.deployment, run, &acks)?;
-    Ok(CatalogCandidate {
-        frontend: None,
-        root: json!({"format":ROOT_FORMAT,"mode":"export","generation":generation,
-            "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
-                "read_cut":cut,"cut_kind":"selected-native-sha256"},
-            "freshness":{"captured_at":read.captured_at,"stale_after_seconds":null},
-            "coverage":{"native":"partial","archive":"partial","observed":"unknown",
-                "archive_watermark":null,"observed_watermark":null,
-                "note":"Selected packed outcomes only. Original ACK copies are evidence, not row sources. No completeness or watermark claimed."},
-            "observation":null,"archives":archives,"packed_layout":layout,
-            "indexes":{"asset":[],"run":[{"first":run,"last":run,"ref":index_ref}],"observed":[]}}),
-        pages: vec![(index_path, index), (detail_path, detail)],
-    })
+    super::project(req, read, manifests, rows.into(), None)
 }
 
 struct StaticRun<'a, F> {
