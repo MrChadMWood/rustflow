@@ -114,7 +114,7 @@ impl SqliteTaskStore {
                         task.predecessors,
                         None,
                         None,
-                        task.retry.map(placement::CompletionPin::PreviewRetry),
+                        Some(placement::CompletionPin::FreshPreview(task.retry)),
                     )?(tx, deployment)?;
                 }
                 if let Some((digest, bytes)) = objects {
@@ -160,7 +160,7 @@ fn json_pins(
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
 ) -> Result<ObjectPins> {
-    require(objects.is_builtin_json() && tasks.iter().all(|task| task.retry.is_none()))?;
+    require(objects.is_builtin_json())?;
     ordinary_object::validate_request(deployment, tasks, objects)
 }
 

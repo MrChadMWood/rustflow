@@ -233,9 +233,7 @@ impl RetainedPlan {
             || stored.invocation.loss_policy != LossPolicy::Hold
             || stored.placement.is_some() != configured.is_some()
             || configured.is_some_and(|(installed, _)| {
-                !self.supports_placement()
-                    || installed.graph_revision != self.revision
-                    || stored.retry.is_some()
+                !self.supports_placement() || installed.graph_revision != self.revision
             })
             || (self.linked && stored.retry.is_some())
             || stored.all_done

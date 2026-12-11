@@ -6,6 +6,18 @@ use flow_model::preview_submission::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn stock_schema(schema: String) -> Result<String> {
+    // Private SQLite schemas keep their original retry constraint. The stock
+    // store also checks the retained built-in JSON plan in native transitions.
+    const BASE: &str = "AND ((retry_max = 1 AND retry_exponential = 0) OR placement IS NULL)";
+    const STOCK: &str = "AND ((retry_max = 1 AND retry_exponential = 0) OR placement IS NULL
+             OR (run = 'local-preview-v1' AND definition = revision AND deadline_at_ms IS NULL))";
+    if schema.matches(BASE).count() != 1 {
+        return Err(CommandError::Format);
+    }
+    Ok(schema.replace(BASE, STOCK))
+}
+
 impl SqliteTaskStore {
     /// Compare the complete retained graph in one read-only snapshot.
     pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
@@ -247,7 +259,7 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
             if stored.retry.is_some_and(|policy| policy.is_extended())
-                && (stored.all_done || !extended_route(tx)?)
+                && (stored.all_done || !supports_extended_retry(tx, objects.as_ref())?)
             {
                 return Err(Rejection::Conflict.into());
             }
@@ -457,13 +469,25 @@ pub(super) fn has_extended_retry(tx: &Connection) -> Result<bool> {
     )?)
 }
 
-pub(super) fn extended_route(tx: &Connection) -> Result<bool> {
+pub(super) fn unconfigured_route(tx: &Connection) -> Result<bool> {
     let placed: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM placement_policy) OR EXISTS (SELECT 1 FROM preview_placement)",
         [],
         |r| r.get(0),
     )?;
     Ok(!placed && super::preview_rerun_target::read_link(tx)?.is_none())
+}
+
+pub(super) fn supports_extended_retry(
+    tx: &Connection,
+    objects: Option<&RetainedPlan>,
+) -> Result<bool> {
+    if objects.is_some_and(RetainedPlan::supports_placement)
+        && super::preview_placement::mode(tx)?.is_some()
+    {
+        return Ok(true);
+    }
+    unconfigured_route(tx)
 }
 
 pub(super) fn validate_history(
@@ -530,7 +554,8 @@ pub(super) fn validate_projected_history(
                              WHERE (j.run, j.revision, j.task) = (i.run, i.revision, i.task))
                      OR EXISTS (SELECT 1 FROM attempt p WHERE
                          (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
-                         AND (p.placement_revision IS NOT NULL OR p.dispatch_gate IS NOT NULL)))
+                         AND (p.dispatch_gate IS NOT NULL
+                              OR (p.placement_revision IS NOT NULL) != (i.placement IS NOT NULL))))
              )
          )",
         binding,
@@ -539,7 +564,7 @@ pub(super) fn validate_projected_history(
     if invalid {
         return Err(CommandError::Format);
     }
-    if has_extended_retry(conn)? && !extended_route(conn)? {
+    if has_extended_retry(conn)? && !supports_extended_retry(conn, objects)? {
         return Err(CommandError::Format);
     }
     let mut stmt = conn.prepare(

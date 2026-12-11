@@ -87,7 +87,7 @@ _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix milli
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
-_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without retries or --max-attempts"
+_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
 _LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
@@ -1264,7 +1264,10 @@ def _reject_all_done(tasks):
 def _reject_extended_retry(tasks):
     # The parser omits default-valued fields; only delay_ms is present for the baseline.
     if any(len(entry.get("retry", ())) > 1 for entry in tasks):
-        raise ValueError("extended retry requires unconfigured scalar SQLite run or resume")
+        raise ValueError(
+            "extended retry requires unconfigured scalar SQLite run or resume, "
+            "or supported SQLite object execution"
+        )
 
 
 def _reject_loss_policy(tasks):
@@ -1277,10 +1280,11 @@ def _reject_deadlines(tasks, *, reason=None):
         raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
 
 
-def _check_restricted_execution_tasks(tasks):
+def _check_restricted_execution_tasks(tasks, *, extended_retry=False):
     _reject_deadlines(tasks)
     _reject_all_done(tasks)
-    _reject_extended_retry(tasks)
+    if not extended_retry:
+        _reject_extended_retry(tasks)
 
 
 def _subset_producer(tasks, asset):
@@ -1447,7 +1451,7 @@ def _execution_request(
     placement=None,
     unconfigured_scalar_sqlite=False,
     unconfigured_object_sqlite=False,
-    unconfigured_object_postgres=False,
+    object_postgres=False,
     linked_object_sqlite=False,
     max_attempts=None,
     config=None,
@@ -1485,7 +1489,7 @@ def _execution_request(
     placed_json = placement is not None and artifact_root is not None
     if placed_json and (
         not objects or any(
-            entry.get("output_codec", {}).get("id", "json") != "json" or "retry" in entry
+            entry.get("output_codec", {}).get("id", "json") != "json"
             for entry in plan["tasks"]
         )
     ):
@@ -1495,7 +1499,7 @@ def _execution_request(
             if not linked_object_sqlite:
                 raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
             _check_linked_object_tasks(plan["tasks"])
-        elif unconfigured_object_postgres:
+        elif object_postgres:
             if max_attempts is not None or any(
                 entry.get("output_codec", {}).get("id", "json") != "json" or "retry" in entry
                 for entry in plan["tasks"]
@@ -1511,7 +1515,9 @@ def _execution_request(
     if not (unconfigured_scalar_sqlite and yaml is None):
         _reject_loss_policy(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
-        _check_restricted_execution_tasks(plan["tasks"])
+        _check_restricted_execution_tasks(
+            plan["tasks"], extended_retry=placed_json and not object_postgres,
+        )
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
@@ -1541,7 +1547,7 @@ def _run_request(
         raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None:
         if artifact_root is not None and (yaml is not None or max_attempts is not None):
-            raise ValueError(_PLACED_JSON_SCOPE_ERROR)
+            raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_JSON_SCOPE_ERROR)
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
@@ -1568,11 +1574,10 @@ def _run_request(
             and placement is None
             and yaml is None
         ),
-        unconfigured_object_postgres=(
+        object_postgres=(
             command in ("run", "resume")
             and postgres
             and artifact_root is not None
-            and placement is None
             and yaml is None
         ),
     )

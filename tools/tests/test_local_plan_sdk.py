@@ -335,6 +335,36 @@ class LocalPlanSDK(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "extended retry requires"):
             _local_worker._request(local._encode({**frame, "source": extended}))
 
+    def test_placed_json_retry_preserves_policy_for_sqlite_only(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(local, "_native") as native:
+            path = Path(folder) / "dag.py"
+            db = Path(folder) / "db"
+            retry = {"delay_ms": 25, "max_retries": 2, "backoff": "exponential"}
+            source = _ROOT.replace("@task", f"@task(output_codec='json', retry={retry!r})")
+            path.write_text(source, encoding="utf-8")
+            for command in ("run", "resume"):
+                placement = {"profiles": {"local": {}}}
+                if command == "resume":
+                    placement["expected_revision"] = 1
+                _, frame = local._run_request(
+                    path, db, 1, command=command, artifact_root=folder, placement=placement,
+                )
+                plan = json.loads(frame)
+                self.assertEqual(plan["source"], source)
+                self.assertEqual(plan["placement"], placement)
+                self.assertEqual(plan["tasks"][0]["retry"], retry)
+                self.assertEqual(plan["tasks"][0]["output_codec"]["id"], "json")
+                with self.assertRaisesRegex(ValueError, "PostgreSQL.*without retries"):
+                    getattr(local, command)(
+                        path, postgres=True, artifact_root=folder, placement=placement,
+                    )
+                with self.assertRaisesRegex(ValueError, "without retries or --max-attempts"):
+                    getattr(local, command)(
+                        path, postgres=True, artifact_root=folder, placement=placement, max_attempts=1,
+                    )
+            native.assert_not_called()
+            self.assertFalse(db.exists())
+
     def test_all_done_plan_and_sqlite_requests_pin_the_rule_only_on_the_join(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "dag.py"

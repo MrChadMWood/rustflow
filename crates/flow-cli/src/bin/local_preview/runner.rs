@@ -1179,13 +1179,8 @@ fn command() -> Result<u8> {
                 || (stop_after_attempt && (!plan.has_objects() || workers != 1 || pg_local_json))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
-                        || plan.tasks.iter().any(|task| {
-                            task.retry.is_some()
-                                || task
-                                    .output_codec
-                                    .as_ref()
-                                    .is_some_and(|codec| codec.id != CodecId::Json)
-                        })))
+                        || !plan.is_json_object_plan()
+                        || plan.tasks.iter().any(|task| task.retry.is_some())))
             {
                 return Err(Error::Contract);
             }
@@ -1220,8 +1215,9 @@ fn command() -> Result<u8> {
                 .placement
                 .as_ref()
                 .map(|config| {
-                    let placed_json =
-                        plan.is_placed_json() && artifact_root.is_some() && !stop_after_attempt;
+                    let placed_json = plan.is_json_object_plan()
+                        && artifact_root.is_some()
+                        && !stop_after_attempt;
                     if (!placed_json && (plan.artifacts || artifact_root.is_some())) || workers != 1
                     {
                         return Err(Error::PlacementUnsupported);
@@ -1733,7 +1729,7 @@ where
                             expected,
                             objects,
                         )?;
-                        preflight_objects(graph, &cut, cas, ObjectPreflight::NeverDispatched)?;
+                        preflight_objects(graph, &cut, cas, ObjectPreflight::PlacedReplacement)?;
                         Ok((expected, cut))
                     })
                     .transpose()?;
@@ -2263,6 +2259,7 @@ fn preflight_linked_objects(
 enum ObjectPreflight {
     Linked,
     NeverDispatched,
+    PlacedReplacement,
 }
 
 fn preflight_objects(
@@ -2278,8 +2275,8 @@ fn preflight_objects(
         .iter()
         .map(|row| (row.name.as_str(), &row.state))
         .collect();
-    // Definitive failures cannot become inputs. In the never-dispatched
-    // route, neither can an already held prerequisite.
+    // Definitive failures cannot become inputs. Outside linked recovery,
+    // neither can an already held prerequisite.
     let mut blocked: BTreeSet<_> = snapshot
         .iter()
         .filter(|row| {
@@ -2289,7 +2286,7 @@ fn preflight_objects(
                     | TaskState::ObjectFailed { .. }
                     | TaskState::Cancelled
                     | TaskState::DeadlineExpired { .. }
-            ) || (scope == ObjectPreflight::NeverDispatched && matches!(row.state, TaskState::Held))
+            ) || (scope != ObjectPreflight::Linked && matches!(row.state, TaskState::Held))
         })
         .map(|row| row.name.as_str())
         .collect();
@@ -2316,6 +2313,7 @@ fn preflight_objects(
         }
         let required = match states.get(entry.task.name.as_str()) {
             Some(TaskState::Queued) => true,
+            Some(TaskState::RetryWaiting { .. }) => scope == ObjectPreflight::PlacedReplacement,
             Some(TaskState::InFlight) => scope == ObjectPreflight::Linked,
             _ => snapshot.is_empty() && scope == ObjectPreflight::Linked,
         };

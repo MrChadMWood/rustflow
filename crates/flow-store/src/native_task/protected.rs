@@ -324,9 +324,9 @@ impl SqliteTaskStore {
                     || id.run != local_preview::RUN
                     || invocation.definition != id.revision
                     || (objects.is_none()
-                        && invocation.output_contract != local_preview::output_contract())
-                    || placement.is_some()
-                    || !super::preview_retry::extended_route(tx)?)
+                        && (placement.is_some()
+                            || invocation.output_contract != local_preview::output_contract()))
+                    || !super::preview_retry::supports_extended_retry(tx, objects.as_ref())?)
             {
                 return Err(CommandError::Format);
             }

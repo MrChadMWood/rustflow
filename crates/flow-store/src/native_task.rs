@@ -159,7 +159,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 81;
+const ORDINARY_FORMAT_VERSION: i32 = 82;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -242,6 +242,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         let schema = mapped_admission::schema(schema)?;
         let schema = ordered_consumption::checked_scope_schema(schema)?;
         let schema = trigger::catalog::disposition::schema(schema)?;
+        let schema = preview_retry::stock_schema(schema)?;
         conn.execute_batch(&schema)?;
     }
     #[cfg(not(target_os = "linux"))]

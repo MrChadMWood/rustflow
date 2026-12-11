@@ -42,7 +42,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     for (schema, marker) in [
         (NativeSchema::FreshnessFixture, 76),
         (NativeSchema::SensorFixture, 77),
-        (NativeSchema::Configured, 81),
+        (NativeSchema::Configured, 82),
     ] {
         let path = scratch.path().join(format!("{marker}.sqlite"));
         drop(SqliteTaskStore::initialize_schema(&path, "deployment", schema).unwrap());
@@ -56,7 +56,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         assert_eq!(actual, marker);
         let scope = ddl(&reopened.conn, "ordered_capture_scope");
         let intent = ddl(&reopened.conn, "trigger_request_intent");
-        if marker == 81 {
+        if marker == 82 {
             assert!(scope.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
             assert!(scope.contains("check_pin TEXT"));
             assert!(intent.contains("skip_evaluation_id TEXT"));
@@ -81,8 +81,8 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
     assert_eq!(ddl(&conn, "trigger_request_intent"), BASE_INTENT);
-    for marker in [80, 81] {
-        // Even relabelling the old Linux schema as 81 cannot make it open.
+    for marker in [80, 82] {
+        // Even relabelling an old Linux schema as the stock format cannot make it open.
         conn.pragma_update(None, "user_version", marker).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&former_stock),
@@ -90,6 +90,30 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         ));
         assert!(matches!(
             SqliteTaskStore::open_read_only(&former_stock),
+            Err(CommandError::Format)
+        ));
+    }
+
+    let previous = scratch.path().join("81.sqlite");
+    let conn = Connection::open(&previous).unwrap();
+    assert_eq!(
+        conn.query_row("PRAGMA journal_mode = WAL", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    let schema = trigger::catalog::disposition::schema(schema).unwrap();
+    conn.execute_batch(&schema).unwrap();
+    conn.pragma_update(None, "application_id", APPLICATION_ID)
+        .unwrap();
+    for marker in [81, 82] {
+        conn.pragma_update(None, "user_version", marker).unwrap();
+        assert!(matches!(
+            SqliteTaskStore::open(&previous),
+            Err(CommandError::Format)
+        ));
+        assert!(matches!(
+            SqliteTaskStore::open_read_only(&previous),
             Err(CommandError::Format)
         ));
     }

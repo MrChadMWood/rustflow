@@ -397,7 +397,7 @@ impl Plan {
             || (plan.has_objects()
                 && (!plan.artifacts
                     || materialization
-                    || (plan.placement.is_some() && !plan.is_placed_json())
+                    || (plan.placement.is_some() && !plan.is_json_object_plan())
                     || plan.has_all_done()
                     || plan.has_deadlines()
                     || (plan.repair_source.is_some() && !allow_object_repair)
@@ -481,15 +481,13 @@ impl Plan {
         self.tasks.iter().any(|task| task.output_codec.is_some())
     }
 
-    pub fn is_placed_json(&self) -> bool {
+    pub fn is_json_object_plan(&self) -> bool {
         self.artifacts
             && self.has_objects()
             && self.tasks.iter().all(|task| {
-                task.retry.is_none()
-                    && task
-                        .output_codec
-                        .as_ref()
-                        .is_none_or(|codec| codec.id == CodecId::Json)
+                task.output_codec
+                    .as_ref()
+                    .is_none_or(|codec| codec.id == CodecId::Json)
             })
     }
 

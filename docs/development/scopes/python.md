@@ -134,9 +134,12 @@ provider or authorize cross-host access.
 
 [Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
 uses the same tagged JSON plan and CAS with a complete placement file in place
-of `--workers`. Replacement checks required queued input bytes outside SQL and
-compares the observed task cut in the policy CAS transaction. The new worker
-registrations apply to future admissions; existing attempts retain their fences.
+of `--workers`. SQLite also accepts the ordinary bounded fixed or exponential
+retry policy on this route. Replacement checks queued and retry-waiting input
+bytes outside SQL and compares the observed task cut in the policy CAS
+transaction. The new worker registrations apply to future admissions; existing
+attempts retain their fences, and replacement preserves retry eligibility and
+budget. Configured PostgreSQL JSON retains its no-retry scope.
 [Artifact restore](../../runbooks/ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 can reinstall exact bytes for an accepted placed JSON object from an independent
 copy, using read-only SQL and without source or a placement file.

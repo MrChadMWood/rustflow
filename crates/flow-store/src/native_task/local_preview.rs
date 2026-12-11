@@ -294,7 +294,7 @@ impl SqliteTaskStore {
                 || configured.is_some()
                 || objects.is_some()
                 || named_graph
-                || !super::preview_retry::extended_route(tx)?)
+                || !super::preview_retry::unconfigured_route(tx)?)
         {
             return Err(CommandError::Format);
         }
@@ -431,14 +431,12 @@ impl SqliteTaskStore {
                     return Err(CommandError::Format);
                 }
                 if (control || deadlines || retry.is_some_and(|policy| policy.is_extended()))
-                    && (configured.is_some() || artifacts || !row.get::<_, bool>(20)?)
+                    && (artifacts || !row.get::<_, bool>(20)?)
                 {
                     return Err(CommandError::Format);
                 }
                 if let Some(installed) = &configured {
-                    if artifacts
-                        || id.revision != installed.graph_revision
-                        || (objects.is_some() && retry.is_some())
+                    if artifacts || id.revision != installed.graph_revision || control || deadlines
                     {
                         return Err(CommandError::Format);
                     }

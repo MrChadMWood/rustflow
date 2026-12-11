@@ -74,7 +74,18 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
     let (mut a, mut b) = (task("a"), task("b"));
     a.output_contract = objects.digest();
     b.output_contract = a.output_contract.clone();
-    let tasks = [submission(&a), submission(&b)];
+    let retry = RetryPolicy {
+        delay_ms: 500,
+        max_retries: 2,
+        backoff: flow_model::ordinary_retry::RetryBackoff::Exponential,
+    };
+    let tasks = [
+        PreviewSubmission {
+            retry: Some(retry),
+            ..submission(&a)
+        },
+        submission(&b),
+    ];
     let (bindings, policy) = policy(&tasks);
     let (revision, original) = store
         .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects)
@@ -118,6 +129,60 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
     assert_eq!(replacement, revision + 1);
     assert_ne!(workers, original);
     old.renew(&active.fence, 60_000).unwrap();
+    assert!(
+        store
+            .claim(&a.id, &workers["runner"], 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(old.record_preview_retry(&active.fence).unwrap());
+    let TaskState::RetryWaiting { eligible_at_ms } = state(&store, "a") else {
+        panic!("missing retry schedule");
+    };
+    assert!(
+        store
+            .claim(&a.id, &workers["runner"], 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while now(&store.conn).unwrap() < eligible_at_ms {
+        assert!(std::time::Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let retried = store
+        .claim(&a.id, &workers["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried.fence.epoch, 2);
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 1 WHERE id = ?1",
+            [&retried.fence.attempt],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.record_preview_retry(&retried.fence),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(matches!(state(&store, "a"), TaskState::Held));
+    assert!(
+        store
+            .claim(&a.id, &workers["runner"], 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM preview_retry_failure", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        1
+    );
     assert!(matches!(
         old.claim(&b.id, &original["runner"], 60_000),
         Err(CommandError::PlacementDenied(

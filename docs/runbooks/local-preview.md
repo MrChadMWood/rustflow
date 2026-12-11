@@ -228,7 +228,7 @@ runner, worker processes, and private CAS on the same host.
 
 Resume uses the exact source and retained codec descriptors and requires the
 current `expected_revision`. Before replacing workers it checks the exact
-retained bytes needed by queued work. An unavailable or corrupt object, or
+retained bytes needed by queued and retry-waiting work. An unavailable or corrupt object, or
 a native task cut that changed during preflight, refuses replacement without
 changing the current policy or accepted work. Dispatch verifies input bytes
 again. Existing admitted attempts keep their fences. `inspect` reads the
@@ -242,10 +242,17 @@ restore command needs no source or placement file, cannot overwrite a corrupt
 occupied slot, and does not rerun the producer or replace the policy.
 
 Pass `artifact_root=...` and `placement=...` together for the same SDK route.
-This combination supports required-success graphs without retry or
-`--max-attempts`. It does not include legacy byte artifacts, pickle, custom
-codecs, YAML, prospective object `explain`, linked execution, or shared
-storage. PostgreSQL placed JSON byte restoration does not restore the database.
+On SQLite, a task can opt in with `retry={"delay_ms": 1000, "max_retries": 2,
+"backoff": "exponential"}` and explicitly raise `RetryTask`. An early resume
+can replace the worker policy but cannot dispatch before the recorded
+eligibility time. Retry retains the exact codec, accepted inputs, and budget.
+Worker loss remains held; codec and storage failures do not schedule retries.
+The configured PostgreSQL JSON route does not accept retry declarations.
+
+Configured JSON supports required-success graphs. It does not include
+`--max-attempts`, legacy byte artifacts, pickle, custom codecs, YAML,
+prospective object `explain`, linked execution, or shared storage.
+PostgreSQL placed JSON byte restoration does not restore the database.
 
 ### Bounded local bytes on SQLite
 

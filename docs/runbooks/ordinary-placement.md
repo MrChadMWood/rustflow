@@ -131,9 +131,13 @@ are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
 
 For placed JSON, replacement also verifies the retained codec map and
-required queued input bytes, then checks that the observed task cut is still
-current before changing policy. Missing or corrupt inputs refuse the change;
-the runner verifies the bytes again when preparing dispatch.
+required queued input bytes, including inputs to SQLite tasks waiting to retry.
+It checks that the observed task cut is still current before changing policy.
+Missing or corrupt inputs refuse the change; the runner verifies the bytes
+again when preparing dispatch. On SQLite, replacement retains the exact retry
+policy, failure history, and eligibility timestamp. New attempts use current
+placement; an already admitted attempt can still record its classified failure
+through its original fence. PostgreSQL JSON placement continues to refuse retries.
 Other artifact modes, linked execution, restore, cross-host workers and soft
 ranking are outside configured placement. A configured run cannot be resumed
 without a placement configuration. [Ordinary unconfigured execution](ordinary-resume.md)
@@ -143,3 +147,5 @@ Installed verification: `python3 -B tests/installed/ordinary_placement.py
 /absolute/path/to/preview.whl` (use `--postgres` for the local PostgreSQL fixture).
 The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
 the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.
+Run the SQLite retry composition with
+`python3 -B tests/installed/ordinary_placed_json_retry.py /absolute/path/to/preview.whl`.
