@@ -349,6 +349,7 @@ JOURNEYS = (
                     "ordinary_postgres_placed_json_retry",
                     "ordinary_postgres_placed_json_renewal",
                     "ordinary_postgres_placed_json_recovery",
+                    "ordinary_postgres_retry_safe_loss",
                     "ordinary_postgres_lifecycle",
                     "ordinary_postgres_rerun",
                     "postgres_preview",
