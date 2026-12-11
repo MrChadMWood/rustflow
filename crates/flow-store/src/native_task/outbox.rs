@@ -9,6 +9,15 @@ use flow_model::{
 use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
 
+const MAX_HISTORY_RUN_ACCEPTANCES: u32 = 64;
+
+pub(super) enum HistoryReservation {
+    Batch(OutcomeBatch),
+    NoWork,
+    RecoverFirst,
+    RunTooLarge,
+}
+
 impl SqliteTaskStore {
     /// Return a bounded page of pending commit IDs, which identify immutable
     /// receipts. A discovery result may be delivered again until acknowledged.
@@ -46,29 +55,56 @@ impl SqliteTaskStore {
             )?)
         })
     }
-}
 
-impl HistoryOutbox for SqliteTaskStore {
-    type Error = CommandError;
-
-    fn reserve_history(&mut self, limit: u32) -> Result<Option<OutcomeBatch>> {
-        require((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
+    pub(super) fn reserve_history_selected(
+        &mut self,
+        limit: u32,
+        run: Option<&str>,
+    ) -> Result<HistoryReservation> {
+        require((1..=MAX_DISCOVERY_PAGE).contains(&limit) && run.is_none_or(valid_key))?;
         self.write(|tx, source| {
             if let Some(id) = tx.query_row::<String, _, _>(
                 "SELECT id FROM history_batch WHERE manifest_hash IS NULL", [], |r| r.get(0)
             ).optional()? {
-                return load_batch(tx, &source.namespace, &id);
+                let batch = load_batch(tx, &source.namespace, &id)?.ok_or(CommandError::Format)?;
+                if run.is_some_and(|run| batch.events.iter().any(|e| e.invocation.run != run)) {
+                    return Ok(HistoryReservation::RecoverFirst);
+                }
+                return Ok(HistoryReservation::Batch(batch));
             }
-            let events = events(tx, None, limit)?;
-            if events.is_empty() { return Ok(None); }
+            let events = if let Some(run) = run {
+                let Some(events) = run_events(tx, run, limit)? else {
+                    return Ok(HistoryReservation::RunTooLarge);
+                };
+                events
+            } else {
+                events(tx, None, limit)?
+            };
+            if events.is_empty() { return Ok(HistoryReservation::NoWork); }
             let id = OutcomeBatch::identity(source, &events).ok_or(CommandError::Format)?;
             tx.execute("INSERT INTO history_batch (id, incarnation) VALUES (?1, ?2)", params![id, source.incarnation])?;
             let mut assign = tx.prepare("UPDATE outcome_outbox SET history_batch = ?1 WHERE commit_id = ?2 AND history_batch IS NULL")?;
             for event in &events {
                 if assign.execute(params![id, event.event_id])? != 1 { return Err(CommandError::Format); }
             }
-            Ok(Some(OutcomeBatch { batch_id: id, source: source.clone(), events, manifest: None }))
+            Ok(HistoryReservation::Batch(OutcomeBatch {
+                batch_id: id, source: source.clone(), events, manifest: None,
+            }))
         })
+    }
+}
+
+impl HistoryOutbox for SqliteTaskStore {
+    type Error = CommandError;
+
+    fn reserve_history(&mut self, limit: u32) -> Result<Option<OutcomeBatch>> {
+        match self.reserve_history_selected(limit, None)? {
+            HistoryReservation::Batch(batch) => Ok(Some(batch)),
+            HistoryReservation::NoWork => Ok(None),
+            HistoryReservation::RecoverFirst | HistoryReservation::RunTooLarge => {
+                Err(CommandError::Format)
+            }
+        }
     }
 
     fn history_batch(&self, id: &str) -> Result<Option<OutcomeBatch>> {
@@ -159,18 +195,57 @@ fn events(conn: &Connection, batch: Option<&str>, limit: u32) -> Result<Vec<Outc
          WHERE {filter} ORDER BY o.commit_id LIMIT ?2"
     ))?;
     Ok(statement
-        .query_map(params![batch, limit], |r| {
-            Ok(OutcomeEvent {
-                event_id: r.get(0)?,
-                invocation: InvocationId {
-                    run: r.get(1)?,
-                    revision: r.get(2)?,
-                    task: r.get(3)?,
-                },
-                epoch: r.get(4)?,
-                succeeded: r.get(5)?,
-                outcome_digest: r.get(6)?,
-            })
-        })?
+        .query_map(params![batch, limit], event_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn run_events(conn: &Connection, run: &str, limit: u32) -> Result<Option<Vec<OutcomeEvent>>> {
+    // Seek on accepted(run, revision, task), and cap candidates before
+    // probing the outbox by commit ID or sorting by durable member order.
+    let mut statement = conn.prepare(
+        "WITH selected AS MATERIALIZED (
+            SELECT commit_id, run, revision, task, epoch, succeeded, digest
+            FROM accepted WHERE run = ?1 ORDER BY revision, task LIMIT ?2
+         )
+         SELECT s.commit_id, s.run, s.revision, s.task, s.epoch, s.succeeded, s.digest,
+                o.commit_id IS NOT NULL, o.history_batch IS NULL
+         FROM selected s LEFT JOIN outcome_outbox o ON o.commit_id = s.commit_id
+         ORDER BY s.commit_id COLLATE BINARY",
+    )?;
+    let candidates = statement
+        .query_map(params![run, MAX_HISTORY_RUN_ACCEPTANCES + 1], |row| {
+            Ok((
+                event_row(row)?,
+                row.get::<_, bool>(7)?,
+                row.get::<_, bool>(8)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if candidates.len() > MAX_HISTORY_RUN_ACCEPTANCES as usize {
+        return Ok(None);
+    }
+    if candidates.iter().any(|(_, present, _)| !present) {
+        return Err(CommandError::Format);
+    }
+    Ok(Some(
+        candidates
+            .into_iter()
+            .filter_map(|(event, _, unassigned)| unassigned.then_some(event))
+            .take(limit as usize)
+            .collect(),
+    ))
+}
+
+fn event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutcomeEvent> {
+    Ok(OutcomeEvent {
+        event_id: row.get(0)?,
+        invocation: InvocationId {
+            run: row.get(1)?,
+            revision: row.get(2)?,
+            task: row.get(3)?,
+        },
+        epoch: row.get(4)?,
+        succeeded: row.get(5)?,
+        outcome_digest: row.get(6)?,
+    })
 }

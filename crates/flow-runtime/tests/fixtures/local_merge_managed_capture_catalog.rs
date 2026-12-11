@@ -37,38 +37,36 @@ pub(super) fn publish(engine: &Path, native: &Path, catalog: &Path, pins: &Value
     owner["scope"] = enrolled["scope"].clone();
     configure(&profile, &owner);
 
-    // The outbox is deployment-wide. Export singletons in this multi-run
-    // fixture and select the one that actually contains the confirmed run.
     let confirmation = pins["delivery"]["confirmation_commit"].as_str().unwrap();
-    let mut confirmed = None;
-    let mut other = None;
-    for _ in 0..8 {
-        let response = json_reply(
+    let export_run = |run: &str| {
+        json_reply(
             command()
                 .args(["history", "export-next"])
                 .arg(&profile)
-                .args(["--limit", "1"])
+                .args(["--limit", "256", "--run", run])
                 .output()
                 .unwrap(),
-        );
-        if response["status"] == "no_work" {
-            break;
-        }
+        )
+    };
+    let read_manifest = |run: &str| {
+        let response = export_run(run);
         assert_eq!(response["status"], "acknowledged");
+        assert_eq!(response["run"], run);
         let pin: ObjectPin = serde_json::from_value(response["manifest"].clone()).unwrap();
         let bytes = fs::read(archive.join(&pin.path)).unwrap();
         let manifest = BatchManifest::decode_pinned(&pin, &bytes).unwrap();
-        if manifest.member_ids == [confirmation] {
-            assert!(confirmed.replace((manifest, pin, bytes)).is_none());
-        } else {
-            other = Some((manifest, bytes));
-        }
-        if confirmed.is_some() && other.is_some() {
-            break;
-        }
-    }
-    let (batch, manifest, bytes) = confirmed.unwrap();
-    let (foreign, foreign_bytes) = other.unwrap();
+        (manifest, pin, bytes)
+    };
+    let run = pins["run"].as_str().unwrap();
+    let (batch, manifest, bytes) = read_manifest(run);
+    assert_eq!(batch.member_ids, [confirmation]);
+    assert_eq!(export_run(run), json!({"status":"no_work","run":run}));
+    let (foreign, _, foreign_bytes) =
+        read_manifest(pins["delivery"]["producer_run"].as_str().unwrap());
+    assert_eq!(
+        foreign.member_ids,
+        [pins["producer_commit"].as_str().unwrap()]
+    );
     let publish = |request_pins: &Value, capture_pins: Option<&Value>| {
         configure(&request, request_pins);
         let mut command = command();

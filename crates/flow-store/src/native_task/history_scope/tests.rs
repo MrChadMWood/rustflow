@@ -67,10 +67,14 @@ impl Fixture {
     }
 
     fn accept(&self, task: &str) -> SqliteTaskStore {
+        self.accept_in_run("run", task)
+    }
+
+    fn accept_in_run(&self, run: &str, task: &str) -> SqliteTaskStore {
         let mut store = SqliteTaskStore::open(&self.paths.native).unwrap();
         let worker = store.register_worker("export-fixture-worker").unwrap();
         let id = InvocationId {
-            run: "run".into(),
+            run: run.into(),
             revision: "revision".into(),
             task: task.into(),
         };
@@ -94,6 +98,47 @@ impl Fixture {
             .unwrap();
         store
     }
+}
+
+#[test]
+fn run_export_bounds_the_whole_accepted_run_before_making_a_reservation() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    for index in 0..64 {
+        f.accept(&format!("bounded-{index:02}"));
+    }
+    f.accept_in_run("other", "unrelated");
+    let mut guard = f.acquire(&scope).unwrap();
+    io_kind(
+        guard.export_selected(64, Some("run"), |at| {
+            if at == ExportBoundary::BeforeAck {
+                return Err(io::Error::other("lost acknowledgement").into());
+            }
+            Ok(())
+        }),
+        io::ErrorKind::Other,
+    );
+    f.accept("new-65th");
+    let RunHistoryExport::Acknowledged(pin) = guard.export_next_for_run(1, "run").unwrap() else {
+        panic!("the original 64-member reservation must replay after the run grows");
+    };
+    let batch =
+        BatchManifest::decode_pinned(&pin, &fs::read(f.paths.archive.join(&pin.path)).unwrap())
+            .unwrap();
+    assert_eq!(batch.member_ids.len(), 64);
+    assert_eq!(
+        guard.export_next_for_run(1, "run").unwrap(),
+        RunHistoryExport::RunTooLarge
+    );
+    assert_eq!(
+        guard.export_next_for_run(1, "missing").unwrap(),
+        RunHistoryExport::NoWork
+    );
+    let pin = guard.export_next(2).unwrap().unwrap();
+    let batch =
+        BatchManifest::decode_pinned(&pin, &fs::read(f.paths.archive.join(&pin.path)).unwrap())
+            .unwrap();
+    assert_eq!(batch.member_ids, ["new-65th", "unrelated"]);
 }
 
 fn io_kind<T>(result: Result<T>, kind: io::ErrorKind) {
@@ -314,7 +359,10 @@ fn guarded_publish_and_reopen_ack_the_exact_batch_without_replacing_history() {
     drop(guard);
     let native = f.accept("a-late");
     let mut fresh = f.acquire(&scope).unwrap();
-    assert_eq!(fresh.export_next(256).unwrap(), Some(pins.manifest.clone()));
+    assert_eq!(
+        fresh.export_next_for_run(1, "run").unwrap(),
+        RunHistoryExport::Acknowledged(pins.manifest.clone())
+    );
     let acknowledged = native.history_batch(&reserved.batch_id).unwrap().unwrap();
     assert_eq!(acknowledged.events, reserved.events);
     assert_eq!(acknowledged.manifest.as_ref(), Some(&pins.manifest));

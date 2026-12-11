@@ -139,9 +139,13 @@ fn journey(flow: &Path) {
     assert!(UnregisteredGuard::acquire(&paths.destination).is_err());
 
     let worker = native.register_worker("history-worker").unwrap();
-    for task in ["first", "second"] {
+    for (run, task) in [
+        ("run", "second"),
+        ("other", "0-unrelated"),
+        ("run", "first"),
+    ] {
         let id = InvocationId {
-            run: "run".into(),
+            run: run.into(),
             revision: "revision".into(),
             task: task.into(),
         };
@@ -169,14 +173,22 @@ fn journey(flow: &Path) {
         archive.export_next(&mut native, 1),
         Err(ExportError::Archive(error)) if error.kind() == io::ErrorKind::PermissionDenied
     ));
-    for task in ["first", "second"] {
-        let receipt = export("1", None);
+    let scoped = |limit| run("export-next", &["--limit", limit, "--run", "run"], None);
+    let selected = scoped("8");
+    assert_eq!(selected["run"], "run");
+    assert_eq!(scoped("1"), json!({"status":"no_work", "run":"run"}));
+    let remaining = export("8", None);
+    assert!(remaining.get("run").is_none());
+    for (receipt, members) in [
+        (selected, ["first", "second"].as_slice()),
+        (remaining, ["0-unrelated"].as_slice()),
+    ] {
         assert_eq!(receipt["status"], "acknowledged");
         let pin: ObjectPin = serde_json::from_value(receipt["manifest"].clone()).unwrap();
         let manifest =
             BatchManifest::decode_pinned(&pin, &fs::read(paths.archive.join(&pin.path)).unwrap())
                 .unwrap();
-        assert_eq!(manifest.member_ids, [task]);
+        assert_eq!(manifest.member_ids.as_slice(), members);
         let batch = native.history_batch(&manifest.batch_id).unwrap().unwrap();
         assert!(manifest.matches(&batch));
         assert_eq!(batch.manifest.as_ref(), Some(&pin));

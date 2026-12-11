@@ -972,6 +972,23 @@ new limit is lower. A batch already acknowledged is never repeated; the next
 response describes that export cycle and does not settle the lost reply.
 `HISTORY_SCOPE_UNAVAILABLE` does not report outbox state.
 
+For a batch that belongs to one run, pass its exact native run ID:
+
+```sh
+flow history export-next /srv/rustflow/history.json --limit 64 --run "$RUN"
+```
+
+The scoped response includes `run`; `no_work` applies only to that run.
+New reservations require a run with at most 64 accepted outcomes, including
+ones already exported. `HISTORY_EXPORT_RUN_TOO_LARGE` refuses a new scoped
+reservation; the deployment-wide command remains available.
+
+A pending batch entirely from the selected run resumes unchanged, even if
+the limit is smaller or the run has grown. `HISTORY_EXPORT_RECOVER_FIRST`
+means the pending batch contains an outcome outside the selected run. Rerun
+without `--run` against the same profile to finish that original batch, then
+retry the scoped export. Already acknowledged batches are not repartitioned.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

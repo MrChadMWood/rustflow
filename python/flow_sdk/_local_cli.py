@@ -575,6 +575,9 @@ def main(argv=None):
         )
         if verb == "export-next":
             operation.add_argument("--limit", required=True, metavar="ROWS", help="1–256 new rows")
+            operation.add_argument(
+                "--run", metavar="RUN", help="reserve outcomes for one exact accepted run"
+            )
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -755,6 +758,8 @@ def main(argv=None):
             args = ["history", options.operation, options.profile]
             if options.operation == "export-next":
                 args.extend(("--limit", options.limit))
+                if options.run is not None:
+                    args.extend(("--run", options.run))
             request = args, None
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None

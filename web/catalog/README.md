@@ -585,9 +585,9 @@ flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
 
 Set `run` in the generation request to the confirmed consumer run named in
 the delivery pins. Keep `assets` empty. The selected acknowledged batches
-must belong to that run and include its exact confirmation commit. The
-history outbox is deployment-wide: use `flow history export-next … --limit 1`
-when you need separate batches from a multi-run workspace. An existing
+must belong to that run and include its exact confirmation commit. Use
+[`flow history export-next … --run "$RUN"`](../../docs/runbooks/local-preview.md#export-retained-sqlite-history)
+to reserve only that run's outcomes in a multi-run workspace. An existing
 batch spanning runs cannot be split by the publisher.
 
 The generation binds the archive manifests, capture window, confirmation,

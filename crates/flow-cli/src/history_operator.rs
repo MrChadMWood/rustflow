@@ -5,7 +5,7 @@ use flow_model::{
     native_task::{Deployment, MAX_DISCOVERY_PAGE, valid_key},
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
-use flow_store::native_task::history_scope::{Locators, ScopeGuard, enroll};
+use flow_store::native_task::history_scope::{Locators, RunHistoryExport, ScopeGuard, enroll};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -65,26 +65,42 @@ fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<Scop
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
-    let (profile, limit) = match args {
+    let (profile, selection) = match args {
         [mode, profile] if mode == "enroll" => (profile, None),
-        [mode, profile, flag, limit] if mode == "export-next" && flag == "--limit" => (
-            profile,
-            Some(
-                limit
-                    .to_str()
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .filter(|limit| (1..=MAX_DISCOVERY_PAGE).contains(limit))
-                    .ok_or(CONFIG)?,
-            ),
-        ),
+        [mode, profile, flag, limit, rest @ ..] if mode == "export-next" && flag == "--limit" => {
+            let limit = limit
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|limit| (1..=MAX_DISCOVERY_PAGE).contains(limit))
+                .ok_or(CONFIG)?;
+            let run = match rest {
+                [] => None,
+                [flag, run] if flag == "--run" => {
+                    Some(run.to_str().filter(|run| valid_key(run)).ok_or(CONFIG)?)
+                }
+                _ => return Err(CONFIG),
+            };
+            (profile, Some((limit, run)))
+        }
         _ => return Err(CONFIG),
     };
     let (paths, deployment, scope) = Profile::read(Path::new(profile))?.authority();
-    if scope.is_some() != limit.is_some() {
+    if scope.is_some() != selection.is_some() {
         return Err(CONFIG);
     }
-    if let Some((scope, limit)) = scope.zip(limit) {
+    if let Some((scope, (limit, run))) = scope.zip(selection) {
         let mut guard = acquire(paths, &deployment, &scope)?;
+        if let Some(run) = run {
+            return match guard.export_next_for_run(limit, run) {
+                Ok(RunHistoryExport::Acknowledged(manifest)) => {
+                    Ok(json!({"status": "acknowledged", "run": run, "manifest": manifest}))
+                }
+                Ok(RunHistoryExport::NoWork) => Ok(json!({"status": "no_work", "run": run})),
+                Ok(RunHistoryExport::RecoverFirst) => Err(Error("HISTORY_EXPORT_RECOVER_FIRST")),
+                Ok(RunHistoryExport::RunTooLarge) => Err(Error("HISTORY_EXPORT_RUN_TOO_LARGE")),
+                Err(_) => Err(Error("HISTORY_EXPORT_UNCONFIRMED")),
+            };
+        }
         match guard.export_next(limit) {
             Ok(Some(manifest)) => Ok(json!({"status": "acknowledged", "manifest": manifest})),
             Ok(None) => Ok(json!({"status": "no_work"})),

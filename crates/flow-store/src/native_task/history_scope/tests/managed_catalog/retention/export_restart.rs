@@ -12,6 +12,7 @@ use std::{
 const CHILD_ROOT: &str = "RUSTFLOW_TEST_EXPORT_RESTART_ROOT";
 const CHILD_SCOPE: &str = "RUSTFLOW_TEST_EXPORT_RESTART_SCOPE";
 const CHILD_LINK: &str = "RUSTFLOW_TEST_EXPORT_RESTART_LINK";
+const CHILD_RUN: &str = "RUSTFLOW_TEST_EXPORT_RESTART_RUN";
 const CHILD_TEST: &str = "native_task::history_scope::tests::managed_catalog::retention::export_restart::export_link_loss_child";
 
 #[test]
@@ -33,7 +34,8 @@ fn export_link_loss_child() {
     .unwrap();
     let stop_after: usize = std::env::var(CHILD_LINK).unwrap().parse().unwrap();
     let mut linked = 0;
-    let _ = guard.export(2, |at| {
+    let run = std::env::var(CHILD_RUN).ok();
+    let _ = guard.export_selected(2, run.as_deref(), |at| {
         if at == ExportBoundary::LinkInstalled {
             linked += 1;
             if linked == stop_after {
@@ -56,7 +58,8 @@ fn entries(dir: &Path) -> BTreeSet<PathBuf> {
 
 #[test]
 fn managed_export_reopens_after_link_loss() {
-    exercise_restart(None);
+    exercise_restart(None, false);
+    exercise_restart(None, true);
 }
 
 #[test]
@@ -64,24 +67,34 @@ fn managed_export_reopens_after_link_loss() {
 fn wheel_installed_history_resumes_after_link_loss() {
     let flow = PathBuf::from(std::env::var_os("RF_M503_INSTALLED_FLOW").unwrap());
     assert!(flow.is_absolute() && flow.ends_with("bin/flow") && flow.is_file());
-    exercise_restart(Some(&flow));
+    exercise_restart(Some(&flow), false);
+    exercise_restart(Some(&flow), true);
 }
 
-fn exercise_restart(installed: Option<&Path>) {
+fn exercise_restart(installed: Option<&Path>, scoped: bool) {
     for stop_after in [1, 2] {
         let s = Switched::new(|_, _| {});
         let f = &s.fixture;
         let reader = s.read().unwrap();
         let before = entries(&f.paths.archive);
-        f.accept("z-reserved");
+        if scoped {
+            f.accept_in_run("other", "0-unrelated");
+            f.accept("z-reserved");
+        } else {
+            f.accept_in_run("other", "z-reserved");
+        }
         f.accept("y-reserved");
-        let child = Command::new(std::env::current_exe().unwrap())
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
             .args(["--ignored", "--exact", CHILD_TEST])
             .env(CHILD_ROOT, f.root.path())
             .env(CHILD_SCOPE, &s.scope)
             .env(CHILD_LINK, stop_after.to_string())
-            .output()
-            .unwrap();
+            .env_remove(CHILD_RUN);
+        if scoped {
+            child.env(CHILD_RUN, "run");
+        }
+        let child = child.output().unwrap();
         assert_eq!(
             child.status.signal(),
             Some(Signal::KILL.as_raw()),
@@ -157,21 +170,38 @@ fn exercise_restart(installed: Option<&Path>) {
             )
             .unwrap();
             drop(file);
-            let export = || {
-                Command::new(flow)
+            let export = |scoped: bool| {
+                let mut command = Command::new(flow);
+                command
                     .args(["history", "export-next"])
                     .arg(&profile)
                     .args(["--limit", "1"])
-                    .env_remove("PYTHONPATH")
-                    .output()
-                    .unwrap()
+                    .env_remove("PYTHONPATH");
+                if scoped {
+                    command.args(["--run", "run"]);
+                }
+                command.output().unwrap()
             };
+            if !scoped {
+                let refused = export(true);
+                assert!(!refused.status.success() && refused.stdout.is_empty());
+                assert!(
+                    String::from_utf8_lossy(&refused.stderr)
+                        .contains("HISTORY_EXPORT_RECOVER_FIRST"),
+                    "{refused:?}"
+                );
+                assert_eq!(entries(&f.paths.archive), after_loss);
+                assert_eq!(
+                    native.history_batch(&reserved.batch_id).unwrap(),
+                    Some(reserved.clone())
+                );
+            }
             if published.is_some() {
                 // A durable manifest without its referenced Parquet cannot
                 // be acknowledged or reported as no work.
                 let saved = f.root.path().join("temporarily-unavailable.parquet");
                 fs::rename(parquet, &saved).unwrap();
-                let unconfirmed = export();
+                let unconfirmed = export(scoped);
                 fs::rename(saved, parquet).unwrap();
                 assert!(!unconfirmed.status.success() && unconfirmed.stdout.is_empty());
                 assert!(
@@ -184,20 +214,32 @@ fn exercise_restart(installed: Option<&Path>) {
                     Some(reserved.clone())
                 );
             }
-            let output = export();
+            let output = export(scoped);
             assert!(
                 output.status.success() && output.stderr.is_empty(),
                 "{output:?}"
             );
             let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(receipt["status"], "acknowledged");
+            assert_eq!(receipt["run"].as_str(), scoped.then_some("run"));
             serde_json::from_value(receipt["manifest"].clone()).unwrap()
         } else {
-            f.acquire(&s.scope)
-                .unwrap()
-                .export_next(1)
-                .unwrap()
-                .unwrap()
+            let mut guard = f.acquire(&s.scope).unwrap();
+            let result = guard.export_next_for_run(1, "run").unwrap();
+            if scoped {
+                let RunHistoryExport::Acknowledged(pin) = result else {
+                    panic!("same-run replay must acknowledge the reserved batch: {result:?}");
+                };
+                pin
+            } else {
+                assert_eq!(result, RunHistoryExport::RecoverFirst);
+                assert_eq!(entries(&f.paths.archive), after_loss);
+                assert_eq!(
+                    native.history_batch(&reserved.batch_id).unwrap(),
+                    Some(reserved.clone())
+                );
+                guard.export_next(1).unwrap().unwrap()
+            }
         };
         assert_eq!(
             ack.path,
@@ -228,7 +270,27 @@ fn exercise_restart(installed: Option<&Path>) {
         );
 
         let mut restarted = f.acquire(&s.scope).unwrap();
-        let late = restarted.export_next(1).unwrap().unwrap();
+        let late = if scoped {
+            let RunHistoryExport::Acknowledged(pin) =
+                restarted.export_next_for_run(1, "run").unwrap()
+            else {
+                panic!("late selected acceptance must still be eligible");
+            };
+            assert_eq!(
+                restarted.export_next_for_run(1, "run").unwrap(),
+                RunHistoryExport::NoWork
+            );
+            let foreign = restarted.export_next(1).unwrap().unwrap();
+            assert_eq!(
+                BatchManifest::decode_pinned(&foreign, &assert_pin(&f.paths.archive, &foreign))
+                    .unwrap()
+                    .member_ids,
+                ["0-unrelated"]
+            );
+            pin
+        } else {
+            restarted.export_next(1).unwrap().unwrap()
+        };
         let late =
             BatchManifest::decode_pinned(&late, &assert_pin(&f.paths.archive, &late)).unwrap();
         assert_eq!(late.member_ids, ["a-late"]);

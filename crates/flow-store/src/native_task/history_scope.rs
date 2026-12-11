@@ -13,6 +13,7 @@ use rustix::{
 };
 use serde::Serialize;
 
+use super::outbox::HistoryReservation;
 use super::{CommandError, Connection, Deployment, OpenFlags, Result, SqliteTaskStore, valid_key};
 use crate::native_history::{HistoryArchive, HistoryOutbox, MANAGED_MARKER as MARKER};
 use flow_model::{identity::blob_digest, native_history::ObjectPin};
@@ -577,6 +578,17 @@ pub struct ScopeGuard {
     rebound: Option<restore_handoff::Intent>,
 }
 
+/// Outcomes of a run-selected export under an enrolled scope.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunHistoryExport {
+    Acknowledged(ObjectPin),
+    NoWork,
+    /// The outstanding batch contains an event outside the selected run.
+    RecoverFirst,
+    /// The run has too many accepted outcomes to start a bounded reservation.
+    RunTooLarge,
+}
+
 impl ScopeGuard {
     /// Compare trusted configuration to durable enrollment and the active
     /// SQLite deployment under an exclusive, nonblocking destination lock.
@@ -657,14 +669,38 @@ impl ScopeGuard {
         self.export(limit, |_| Ok(()))
     }
 
+    /// Export one batch for the exact run. Replay a compatible reservation
+    /// whole; leave any incompatible reservation to the deployment-wide path.
+    pub fn export_next_for_run(&mut self, limit: u32, run: &str) -> Result<RunHistoryExport> {
+        self.export_selected(limit, Some(run), |_| Ok(()))
+    }
+
     fn export(
         &self,
         limit: u32,
-        mut boundary: impl FnMut(ExportBoundary) -> Result<()>,
+        boundary: impl FnMut(ExportBoundary) -> Result<()>,
     ) -> Result<Option<ObjectPin>> {
+        match self.export_selected(limit, None, boundary)? {
+            RunHistoryExport::Acknowledged(pin) => Ok(Some(pin)),
+            RunHistoryExport::NoWork => Ok(None),
+            RunHistoryExport::RecoverFirst | RunHistoryExport::RunTooLarge => {
+                Err(CommandError::Format)
+            }
+        }
+    }
+
+    fn export_selected(
+        &self,
+        limit: u32,
+        run: Option<&str>,
+        mut boundary: impl FnMut(ExportBoundary) -> Result<()>,
+    ) -> Result<RunHistoryExport> {
         let mut store = self.open_active_native(false)?;
-        let Some(batch) = store.reserve_history(limit)? else {
-            return Ok(None);
+        let batch = match store.reserve_history_selected(limit, run)? {
+            HistoryReservation::Batch(batch) => batch,
+            HistoryReservation::NoWork => return Ok(RunHistoryExport::NoWork),
+            HistoryReservation::RecoverFirst => return Ok(RunHistoryExport::RecoverFirst),
+            HistoryReservation::RunTooLarge => return Ok(RunHistoryExport::RunTooLarge),
         };
         let durable = self
             .archive
@@ -682,7 +718,12 @@ impl ScopeGuard {
         boundary(ExportBoundary::BeforeAck)?;
         self.verify_authority()?;
         store.acknowledge_history(&durable)?;
-        Ok(durable.batch().manifest.clone())
+        let pin = durable
+            .batch()
+            .manifest
+            .clone()
+            .ok_or(CommandError::Format)?;
+        Ok(RunHistoryExport::Acknowledged(pin))
     }
 }
 

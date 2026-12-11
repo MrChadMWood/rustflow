@@ -35,6 +35,15 @@ not workload-qualified sizing. The Apache Parquet crate is locked to 60.2.0
 with defaults off: no Arrow, async, external storage, or optional codecs. The
 initial files are uncompressed; layout and codec tuning remain to be measured.
 
+The enrolled SQLite operator can also select one exact run. With no pending
+reservation, it seeks at most 65 accepted records in the run index, refuses
+more than 64, and probes the outbox by commit ID before taking the requested
+number of unassigned outcomes in binary commit order. Both selectors use
+the same reservation, fenced Parquet and manifest links, and ACK. A
+run-scoped selector checks membership of an existing reservation first:
+incompatible members require deployment-wide recovery; compatible members
+replay whole. The selector is not a new batch identity or a separate outbox.
+
 ## Recovery and snapshot join
 
 Before reservation commit nothing is assigned. After reservation commit but
