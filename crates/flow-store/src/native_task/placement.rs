@@ -129,6 +129,10 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             let installed = installed
                 || super::preview_materialization::closed(tx)?
+                || super::materialization::local_text_check::capture::present(
+                    tx,
+                    &deployment.namespace,
+                )?
                 || (deployment.namespace == super::local_preview::NAMESPACE
                     && super::preview_retry::has_extended_retry(tx)?);
             if installed || predecessors::closed_preview_graph(tx)? {
@@ -385,6 +389,15 @@ impl SqliteTaskStore {
             | None => (None, None, None, None, false, None),
         };
         Ok(move |tx: &Connection, deployment: &Deployment| {
+            #[cfg(target_os = "linux")]
+            if super::materialization::local_text_check::capture::present(
+                tx,
+                &deployment.namespace,
+            )? && invocation.id.run
+                != super::materialization::local_text_check::PREVIEW_CHECK_RUN
+            {
+                return Err(Rejection::Conflict.into());
+            }
             #[cfg(target_os = "linux")]
             if deployment.namespace == super::local_preview::NAMESPACE
                 && super::preview_materialization::closed(tx)?

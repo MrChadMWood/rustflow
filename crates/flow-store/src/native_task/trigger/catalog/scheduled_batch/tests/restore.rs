@@ -1,8 +1,17 @@
 use super::*;
-use crate::native_task::CatalogExactCheckSelection;
+use crate::native_task::{CatalogExactCheckSelection, LocalTextCheck, PreviewTextCheckState};
 use crate::schedule_wake::{DailyWakeStore, PreparedWake};
 use flow_core::schedule::DailyCivilSpec;
-use flow_model::native_selection::CaptureSelectionRequest;
+use flow_model::{
+    check::{CONTRACT_KIND, CheckContract, Predicate, Verdict},
+    native_consumption::ConsumptionScope,
+    native_selection::CaptureSelectionRequest,
+    native_task::{Fence, Recovery},
+    protected_admission::StableKey,
+    result_bundle::{NativeMaterialization, ProposedCheck},
+};
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 fn schedule<'a>(
@@ -59,6 +68,454 @@ fn wake(
         panic!("expected one occurrence")
     };
     (wake, command)
+}
+
+fn accept_stock_batch(
+    store: &mut SqliteTaskStore,
+    cas: &LocalArtifacts,
+    day: i64,
+    commit: &str,
+) -> Receipt {
+    let authority = store.deployment().clone();
+    let predecessor = store.checkpoint(SOURCE).unwrap();
+    let mut capture = capture(SAMPLE);
+    capture.expected_revision = predecessor.revision;
+    capture.window = blob_digest(commit.as_bytes());
+    capture.next_cursor = blob_digest(format!("through:{day}").as_bytes());
+    let bundle = bundle(ROWS);
+    let batch = BatchOperands {
+        predecessor: &predecessor,
+        capture: &capture,
+        outputs: &MaterializedOutputContract::new(vec![slot()]).unwrap(),
+        bundle: &bundle,
+    };
+    let calendar = calendar();
+    let trigger = format!("batch-day-{day}");
+    let observed_at = day * 86_400;
+    let key = format!("schedule-tick-v1:{observed_at}");
+    let cut = batch.cut(&authority, &trigger, &key, TASK).unwrap();
+    let daily = schedule(&trigger, day, &calendar, &cut);
+    store
+        .provision_daily_batch_capture_schedule(&daily, &key, &batch, &mut |_| Ok(()))
+        .unwrap();
+    let (_, command) = wake(store, &daily, observed_at);
+    let ScheduleAdmission::Admitted(id) = store
+        .admit_scheduled_batch_capture(
+            &authority,
+            &daily,
+            command.occurrence(),
+            &batch,
+            &mut |_| Ok(()),
+        )
+        .unwrap()
+    else {
+        panic!("expected scheduled batch");
+    };
+    let worker = store.register_worker("batch-reader").unwrap();
+    let fence = store.claim(&id, &worker, 60_000).unwrap().unwrap().fence;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    cas.install(ROWS, MAX_BYTES, deadline).unwrap();
+    store
+        .complete_local_capture_batch(
+            &Completion {
+                fence,
+                status: OutcomeStatus::Succeeded,
+                commit: commit.into(),
+                outcome: capture
+                    .batch_outcome_digest(&bundle.outcome_digest())
+                    .unwrap(),
+            },
+            &bundle,
+            &capture,
+            cas,
+            MAX_BYTES,
+            deadline,
+        )
+        .unwrap()
+}
+
+fn check_request(subject: &NativeMaterialization) -> LocalTextCheck {
+    LocalTextCheck {
+        evaluation_commit: StableKey::new("evaluate-landing").unwrap(),
+        subject_commit: StableKey::new(&subject.commit).unwrap(),
+        subject: subject.check_subject(),
+        definition: CheckContract {
+            kind: CONTRACT_KIND.into(),
+            revision: "local-artifact-utf8-v1".into(),
+            subjects: vec!["payload".into()],
+            predicate: Predicate::ValueEquals {
+                subject: "payload".into(),
+                expected: json!({"tag":"text","value":std::str::from_utf8(ROWS).unwrap()}),
+            },
+        },
+        report_output: EmptyOutputSlot {
+            asset: "quality-report".into(),
+            coordinate: format!("asset_coordinate:{}", blob_digest(b"quality-report")),
+            binding: format!("asset_binding:{}", blob_digest(b"quality-report")),
+        },
+    }
+}
+
+#[test]
+fn scheduled_capture_check_replays_exact_approval_and_copies_both_artifacts() {
+    let scratch = Scratch::new("scheduled-capture-checked-copy");
+    let db = scratch.path().join("source.sqlite");
+    let target = scratch.path().join("copy.sqlite");
+    let root = scratch.path().join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let cas = LocalArtifacts::initialize(&root, NS).unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, NS).unwrap();
+    let original = accept_stock_batch(&mut store, &cas, 1, "original");
+    let subject = store.materializations("original").unwrap().remove(0);
+    let asset = slot().asset;
+    let check = check_request(&subject);
+    let mut wrong_receipt = original.clone();
+    wrong_receipt.completion.outcome = blob_digest(b"substituted outcome");
+    assert!(is_conflict(store.admit_preview_local_text_check(
+        &wrong_receipt,
+        &asset,
+        &check
+    )));
+    let binding = store
+        .admit_preview_local_text_check(&original, &asset, &check)
+        .unwrap();
+    let correction = accept_stock_batch(&mut store, &cas, 2, "correction");
+    let later = store.materializations("correction").unwrap().remove(0);
+    assert_eq!(subject.artifact, later.artifact);
+    assert_ne!(subject.check_subject(), later.check_subject());
+    assert!(is_conflict(store.admit_preview_local_text_check(
+        &correction,
+        &asset,
+        &check
+    )));
+    assert!(is_conflict(store.admit_preview_local_text_check(
+        &correction,
+        &asset,
+        &check_request(&later)
+    )));
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    assert!(is_conflict(
+        store.evaluate_preview_local_text_check_with_cas(
+            &original,
+            &asset,
+            &check_request(&later),
+            || -> Result<&LocalArtifacts> { panic!("crossed version reached the CAS") },
+            deadline()
+        )
+    ));
+    let landing_path = root
+        .join(NS)
+        .join(subject.artifact.local_blob_name().unwrap());
+    let hidden = scratch.path().join("hidden");
+    fs::rename(&landing_path, &hidden).unwrap();
+    assert!(matches!(
+        store.evaluate_preview_local_text_check(&original, &asset, &check, &cas, deadline()),
+        Err(CommandError::Artifact(_))
+    ));
+    assert_eq!(
+        store
+            .read_scheduled_capture_local_text_check()
+            .unwrap()
+            .unwrap()
+            .state,
+        PreviewTextCheckState::Pending
+    );
+    fs::rename(&hidden, &landing_path).unwrap();
+    let accepted = store
+        .evaluate_preview_local_text_check(&original, &asset, &check, &cas, deadline())
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.completion.fence.invocation, binding.evaluation.id);
+    let PreviewTextCheckState::Accepted {
+        report,
+        verdict,
+        receipt,
+    } = store
+        .read_scheduled_capture_local_text_check()
+        .unwrap()
+        .unwrap()
+        .state
+    else {
+        panic!("expected retained evaluation");
+    };
+    assert_eq!(*receipt, accepted);
+    assert_eq!(verdict, Verdict::Pass);
+    let crossed = store
+        .read_exact_version_check_point(&CatalogExactCheckSelection {
+            subject_commit: later.commit,
+            materialization_id: later.id,
+            evaluation_commit: check.evaluation_commit.as_str().into(),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(crossed.evidence.1, Some((accepted.clone(), Vec::new())));
+    assert_eq!(crossed.capture_evaluation_state, None);
+    assert!(crossed.evaluation_materializations.is_empty());
+    let incarnation = store.deployment().incarnation.clone();
+    store.deactivate_local_preview(&incarnation).unwrap();
+    let report_path = root.join(NS).join(report.local_blob_name().unwrap());
+    for path in [&report_path, &landing_path] {
+        fs::rename(path, &hidden).unwrap();
+        assert!(matches!(
+            SqliteTaskStore::copy_local_preview(&db, &target, &incarnation, Some(&cas)),
+            Err(CommandError::Artifact(_))
+        ));
+        assert!(!target.exists());
+        fs::rename(&hidden, path).unwrap();
+    }
+    assert!(is_conflict(SqliteTaskStore::restore_inactive(&db, &target)));
+    SqliteTaskStore::copy_local_preview(&db, &target, &incarnation, Some(&cas)).unwrap();
+    let mut copy = SqliteTaskStore::open(&target).unwrap();
+    copy.validate_local_preview_restore(&incarnation, Some(&cas))
+        .unwrap();
+    assert!(is_conflict(
+        copy.activate_local_preview_restore(&incarnation, Some(&cas))
+    ));
+    assert!(is_conflict(copy.activate_restored()));
+    fs::remove_file(report_path).unwrap();
+    fs::remove_file(landing_path).unwrap();
+    assert!(matches!(
+        copy.validate_local_preview_restore(&incarnation, Some(&cas)),
+        Err(CommandError::Artifact(_))
+    ));
+    let replay = copy
+        .evaluate_preview_local_text_check_with_cas(
+            &original,
+            &asset,
+            &check,
+            || -> Result<&LocalArtifacts> { panic!("accepted replay reached the CAS") },
+            Instant::now(),
+        )
+        .unwrap();
+    assert_eq!(replay, Some(accepted));
+}
+
+#[test]
+fn scheduled_capture_check_loss_stays_held_through_inactive_copy() {
+    for expire in [true, false] {
+        let scratch = Scratch::new("scheduled-capture-check-loss");
+        let db = scratch.path().join("source.sqlite");
+        let target = scratch.path().join("copy.sqlite");
+        let root = scratch.path().join("cas");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let cas = LocalArtifacts::initialize(&root, NS).unwrap();
+        let mut store = SqliteTaskStore::initialize(&db, NS).unwrap();
+        let original = accept_stock_batch(&mut store, &cas, 1, "original");
+        let asset = slot().asset;
+        let check = check_request(&store.materializations("original").unwrap().remove(0));
+        let binding = store
+            .admit_preview_local_text_check(&original, &asset, &check)
+            .unwrap();
+        let id = &binding.evaluation.id;
+        let worker = store.register_worker("generic-worker").unwrap();
+        assert!(store.submit(&binding.evaluation).is_err());
+        assert!(
+            store
+                .submit_checked_outputs(&binding.evaluation, &binding.contract)
+                .is_err()
+        );
+        assert!(!store.ready(None, 64).unwrap().ready.contains(id));
+        assert!(store.claim(id, &worker, 60_000).unwrap().is_none());
+        assert!(is_conflict(store.cancel(id)));
+
+        // Let the real evaluator claim and compare valid landing bytes, then
+        // make staging the deterministic report fail without producing a receipt.
+        let check_slot = &binding.contract.check_slots()[0];
+        let bytes = serde_json::to_vec(&json!({"format":"local-artifact-utf8-v1", "check":check_slot, "verdict":Verdict::Pass})).unwrap();
+        let report = ArtifactRef::local(NS, &blob_digest(&bytes), bytes.len() as u64).unwrap();
+        let report_path = root.join(NS).join(report.local_blob_name().unwrap());
+        fs::write(&report_path, vec![b'x'; bytes.len()]).unwrap();
+        fs::set_permissions(&report_path, fs::Permissions::from_mode(0o400)).unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(5);
+        assert!(matches!(
+            store.evaluate_preview_local_text_check(&original, &asset, &check, &cas, deadline()),
+            Err(CommandError::Artifact(_))
+        ));
+        assert_eq!(
+            store
+                .read_scheduled_capture_local_text_check()
+                .unwrap()
+                .unwrap()
+                .state,
+            PreviewTextCheckState::InFlight
+        );
+        fs::remove_file(&report_path).unwrap();
+        assert_eq!(
+            cas.install(bytes.as_slice(), 4096, deadline()).unwrap(),
+            report
+        );
+        let bundle = ResultBundle::new(
+            NS,
+            ProposedOutcome::Succeeded {
+                returned: None,
+                outputs: vec![OutputEvidence {
+                    binding: check.report_output.binding.clone(),
+                    coordinate: check.report_output.coordinate.clone(),
+                    coverage: Coverage::Materialized(report),
+                }],
+                checks: vec![ProposedCheck {
+                    contract: check_slot.contract.clone(),
+                    subject: check.subject.clone(),
+                    verdict: Verdict::Pass,
+                }],
+            },
+        )
+        .unwrap();
+        let fence = store
+            .conn
+            .query_row(
+                "SELECT id, worker FROM attempt WHERE (run, revision, task) = (?1, ?2, ?3)",
+                params![id.run, id.revision, id.task],
+                |row| {
+                    Ok(Fence {
+                        deployment: original.completion.fence.deployment.clone(),
+                        invocation: id.clone(),
+                        epoch: 1,
+                        attempt: row.get(0)?,
+                        worker_incarnation: row.get(1)?,
+                    })
+                },
+            )
+            .unwrap();
+        let attempted = Completion {
+            fence,
+            commit: check.evaluation_commit.as_str().into(),
+            status: OutcomeStatus::Succeeded,
+            outcome: bundle.outcome_digest(),
+        };
+        assert!(is_conflict(store.complete_local_materializations(
+            &attempted,
+            &bundle,
+            &cas,
+            4096,
+            deadline()
+        )));
+        if expire {
+            store
+                .conn
+                .execute(
+                    "UPDATE attempt SET deadline = 1 WHERE id = ?1",
+                    [&attempted.fence.attempt],
+                )
+                .unwrap();
+            assert_eq!(store.recover_expired(id).unwrap(), Recovery::Held);
+            assert!(
+                store
+                    .evaluate_preview_local_text_check_with_cas(
+                        &original,
+                        &asset,
+                        &check,
+                        || -> Result<&LocalArtifacts> { panic!("held evaluation reached the CAS") },
+                        deadline()
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        fs::remove_file(&report_path).unwrap();
+        let incarnation = store.deployment().incarnation.clone();
+        store.deactivate_local_preview(&incarnation).unwrap();
+        SqliteTaskStore::copy_local_preview(&db, &target, &incarnation, Some(&cas)).unwrap();
+        let mut copy = SqliteTaskStore::open(&target).unwrap();
+        copy.validate_local_preview_restore(&incarnation, Some(&cas))
+            .unwrap();
+        let point = copy
+            .read_exact_version_check_point(&CatalogExactCheckSelection {
+                subject_commit: check.subject_commit.as_str().into(),
+                materialization_id: check.subject.materialization_id.clone(),
+                evaluation_commit: check.evaluation_commit.as_str().into(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            point.capture_evaluation_state,
+            Some(PreviewTextCheckState::Held)
+        );
+        assert_eq!(point.evidence.1, None);
+        assert!(point.evaluation_materializations.is_empty());
+        assert_eq!(copy.pending_outcomes(8).unwrap(), ["original"]);
+        let hold = copy.inspect_hold(id).unwrap().unwrap();
+        assert_eq!(hold.summary.attempt, attempted.fence.attempt);
+        assert_eq!(hold.summary.epoch, 1);
+        assert!(is_conflict(
+            copy.activate_local_preview_restore(&incarnation, Some(&cas))
+        ));
+        copy.conn
+            .execute(
+                "DELETE FROM write_reservation WHERE generation = ?1",
+                [hold.summary.generation],
+            )
+            .unwrap();
+        assert!(matches!(
+            copy.validate_local_preview_restore(&incarnation, Some(&cas)),
+            Err(CommandError::Format)
+        ));
+    }
+}
+
+#[test]
+fn scheduled_capture_check_and_ordered_scope_admission_are_atomically_exclusive() {
+    use flow_core::capture_order::InitialBoundary;
+    use std::sync::Barrier;
+
+    let scratch = Scratch::new("scheduled-capture-check-ordered-race");
+    let db = scratch.path().join("source.sqlite");
+    let root = scratch.path().join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let cas = LocalArtifacts::initialize(&root, NS).unwrap();
+    let mut store = SqliteTaskStore::initialize(&db, NS).unwrap();
+    let producer = accept_stock_batch(&mut store, &cas, 1, "original");
+    let check = check_request(&store.materializations("original").unwrap().remove(0));
+    let scope = ConsumptionScope::new(NS, "load", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let barrier = Barrier::new(2);
+    let admit_check = |store: &mut SqliteTaskStore| {
+        store
+            .admit_preview_local_text_check(&producer, &slot().asset, &check)
+            .map(|_| ())
+    };
+    let bind_scope = |store: &mut SqliteTaskStore| {
+        store.bind_ordered_capture_scope(
+            &producer.completion.fence.deployment,
+            &scope,
+            SOURCE,
+            &blob_digest(b"strict"),
+            InitialBoundary {
+                revision: 1,
+                commit: "original",
+            },
+        )
+    };
+    let (checked, ordered) = std::thread::scope(|threads| {
+        let checked = threads.spawn(|| {
+            let mut store = SqliteTaskStore::open(&db).unwrap();
+            barrier.wait();
+            admit_check(&mut store)
+        });
+        barrier.wait();
+        let ordered = bind_scope(&mut store);
+        (checked.join().unwrap(), ordered)
+    });
+    if checked.is_ok() {
+        assert!(is_conflict(ordered));
+        assert!(is_conflict(bind_scope(&mut store)));
+        assert!(
+            store
+                .read_scheduled_capture_local_text_check()
+                .unwrap()
+                .is_some()
+        );
+    } else {
+        assert!(is_conflict(checked));
+        ordered.unwrap();
+        bind_scope(&mut store).unwrap();
+        assert!(is_conflict(admit_check(&mut store)));
+        assert!(
+            store
+                .read_scheduled_capture_local_text_check()
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 #[test]

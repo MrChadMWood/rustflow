@@ -8,7 +8,13 @@ const ROWS: &[u8] = br#"[{"seq":4,"order":"A-17","quantity":2}]"#;
 #[test]
 #[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
 fn wheel_installed_public_schedule_batch_then_empty() {
-    journey(&installed_flow(), "schedule");
+    journey(&installed_flow(), "schedule", false);
+}
+
+#[test]
+#[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
+fn wheel_installed_scheduled_capture_named_check() {
+    journey(&installed_flow(), "schedule", true);
 }
 
 #[test]
@@ -16,10 +22,20 @@ fn native_schedule_batch_then_empty_uses_ordinary_capture_workspace() {
     journey(
         Path::new(env!("CARGO_BIN_EXE_flow-local")),
         "__daily_schedule_operator",
+        false,
     );
 }
 
-fn journey(engine: &Path, group: &str) {
+#[test]
+fn native_scheduled_capture_named_check() {
+    journey(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        "__daily_schedule_operator",
+        true,
+    );
+}
+
+fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     let scratch = scratch();
     let workspace = scratch.0.join("orders");
     let initialized = run(engine, "capture", "init", &workspace, &[], true);
@@ -221,6 +237,98 @@ fn journey(engine: &Path, group: &str) {
             .unwrap()
             .ends_with("CATALOG_VERSION_UNAVAILABLE")
     );
+    if evaluate_check {
+        let (console, bin) = if group == "schedule" {
+            let locate = Command::new(engine.with_file_name("python"))
+                .args(["-I", "-c", "from pathlib import Path; import flow_sdk; print(Path(flow_sdk.__file__).resolve().parent / '_bin')"])
+                .output().unwrap();
+            assert!(locate.status.success(), "{locate:?}");
+            (
+                engine.to_path_buf(),
+                PathBuf::from(String::from_utf8(locate.stdout).unwrap().trim()),
+            )
+        } else {
+            let bin = workspace.join("flow_sdk/_bin");
+            fs::create_dir_all(&bin).unwrap();
+            let binary = bin.join("flow-local");
+            fs::copy(engine, &binary).unwrap();
+            (binary, bin)
+        };
+        let config = bin.join(".check");
+        fs::DirBuilder::new().mode(0o700).create(&config).unwrap();
+        let cas = workspace.join("cas");
+        write_private(
+            &config.join("reference.json"),
+            &serde_json::to_vec(&json!({
+                "version": 1, "name": "landing-quality",
+                "owner_uid": rustix::process::getuid().as_raw(),
+                "native_db": db, "artifact_root": cas,
+                "asset": approval["stock_capture"]["asset"], "producer": original,
+                "evaluation_commit": "quality-evaluation", "subject": approval["subject"],
+                "definition": {
+                    "kind": flow_model::check::CONTRACT_KIND, "revision": "local-artifact-utf8-v1",
+                    "subjects": ["payload"],
+                    "predicate": {"kind":"VALUE_EQUALS", "subject":"payload",
+                        "expected":{"tag":"text", "value":std::str::from_utf8(ROWS).unwrap()}},
+                },
+                "report_output": {
+                    "asset": "landing-quality-report",
+                    "coordinate": format!("asset_coordinate:{}", blob_digest(b"landing-quality")),
+                    "binding": format!("asset_binding:{}", blob_digest(b"landing-quality")),
+                },
+            }))
+            .unwrap(),
+        );
+        let evaluate = || {
+            Command::new(&console)
+                .args(["check", "evaluate", "landing-quality"])
+                .output()
+                .unwrap()
+        };
+        let result = evaluate();
+        assert!(!result.status.success(), "{result:?}");
+        let pending = inspect_subject(&db, commit, true);
+        assert_eq!(pending["capture_evaluation_state"], "PENDING");
+        assert!(pending["checks"].is_null());
+        fs::rename(workspace.join("offline-cas"), &cas).unwrap();
+        let result = evaluate();
+        assert!(result.status.success(), "{result:?}");
+        let accepted: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let receipt: Receipt = serde_json::from_value(accepted["receipt"].clone()).unwrap();
+        let expected = initialized["incarnation"].as_str().unwrap();
+        run(
+            engine,
+            "recovery-deactivate",
+            "--db",
+            &db,
+            &["--expect-incarnation", expected],
+            true,
+        );
+        fs::rename(&cas, workspace.join("offline-cas")).unwrap();
+        let replay = evaluate();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&replay.stdout).unwrap(),
+            accepted
+        );
+        let detail = inspect_subject(&db, commit, true);
+        assert_eq!(detail["capture_evaluation_state"], "ACCEPTED");
+        assert_eq!(detail["checks"][0]["verdict"], "PASS");
+        assert_eq!(
+            detail["evaluation_attempt"]["id"],
+            receipt.completion.fence.attempt
+        );
+        assert_eq!(
+            detail["evaluation_materializations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        fs::remove_file(config.join("reference.json")).unwrap();
+        fs::remove_dir(config).unwrap();
+        return;
+    }
     let policy = blob_digest(b"orders reader policy");
     let reader_pin = blob_digest(READER);
     let mapping = format!("{}={reader_pin}", schema(&V1));

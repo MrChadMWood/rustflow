@@ -1,5 +1,6 @@
 //! Inactive copy and fresh-incarnation activation of native SQLite metadata.
 
+use super::materialization::local_text_check::capture;
 use super::*;
 use rusqlite::{
     Transaction,
@@ -46,6 +47,7 @@ impl SqliteTaskStore {
             || super::executable_origin::present(&snapshot)?
             || super::preview_placement::installed(&snapshot)?.is_some()
             || super::preview_materialization::exists(&snapshot)?
+            || capture::present(&snapshot, &source.deployment.namespace)?
             || predecessors::object_graph(&snapshot)?
             || super::named_returns::local_graph(&snapshot)?
         {
@@ -94,6 +96,7 @@ impl SqliteTaskStore {
         if active != Some(false)
             || super::preview_placement::installed(&tx)?.is_some()
             || super::preview_materialization::exists(&tx)?
+            || capture::present(&tx, &self.deployment.namespace)?
             || predecessors::object_graph(&tx)?
             || super::named_returns::local_graph(&tx)?
         {
@@ -196,7 +199,10 @@ fn activate_with_incarnation(
     namespace: &str,
     incarnation: String,
 ) -> Result<Deployment> {
-    if super::ordered_consumption::present(tx)? || super::executable_origin::present(tx)? {
+    if super::ordered_consumption::present(tx)?
+        || super::executable_origin::present(tx)?
+        || capture::present(tx, namespace)?
+    {
         return Err(Rejection::Conflict.into());
     }
     require_unrecorded(tx, &incarnation)?;
@@ -270,7 +276,7 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None)
+    validate_history_at(conn, None, None)
 }
 
 /// Used only by the selective SQLite preview route after classifying its
@@ -280,10 +286,21 @@ pub(super) fn validate_ordered_preview_history(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<()> {
-    validate_history_at(conn, Some(deployment))
+    validate_history_at(conn, Some(deployment), None)
 }
 
-fn validate_history_at(conn: &Connection, ordered: Option<&Deployment>) -> Result<()> {
+pub(super) fn validate_checked_capture_preview_history(
+    conn: &Connection,
+    check: &InvocationId,
+) -> Result<()> {
+    validate_history_at(conn, None, Some(check))
+}
+
+fn validate_history_at(
+    conn: &Connection,
+    ordered: Option<&Deployment>,
+    check: Option<&InvocationId>,
+) -> Result<()> {
     #[cfg(target_os = "linux")]
     super::ordinary_deferral::refuse_present(conn)?;
     if (ordered.is_none() && super::ordered_consumption::present(conn)?)
@@ -292,9 +309,9 @@ fn validate_history_at(conn: &Connection, ordered: Option<&Deployment>) -> Resul
     {
         return Err(Rejection::Conflict.into());
     }
-    let check: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+    let integrity: String = conn.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
     let mut foreign = conn.prepare("PRAGMA foreign_key_check")?;
-    if check != "ok" || foreign.query([])?.next()?.is_some() {
+    if integrity != "ok" || foreign.query([])?.next()?.is_some() {
         return Err(CommandError::Format);
     }
     let bad: bool = conn.query_row("SELECT EXISTS(
@@ -325,7 +342,11 @@ fn validate_history_at(conn: &Connection, ordered: Option<&Deployment>) -> Resul
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
-    trigger::validate_schedule_history(conn, &namespace)?;
+    if let Some(id) = check {
+        trigger::validate_schedule_history_with_capture_check(conn, &namespace, Some(id))?;
+    } else {
+        trigger::validate_schedule_history(conn, &namespace)?;
+    }
     if let Some(deployment) = ordered {
         require(deployment.namespace == namespace)?;
         super::ordered_consumption::validate_settled_history(conn, deployment)?;

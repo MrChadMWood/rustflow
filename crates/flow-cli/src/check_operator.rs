@@ -3,6 +3,7 @@ use crate::private_operator_config::{read_private_config, validate_private_datab
 use flow_model::{
     Error,
     check::{CheckContract, CheckSubject},
+    identity::is_event_id,
     native_task::{Receipt, TaskCommands},
     protected_admission::StableKey,
     result_bundle::EmptyOutputSlot,
@@ -65,10 +66,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     }
     let reference: Reference =
         read_private_config(&root.join("reference.json"), uid, 64 * 1024).map_err(|_| REFUSED)?;
+    let namespace = &reference.producer.completion.fence.deployment.namespace;
     if reference.version != 1
         || reference.name != name
         || reference.owner_uid != uid
-        || reference.producer.completion.fence.deployment.namespace != NAMESPACE
+        || !is_event_id("workspace", namespace)
         || !reference.artifact_root.is_absolute()
     {
         return Err(REFUSED);
@@ -93,11 +95,13 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         definition: reference.definition,
         report_output: reference.report_output,
     };
-    if store
-        .read_preview_local_text_check(&reference.asset)
-        .map_err(|_| UNCONFIRMED)?
-        .is_none()
-    {
+    let retained = if namespace == NAMESPACE {
+        store.read_preview_local_text_check(&reference.asset)
+    } else {
+        store.read_scheduled_capture_local_text_check()
+    }
+    .map_err(|_| UNCONFIRMED)?;
+    if retained.is_none() {
         store
             .admit_preview_local_text_check(&reference.producer, &reference.asset, &check)
             .map_err(|_| UNCONFIRMED)?;
@@ -108,7 +112,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             &reference.asset,
             &check,
             || {
-                LocalArtifacts::open(&reference.artifact_root, NAMESPACE)
+                LocalArtifacts::open(&reference.artifact_root, namespace)
                     .map_err(CommandError::Artifact)
             },
             Instant::now() + Duration::from_secs(30),

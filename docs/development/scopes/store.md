@@ -794,6 +794,12 @@ shares the inactive snapshot and activation logic. It restricts the workspace
 to accepted stock scheduled captures, and copy, validation, and activation
 verify every retained landing reference against the workspace CAS.
 
+The source-only workspace can also retain one [owner-approved scheduled
+landing check](../local-exact-text-check.md#scheduled-capture-evaluation-boundary).
+Its preview copy and validation include the accepted diagnostic artifact,
+or retain the unresolved check attempt and reservation without a verdict.
+This shape allows passive recovery only and is exclusive with an ordered scope.
+
 #### Passive copy of settled ordered sensor history
 
 The Linux SQLite preview recovery commands also support **inactive copy and

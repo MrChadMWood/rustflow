@@ -887,7 +887,8 @@ pub(super) fn exists(tx: &Connection) -> Result<bool> {
 pub(super) fn closed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)
-          OR EXISTS (SELECT 1 FROM invocation WHERE run = ?4)
+          OR EXISTS (SELECT 1 FROM invocation WHERE run = ?4
+              AND EXISTS (SELECT 1 FROM deployment WHERE namespace = ?5))
           OR EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND
               (inputs IN (?2, ?3) OR json_type(preview_materialization_assets) = 'text'
                OR json_type(preview_materialization_assets, '$.empty_asset') IS NOT NULL))",
@@ -895,7 +896,8 @@ pub(super) fn closed(tx: &Connection) -> Result<bool> {
             RUN,
             completed_empty_inputs(),
             mixed_inputs(),
-            PREVIEW_CHECK_RUN
+            PREVIEW_CHECK_RUN,
+            NAMESPACE
         ],
         |r| r.get(0),
     )?)
@@ -1027,7 +1029,7 @@ fn inspect_standalone(
     let epoch = check.epoch;
     let state = check.state.clone();
     let mut binding = read_preview_check(tx, producer, subject.clone(), asset, check)?;
-    binding.state = inspect_check_attempt(tx, deployment, &binding, epoch, &state)?;
+    binding.state = inspect_check_attempt(tx, deployment, &binding, epoch, &state, Some(2))?;
     Ok((inspected, Some(binding)))
 }
 
@@ -1141,7 +1143,7 @@ fn inspect_producer(
     }
 
     let attempt = read_scoped_attempt(tx, deployment, id, stored.epoch)?;
-    let released = reservation_released(tx, id, stored.epoch, 1)?;
+    let released = reservation_released(tx, id, stored.epoch, Some(1))?;
     let inspected = match (
         stored.epoch,
         stored.state.as_str(),
@@ -1194,17 +1196,33 @@ fn inspect_producer(
     Ok(inspected)
 }
 
-fn inspect_check_attempt(
+pub(super) fn inspect_check_attempt(
     tx: &Connection,
     deployment: &Deployment,
     binding: &PreviewLocalTextCheckBinding,
     epoch: i64,
     state: &str,
+    generation: Option<i64>,
 ) -> Result<PreviewTextCheckState> {
     use PreviewTextCheckState::*;
     let id = &binding.evaluation.id;
     let attempt = read_scoped_attempt(tx, deployment, id, epoch)?;
-    let released = reservation_released(tx, id, epoch, 2)?;
+    let released = reservation_released(tx, id, epoch, generation)?;
+    if generation.is_none() {
+        // A scheduled workspace may have many other attempts and write
+        // generations. Require the exact evaluator's own bounded history.
+        let expected = (epoch, i64::from(state == "accepted"), i64::from(epoch == 1));
+        let actual = tx.query_row(
+            "SELECT (SELECT count(*) FROM attempt WHERE (run,revision,task) = (?1,?2,?3)),
+                    (SELECT count(*) FROM accepted WHERE (run,revision,task) = (?1,?2,?3)),
+                    (SELECT count(*) FROM write_reservation WHERE (run,revision,task) = (?1,?2,?3))",
+            params![id.run, id.revision, id.task],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        if expected != actual || attempt.is_some() != (epoch == 1) {
+            return Err(CommandError::Format);
+        }
+    }
     match (epoch, state, attempt, released) {
         (0, "ready", None, None) => Ok(Pending),
         (0, "cancelled", None, None) => Ok(Cancelled),
@@ -1231,7 +1249,7 @@ fn inspect_check_attempt(
                 &bytes.ok_or(CommandError::Format)?,
                 true,
                 &completion.outcome,
-                NAMESPACE,
+                &deployment.namespace,
             )?;
             let (report, verdict) = binding.report_evidence(&bundle)?;
             Ok(Accepted {
@@ -1287,12 +1305,16 @@ fn reservation_released(
     tx: &Connection,
     id: &InvocationId,
     epoch: i64,
-    generation: i64,
+    generation: Option<i64>,
 ) -> Result<Option<bool>> {
-    Ok(tx.query_row(
-        "SELECT released FROM write_reservation WHERE (run,revision,task,epoch) = (?1,?2,?3,?4) AND generation = ?5",
-        params![id.run, id.revision, id.task, epoch, generation], |r| r.get(0),
-    ).optional()?)
+    Ok(tx
+        .query_row(
+            "SELECT released FROM write_reservation WHERE (run,revision,task,epoch) = (?1,?2,?3,?4)
+            AND (?5 IS NULL OR generation = ?5)",
+            params![id.run, id.revision, id.task, epoch, generation],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 fn accepted(
@@ -1317,7 +1339,7 @@ fn accepted(
     if !valid_key(&commit) {
         return Err(CommandError::Format);
     }
-    let completion = lookup(tx, NAMESPACE, &commit)?
+    let completion = lookup(tx, &deployment.namespace, &commit)?
         .ok_or(CommandError::Format)?
         .completion;
     let fence = &completion.fence;

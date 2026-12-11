@@ -360,8 +360,12 @@ fn retained_preview_check(
             |row| row.get(0),
         )?,
     };
-    let binding = super::preview_materialization::read_bound_preview_check(conn, &deployment)?
-        .ok_or(CommandError::Format)?;
+    let binding = if namespace == super::local_preview::NAMESPACE {
+        super::preview_materialization::read_bound_preview_check(conn, &deployment)?
+    } else {
+        super::materialization::local_text_check::capture::read_bound_check(conn, &deployment)?
+    }
+    .ok_or(CommandError::Format)?;
     if binding.evaluation.id != *id {
         return Err(CommandError::Format);
     }

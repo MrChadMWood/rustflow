@@ -8,6 +8,7 @@
 
 use super::{
     local_preview::{NAMESPACE, TaskState, preview_artifact, preview_value_artifact},
+    materialization::local_text_check::{PREVIEW_CHECK_RUN, capture},
     preview_rerun_target::read_validated_link,
     restore, *,
 };
@@ -32,6 +33,16 @@ impl SqliteTaskStore {
         self.write(|tx, deployment| {
             check_authority(tx, deployment, expected)?;
             validate_preview(tx, deployment)?;
+            if capture::present(tx, &deployment.namespace)? {
+                tx.execute(
+                    "UPDATE attempt SET state = 'held' WHERE run = ?1 AND state = 'dispatch'",
+                    [PREVIEW_CHECK_RUN],
+                )?;
+                tx.execute(
+                    "UPDATE invocation SET state = 'held' WHERE run = ?1 AND state = 'claimed'",
+                    [PREVIEW_CHECK_RUN],
+                )?;
+            }
             tx.execute("UPDATE deployment SET active = 0 WHERE singleton = 1", [])?;
             Ok(deployment.clone())
         })
@@ -91,7 +102,9 @@ impl SqliteTaskStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
-        if super::ordered_consumption::present(&tx)? || super::preview_materialization::exists(&tx)?
+        if super::ordered_consumption::present(&tx)?
+            || super::preview_materialization::exists(&tx)?
+            || capture::present(&tx, &self.deployment.namespace)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -223,29 +236,35 @@ fn validate_capture_preview(
     deployment: &Deployment,
 ) -> Result<Vec<ArtifactRef>> {
     // The installed boundary is a source-only workspace: exactly one accepted
-    // capture invocation per registration, and no other invocations. Native
-    // history validation then checks each stock cut and its receipt and refuses
-    // private batch cuts and outstanding admissions. The separate passive
-    // ordered case also proves the exact settled sensor ledger.
+    // capture invocation per registration, plus either an independently
+    // proven check or the separate exact settled sensor ledger.
     let ordered = super::ordered_consumption::present(conn)?;
+    let check = capture::read_bound_check(conn, deployment)?;
+    let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
     let approved_routes: bool = conn.query_row(
         "SELECT (SELECT count(*) FROM source_capture) = (SELECT count(*) FROM daily_schedule_registration)
             AND EXISTS (SELECT 1 FROM source_capture)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM invocation i
                 LEFT JOIN accepted a USING (run, revision, task)
-                WHERE a.commit_id IS NULL OR NOT (a.captured = 1 AND a.reconciled = 0
-                    AND (i.definition = ?1 OR i.output_contract = ?2)
-                    OR (?3 AND a.consumption IS NOT NULL)))",
+                WHERE (?4 IS NULL OR (i.run, i.revision, i.task) <> (?4, ?5, ?6))
+                  AND (a.commit_id IS NULL OR NOT (a.captured = 1 AND a.reconciled = 0
+                       AND (i.definition = ?1 OR i.output_contract = ?2)
+                       OR (?3 AND a.consumption IS NOT NULL))))",
         params![
             checkpoint::scheduled_batch_definition(),
             checkpoint::scheduled_empty_output_pin(),
             ordered,
+            check_id.map(|id| &id.run),
+            check_id.map(|id| &id.revision),
+            check_id.map(|id| &id.task),
         ],
         |row| row.get(0),
     )?;
     require(approved_routes)?;
-    if ordered {
+    if let Some(id) = check_id {
+        restore::validate_checked_capture_preview_history(conn, id)?;
+    } else if ordered {
         restore::validate_ordered_preview_history(conn, deployment)?;
     } else {
         restore::validate_history(conn)?;
@@ -272,7 +291,26 @@ fn validate_capture_preview(
             references.extend(bundle.artifacts().cloned());
         }
     }
+    if let Some(binding) = check
+        && let super::PreviewTextCheckState::Accepted { report, .. } = binding.state
+    {
+        references.push(report);
+    }
     Ok(references)
+}
+
+/// Eligible to add the optional check only from the already supported,
+/// settled source-only graph. Called inside the approval write transaction.
+pub(super) fn require_settled_capture_source(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    require(check_authority(conn, deployment, &deployment.incarnation)?)?;
+    if super::ordered_consumption::present(conn)? || capture::present(conn, &deployment.namespace)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    validate_preview(conn, deployment).map(|_| ())
 }
 
 /// Shared metadata checks for unconfigured preview recovery and retained

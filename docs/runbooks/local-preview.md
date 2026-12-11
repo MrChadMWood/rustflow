@@ -875,6 +875,12 @@ schedule profiles; pre-restore profiles carry stale write authority.
 This activation route refuses unadmitted or unresolved schedules, manual
 captures mixed into the workspace, and destination consumption history.
 
+A source-only workspace with one [owner-approved landing check](../development/local-exact-text-check.md#scheduled-capture-evaluation-boundary)
+also uses the commands through `recovery-validate`. The copy retains the
+original evaluation receipt and verifies its diagnostic artifact if accepted.
+If execution was unresolved, deactivation fences the attempt and the copy
+retains its hold without a verdict. The checked copy stays inactive.
+
 For a workspace that also contains confirmed loads from the supported
 owner-pinned ordered sensor, use the same commands **through
 `recovery-validate`**. The result is an inactive copy for inspection. Every

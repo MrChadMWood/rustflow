@@ -25,6 +25,11 @@ fn reserved_capture_cut(cut: &CatalogTaskCut) -> bool {
     batch_cut(cut) || super::super::checkpoint::scheduled_empty_contract(&cut.output_contract)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn stock_capture_cut(cut: &CatalogTaskCut) -> bool {
+    reserved_capture_cut(cut) && !private_batch_cut(cut)
+}
+
 fn batch_cut(cut: &CatalogTaskCut) -> bool {
     private_batch_cut(cut)
         || cut.definition == super::super::checkpoint::scheduled_batch_definition()
@@ -187,6 +192,12 @@ impl SqliteTaskStore {
         let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
             require_schedule_store(tx, deployment)?;
+            #[cfg(target_os = "linux")]
+            if super::super::materialization::local_text_check::capture::present(tx, &deployment.namespace)?
+                && !stock_capture_cut(schedule.target())
+            {
+                return Err(Rejection::Conflict.into());
+            }
             let provisioning = publish.is_some();
             if let Some(digest) = publish {
                 publish_cut(tx, schedule.target(), digest)?;
@@ -792,6 +803,17 @@ pub(in crate::native_task) fn validate_schedule_history(
     tx: &Connection,
     namespace: &str,
 ) -> Result<()> {
+    validate_schedule_history_with_capture_check(tx, namespace, None)
+}
+
+#[cfg(target_os = "linux")]
+/// Only checked source preview recovery supplies an exemption, after proving
+/// the exact isolated evaluator invocation, attempt and reservation.
+pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
+    tx: &Connection,
+    namespace: &str,
+    check: Option<&flow_model::native_task::InvocationId>,
+) -> Result<()> {
     use flow_core::schedule::{SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX};
     let bad: bool = tx.query_row(
         "SELECT EXISTS (
@@ -895,14 +917,16 @@ pub(in crate::native_task) fn validate_schedule_history(
             "SELECT EXISTS (
                  SELECT 1 FROM trigger_request_intent WHERE pending = 1
                  UNION ALL SELECT 1 FROM invocation WHERE state IN ('claimed', 'held', 'cancel_held')
+                    AND (?1 IS NULL OR (run, revision, task) <> (?1, ?2, ?3))
                  UNION ALL SELECT 1 FROM write_reservation WHERE released = 0
+                    AND (?1 IS NULL OR (run, revision, task) <> (?1, ?2, ?3))
                  UNION ALL
                  SELECT 1 FROM trigger_logical_run r
                  WHERE NOT EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id)
                     OR EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id
                                AND i.state NOT IN ('accepted', 'cancelled'))
              )",
-            [],
+            params![check.map(|id| &id.run), check.map(|id| &id.revision), check.map(|id| &id.task)],
             |row| row.get::<_, bool>(0),
         )?
     {

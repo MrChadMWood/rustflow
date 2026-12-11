@@ -130,43 +130,48 @@ does not return an accepted receipt. Accepted replay does not open the CAS.
 
 ## Scheduled capture evaluation boundary
 
-The stock scheduled-capture point read is available independently of the
-check writer. `check evaluate NAME` still dispatches only the closed
-materialization producer graph. The standalone evaluator calls generic
-`submit_checked_outputs` and `claim`; its exact subject pin does not bind the
-full scheduled producer receipt and is not the operator's dispatch authority.
+The same owner-private `check evaluate NAME` accepts one stock scheduled
+landing in a settled, source-only Linux SQLite workspace. Use the original
+`stock_capture.producer`, `stock_capture.asset`, and exact `subject` from the
+point read, independent of the expected text. The selected capture must
+have accepted in the attached incarnation and have one landing artifact.
+The write transaction revalidates the scheduled occurrence, historical
+predecessor, exact bundle and full receipt. It retains the capture-specific
+approval in the existing reserved check run and binds the report scope.
+The standalone `local-text-check-v1:` identities and closed producer
+approvals keep their own contracts.
 
-In a scheduled-capture store, `preview_recovery::validate_capture_preview`
-allows only accepted captures and the supported settled ordered consumers.
-`trigger::validate_schedule_history` refuses any claimed or held invocation
-or outstanding reservation in that store, even for a separate check.
-`ordered_consumption::sensor::recovery::validate_settled_history` also
-requires the exact invocation-to-trigger cardinalities. Adding an ordinary
-evaluator row would break that recovery proof. The static capture-window
-check export likewise requires the evaluator in the producer's run and its
-input pin to equal the exact capture selection digest; a standalone
-`local-text-check-v1:` invocation uses a separate run and different input
-proof.
+After admission, missing or corrupt landing bytes leave the check pending.
+Once claimed, uncertainty retains the original hold-only attempt and
+reservation; a second dispatch cannot replace it. Accepted replay returns the
+original receipt before either CAS object is opened. On the selected capture
+and evaluation, `capture_evaluation_state` distinguishes `PENDING`,
+`IN_FLIGHT`, `HELD`, `CANCELLED` and `ACCEPTED`. A held check has no verdict
+or accepted report. The report reference for an accepted check appears under
+`evaluation_materializations`.
 
-A bounded writer needs an explicit source-only checked recovery shape.
-Under the native write fence, it can reuse the point's scheduled receipt
-proof and retain the full owner receipt, asset selector, exact subject,
-evaluation commit and checked-output contract in a dedicated approval.
-Reserve that route from generic submission, discovery, claim and completion;
-use the existing `local-text-check-v1:` identity and verify exact replay
-before opening the CAS. Admitting the dedicated route and enabling ordered
-use need mutually exclusive transactions until the combined recovery graph
-is supported. The checked recovery shape must validate that exact optional
-invocation, retain uncertainty without a repeat, and verify both required
-artifacts for inactive copy. Fresh activation needs a separate authority
-contract. The passive point neither changes either recovery graph nor joins
-an evaluation to sensor eligibility.
+Check admission and enabling an ordered capture scope exclude one another
+in their SQLite write transactions. Ordered sensor claims and passive
+recovery retain their existing rules. The optional source-only check does
+not affect capture or sensor eligibility. Use exact point inspection for
+this check; the static capture-window check export uses a different,
+same-run input-selection contract.
+
+`recovery-deactivate` fences an in-flight check and records the unresolved
+hold. `recovery-copy` and `recovery-validate` verify every retained landing
+and, for an accepted evaluation, its exact diagnostic artifact. A pending
+or held evaluation has no report to verify. An inactive copy preserves the
+approval, attempt, reservation and any receipt. Checked capture workspaces
+use the passive preview recovery commands; generic restore and fresh
+activation refuse them.
 
 ## Verification
 
 ```sh
 cargo test --offline --locked -p flow-cli --test exact_local_text_check
 cargo test --offline --locked -p flow-cli --test schedule_operator native_schedule_batch_then_empty_uses_ordinary_capture_workspace
+cargo test --offline --locked -p flow-cli --test schedule_operator native_scheduled_capture_named_check
+cargo test --offline --locked -p flow-store --lib scheduled_capture_check
 cargo test --offline --locked -p flow-store --lib settled_stock_batch_and_later_empty_restore_as_original_history
 cargo test --offline --locked -p flow-cli --bin flow exact_version_check_uses_only_the_selected_acceptance
 cargo test --offline --locked -p flow-store --lib native_task::preview_materialization::tests
@@ -188,3 +193,5 @@ To run the selector test through the installed Python console, install the
 wheel in a fresh disposable virtual environment and set `RF_M402_INSTALLED_FLOW`
 to its absolute `bin/flow` path when running `approved_check_publishes_and_recovers_both_artifacts_without_repeating`.
 The fixture provisions `.check/reference.json` inside that installation.
+Use `RF_M405_INSTALLED_FLOW` for the matching wheel's console when running
+`wheel_installed_scheduled_capture_named_check -- --ignored`.

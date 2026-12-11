@@ -47,6 +47,17 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if let Some((producer, asset)) = point.stock_capture {
         detail["stock_capture"] = json!({"producer": producer, "asset": asset});
     }
+    #[cfg(target_os = "linux")]
+    if let Some(state) = point.capture_evaluation_state {
+        use flow_store::native_task::PreviewTextCheckState::*;
+        detail["capture_evaluation_state"] = json!(match state {
+            Pending => "PENDING",
+            InFlight => "IN_FLIGHT",
+            Held => "HELD",
+            Cancelled => "CANCELLED",
+            Accepted { .. } => "ACCEPTED",
+        });
+    }
     detail["evaluation_materializations"] = json!(evaluation.as_ref().map(|_| {
         point
             .evaluation_materializations

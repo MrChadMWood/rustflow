@@ -145,6 +145,13 @@ impl SqliteTaskStore {
         authorize: impl FnOnce(&StoppedAndAssessed) -> bool,
     ) -> Result<HoldReleaseReceipt> {
         require(request.is_valid())?;
+        #[cfg(target_os = "linux")]
+        if self.deployment.namespace != local_preview::NAMESPACE
+            && request.hold.summary.invocation.run
+                == materialization::local_text_check::PREVIEW_CHECK_RUN
+        {
+            return Err(Rejection::Conflict.into());
+        }
         if request.deployment != self.deployment {
             return Err(Rejection::Stale.into());
         }

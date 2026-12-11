@@ -37,6 +37,8 @@ pub struct CatalogVersionCheckPoint {
     pub evidence: CatalogVersionCheckEvidence,
     pub stock_capture: Option<(Receipt, String)>,
     pub evaluation_materializations: Vec<NativeMaterialization>,
+    #[cfg(target_os = "linux")]
+    pub capture_evaluation_state: Option<PreviewTextCheckState>,
 }
 
 struct SelectedCheck {
@@ -114,6 +116,20 @@ impl SqliteTaskStore {
         };
         #[cfg(not(target_os = "linux"))]
         let stock_capture = None;
+        #[cfg(target_os = "linux")]
+        let capture_evaluation_state = if stock_capture.is_some() {
+            super::super::materialization::local_text_check::capture::read_bound_check(
+                &tx,
+                &self.deployment,
+            )?
+            .filter(|binding| {
+                binding.subject == selected.subject
+                    && binding.evaluation_commit.as_str() == selection.evaluation_commit
+            })
+            .map(|binding| binding.state)
+        } else {
+            None
+        };
         let evaluation_materializations = selected
             .evaluation
             .as_ref()
@@ -133,6 +149,8 @@ impl SqliteTaskStore {
             evidence,
             stock_capture,
             evaluation_materializations,
+            #[cfg(target_os = "linux")]
+            capture_evaluation_state,
         }))
     }
 

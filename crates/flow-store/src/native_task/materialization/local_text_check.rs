@@ -15,12 +15,15 @@ use serde_json::json;
 use std::borrow::Borrow;
 use std::time::Instant;
 
+pub(in crate::native_task) mod capture;
+
 const REVISION: &str = "local-artifact-utf8-v1";
 const MAX_SUBJECT_BYTES: u64 = 16 * 1024;
 const MAX_REPORT_BYTES: u64 = 4096;
 pub(in crate::native_task) const PREVIEW_CHECK_RUN: &str = "local-preview-materialization-check-v1";
 const PREVIEW_CHECK_PIN: &str = "rustflow/preview-local-text-check-pin/v1";
 const PREVIEW_CHECK_PIN_WITH_ASSET: &str = "rustflow/preview-local-text-check-pin/v2";
+const CAPTURE_CHECK_PIN: &str = "rustflow/scheduled-capture-local-text-check-pin/v1";
 const LIMITS: Limits = Limits {
     bytes: 32 * 1024,
     depth: 12,
@@ -101,9 +104,13 @@ impl PreviewCheckAuthority<'_> {
         deployment: &Deployment,
         id: &InvocationId,
     ) -> Result<PreviewLocalTextCheckBinding> {
-        let (_, _, binding) =
-            preview_materialization::read_single_materialized_producer(tx, deployment, self.asset)?;
-        let binding = binding.ok_or(Rejection::Conflict)?;
+        let binding = if deployment.namespace == local_preview::NAMESPACE {
+            preview_materialization::read_single_materialized_producer(tx, deployment, self.asset)?
+                .2
+        } else {
+            capture::read_bound_check(tx, deployment)?
+        }
+        .ok_or(Rejection::Conflict)?;
         if binding.evaluation.id != *id || !binding.same_pin(self.binding) {
             return Err(Rejection::Conflict.into());
         }
@@ -218,6 +225,10 @@ impl LocalTextCheck {
 }
 
 impl PreviewLocalTextCheckBinding {
+    fn capture_subject(&self) -> bool {
+        self.producer.completion.fence.deployment.namespace != local_preview::NAMESPACE
+    }
+
     fn same_pin(&self, other: &Self) -> bool {
         self.evaluation == other.evaluation
             && self.producer == other.producer
@@ -257,7 +268,9 @@ impl PreviewLocalTextCheckBinding {
 
     fn retained_pin(&self) -> Result<String> {
         serde_json::to_string(&RetainedPreviewCheck {
-            format: if self.retained_asset.is_some() {
+            format: if self.capture_subject() {
+                CAPTURE_CHECK_PIN
+            } else if self.retained_asset.is_some() {
                 PREVIEW_CHECK_PIN_WITH_ASSET
             } else {
                 PREVIEW_CHECK_PIN
@@ -282,7 +295,11 @@ impl PreviewLocalTextCheckBinding {
         };
         let output_contract = contract.digest();
         let pin = serde_json::to_vec(&(
-            PREVIEW_CHECK_PIN,
+            if producer.completion.fence.deployment.namespace == local_preview::NAMESPACE {
+                PREVIEW_CHECK_PIN
+            } else {
+                CAPTURE_CHECK_PIN
+            },
             &producer,
             evaluation_commit.as_str(),
             &output_contract,
@@ -378,7 +395,7 @@ pub(in crate::native_task) fn read_preview_check(
             return Err(CommandError::Format);
         }
         binding.retained_asset = Some(retained_asset);
-    } else if stored.epoch != 0 {
+    } else if stored.epoch != 0 || binding.capture_subject() {
         return Err(CommandError::Format);
     }
     if binding.evaluation != stored.invocation || binding.retained_pin()? != raw {
@@ -388,16 +405,15 @@ pub(in crate::native_task) fn read_preview_check(
 }
 
 impl SqliteTaskStore {
-    /// Check eligibility against the intact stock SQLite producer graph in a
-    /// single passive read cut. The owner supplies the expected deployment and
-    /// exact version; the asset key selects the graph output to validate.
+    /// Resolve the exact checked output against a stock SQLite producer in
+    /// one passive read cut. Admission also validates the workspace lifecycle.
     pub fn prepare_preview_local_text_check(
         &self,
         deployment: &Deployment,
         asset: &str,
         check: &LocalTextCheck,
     ) -> Result<PreviewLocalTextCheckBinding> {
-        executable_origin::require_deployment(self.deployment(), deployment)?;
+        self.require_check_deployment(deployment)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
         let (binding, _) = prepare_preview_check_at(&tx, deployment, asset, check)?;
@@ -405,7 +421,7 @@ impl SqliteTaskStore {
         Ok(binding)
     }
 
-    /// Durably admit one exact owner-approved check to the closed producer graph.
+    /// Durably admit one exact owner-approved check to a supported local graph.
     /// This verifies the owner's complete producer receipt and is idempotent
     /// for the same evaluation commit and contract.
     pub fn admit_preview_local_text_check(
@@ -414,16 +430,19 @@ impl SqliteTaskStore {
         asset: &str,
         check: &LocalTextCheck,
     ) -> Result<PreviewLocalTextCheckBinding> {
-        executable_origin::require_deployment(
-            self.deployment(),
-            &producer.completion.fence.deployment,
-        )?;
+        self.require_check_deployment(&producer.completion.fence.deployment)?;
         self.write(|tx, deployment| {
             let (binding, retained) = prepare_preview_check_at(tx, deployment, asset, check)?;
             if &binding.producer != producer {
                 return Err(Rejection::Conflict.into());
             }
             if !retained {
+                if binding.capture_subject() {
+                    super::super::preview_recovery::require_settled_capture_source(tx, deployment)?;
+                }
+                if lookup(tx, &deployment.namespace, check.evaluation_commit.as_str())?.is_some() {
+                    return Err(Rejection::Conflict.into());
+                }
                 let raw = binding.retained_pin()?;
                 let writes = binding
                     .contract
@@ -550,10 +569,7 @@ impl SqliteTaskStore {
         asset: &str,
         check: &LocalTextCheck,
     ) -> Result<Cancellation> {
-        executable_origin::require_deployment(
-            self.deployment(),
-            &producer.completion.fence.deployment,
-        )?;
+        self.require_check_deployment(&producer.completion.fence.deployment)?;
         self.write(|tx, deployment| {
             let binding = approved_preview_check_at(tx, deployment, producer, asset, check)?;
             cancel_in_transaction(tx, deployment, &binding.evaluation.id)
@@ -567,7 +583,7 @@ impl SqliteTaskStore {
         check: &LocalTextCheck,
     ) -> Result<PreviewLocalTextCheckBinding> {
         let deployment = &producer.completion.fence.deployment;
-        executable_origin::require_deployment(self.deployment(), deployment)?;
+        self.require_check_deployment(deployment)?;
         let tx = self.conn.unchecked_transaction()?;
         let binding = approved_preview_check_at(&tx, deployment, producer, asset, check)?;
         // Accepted readback survives deactivation; it does not grant authority.
@@ -576,6 +592,13 @@ impl SqliteTaskStore {
         }
         tx.commit()?;
         Ok(binding)
+    }
+
+    fn require_check_deployment(&self, expected: &Deployment) -> Result<()> {
+        if self.deployment() != expected {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
     }
 
     /// Verify the exact accepted local subject bytes, evaluate a reviewed text
@@ -742,8 +765,17 @@ fn prepare_preview_check_at(
     asset: &str,
     check: &LocalTextCheck,
 ) -> Result<(PreviewLocalTextCheckBinding, bool)> {
-    let (producer, subject, retained) =
-        preview_materialization::read_single_materialized_producer(tx, deployment, asset)?;
+    let (producer, subject, retained) = if deployment.namespace == local_preview::NAMESPACE {
+        preview_materialization::read_single_materialized_producer(tx, deployment, asset)?
+    } else {
+        let retained = capture::read_bound_check(tx, deployment)?;
+        let (producer, subject, declared_asset) =
+            capture::read_subject(tx, deployment, check.subject_commit.as_str())?;
+        if declared_asset != asset {
+            return Err(Rejection::Conflict.into());
+        }
+        (producer, subject, retained)
+    };
     check.require_subject(&subject)?;
     if check.evaluation_commit == check.subject_commit || check.report_output.asset == asset {
         return Err(Rejection::Conflict.into());

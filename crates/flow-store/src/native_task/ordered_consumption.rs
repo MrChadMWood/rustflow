@@ -286,6 +286,10 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             if deployment != authority { return Err(Rejection::Stale.into()); }
+            #[cfg(target_os = "linux")]
+            if super::materialization::local_text_check::capture::present(tx, &deployment.namespace)? {
+                return Err(Rejection::Conflict.into());
+            }
             if let Some(empty) = empty
                 && capture_order::completed_empty(tx, &deployment.namespace, source, initial, &empty.prior_window)?.is_none()
             {

@@ -19,7 +19,7 @@ pub(super) use catalog::scheduled_capture::{
     has_capture_admission, matches_capture_completion, read_stock_batch_asset,
 };
 #[cfg(target_os = "linux")]
-pub(super) use catalog::validate_schedule_history;
+pub(super) use catalog::{validate_schedule_history, validate_schedule_history_with_capture_check};
 pub(super) mod dispatch;
 pub use dispatch::TriggerRun;
 #[cfg(target_os = "linux")]
@@ -163,6 +163,13 @@ fn accept_in_transaction(
     let id = &evaluation.id;
     #[cfg(target_os = "linux")]
     if super::preview_materialization::closed(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
+    #[cfg(target_os = "linux")]
+    if !matches!(&kind, EvaluationKind::Schedule((schedule, _))
+        if catalog::stock_capture_cut(schedule.target()))
+        && super::materialization::local_text_check::capture::present(tx, &deployment.namespace)?
+    {
         return Err(Rejection::Conflict.into());
     }
     if super::predecessors::closed_preview_graph(tx)? {
