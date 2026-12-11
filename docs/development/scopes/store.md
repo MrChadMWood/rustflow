@@ -1714,6 +1714,34 @@ subject can differ from the confirmed input; the check verdict does not attest
 to that delivery and an unresolved destination hold stays visible.
 See [the detached browser command](../../../web/catalog/README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
 
+##### Two ordered consumers of one ungated SQLite source
+
+Provision two owner pairs against the same installed scheduled capture
+workspace, with distinct consumers, target resources, and trigger keys. Bind
+both scopes before admitting either load: the native scope binder refuses a
+new scope once consumption declarations exist. Each pair has its own
+owner-published manifest, target database and original-receipt endpoint. The
+consumers select the same materialization IDs; their operation identities,
+receipts, holds and progress are scoped independently.
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --two-ordered-consumers "$installed_flow_local"
+```
+
+The mapped fixture loses the acknowledgement for A's initial apply and uses
+native cancellation to retain it as a recovery hold. B confirms the same input,
+then confirms the successor after another empty poll. B's receipts leave A's
+hold intact, and a repeated wake does not repeat A's apply. Crossed manifests,
+targets, selections and bindings refuse, and direct submit and run cannot
+bypass admission. Reopened native reads verify A's
+original hold and unchanged backlog, B's two original receipts, and both empty
+polls with source snapshots, CAS and target files unavailable. This fixture
+uses the ungated local route; the stock checked route has a single retained
+ordered scope.
+
 ##### Concurrent ordered wakes and an independent scheduled root
 
 ```sh

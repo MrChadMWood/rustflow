@@ -201,9 +201,10 @@ def run(detached):
     daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
     checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
+    two_consumers = len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers"
     exact_pass = pass_catalog or (len(sys.argv) == 5 and sys.argv[3] == "--exact-pass-sensor")
     ordered_sensor = (
-        daily_policy or sensor_race or checked_ordered or exact_pass
+        daily_policy or sensor_race or checked_ordered or exact_pass or two_consumers
         or (len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor")
     )
     sparse = installed_capture or cross_run or ordered_sensor or (
@@ -214,6 +215,7 @@ def run(detached):
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
         "| [--ordered-sensor | --checked-ordered-sensor | --exact-pass-sensor] FLOW_LOCAL "
+        "| --two-ordered-consumers FLOW_LOCAL "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static "
@@ -345,6 +347,8 @@ def run(detached):
             test = "installed_ordered_wake_checks_daily_predecessor_policy"
         elif checked_ordered:
             test = "installed_checked_capture_and_ordered_sensor_restore"
+        elif two_consumers:
+            test = "installed_sparse_capture_delivers_to_two_ordered_consumers"
         elif exact_pass:
             test = "installed_ordered_sensor_requires_the_owner_exact_pass"
         elif ordered_sensor:

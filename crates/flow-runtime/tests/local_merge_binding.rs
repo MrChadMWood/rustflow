@@ -263,6 +263,15 @@ fn installed_ordered_sensor_requires_the_owner_exact_pass() {
 }
 
 #[test]
+#[ignore = "run with the split-role launcher --two-ordered-consumers"]
+fn installed_sparse_capture_delivers_to_two_ordered_consumers() {
+    require_split_roles();
+    let engine = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE").unwrap());
+    assert!(engine.is_absolute() && fs::symlink_metadata(&engine).unwrap().is_file());
+    sparse_sequence::two_consumers::check(&engine);
+}
+
+#[test]
 #[ignore = "run with the split-role launcher --ordered-sensor-race"]
 fn installed_ordered_sensor_and_daily_root_races() {
     require_split_roles();

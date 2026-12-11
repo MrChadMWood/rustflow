@@ -39,6 +39,8 @@ mod managed_capture_catalog;
 mod ordered_restore;
 #[path = "local_merge_sensor_race.rs"]
 mod sensor_race;
+#[path = "local_merge_two_consumers.rs"]
+pub(super) mod two_consumers;
 
 const ORIGINAL: &[u8] = br#"{"stream":"sample-orders-v1","sealed_through":1,
 "columns":[["seq","uint64"],["order","string"],["quantity","uint32"]],
