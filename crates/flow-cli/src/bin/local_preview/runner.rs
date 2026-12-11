@@ -2160,8 +2160,6 @@ impl<'a> Graph<'a> {
         for task in plan.topological()? {
             // The full plan revision pins control edges; this pin is only for
             // keyword bindings, with the same encoding for data-only plans.
-            let mut bytes = b"rustflow/local-preview/bindings/v1\0".to_vec();
-            serde_json::to_writer(&mut bytes, &task.inputs).map_err(|_| Error::Contract)?;
             let invocation = Invocation {
                 id: InvocationId {
                     run: RUN.into(),
@@ -2169,7 +2167,8 @@ impl<'a> Graph<'a> {
                     task: task.name.clone(),
                 },
                 definition: revision.clone(),
-                inputs: blob_digest(&bytes),
+                inputs: flow_store::native_task::local_preview::input_bindings_digest(&task.inputs)
+                    .map_err(|_| Error::Contract)?,
                 output_contract: contract.clone(),
                 loss_policy: match task.loss_policy {
                     Some(wire::AuthoredLossPolicy::RetrySafe) => LossPolicy::RetrySafe,

@@ -84,11 +84,8 @@ impl SqliteTaskStore {
                         valid_key(input) && row.predecessors.binary_search(upstream).is_ok()
                     }),
             )?;
-            // This is the ordinary Graph::build_with input digest. The stored
-            // predecessor set alone does not distinguish DATA from control.
-            let mut bytes = b"rustflow/local-preview/bindings/v1\0".to_vec();
-            serde_json::to_writer(&mut bytes, inputs).map_err(|_| CommandError::Format)?;
-            require(flow_model::identity::blob_digest(&bytes) == input_digest)?;
+            // The stored predecessor set alone does not distinguish DATA from control.
+            require(local_preview::input_bindings_digest(inputs)? == input_digest)?;
 
             let supplied: BTreeSet<_> = inputs.values().collect();
             let mut control_only = Vec::new();

@@ -27,6 +27,13 @@ pub const MAX_ARTIFACT_BYTES: u64 = 2048;
 #[doc(hidden)]
 pub const MAX_AUTHORED_CHECKPOINT_BYTES: usize = 2048;
 
+/// Pin the canonical map of ordinary keyword inputs separately from control edges.
+pub fn input_bindings_digest(inputs: &BTreeMap<String, String>) -> Result<String> {
+    let mut bytes = b"rustflow/local-preview/bindings/v1\0".to_vec();
+    serde_json::to_writer(&mut bytes, inputs).map_err(|_| CommandError::Format)?;
+    Ok(flow_model::identity::blob_digest(&bytes))
+}
+
 pub fn output_contract() -> String {
     flow_model::identity::blob_digest(b"rustflow/local-preview/v1/inline-scalar")
 }
