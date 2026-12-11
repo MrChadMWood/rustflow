@@ -63,15 +63,13 @@ def journey(flow, work, *, managed_json):
         code = code.replace("@task(", '@task(output_codec="json", ')
         code = code.replace("@task\n", '@task(output_codec="json")\n').replace('b"', '"')
     source.write_text(code, encoding="utf-8")
-    plan = call("plan", source)
-    witness = work / "plan.json"
-    witness.write_text(json.dumps(plan), encoding="utf-8")
     db = work / "native.sqlite"
     cas = work / "cas"
     cas.mkdir(mode=0o700)
     run = call("run", source, "--db", db, "--artifact-root", cas)
     return_field = "object" if managed_json else "artifact"
     assert run["tasks"]["raw"][return_field] == run["tasks"]["decoy"][return_field]
+    assert call("resume", source, "--db", db, "--artifact-root", cas)["tasks"] == run["tasks"]
     for path in (source, cas):
         path.rename(path.with_name(path.name + "-offline"))
 
@@ -91,7 +89,7 @@ def journey(flow, work, *, managed_json):
 
     before = database_bytes()
     read = ("catalog", "ordinary-upstream")
-    graph = call(*read, db, "totals", attempt, witness)
+    graph = call(*read, db, "totals", attempt)
     assert graph["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"
     ancestry = graph["ancestry"]
     assert ancestry["root"]["run"] == "local-preview-v1" and ancestry["root"]["task"] == "totals"
@@ -117,29 +115,68 @@ def journey(flow, work, *, managed_json):
                 assert ancestry["deployment"]["incarnation"] == deployment
 
     unavailable = b"ORDINARY_ANCESTRY_UNAVAILABLE"
-    call(*read, db, "peer", attempt, witness, error=unavailable)
-    call(*read, db, "totals", "missing-attempt", witness, error=unavailable)
-    bad = work / "bad-plan.json"
-    for mutation in (
-        [row for row in plan["tasks"] if row["name"] != "prepare"],
-        [dict(row, inputs={"value": "decoy"}) if row["name"] == "clean" else row for row in plan["tasks"]],
-        # Same producer set, different named argument mapping: the digest must refuse it.
-        [dict(row, inputs={"again": "prepare", "main": "peer", "side": "peer"})
-         if row["name"] == "totals" else row for row in plan["tasks"]],
-    ):
-        bad.write_text(json.dumps(dict(plan, tasks=mutation)), encoding="utf-8")
-        call(*read, db, "totals", attempt, bad, error=unavailable)
-    assert call(*read, db, "totals", attempt, witness) == graph
+    call(*read, db, "peer", attempt, error=unavailable)
+    call(*read, db, "totals", "missing-attempt", error=unavailable)
+    assert call(*read, db, "totals", attempt) == graph
     assert database_bytes() == before
 
-    damaged = work / "damaged.sqlite"
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as source_db:
-        with closing(sqlite3.connect(damaged)) as copy:
-            source_db.backup(copy)
-            copy.execute("DELETE FROM accepted WHERE task = 'raw'")
-            copy.commit()
-    damaged.chmod(0o600)
-    call(*read, damaged, "totals", attempt, witness, error=unavailable)
+    def damaged_copy(name, change):
+        damaged = work / f"{name}.sqlite"
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as source_db:
+            with closing(sqlite3.connect(damaged)) as copy:
+                source_db.backup(copy)
+                change(copy)
+                copy.commit()
+        damaged.chmod(0o600)
+        return damaged
+
+    missing = damaged_copy("missing-acceptance", lambda copy: copy.execute(
+        "DELETE FROM accepted WHERE task = 'raw'",
+    ))
+    call(*read, missing, "totals", attempt, error=unavailable)
+
+    def corrupt_bindings(copy, corruption):
+        # Bypass normal immutability on a disposable copy and restore the
+        # unchanged DDL, so the check exercises retained data validation.
+        name = "ordinary_input_bindings_immutable"
+        [trigger] = copy.execute("SELECT sql FROM sqlite_schema WHERE name = ?", (name,)).fetchone()
+        [raw] = copy.execute("SELECT ordinary_input_bindings FROM deployment").fetchone()
+        retained = json.loads(raw)
+        copy.execute(f"DROP TRIGGER {name}")
+        copy.execute("PRAGMA ignore_check_constraints = ON")
+        if corruption == "missing-payload":
+            raw = None
+        else:
+            if corruption == "missing-task":
+                del retained["bindings"]["prepare"]
+            else:
+                # Same predecessor set and same DATA producer set, but a
+                # different named argument mapping.
+                retained["bindings"]["totals"] = dict(again="prepare", main="peer", side="peer")
+            raw = json.dumps(retained, separators=(",", ":")).encode()
+        copy.execute("UPDATE deployment SET ordinary_input_bindings = ?", (raw,))
+        copy.execute(trigger)
+
+    def worker_count(path):
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            return conn.execute("SELECT count(*) FROM worker").fetchone()[0]
+
+    for corruption in ("missing-payload", "missing-task", "crossed-bindings"):
+        damaged = damaged_copy(corruption, lambda copy: corrupt_bindings(copy, corruption))
+        call(*read, damaged, "totals", attempt, error=unavailable)
+        call("inspect", "--db", damaged, error=b"native task")
+        # Restore the originals only for this resume probe. No worker should
+        # register when exact input verification fails.
+        source.with_name(source.name + "-offline").rename(source)
+        cas.with_name(cas.name + "-offline").rename(cas)
+        try:
+            workers = worker_count(damaged)
+            call("resume", source, "--db", damaged, "--artifact-root", cas, error=b"resume")
+            assert worker_count(damaged) == workers
+        finally:
+            source.rename(source.with_name(source.name + "-offline"))
+            cas.rename(cas.with_name(cas.name + "-offline"))
+    assert call(*read, db, "totals", attempt) == graph
 
 
 if __name__ == "__main__":

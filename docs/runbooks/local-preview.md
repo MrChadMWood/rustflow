@@ -1113,20 +1113,18 @@ for a native-only generation.
 
 ### Trace supplied inputs of an accepted ordinary task
 
-Save the plan from `flow plan tasks.py > plan.json` while you still have the
-source. After the run, select the exact accepted attempt ID for the task.
-The run detail in a stock SQLite catalog lists it as
+After the run, select the exact accepted attempt ID for the task. The run
+detail in a stock SQLite catalog lists it as
 `accepted success (task TASK)`. For an ordinary local run, select
 `local-preview-v1` when exporting that catalog.
 
 ```sh
-flow catalog ordinary-upstream "$DB" "$TASK" "$ATTEMPT" plan.json
+flow catalog ordinary-upstream "$DB" "$TASK" "$ATTEMPT"
 ```
 
-The command opens the private SQLite database read-only. It needs the saved
-plan, but does not open the Python source, artifact store, or catalog. The
-plan supplies the named input maps: each map must match the digest on the
-visited task's original invocation. Each DATA edge follows one required
+The command opens only the private SQLite database, read-only. Stock SQLite
+retains the named input maps at submission and checks them against the
+original invocation digests and predecessor sets. Each DATA edge follows one required
 predecessor to its unique accepted attempt in the same native run and
 revision. The output gives each task's attempt, commit and outcome digest.
 `control_only` lists required predecessors that supplied no named input;
@@ -1136,8 +1134,8 @@ to the same upstream task.
 This route covers ordinary unplaced and unlinked SQLite runs, including
 local byte and managed JSON results, and accepted first attempts. It refuses
 crossed attempt IDs, missing or contradictory evidence and out-of-scope
-execution, without returning a partial graph. The limits are 64 tasks, 512
-DATA edges, and a 128 KiB plan. The graph records supplied inputs; it does not
+execution, without returning a partial graph. The limits are 64 tasks and 512
+DATA edges. The graph records supplied inputs; it does not
 prove a task read the value or establish asset or OpenLineage relationships.
 
 ### Export retained SQLite history

@@ -35,6 +35,17 @@ impl SqliteTaskStore {
         objects: &ObjectPlan,
         environment: Option<&local_preview::PreviewEnvironment>,
     ) -> Result<()> {
+        self.submit_local_object_plan_with_inputs(tasks, objects, environment, None)
+    }
+
+    #[doc(hidden)]
+    pub fn submit_local_object_plan_with_inputs(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        environment: Option<&local_preview::PreviewEnvironment>,
+        inputs: Option<&local_preview::OrdinaryInputBindings>,
+    ) -> Result<()> {
         let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
         self.write(|tx, deployment| {
             local_preview::require_fresh(tx)?;
@@ -52,6 +63,7 @@ impl SqliteTaskStore {
             if let Some(environment) = environment {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
             }
+            super::ordinary_inputs::pin(tx, &tasks[0].invocation.id.revision, inputs)?;
             Ok(())
         })
     }
@@ -63,12 +75,24 @@ impl SqliteTaskStore {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<()> {
+        self.verify_local_object_plan_with_inputs(tasks, objects, None)
+    }
+
+    #[doc(hidden)]
+    pub fn verify_local_object_plan_with_inputs(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&local_preview::OrdinaryInputBindings>,
+    ) -> Result<()> {
         let (digest, bytes) = validate_request(&self.deployment, tasks, objects)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let retained = read(&tx)?.ok_or(Rejection::Conflict)?;
+        let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
         if !retained.matches_pins(&tasks[0].invocation.id.revision, &digest, &bytes)
-            || Self::read_local_preview(&tx)?.1.len() != tasks.len()
+            || read.tasks.len() != tasks.len()
+            || read.inputs.as_ref() != inputs
         {
             return Err(Rejection::Conflict.into());
         }

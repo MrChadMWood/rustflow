@@ -167,7 +167,6 @@ def main(argv=None):
     ordinary_upstream.add_argument("db", metavar="DB", help="existing private ordinary SQLite database")
     ordinary_upstream.add_argument("task", metavar="TASK", help="exact ordinary task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
-    ordinary_upstream.add_argument("plan", metavar="PLAN", help="saved flow plan JSON (binding witness)")
     export_sqlite = catalog_commands.add_parser(
         "export-sqlite", help="publish one retained SQLite run and optional observed lineage cut",
         allow_abbrev=False,
@@ -951,7 +950,7 @@ def main(argv=None):
         elif options.command == "catalog" and options.operation == "ordinary-upstream":
             request = [
                 "__catalog_ordinary_upstream", os.path.abspath(options.db),
-                options.task, options.attempt, os.path.abspath(options.plan),
+                options.task, options.attempt,
             ], None
         elif options.command == "catalog" and options.operation == "export-sqlite":
             args = [

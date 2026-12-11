@@ -71,11 +71,16 @@ For ordinary tasks, the stock
 [ancestry command](../../runbooks/local-preview.md#trace-supplied-inputs-of-an-accepted-ordinary-task)
 uses the existing read-only ordinary snapshot and reconstructs the native
 admission predecessor from the unique acceptance for the original
-`(run, revision, task)` key. It accepts the input-map preimages from a saved
-`flow plan` report and checks them against the invocation's retained digest.
-It does not trust `after` or other plan fields as proof: control-only names
-are computed from the retained required predecessors minus verified DATA
-producers. This cannot distinguish a redundant `after` declaration on a task
+`(run, revision, task)` key. Stock format 84 seals one canonical map for the
+complete eligible ordinary graph during the same transaction as its native
+invocations and optional object plan. Inspection checks the complete retained
+map against invocation digests and predecessor sets; resume also compares
+it to the exact submitted maps. Missing sealed data refuses. No source,
+saved plan or CAS is needed by the ancestry command.
+
+Control-only names are computed from the retained required predecessors
+minus verified DATA producers. This cannot distinguish a redundant
+`after` declaration on a task
 that also supplied DATA. Linked reruns have a different binding digest and
 may take inputs from another deployment; placement, loss/retry replacement
 attempts, explicit deadlines, deferral, named returns and `all_done` also

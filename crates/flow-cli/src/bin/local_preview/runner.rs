@@ -11,9 +11,9 @@ use flow_model::{
 };
 use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
-    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, PreviewAssetSelection, PreviewEnvironment,
-    PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot, TaskState,
-    artifact_output_contract, failed_outcome, output_contract, preview_artifact,
+    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, OrdinaryInputBindings, PreviewAssetSelection,
+    PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot,
+    TaskState, artifact_output_contract, failed_outcome, output_contract, preview_artifact,
     preview_value_artifact, valid_preview_asset_key,
 };
 use flow_store_postgres::PostgresTasks;
@@ -1755,7 +1755,7 @@ where
         .map(|entry| entry.task.name.clone())
         .collect();
     all_done.sort_unstable();
-    let deadlines = graph
+    let deadlines: BTreeMap<_, _> = graph
         .entries
         .iter()
         .filter_map(|entry| {
@@ -1822,6 +1822,19 @@ where
             Workers::Configured(revision, cohort)
         }
         Launch::Unconfigured(workers, environment) => {
+            let inputs: Option<OrdinaryInputBindings> = (all_done.is_empty()
+                && deadlines.is_empty()
+                && graph.deferral_root().is_none()
+                && tasks
+                    .iter()
+                    .all(|task| task.invocation.loss_policy == LossPolicy::Hold))
+            .then(|| {
+                graph
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.task.name.clone(), entry.task.inputs.clone()))
+                    .collect()
+            });
             match (mode, graph.deferral_root()) {
                 (Mode::Run, _) => store.submit_local_preview_plan(
                     &tasks,
@@ -1829,6 +1842,7 @@ where
                     &all_done,
                     &deadlines,
                     graph.objects.as_ref(),
+                    inputs.as_ref(),
                 )?,
                 (Mode::Resume, Some(id)) => {
                     let sqlite = store.deferral_store()?;
@@ -1846,6 +1860,7 @@ where
                             &all_done,
                             &deadlines,
                             graph.objects.as_ref(),
+                            inputs.as_ref(),
                         )
                         .map_err(|_| Error::ResumeMismatch)?;
                     if let Some(snapshot) = object_snapshot {

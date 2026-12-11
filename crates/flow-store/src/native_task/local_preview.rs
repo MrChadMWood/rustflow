@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 pub const NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
 pub const RUN: &str = "local-preview-v1";
 pub const MAX_TASKS: u32 = 64;
+/// One canonical keyword-to-producer map per invocation in an ordinary plan.
+pub type OrdinaryInputBindings = BTreeMap<String, BTreeMap<String, String>>;
 /// Maximum size of a returned byte value (not its encoded reference).
 pub const MAX_ARTIFACT_BYTES: u64 = 2048;
 /// The authored transport encodes its checkpoint as hex in a bounded reply.
@@ -136,6 +138,13 @@ pub enum TaskState {
 // Operations that cannot consume deferral use None. Passive inspection can
 // discover the binding; work and exact-plan verification pin its ID.
 pub(super) type DeferralScope<'a> = Option<(&'a Deployment, Option<&'a InvocationId>)>;
+
+pub(super) struct PreviewRead {
+    pub revision: Option<String>,
+    pub tasks: Vec<TaskSnapshot>,
+    deferred: bool,
+    pub inputs: Option<OrdinaryInputBindings>,
+}
 
 #[doc(hidden)]
 pub struct DeferralWork {
@@ -272,6 +281,15 @@ impl SqliteTaskStore {
         deferral_scope: DeferralScope<'_>,
         at: i64,
     ) -> Result<(Option<String>, Vec<TaskSnapshot>, bool)> {
+        let read = Self::read_preview_with_inputs(tx, deferral_scope, at)?;
+        Ok((read.revision, read.tasks, read.deferred))
+    }
+
+    pub(super) fn read_preview_with_inputs(
+        tx: &Connection,
+        deferral_scope: DeferralScope<'_>,
+        at: i64,
+    ) -> Result<PreviewRead> {
         let (expected, binding) = match deferral_scope {
             None => {
                 super::ordinary_deferral::refuse_present(tx)?;
@@ -730,7 +748,12 @@ impl SqliteTaskStore {
             binding.as_ref().map(|(id, _)| id),
         )?;
         validate_closed_graph(&tasks)?;
-        Ok((revision, tasks, binding.is_some()))
+        Ok(PreviewRead {
+            revision,
+            tasks,
+            deferred: binding.is_some(),
+            inputs: super::ordinary_inputs::read(tx)?,
+        })
     }
 }
 

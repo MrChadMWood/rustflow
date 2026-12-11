@@ -13,7 +13,8 @@ use flow_store::{
     native_task::{
         CommandError, RetainedPlacementExplanation, SqliteTaskStore,
         local_preview::{
-            MAX_ARTIFACT_BYTES, NAMESPACE, PreviewEnvironment, PreviewRerun, TaskSnapshot,
+            MAX_ARTIFACT_BYTES, NAMESPACE, OrdinaryInputBindings, PreviewEnvironment, PreviewRerun,
+            TaskSnapshot,
         },
     },
 };
@@ -80,6 +81,7 @@ pub(super) trait PreviewStore: TaskCommands {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
         objects: Option<&ObjectPlan>,
+        inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()>;
     // Certain object routes also return their verified metadata cut for
     // byte preflight before any worker is registered.
@@ -89,6 +91,7 @@ pub(super) trait PreviewStore: TaskCommands {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
         objects: Option<&ObjectPlan>,
+        inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<Option<Vec<TaskSnapshot>>>;
     fn verify_local_preview_linked_resume(&self, parent_revision: &str) -> Result<PreviewRerun>;
     fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
@@ -163,8 +166,9 @@ macro_rules! impl_preview_store {
                 all_done: &[String],
                 deadlines: &BTreeMap<String, i64>,
                 objects: Option<&ObjectPlan>,
+                inputs: Option<&OrdinaryInputBindings>,
             ) -> Result<()> {
-                $submit(self, tasks, environment, all_done, deadlines, objects)
+                $submit(self, tasks, environment, all_done, deadlines, objects, inputs)
             }
 
             fn verify_local_preview_plan(
@@ -173,8 +177,9 @@ macro_rules! impl_preview_store {
                 all_done: &[String],
                 deadlines: &BTreeMap<String, i64>,
                 objects: Option<&ObjectPlan>,
+                inputs: Option<&OrdinaryInputBindings>,
             ) -> Result<Option<Vec<TaskSnapshot>>> {
-                $verify(self, tasks, all_done, deadlines, objects)
+                $verify(self, tasks, all_done, deadlines, objects, inputs)
             }
 
             fn verify_local_preview_linked_resume(
@@ -238,14 +243,15 @@ fn submit_sqlite(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
+    inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<()> {
     if let Some(objects) = objects {
         return store
-            .submit_local_object_plan_with_environment(tasks, objects, environment)
+            .submit_local_object_plan_with_inputs(tasks, objects, environment, inputs)
             .map_err(Into::into);
     }
     store
-        .submit_local_preview_plan_with_deadlines(tasks, environment, all_done, deadlines)
+        .submit_local_preview_plan_with_inputs(tasks, environment, all_done, deadlines, inputs)
         .map_err(Into::into)
 }
 
@@ -255,11 +261,12 @@ fn verify_sqlite(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
+    inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
     if let Some(objects) = objects {
-        store.verify_local_object_plan(tasks, objects)?;
+        store.verify_local_object_plan_with_inputs(tasks, objects, inputs)?;
     } else {
-        store.verify_local_preview_plan_with_deadlines(tasks, all_done, deadlines)?;
+        store.verify_local_preview_plan_with_inputs(tasks, all_done, deadlines, inputs)?;
     }
     Ok(None)
 }
@@ -271,6 +278,7 @@ fn submit_postgres(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
+    _inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<()> {
     if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
@@ -289,6 +297,7 @@ fn verify_postgres(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
+    _inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
     if !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);

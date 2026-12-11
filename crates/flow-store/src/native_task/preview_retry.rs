@@ -41,7 +41,18 @@ impl SqliteTaskStore {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<()> {
-        self.verify_projected_plan(tasks, all_done, deadlines, None)
+        self.verify_local_preview_plan_with_inputs(tasks, all_done, deadlines, None)
+    }
+
+    #[doc(hidden)]
+    pub fn verify_local_preview_plan_with_inputs(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<()> {
+        self.verify_projected_plan(tasks, all_done, deadlines, None, inputs)
     }
 
     #[doc(hidden)]
@@ -61,6 +72,7 @@ impl SqliteTaskStore {
             &[],
             deadlines,
             Some((&self.deployment, Some(expected))),
+            None,
         )
     }
 
@@ -70,6 +82,7 @@ impl SqliteTaskStore {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
         deferral_scope: DeferralScope<'_>,
+        inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<()> {
         let joins =
             validate_control_plan(&self.deployment, tasks, all_done, deferral_scope.is_none())?;
@@ -80,9 +93,11 @@ impl SqliteTaskStore {
             tx.query_row("SELECT EXISTS (SELECT 1 FROM placement_policy)", [], |r| {
                 r.get(0)
             })?;
+        let read = Self::read_preview_with_inputs(&tx, deferral_scope, now(&tx)?)?;
         if placed
             || super::preview_rerun_target::read_link(&tx)?.is_some()
-            || Self::read_preview(&tx, deferral_scope, now(&tx)?)?.1.len() != tasks.len()
+            || read.tasks.len() != tasks.len()
+            || read.inputs.as_ref() != inputs
         {
             return Err(Rejection::Conflict.into());
         }
@@ -147,6 +162,18 @@ impl SqliteTaskStore {
         all_done: &[String],
         deadlines: &BTreeMap<String, i64>,
     ) -> Result<()> {
+        self.submit_local_preview_plan_with_inputs(tasks, environment, all_done, deadlines, None)
+    }
+
+    #[doc(hidden)]
+    pub fn submit_local_preview_plan_with_inputs(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        environment: Option<&PreviewEnvironment>,
+        all_done: &[String],
+        deadlines: &BTreeMap<String, i64>,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<()> {
         let joins = validate_control_plan(&self.deployment, tasks, all_done, true)?;
         validate_deadline_plan(tasks, all_done, deadlines)?;
         self.write(|tx, deployment| {
@@ -196,6 +223,7 @@ impl SqliteTaskStore {
             if let Some(environment) = environment {
                 environment.insert(tx, &tasks[0].invocation.id.revision, tasks.len())?;
             }
+            super::ordinary_inputs::pin(tx, &tasks[0].invocation.id.revision, inputs)?;
             Ok(())
         })
     }

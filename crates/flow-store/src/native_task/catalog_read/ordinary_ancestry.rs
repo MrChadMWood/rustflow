@@ -1,7 +1,7 @@
 //! Read-only proof of supplied ordinary task inputs within one native revision.
 
 use super::*;
-use local_preview::{MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState};
+use local_preview::{NAMESPACE, RUN, TaskSnapshot, TaskState};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -32,21 +32,14 @@ struct DataEdge {
 }
 
 impl SqliteTaskStore {
-    /// Resolve one exact accepted attempt. The saved plan's input maps are
-    /// witnesses for the existing invocation digests, never a source of receipts.
+    /// Resolve one exact accepted attempt using the original retained input maps.
     #[doc(hidden)]
-    pub fn read_ordinary_ancestry(
-        &self,
-        task: &str,
-        attempt: &str,
-        bindings: &BTreeMap<String, BTreeMap<String, String>>,
-    ) -> Result<OrdinaryAncestry> {
+    pub fn read_ordinary_ancestry(&self, task: &str, attempt: &str) -> Result<OrdinaryAncestry> {
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
                 && self.deployment.namespace == NAMESPACE
                 && valid_key(task)
-                && valid_key(attempt)
-                && bindings.len() <= MAX_TASKS as usize,
+                && valid_key(attempt),
         )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -57,9 +50,14 @@ impl SqliteTaskStore {
                 && !local_preview::loss_recovery_graph(&tx)?
                 && !named_returns::local_graph(&tx)?,
         )?;
-        let (revision, tasks) = Self::read_local_preview(&tx)?;
-        let revision = revision.ok_or(Rejection::Conflict)?;
-        let tasks: BTreeMap<_, _> = tasks.iter().map(|row| (row.name.as_str(), row)).collect();
+        let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
+        let revision = read.revision.ok_or(Rejection::Conflict)?;
+        let bindings = read.inputs.ok_or(Rejection::Conflict)?;
+        let tasks: BTreeMap<_, _> = read
+            .tasks
+            .iter()
+            .map(|row| (row.name.as_str(), row))
+            .collect();
         let root = InvocationId {
             run: RUN.into(),
             revision,
@@ -75,17 +73,10 @@ impl SqliteTaskStore {
                 task: name.into(),
                 ..root.clone()
             };
-            let (completion, input_digest) = accepted(&tx, &self.deployment, &id, row)?;
+            let completion = accepted(&tx, &self.deployment, &id, row)?;
             require(name != task || completion.fence.attempt == attempt)?;
             let inputs = bindings.get(name).ok_or(Rejection::Conflict)?;
-            require(
-                inputs.len() <= MAX_EDGES - edges.len()
-                    && inputs.iter().all(|(input, upstream)| {
-                        valid_key(input) && row.predecessors.binary_search(upstream).is_ok()
-                    }),
-            )?;
-            // The stored predecessor set alone does not distinguish DATA from control.
-            require(local_preview::input_bindings_digest(inputs)? == input_digest)?;
+            require(inputs.len() <= MAX_EDGES - edges.len())?;
 
             let supplied: BTreeSet<_> = inputs.values().collect();
             let mut control_only = Vec::new();
@@ -138,11 +129,11 @@ fn accepted(
     deployment: &Deployment,
     id: &InvocationId,
     row: &TaskSnapshot,
-) -> Result<(Completion, String)> {
+) -> Result<Completion> {
     require(succeeded(row))?;
-    let (commit, inputs): (String, String) = tx
+    let commit: String = tx
         .query_row(
-            "SELECT a.commit_id, i.inputs
+            "SELECT a.commit_id
              FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
              JOIN outcome_outbox o USING (commit_id)
              WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
@@ -152,7 +143,7 @@ fn accepted(
                AND a.cutoff_accepted_at_ms IS NULL
                AND i.origin_required = 0 AND i.executable_origin IS NULL",
             params![id.run, id.revision, id.task],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()?
         .ok_or(Rejection::Conflict)?;
@@ -160,5 +151,5 @@ fn accepted(
         .ok_or(CommandError::Format)?
         .completion;
     require(completion.fence.deployment == *deployment && completion.fence.invocation == *id)?;
-    Ok((completion, inputs))
+    Ok(completion)
 }

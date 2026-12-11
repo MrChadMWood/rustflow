@@ -377,6 +377,8 @@ fn validate_history_at(
         }
         SqliteTaskStore::read_local_preview(conn)?;
     } else {
+        #[cfg(target_os = "linux")]
+        super::ordinary_inputs::read(conn)?;
         super::preview_retry::validate_history(conn, &namespace, None)?;
     }
     super::worker_checkpoint::validate_history(conn, &namespace)?;

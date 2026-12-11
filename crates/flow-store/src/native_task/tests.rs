@@ -42,7 +42,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     for (schema, marker) in [
         (NativeSchema::FreshnessFixture, 76),
         (NativeSchema::SensorFixture, 77),
-        (NativeSchema::Configured, 83),
+        (NativeSchema::Configured, ORDINARY_FORMAT_VERSION),
     ] {
         let path = scratch.path().join(format!("{marker}.sqlite"));
         drop(SqliteTaskStore::initialize_schema(&path, "deployment", schema).unwrap());
@@ -56,12 +56,15 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         assert_eq!(actual, marker);
         let scope = ddl(&reopened.conn, "ordered_capture_scope");
         let intent = ddl(&reopened.conn, "trigger_request_intent");
-        if marker == 83 {
+        let deployment = ddl(&reopened.conn, "deployment");
+        if matches!(schema, NativeSchema::Configured) {
+            assert!(deployment.contains("ordinary_input_bindings BLOB"));
             assert!(scope.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
             assert!(scope.contains("check_pin TEXT"));
             assert!(intent.contains("skip_evaluation_id TEXT"));
             assert!(intent.contains("skip_reason TEXT"));
         } else {
+            assert!(!deployment.contains("ordinary_input_bindings"));
             assert_eq!(scope, FORMER_SCOPE);
             assert_eq!(intent, BASE_INTENT);
             trigger::validate_schedule_history(&reopened.conn, "deployment").unwrap();
@@ -81,7 +84,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
     assert_eq!(ddl(&conn, "trigger_request_intent"), BASE_INTENT);
-    for marker in [80, 83] {
+    for marker in [80, 83, ORDINARY_FORMAT_VERSION] {
         // Even relabelling an old Linux schema as the stock format cannot make it open.
         conn.pragma_update(None, "user_version", marker).unwrap();
         assert!(matches!(
@@ -106,7 +109,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     conn.execute_batch(&schema).unwrap();
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
-    for marker in [81, 82, 83] {
+    for marker in [81, 82, 83, ORDINARY_FORMAT_VERSION] {
         conn.pragma_update(None, "user_version", marker).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&previous),
