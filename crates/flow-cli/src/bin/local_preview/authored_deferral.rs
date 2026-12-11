@@ -1,9 +1,7 @@
 //! Authored checkpoint transport; the ordinary loop owns transitions.
 use super::{
     super::{
-        AttemptResult, Entry, check_claim, predecessor_bundle,
-        store::PreviewStore,
-        verify_predecessor,
+        AttemptResult, Entry, PredecessorReader, Preparation, check_claim,
         wire::{AttemptReply, Object, Plan, Scalar, WireValue, parse_reply},
     },
     Deadline, Error, LEASE_MS, Launch, PIPE_LIMIT, Result, exchange,
@@ -22,7 +20,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MODULE: &str = "flow_sdk._local_deferral_worker";
@@ -94,7 +92,7 @@ pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     let frame = json!({
         "version": 1, "phase": "validate", "source": plan.source, "tasks": plan.tasks,
     });
-    let raw = send(python, &frame, i64::MAX).map_err(|_| Error::Contract)?;
+    let raw = send(python, &frame, || true).map_err(|_| Error::Contract)?;
     if !matches!(
         serde_json::from_slice::<Object<ValidatedReply>>(&raw),
         Ok(Object(ValidatedReply {
@@ -107,12 +105,9 @@ pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-fn send(python: &Path, frame: &serde_json::Value, lease_until_ms: i64) -> Result<Vec<u8>> {
+fn send(python: &Path, frame: &serde_json::Value, live: impl Fn() -> bool) -> Result<Vec<u8>> {
+    let until = Instant::now() + PIPE_LIMIT;
     let frame = serde_json::to_vec(frame).map_err(|_| Error::Child)?;
-    let deadline = Deadline {
-        local: Instant::now() + PIPE_LIMIT,
-        unix_ms: lease_until_ms,
-    };
     let package = installed_package()?;
     let launch = package
         .as_deref()
@@ -124,7 +119,7 @@ fn send(python: &Path, frame: &serde_json::Value, lease_until_ms: i64) -> Result
         MODULE,
         &frame,
         vec![],
-        || deadline.live(),
+        || Instant::now() < until && live(),
         Some(PIPE_LIMIT),
     )
 }
@@ -223,16 +218,14 @@ pub(in super::super) enum Phase {
     Continuation(Vec<u8>),
 }
 
-pub(in super::super) fn execute<S: PreviewStore>(
-    store: &S,
+pub(in super::super) fn execute(
+    store: &impl PredecessorReader,
     python: &Path,
     entry: &Entry<'_>,
     claim: &Admission,
     phase: &Phase,
-) -> Result<AttemptResult>
-where
-    Error: From<S::Error>,
-{
+    timing: Preparation<'_>,
+) -> Result<AttemptResult> {
     check_claim(entry, claim)?;
     if entry
         .task
@@ -242,13 +235,19 @@ where
         return Err(Error::Native);
     }
     let mut inputs = BTreeMap::new();
-    for predecessor in &claim.predecessors {
-        verify_predecessor(store, claim, predecessor, false)?;
-        for (name, upstream) in &entry.task.inputs {
-            if upstream == &predecessor.task {
-                let bundle = predecessor_bundle(store, predecessor)?;
-                inputs.insert(name, Scalar::from_bundle(&bundle)?);
-            }
+    for evidence in &claim.predecessors {
+        timing.check()?;
+        let aliases: Vec<_> = entry
+            .task
+            .inputs
+            .iter()
+            .filter_map(|(name, upstream)| (upstream == &evidence.task).then_some(name))
+            .collect();
+        if let Some(bundle) =
+            store.predecessor(claim, evidence, false, !aliases.is_empty(), timing)?
+        {
+            let value = Scalar::from_bundle(&bundle)?;
+            inputs.extend(aliases.into_iter().map(|name| (name, value)));
         }
     }
     let mut frame = json!({
@@ -263,7 +262,18 @@ where
     if let Phase::Continuation(bytes) = phase {
         frame["checkpoint_hex"] = json!(hex(bytes));
     }
-    let raw = send(python, &frame, claim.lease_until_ms)?;
+    let raw = match timing {
+        Preparation::Legacy(started) => {
+            // Keep the authored exchange's absolute cutoff, including when
+            // the configured cutoff leaves less than the ordinary SQL margin.
+            let deadline = Deadline {
+                local: started + Duration::from_millis(u64::from(LEASE_MS)),
+                unix_ms: claim.lease_until_ms,
+            };
+            send(python, &frame, || deadline.live())
+        }
+        Preparation::Renewing(watch) => send(python, &frame, || watch.check().is_ok()),
+    }?;
     if let Ok(Object(DeferredReply {
         version: 1,
         status: DeferredStatus::Deferred,
@@ -277,7 +287,7 @@ where
             return Err(Error::Child);
         }
         let bytes = decode_hex(checkpoint_hex).map_err(|_| Error::Child)?;
-        // EOF plus successful child exit is required by exchange. SQLite owns
+        // EOF plus successful child exit is required by exchange. Native storage owns
         // the canonical bytes check, wake time, absolute cutoff and fence.
         return Ok(AttemptResult::Deferred { delay_ms, bytes });
     }
@@ -304,7 +314,14 @@ fn step(
     let Some((claim, phase)) = claim(store, worker, entry, route)? else {
         return Ok(Transition::NoClaim);
     };
-    let value = match execute(store, python, entry, &claim, &phase)? {
+    let value = match execute(
+        store,
+        python,
+        entry,
+        &claim,
+        &phase,
+        Preparation::Legacy(started),
+    )? {
         AttemptResult::Deferred { delay_ms, bytes } => {
             store
                 .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)

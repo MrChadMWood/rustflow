@@ -61,11 +61,25 @@ install the unchanged base with their own deltas.
   not the original wake. Outer control loss after claim follows the same
   fence/hold rule as any uncertain ordinary dispatch.
 - Installed checkpoint workers use the existing bounded supervisor, the
-  ordinary interpreter operand, and the matching SDK beside the stock binary.
+  ordinary predecessor receipt reader and lease checks, the ordinary
+  interpreter operand, and the matching SDK beside the stock binary.
   The launcher verifies the packaged Python sources and refuses shadow modules
   before launch; isolated startup bypasses third-party site packages, site
   hooks and cached package bytecode. This trusts the installed engine,
   compatible runtime, and task source, as ordinary execution does.
+
+## Dedicated PostgreSQL prerequisite
+
+The existing PostgreSQL worker checkpoint pins a versioned S3 object for
+RetrySafe replacement and excludes ordinary local preview. Cooperative
+deferral instead needs a native transaction on the bounded worker channel
+that closes the live fence and records the exact bytes and database-clock
+eligibility together. Both the ended attempt and the checkpoint record must
+exclude normal claims and detect a missing counterpart. The explicit
+continuation claim must recheck the exact authored root, cutoff, eligibility
+and fence history, returning the original bytes with the fresh admission
+after commit. Plan verification, passive inspection, cancellation and restore
+refusal need to recognize the same evidence before enabling the route.
 
 ## Focused source verification
 

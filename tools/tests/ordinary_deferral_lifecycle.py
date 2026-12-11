@@ -564,7 +564,15 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.assertEqual(self.authority(), before)
 
     def test_due_reentry_checks_worker_and_runs_with_a_compatible_interpreter(self):
-        self.author(delay=500)
+        self.author(
+            delay=500,
+            mutate=lambda text: text.replace(
+                '@task(inputs={"answer": "poll"})\ndef dependent(answer):',
+                '@task(inputs={"answer": "poll", "also_answer": "poll"}, '
+                'after=["z_independent"])\ndef dependent(answer, also_answer):\n'
+                '    assert answer == also_answer',
+            ),
+        )
         # `-I` alone would still execute a venv .pth on every worker spawn.
         marker = self.db.with_name("substitution-ran")
         hook = _SITE / "substitution-test.pth"
@@ -637,6 +645,7 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.assertEqual(self.read("SELECT epoch, state FROM attempt WHERE task='poll'"),
                          [(1, "deferred"), (2, "accepted")])
         self.assertEqual(self.read("SELECT checkpoint FROM ordinary_deferral"), [(_CHECKPOINT,)])
+        self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
         self.assertFalse(marker.exists())
 
 

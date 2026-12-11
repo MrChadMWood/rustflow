@@ -2731,11 +2731,7 @@ where
             let prepare = |timing: Preparation<'_>| {
                 if let Some(phase) = &phase {
                     return authored_deferral::execute(
-                        store.standard()?,
-                        python,
-                        entry,
-                        &claim,
-                        phase,
+                        &store, python, entry, &claim, phase, timing,
                     );
                 }
                 execute(
@@ -2769,11 +2765,15 @@ where
                 }
             };
             let result = match prepared {
-                Ok((AttemptResult::Deferred { delay_ms, bytes }, _)) => store
-                    .deferral_store_mut()?
-                    .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)
-                    .map(|_| ())
-                    .map_err(|_| Error::CompletionUnknown),
+                Ok((AttemptResult::Deferred { delay_ms, bytes }, timing)) => {
+                    timing.check().and_then(|()| {
+                        store
+                            .deferral_store_mut()?
+                            .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)
+                            .map(|_| ())
+                            .map_err(|_| Error::CompletionUnknown)
+                    })
+                }
                 Ok((result, timing)) => {
                     let retry = if matches!(&result, AttemptResult::Retryable) {
                         timing.check().and_then(|()| {
