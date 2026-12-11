@@ -49,11 +49,13 @@ receipts have their own exact selectors; ordering and verdicts do not establish
 arbitrary DATA hops. OpenLineage claims and matching artifact references do
 not join those records into a native graph.
 
-The stock transitive read needs a supported producer path that accepts a
-materialization downstream of multiple DATA hops and retains the acceptance
-identity and the original producer attempt and output for each named input.
-That producer and the read path can then share the exact proof in the same
-native store; a reader-only change cannot establish that proof.
+A stock **asset** transitive read needs a supported producer path that admits
+an asset-producing task downstream of other DATA consumers. Admission must
+retain each named input's exact producer invocation, attempt, acceptance and
+output slot at the consumer's cut. Acceptance must bind the asset coordinate
+and materialization to its exact producing attempt and output and retain
+historical selections of that binding after later materializations. The read
+path can then validate the same proofs in the native store.
 
 The installed boundary probe checks a three-hop ordinary DAG and a separate
 accepted asset with the same artifact reference. With source and CAS paths
@@ -63,6 +65,26 @@ catalog head. This probe does not qualify transitive lineage.
 
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
+```
+
+For ordinary tasks, the stock
+[ancestry command](../../runbooks/local-preview.md#trace-supplied-inputs-of-an-accepted-ordinary-task)
+uses the existing read-only ordinary snapshot and reconstructs the native
+admission predecessor from the unique acceptance for the original
+`(run, revision, task)` key. It accepts the input-map preimages from a saved
+`flow plan` report and checks them against the invocation's retained digest.
+It does not trust `after` or other plan fields as proof: control-only names
+are computed from the retained required predecessors minus verified DATA
+producers. This cannot distinguish a redundant `after` declaration on a task
+that also supplied DATA. Linked reruns have a different binding digest and
+may take inputs from another deployment; placement, loss/retry replacement
+attempts, explicit deadlines, deferral, named returns and `all_done` also
+fall outside this bounded reader. The owner-private database must retain its
+native history; the query is not an integrity proof against a database owner
+rewriting that history outside the native store.
+
+```sh
+python3 -B tests/installed/ordinary_upstream.py "$INSTALLED_FLOW"
 ```
 
 #### Opt-in reader and fixtures

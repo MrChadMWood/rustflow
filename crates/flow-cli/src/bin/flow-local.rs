@@ -33,6 +33,9 @@ mod observation_operator;
 #[path = "../ordered_status_operator.rs"]
 mod ordered_status_operator;
 #[cfg(target_os = "linux")]
+#[path = "../commands/catalog/ordinary_ancestry.rs"]
+mod ordinary_ancestry;
+#[cfg(target_os = "linux")]
 #[path = "../private_operator_config.rs"]
 mod private_operator_config;
 #[cfg(target_os = "linux")]
@@ -82,6 +85,7 @@ fn main() -> std::process::ExitCode {
         Some("__catalog_check_sqlite") => catalog_publication::catalog::check_sqlite,
         #[cfg(not(test))]
         Some("__catalog_publish_managed") => history_operator::publish_catalog,
+        Some("__catalog_ordinary_upstream") => ordinary_ancestry::execute,
         Some("__daily_schedule_operator") => schedule_task::execute,
         Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("__named_sqlite_operator") => named_operator::execute,

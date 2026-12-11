@@ -26,6 +26,8 @@ pub use exact_consumption::{
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
     CatalogConsumptionSelection, CatalogExportConsumption,
 };
+mod ordinary_ancestry;
+pub use ordinary_ancestry::OrdinaryAncestry;
 
 pub const MAX_CATALOG_BATCHES: usize = 8;
 pub const MAX_CATALOG_INVOCATIONS: usize = 64;
