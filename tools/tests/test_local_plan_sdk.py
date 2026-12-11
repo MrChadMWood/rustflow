@@ -140,16 +140,16 @@ class LocalDeadlineSDK(unittest.TestCase):
             patch.object(local, "environment", side_effect=AssertionError),
         ):
             for command in (local.run, local.resume):
-                for db, kwargs in (
-                    (None, {"postgres": True}),
-                    (self.db, {"artifact_root": self.folder}),
+                for db, kwargs, diagnostic in (
+                    (None, {"postgres": True}, "PostgreSQL deadline_at_ms and retry cannot be declared on the same task"),
+                    (self.db, {"artifact_root": self.folder}, "deadline_at_ms requires"),
                     (self.db, {"placement": {
                         "profiles": {"worker": {}},
                         **({"expected_revision": 1} if command is local.resume else {}),
-                    }}),
+                    }}, "deadline_at_ms requires"),
                 ):
                     with self.subTest(command=command.__name__, kwargs=kwargs):
-                        with self.assertRaisesRegex(ValueError, "deadline_at_ms requires"):
+                        with self.assertRaisesRegex(ValueError, diagnostic):
                             command(self.source, db, **kwargs)
             operations = (
                 lambda: local.rerun(self.source, from_db=self.db, tasks=["join"], dry_run=True),

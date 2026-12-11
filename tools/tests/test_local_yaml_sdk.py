@@ -291,7 +291,7 @@ class LocalYamlSDK(unittest.TestCase):
         )
         for execute in (local.run, local.resume):
             with self.subTest(execute=execute), self.assertRaisesRegex(
-                ValueError, "deadline_at_ms requires unconfigured scalar SQLite",
+                ValueError, "PostgreSQL deadline_at_ms and retry cannot be declared on the same task",
             ):
                 execute(self.source, yaml=self.yaml, postgres=True)
         self.assertFalse(self.db.exists())
@@ -303,9 +303,13 @@ class LocalYamlSDK(unittest.TestCase):
         self.native.return_value = subprocess.CompletedProcess([], 0, stdout=local._encode(report))
         for postgres in (False, True):
             database = None if postgres else self.db
-            with self.assertRaisesRegex(ValueError, "deadline_at_ms requires unconfigured scalar SQLite"):
+            with self.assertRaisesRegex(
+                ValueError, "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
+            ):
                 local.resume_linked(self.source, database, yaml=self.yaml, postgres=postgres)
-            with self.assertRaisesRegex(ValueError, "deadline_at_ms requires unconfigured scalar SQLite"):
+            with self.assertRaisesRegex(
+                ValueError, "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
+            ):
                 local.rerun(self.source, database, ["join"], dry_run=True, yaml=self.yaml, postgres=postgres)
         self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 4)
         self.assertFalse(self.db.exists())
