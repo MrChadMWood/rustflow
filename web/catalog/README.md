@@ -574,7 +574,7 @@ completeness. The publisher will not replace different reader bytes.
 
 #### Publish a checked ordered delivery with its acknowledged history
 
-For the stock Linux SQLite format-80 checked/ordered route, use the same
+For the stock Linux SQLite checked/ordered route, use the same
 enrolled history profile and generation request above, plus the exact
 [cross-run capture delivery pins](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold):
 
@@ -594,9 +594,9 @@ The generation binds the archive manifests, capture window, confirmation,
 successor hold and exact bound check using one native read cut. The check
 verdict describes its checked version only, including when that version
 differs from the confirmed input. Optional source and target observation
-proofs use the same locators and checks as `export-capture`. If requested,
-their sources must be available on first publication; the detached reader
-needs only the sealed static files.
+proofs use the same separately verified reads as `export-capture`. If
+requested, their sources must be available on first publication; the
+detached reader needs only the sealed static files.
 
 Keep both original request files. The managed intent retains the digest of
 the exact capture profile bytes. Replay uses those original bytes (including
