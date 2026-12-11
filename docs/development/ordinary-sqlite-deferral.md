@@ -101,7 +101,7 @@ dedicated fixture database (`RUSTFLOW_TEST_POSTGRES_COOPERATIVE_DEFERRAL`).
 It checks rollback, half-witness refusal, stale fences, exact original ACK,
 default Hold and exactly one committed replacement claim. To exercise the
 installed boundary from the matching checkout and a compatible external
-wheel, use `python3.14 -IB tests/installed/ordinary_postgres_deferral.py "$wheel"`.
+wheel, use `python3.14 -B tests/installed/ordinary_postgres_deferral.py "$wheel"`.
 The fixture runs cached PostgreSQL 16.4 over a private socket and kills only
 its own installed runner. It includes a committed cooperative end whose
 reply is withheld, observing and preserving the record on fresh connections.
