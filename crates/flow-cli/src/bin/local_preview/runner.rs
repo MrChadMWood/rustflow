@@ -2563,21 +2563,45 @@ where
         }
     }
 
-    fn standard(&self) -> Result<&S> {
+    fn deferral_work(
+        &mut self,
+        id: &InvocationId,
+    ) -> Result<flow_store::native_task::local_preview::DeferralWork> {
         match self {
-            Self::Standard(store) => Ok(store),
-            Self::Postgres(_) => Err(Error::Contract),
+            Self::Standard(store) => Ok(store.deferral_store()?.local_preview_deferral_work(id)?),
+            Self::Postgres(worker) => worker.deferral_work(id),
         }
     }
 
-    fn deferral_store(&self) -> Result<&flow_store::native_task::SqliteTaskStore> {
-        self.standard()?.deferral_store()
+    fn claim_continuation(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        started: Instant,
+    ) -> Result<Option<(Admission, Vec<u8>)>> {
+        match self {
+            Self::Standard(store) => Ok(store
+                .deferral_store_mut()?
+                .claim_deferred_ordinary_preview(id, worker, child::LEASE_MS)?),
+            Self::Postgres(store) => store.claim_continuation(id, worker, started),
+        }
     }
 
-    fn deferral_store_mut(&mut self) -> Result<&mut flow_store::native_task::SqliteTaskStore> {
+    fn defer(
+        &mut self,
+        fence: &flow_model::native_task::Fence,
+        delay_ms: u32,
+        bytes: &[u8],
+        timing: Publication,
+    ) -> Result<()> {
+        timing.check()?;
         match self {
-            Self::Standard(store) => store.deferral_store_mut(),
-            Self::Postgres(_) => Err(Error::Contract),
+            Self::Standard(store) => store
+                .deferral_store_mut()?
+                .defer_ordinary_preview(fence, delay_ms, bytes)
+                .map(|_| ())
+                .map_err(|_| Error::CompletionUnknown),
+            Self::Postgres(worker) => worker.defer(fence, delay_ms, bytes, timing),
         }
     }
 }
@@ -2670,9 +2694,7 @@ where
         {
             return Ok(exchange_error);
         }
-        let cut = deferral
-            .map(|id| -> Result<_> { Ok(store.deferral_store()?.local_preview_deferral_work(id)?) })
-            .transpose()?;
+        let cut = deferral.map(|id| store.deferral_work(id)).transpose()?;
         for expired in store.expired()? {
             store.recover_expired(&expired)?;
         }
@@ -2704,19 +2726,16 @@ where
                 continue;
             }
             let started = Instant::now();
-            let ordinary = |store: &mut WorkerDb<S>| store.claim(&id, &worker, started, revision);
-            let claimed = if deferral.is_some() {
-                let route = if continuation == Some(&id) {
-                    authored_deferral::Route::Continuation
-                } else {
-                    authored_deferral::Route::OrdinaryReady
-                };
-                authored_deferral::claim(store.deferral_store_mut()?, &worker, entry, route)
-                    .map(|result| result.map(|(claim, phase)| (claim, Some(phase))))
+            let claimed = if continuation == Some(&id) {
+                store
+                    .claim_continuation(&id, &worker, started)
+                    .map(|claim| claim.map(|(claim, bytes)| (claim, Some(bytes))))
             } else {
-                ordinary(&mut store).map(|result| result.map(|claim| (claim, None)))
+                store
+                    .claim(&id, &worker, started, revision)
+                    .map(|claim| claim.map(|claim| (claim, None)))
             };
-            let (claim, phase) = match claimed {
+            let (claim, checkpoint) = match claimed {
                 Ok(Some(claim)) => claim,
                 Ok(None) => continue,
                 Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
@@ -2727,6 +2746,9 @@ where
                 }
                 Err(error) => return Err(error),
             };
+            let phase = deferral
+                .map(|_| authored_deferral::phase(entry, &claim, checkpoint))
+                .transpose()?;
             ran = true;
             let prepare = |timing: Preparation<'_>| {
                 if let Some(phase) = &phase {
@@ -2766,13 +2788,7 @@ where
             };
             let result = match prepared {
                 Ok((AttemptResult::Deferred { delay_ms, bytes }, timing)) => {
-                    timing.check().and_then(|()| {
-                        store
-                            .deferral_store_mut()?
-                            .defer_ordinary_preview(&claim.fence, delay_ms, &bytes)
-                            .map(|_| ())
-                            .map_err(|_| Error::CompletionUnknown)
-                    })
+                    store.defer(&claim.fence, delay_ms, &bytes, timing)
                 }
                 Ok((result, timing)) => {
                     let retry = if matches!(&result, AttemptResult::Retryable) {

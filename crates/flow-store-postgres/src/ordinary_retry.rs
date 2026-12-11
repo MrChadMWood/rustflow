@@ -154,7 +154,8 @@ fn check_retry_route(
     invocation: &LockedInvocation,
     placed: bool,
 ) -> Result<(), Error> {
-    if !invocation.ordinary || invocation.placement.is_some() != placed {
+    if !invocation.ordinary || invocation.checkpoint_v1 || invocation.placement.is_some() != placed
+    {
         return Err(Rejection::Conflict.into());
     }
     if preview_invocation(&invocation.invocation) {

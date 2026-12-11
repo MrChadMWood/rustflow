@@ -3,7 +3,7 @@
 The stock Linux wheel supports one authored checkpoint root in an unconfigured
 scalar Python SQLite DAG. Use ordinary `flow run`, `flow inspect`, `flow resume`
 and `flow cancel`, or their `flow_sdk.local` equivalents. See the
-[authored checkpoint example](../runbooks/ordinary-resume.md#resume-an-authored-sqlite-checkpoint).
+[authored checkpoint example](../runbooks/ordinary-resume.md#resume-an-authored-checkpoint).
 The declaration selects the contract, and task bodies use the installation's
 compatible Python.
 
@@ -26,8 +26,9 @@ An uncertain dispatch remains held; cooperative return does not attest to
 external effects or capture a Python stack.
 
 This route uses one or two workers with the existing bounded scalar exchange.
-It excludes PostgreSQL, YAML, placement, managed objects/artifacts, named and
-asset work, non-default trigger rules, loss-policy opt-ins and linked rerun.
+It excludes YAML, managed objects/artifacts, named and asset work, non-default
+trigger rules, loss-policy opt-ins and linked rerun. Configured SQLite placement
+has the narrower [replacement contract](../runbooks/ordinary-resume.md#resume-an-authored-checkpoint).
 `flow cancel poll --db poll.sqlite` cancels a waiting continuation without
 rewriting its ended attempt; cancellation during a dispatch follows the ordinary
 hold path. Database recovery conservatively refuses retained deferral evidence,
@@ -68,18 +69,42 @@ install the unchanged base with their own deltas.
   hooks and cached package bytecode. This trusts the installed engine,
   compatible runtime, and task source, as ordinary execution does.
 
-## Dedicated PostgreSQL prerequisite
+## Dedicated PostgreSQL
 
+On a dedicated PostgreSQL 16+ Unix-socket database, one unconfigured ordinary
+scalar Python root may use the same authored contract. Classified retry
+policies, RetrySafe replacement, YAML, placement, artifacts, linked rerun
+and restore are outside this PostgreSQL route. Use one or two local workers.
 The existing PostgreSQL worker checkpoint pins a versioned S3 object for
-RetrySafe replacement and excludes ordinary local preview. Cooperative
-deferral instead needs a native transaction on the bounded worker channel
-that closes the live fence and records the exact bytes and database-clock
-eligibility together. Both the ended attempt and the checkpoint record must
-exclude normal claims and detect a missing counterpart. The explicit
-continuation claim must recheck the exact authored root, cutoff, eligibility
-and fence history, returning the original bytes with the fresh admission
-after commit. Plan verification, passive inspection, cancellation and restore
-refusal need to recognize the same evidence before enabling the route.
+RetrySafe replacement and does not participate in cooperative deferral.
+
+The bounded acceptance owner locks the active deployment, placement head,
+invocation and active attempt, then samples the database clock. It commits the
+closed epoch-one fence, immutable checkpoint bytes and digest, database-clock
+eligibility, and the waiting state together. After either the record or the
+ended attempt is visible, neither ordinary discovery nor ordinary claim can
+offer a cold dispatch. The bounded continuation claim verifies both witnesses,
+the exact authored root, original cutoff and due time under native locks.
+The fresh admission and exact checkpoint are returned together after commit.
+Future wakes return incomplete without waiting. An unacknowledged end
+reopens through retained state, and lost live continuation authority follows
+the ordinary Hold path. A waiting cancellation preserves the ended fence.
+
+The PostgreSQL format now requires `invocation_state_v4`,
+`invocation_absolute_cutoff_v2`, the `checkpoint_v1` root pin, the ended
+attempt state, and the immutable `ordinary_deferral` evidence. Both the
+previous layout and a disabled deferral guard are refused on attach.
+
+`cooperative_deferral_closed_cut_and_competing_continuations` in
+`crates/flow-store-postgres/tests/local_preview_postgres.rs` uses a fresh
+dedicated fixture database (`RUSTFLOW_TEST_POSTGRES_COOPERATIVE_DEFERRAL`).
+It checks rollback, half-witness refusal, stale fences, exact original ACK,
+default Hold and exactly one committed replacement claim. To exercise the
+installed boundary from the matching checkout and a compatible external
+wheel, use `python3.14 -IB tests/installed/ordinary_postgres_deferral.py "$wheel"`.
+The fixture runs cached PostgreSQL 16.4 over a private socket and kills only
+its own installed runner. It includes a committed cooperative end whose
+reply is withheld, observing and preserving the record on fresh connections.
 
 ## Focused source verification
 

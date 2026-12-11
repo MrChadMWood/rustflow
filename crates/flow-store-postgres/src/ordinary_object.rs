@@ -637,7 +637,7 @@ pub(super) fn validate_completion(
     if let Some(plan) = read(tx, deployment)? {
         plan.validate_result(tx, invocation, completion, bundle, ordinary)?;
         return Ok(true);
-    } else if invocation.deadline_at_ms.is_some() {
+    } else if invocation.deadline_at_ms.is_some() || invocation.checkpoint_v1 {
         local_preview::validate_scalar_cutoff_result(
             tx, deployment, invocation, completion, bundle, ordinary,
         )?;

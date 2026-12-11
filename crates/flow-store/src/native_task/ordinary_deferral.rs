@@ -213,7 +213,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn valid_checkpoint(bytes: &[u8]) -> bool {
+pub(super) fn valid_checkpoint(bytes: &[u8]) -> bool {
     bytes.first() == Some(&b'{') && validate_canonical(bytes, CHECKPOINT_LIMITS).is_ok()
 }
 

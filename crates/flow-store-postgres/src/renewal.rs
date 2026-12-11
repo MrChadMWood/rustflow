@@ -18,6 +18,7 @@ pub(super) fn decide(
     }
     let invocation = lock_invocation(tx, &fence.invocation)?;
     let invocation = invocation.as_ref().ok_or(Rejection::Stale)?;
+    ordinary_deferral::validate_dispatch(tx, deployment, invocation)?;
     ordinary_object::check_cutoff_route(tx, deployment, invocation)?;
     let (attempt, now) = active_fence(tx, Some(invocation), fence)?;
     let deadline = cap_lease(

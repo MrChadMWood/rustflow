@@ -36,6 +36,7 @@ mod dispatch_gate;
 mod non_start;
 mod once;
 mod once_recovery;
+mod ordinary_deferral;
 mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
@@ -176,6 +177,7 @@ impl PostgresTasks {
         tx.batch_execute(include_str!("reconciliation.sql"))?;
         tx.batch_execute(include_str!("protected.sql"))?;
         tx.batch_execute(include_str!("worker_checkpoint.sql"))?;
+        tx.batch_execute(include_str!("ordinary_deferral.sql"))?;
         tx.execute(
             "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)",
             &[&deployment.incarnation],
@@ -384,6 +386,10 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.worker_checkpoint')
                    AND conname = 'worker_checkpoint_ref_v1' AND contype = 'c' AND convalidated)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.ordinary_deferral')
+                   AND conname = 'ordinary_deferral_v1' AND contype = 'c' AND convalidated)
+               AND to_regclass('flow_native_v1.invocation_checkpoint_root') IS NOT NULL
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.dispatch_gate_seal')
                    AND attname = 'original_hold_reason' AND NOT attisdropped)
@@ -404,12 +410,15 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
                    AND conname = 'attempt_ordinary_retry' AND contype = 'c')
-               AND 13 = (SELECT count(*) FROM pg_catalog.pg_attribute
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.attempt')
+                   AND conname = 'attempt_state_v2' AND contype = 'c' AND convalidated)
+               AND 14 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
-                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms') AND NOT attisdropped)
-               AND 5 = (SELECT count(*) FROM pg_catalog.pg_constraint
+                   AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
+               AND 6 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v3', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff') AND contype = 'c' AND convalidated)",
+                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_v1') AND contype = 'c' AND convalidated)",
             &[],
         )?
         .get(0);
@@ -441,7 +450,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
               THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
     )";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 3] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 6] = [
         (
             "close_object_graph_shared_ordered_v1",
             "flow_native_v1.close_object_graph()",
@@ -465,6 +474,30 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
             "CREATE TRIGGER accepted_outbox AFTER INSERT ON flow_native_v1.acceptance FOR EACH ROW EXECUTE FUNCTION flow_native_v1.enqueue_outcome()",
             include_str!("outbox.sql"),
             "flow_native_v1.acceptance",
+        ),
+        (
+            "protect_checkpoint_bytes",
+            "flow_native_v1.protect_ordinary_deferral()",
+            58,
+            "CREATE TRIGGER protect_checkpoint_bytes BEFORE DELETE OR UPDATE OR TRUNCATE ON flow_native_v1.ordinary_deferral FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.protect_ordinary_deferral()",
+            include_str!("ordinary_deferral.sql"),
+            "flow_native_v1.ordinary_deferral",
+        ),
+        (
+            "protect_ended_deferral",
+            "flow_native_v1.protect_ordinary_deferral()",
+            27,
+            "CREATE TRIGGER protect_ended_deferral BEFORE DELETE OR UPDATE ON flow_native_v1.attempt FOR EACH ROW WHEN ((old.state = 'deferred'::text)) EXECUTE FUNCTION flow_native_v1.protect_ordinary_deferral()",
+            include_str!("ordinary_deferral.sql"),
+            "flow_native_v1.attempt",
+        ),
+        (
+            "protect_checkpoint_root",
+            "flow_native_v1.protect_ordinary_deferral()",
+            19,
+            "CREATE TRIGGER protect_checkpoint_root BEFORE UPDATE ON flow_native_v1.invocation FOR EACH ROW WHEN ((old.checkpoint_v1 IS DISTINCT FROM new.checkpoint_v1)) EXECUTE FUNCTION flow_native_v1.protect_ordinary_deferral()",
+            include_str!("ordinary_deferral.sql"),
+            "flow_native_v1.invocation",
         ),
     ];
     for (name, procedure, events, definition, ddl, relation) in REQUIRED {
@@ -557,6 +590,7 @@ struct LockedInvocation {
     retry: Option<RetryPolicy>,
     ordinary: bool,
     deadline_at_ms: Option<i64>,
+    checkpoint_v1: bool,
 }
 
 fn cap_lease(lease_until_ms: i64, cutoff: Option<i64>) -> i64 {
@@ -581,7 +615,7 @@ fn read_invocation(
                 NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only,
-                deadline_at_ms
+                deadline_at_ms, checkpoint_v1
          FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
         &params(id),
     )?;
@@ -608,6 +642,7 @@ fn read_invocation(
             retry: ordinary_retry::decode_policy(row.try_get(11)?)?,
             ordinary: row.try_get(12)?,
             deadline_at_ms: row.try_get(13)?,
+            checkpoint_v1: row.try_get(14)?,
         })
     })
     .transpose()
@@ -806,7 +841,7 @@ impl TaskCommands for PostgresTasks {
         if id.run == preview_materialization::RUN {
             return Err(Rejection::Conflict.into());
         }
-        self.command(|tx| recover_expired_in(tx, id))
+        self.command(|tx| recover_expired_in(tx, &self.deployment, id))
     }
 
     fn cancel(&mut self, id: &InvocationId) -> Result<Cancellation, Error> {
@@ -826,7 +861,7 @@ impl TaskCommands for PostgresTasks {
             {
                 return Err(Rejection::Conflict.into());
             }
-            cancel_locked(tx, &invocation)
+            cancel_locked(tx, &self.deployment, &invocation)
         })
     }
 
@@ -840,10 +875,15 @@ impl TaskCommands for PostgresTasks {
     }
 }
 
-fn recover_expired_in(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<Recovery, Error> {
+fn recover_expired_in(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<Recovery, Error> {
     let Some(invocation) = lock_invocation(tx, id)? else {
         return Ok(Recovery::NotExpired);
     };
+    ordinary_deferral::validate_dispatch(tx, deployment, &invocation)?;
     match invocation.state.as_str() {
         "held" | "cancel_held" => {
             return Ok(if hold::exclusion_released(tx, id)? {
@@ -881,9 +921,11 @@ fn lookup_receipt(
 
 fn cancel_locked(
     tx: &mut Transaction<'_>,
+    deployment: &Deployment,
     invocation: &LockedInvocation,
 ) -> Result<Cancellation, Error> {
     let id = &invocation.invocation.id;
+    ordinary_deferral::validate_dispatch(tx, deployment, invocation)?;
     if matches!(invocation.state.as_str(), "held" | "cancel_held")
         && hold::exclusion_released(tx, id)?
     {
@@ -893,7 +935,7 @@ fn cancel_locked(
         "complete" => Ok(Cancellation::AlreadyAccepted),
         "cancelled" => Ok(Cancellation::CancelledBeforeDispatch),
         "cancel_held" => Ok(Cancellation::HeldForRecovery),
-        "ready" if invocation.epoch == 0 => {
+        "deferral_waiting" | "ready" if invocation.epoch == 0 || invocation.checkpoint_v1 => {
             set_invocation_state(tx, id, "cancelled")?;
             Ok(Cancellation::CancelledBeforeDispatch)
         }

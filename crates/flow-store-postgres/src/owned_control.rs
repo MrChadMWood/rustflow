@@ -34,6 +34,7 @@ pub use db_host_registration::{
     RegistrationPins, RegistrationSelection, RetainedRegistration, register_db_host_once,
     register_retained_db_host_once,
 };
+pub use preview::PreviewSchedule;
 #[cfg(feature = "remote-pg-startup")]
 mod remote;
 #[cfg(feature = "remote-pg-startup")]

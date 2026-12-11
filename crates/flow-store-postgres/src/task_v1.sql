@@ -67,9 +67,9 @@ CREATE TABLE flow_native_v1.invocation (
     ))),
     PRIMARY KEY (run, revision, task),
     CONSTRAINT invocation_no_preview_materialization CHECK (run <> 'local-materialization-v1'),
-    CONSTRAINT invocation_absolute_cutoff CHECK (deadline_at_ms IS NULL OR (
+    CONSTRAINT invocation_absolute_cutoff_v2 CHECK (deadline_at_ms IS NULL OR (
         deadline_at_ms > 0 AND run = 'local-preview-v1' AND definition = revision
-        AND epoch <= 1 AND placement IS NULL AND ordinary_retry_delay_ms IS NULL
+        AND (epoch <= 1 OR checkpoint_v1) AND placement IS NULL AND ordinary_retry_delay_ms IS NULL
         AND NOT retry_safe AND scope_count = 0
         AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
         AND consumption_contract IS NULL AND protected_consumption IS NULL
@@ -90,10 +90,24 @@ CREATE TABLE flow_native_v1.invocation (
             AND NOT gated_dispatch AND NOT once_only
         ))
     ),
-    -- Refuse readers that do not enforce the ordinary retry budget.
-    CONSTRAINT invocation_state_v3 CHECK (state IN ('ready', 'retry_waiting', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
+    checkpoint_v1 boolean NOT NULL DEFAULT false,
+    CONSTRAINT invocation_checkpoint_v1 CHECK (
+        (state <> 'deferral_waiting' OR (checkpoint_v1 AND epoch = 1))
+        AND (NOT checkpoint_v1 OR (
+            run = 'local-preview-v1' AND definition = revision
+            AND cardinality(predecessors) = 0 AND epoch <= 2
+            AND (epoch = 0 OR state <> 'ready')
+            AND placement IS NULL AND ordinary_retry_delay_ms IS NULL
+            AND NOT retry_safe AND scope_count = 0 AND NOT named_only AND named_returns IS NULL
+            AND protected_binding IS NULL AND required_outputs IS NULL AND capture_contract IS NULL
+            AND consumption_contract IS NULL AND protected_consumption IS NULL
+            AND NOT gated_dispatch AND NOT once_only
+        ))
+    ),
+    CONSTRAINT invocation_state_v4 CHECK (state IN ('ready', 'retry_waiting', 'deferral_waiting', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
 );
 
+CREATE UNIQUE INDEX invocation_checkpoint_root ON flow_native_v1.invocation (checkpoint_v1) WHERE checkpoint_v1;
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only;
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
@@ -111,7 +125,11 @@ CREATE TABLE flow_native_v1.attempt (
     deadline_ms bigint NOT NULL,
     placement_revision bigint REFERENCES flow_native_v1.placement_policy (revision),
     dispatch_gate text CHECK (dispatch_gate IN ('reserved', 'authorized', 'sealed_without_authorization')),
-    state text NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'expired', 'held', 'complete', 'retry_scheduled')),
+    state text NOT NULL DEFAULT 'active',
+    CONSTRAINT attempt_state_v2 CHECK (
+        state IN ('active', 'expired', 'held', 'complete', 'retry_scheduled')
+        OR (state = 'deferred' AND epoch = 1 AND placement_revision IS NULL AND dispatch_gate IS NULL)
+    ),
     retry_recorded_ms bigint,
     retry_eligible_ms bigint,
     CONSTRAINT attempt_ordinary_retry CHECK (

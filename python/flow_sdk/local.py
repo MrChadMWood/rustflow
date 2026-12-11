@@ -247,7 +247,7 @@ class _Defer:
 def defer(*, delay_ms, checkpoint):
     """Return a cooperative end from the first dispatch of a checkpoint_v1 task.
 
-    Use with a local SQLite task declaring ``deferral="checkpoint_v1"``. Pass a delay of
+    Use with a supported local task declaring ``deferral="checkpoint_v1"``. Pass a delay of
     1–60,000 ms and a canonical JSON object as bytes (up to 2,048 bytes).
     The engine validates the request after the task returns.
     """
@@ -294,7 +294,7 @@ def task(
     before admission reports ``deadline_expired``; an interrupted
     deadline-bound claim stays held.
 
-    For explicit SQLite deferral, use literal ``deferral="checkpoint_v1"``
+    For explicit cooperative deferral, use literal ``deferral="checkpoint_v1"``
     on exactly one scalar root with signature ``(*, checkpoint)``. The
     initial dispatch receives ``None`` and may return ``defer(...)``. A
     continuation receives the exact checkpoint bytes, not a decoded object.
@@ -389,7 +389,7 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
         if option == "deferral":
             if not allow_deferral:
                 raise _declaration_error(
-                    value, "deferral requires scalar Python execution on SQLite"
+                    value, "deferral requires a supported scalar Python run or resume"
                 )
             if (
                 option in seen or not isinstance(value, ast.Constant)
@@ -1509,9 +1509,14 @@ def _execution_request(
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(
         source, yaml=yaml, config=config,
-        allow_deferral=(unconfigured_scalar_sqlite or placed_scalar_sqlite)
+        allow_deferral=(unconfigured_scalar_sqlite or placed_scalar_sqlite
+                        or unconfigured_scalar_postgres)
         and max_attempts is None,
     )
+    if (unconfigured_scalar_postgres
+            and any("deferral" in entry for entry in plan["tasks"])
+            and any("retry" in entry for entry in plan["tasks"])):
+        raise ValueError("PostgreSQL checkpoint deferral does not support classified retry")
     if yaml is not None and command not in ("run", "resume"):
         _reject_all_done(plan["tasks"])
         if any("retry" in entry for entry in plan["tasks"]):

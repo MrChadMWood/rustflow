@@ -4,7 +4,11 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
-       i.output_contract = $5 AS artifacts,
+       i.output_contract = $5 AS artifacts, i.checkpoint_v1,
+       (f.state IS NOT DISTINCT FROM 'deferred' OR EXISTS (
+            SELECT 1 FROM flow_native_v1.ordinary_deferral d
+            WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
+        )) AS deferral_witness,
        (i.definition = i.revision AND CASE WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
@@ -19,7 +23,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
         AND (i.deadline_at_ms IS NULL OR (i.deadline_at_ms > 0 AND (
             $6::text IS NOT NULL OR ($8::boolean AND i.output_contract = $1
-                AND i.epoch <= 1 AND NOT i.retry_safe AND i.ordinary_retry_delay_ms IS NULL
+                AND (i.epoch <= 1 OR i.checkpoint_v1) AND NOT i.retry_safe AND i.ordinary_retry_delay_ms IS NULL
                 AND NOT i.named_only AND i.named_returns IS NULL))))
         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
                         WHERE (d.run, d.revision, d.task) = (i.run, i.revision, i.task))

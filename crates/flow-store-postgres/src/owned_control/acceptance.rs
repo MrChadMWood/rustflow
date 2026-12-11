@@ -14,6 +14,19 @@ pub struct CompletionDeadlines {
 }
 
 impl Acceptance {
+    pub fn defer_ordinary_preview(
+        &mut self,
+        fence: &Fence,
+        delay_ms: u32,
+        bytes: &[u8],
+        until: Instant,
+    ) -> Result<flow_store::native_task::DeferredOrdinary, Error> {
+        ordinary_deferral::validate_end(fence, delay_ms, bytes)?;
+        self.0.command(until, |tx, deployment| {
+            ordinary_deferral::end(tx, deployment, fence, delay_ms, bytes)
+        })
+    }
+
     #[cfg(any(test, feature = "unix-control"))]
     pub fn attach(
         path: &Path,

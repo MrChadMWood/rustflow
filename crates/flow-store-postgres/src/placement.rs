@@ -6,6 +6,7 @@ pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
     PreviewRetry(Option<RetryPolicy>),
     PreviewCutoff(Option<i64>),
+    PreviewDeferral(Option<i64>),
     Once {
         gated: bool,
     },
@@ -209,6 +210,9 @@ pub(super) fn publish_locked(
     bytes: &[u8],
     installed_preview: bool,
 ) -> Result<i64, Error> {
+    if ordinary_deferral::has_evidence(tx)? {
+        return Err(Rejection::Conflict.into());
+    }
     for (incarnation, worker) in &snapshot.workers {
         validate(registered_slot(tx, deployment, incarnation)? == worker.slot)?;
     }
@@ -256,11 +260,18 @@ pub(super) fn submit_bound_in(
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
     let preview = matches!(
         &pin,
-        Some(CompletionPin::PreviewRetry(_) | CompletionPin::PreviewCutoff(_))
+        Some(
+            CompletionPin::PreviewRetry(_)
+                | CompletionPin::PreviewCutoff(_)
+                | CompletionPin::PreviewDeferral(_)
+        )
     );
+    let checkpoint = matches!(&pin, Some(CompletionPin::PreviewDeferral(_)));
     let (retry, cutoff) = match &pin {
         Some(CompletionPin::PreviewRetry(retry)) => (*retry, None),
-        Some(CompletionPin::PreviewCutoff(cutoff)) => (None, *cutoff),
+        Some(CompletionPin::PreviewCutoff(cutoff) | CompletionPin::PreviewDeferral(cutoff)) => {
+            (None, *cutoff)
+        }
         _ => (None, None),
     };
     validate(retry.is_none_or(|policy| policy.is_valid() && !policy.is_extended()))?;
@@ -292,6 +303,7 @@ pub(super) fn submit_bound_in(
             CompletionPin::PreviewRetry(_)
             | CompletionPin::Named(_)
             | CompletionPin::PreviewCutoff(_)
+            | CompletionPin::PreviewDeferral(_)
             | CompletionPin::Checked(_)
             | CompletionPin::LateReported,
         )
@@ -300,10 +312,10 @@ pub(super) fn submit_bound_in(
     let [run, rev, task] = params(&invocation.id);
     let scope_count = writes.map_or(0, |set| set.scopes().len() as i32);
     let written = tx.execute(
-                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only, deadline_at_ms)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) ON CONFLICT (run, revision, task) DO NOTHING",
+                "INSERT INTO flow_native_v1.invocation (run, revision, task, definition, inputs, output_contract, retry_safe, placement, predecessors, scope_count, required_outputs, capture_contract, consumption_contract, protected_binding, protected_consumption, gated_dispatch, once_only, ordinary_retry_delay_ms, named_returns, named_only, deadline_at_ms, checkpoint_v1)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) ON CONFLICT (run, revision, task) DO NOTHING",
                 &[run, rev, task, &invocation.definition, &invocation.inputs, &invocation.output_contract,
-                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some(), &cutoff],
+                   &(invocation.loss_policy == LossPolicy::RetrySafe), &placement, &predecessors, &scope_count, &output_contract, &capture_contract, &consumption_contract, &protected_binding, &protected_consumption, &gated_dispatch, &once_only, &delay, &named, &named.is_some(), &cutoff, &checkpoint],
             )?;
     if written == 0 {
         let prior = lock_invocation(tx, &invocation.id)?.ok_or(Error::Invariant)?;
@@ -315,6 +327,7 @@ pub(super) fn submit_bound_in(
             || prior.retry != retry
             || named_returns::read_raw(tx, &invocation.id)?.as_deref() != named
             || prior.deadline_at_ms != cutoff
+            || prior.checkpoint_v1 != checkpoint
             || (preview && !prior.ordinary)
             || !write_scope::matches_declaration(tx, &invocation.id, writes)?
             || protected::read_binding(tx, &invocation.id)?.as_deref() != protected_binding

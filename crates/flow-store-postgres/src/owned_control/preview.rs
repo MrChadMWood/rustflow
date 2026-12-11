@@ -3,9 +3,14 @@
 use super::*;
 use flow_model::preview_submission::{PreviewSubmission, validate_scalar_preview_plan};
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
+    DeferralWork, MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
 };
 use std::collections::BTreeMap;
+
+pub struct PreviewSchedule<'a> {
+    pub deadlines: &'a BTreeMap<String, i64>,
+    pub checkpoint_root: Option<&'a InvocationId>,
+}
 
 impl Control {
     /// Bind a launcher owner before any worker can claim. Fresh schema and
@@ -16,11 +21,20 @@ impl Control {
         config: &Config,
         tasks: &[PreviewSubmission<'_>],
         inputs: Option<&OrdinaryInputBindings>,
-        deadlines: &BTreeMap<String, i64>,
+        schedule: PreviewSchedule<'_>,
         fresh: bool,
         until: Instant,
     ) -> Result<Self, Error> {
-        validate_scalar_preview_plan(tasks)?;
+        let PreviewSchedule {
+            deadlines,
+            checkpoint_root,
+        } = schedule;
+        if let Some(root) = checkpoint_root {
+            validate(inputs.is_none())?;
+            ordinary_deferral::validate_plan(tasks, deadlines, root)?;
+        } else {
+            validate_scalar_preview_plan(tasks)?;
+        }
         validate(
             tasks[0].invocation.id.run == RUN
                 && tasks[0].invocation.output_contract == output_contract()
@@ -46,7 +60,14 @@ impl Control {
                 WRITE_SETTINGS,
                 |tx| {
                     let deployment = local_preview::initialize_preview(tx, None)?;
-                    local_preview::submit_plan_in(tx, &deployment, tasks, inputs, deadlines)?;
+                    local_preview::submit_plan_in(
+                        tx,
+                        &deployment,
+                        tasks,
+                        inputs,
+                        deadlines,
+                        checkpoint_root,
+                    )?;
                     Ok(deployment)
                 },
             )?
@@ -59,7 +80,14 @@ impl Control {
                     local_preview::require_preview_server(tx)?;
                     let deployment = local_preview::preview_deployment(tx)?;
                     verify_attach_format(tx)?;
-                    local_preview::verify_plan_in(tx, &deployment, tasks, inputs, deadlines)?;
+                    local_preview::verify_plan_in(
+                        tx,
+                        &deployment,
+                        tasks,
+                        inputs,
+                        deadlines,
+                        checkpoint_root,
+                    )?;
                     Ok(deployment)
                 },
             )?
@@ -92,6 +120,29 @@ impl Control {
         })
     }
 
+    pub fn preview_deferral_work(
+        &mut self,
+        root: &InvocationId,
+        until: Instant,
+    ) -> Result<DeferralWork, Error> {
+        self.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            ordinary_deferral::work(tx, deployment, root)
+        })
+    }
+
+    pub fn claim_preview_continuation(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        until: Instant,
+    ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
+        self.command(until, |tx, deployment| {
+            ordinary_deferral::claim(tx, deployment, id, worker, lease_ms)
+        })
+    }
+
     pub fn preview_expired(&mut self, until: Instant) -> Result<Vec<InvocationId>, Error> {
         self.snapshot(until, |tx, _| {
             require_active_snapshot(tx)?;
@@ -105,7 +156,9 @@ impl Control {
         until: Instant,
     ) -> Result<Recovery, Error> {
         validate(id.run == RUN && id.is_valid())?;
-        self.command(until, |tx, _| recover_expired_in(tx, id))
+        self.command(until, |tx, deployment| {
+            recover_expired_in(tx, deployment, id)
+        })
     }
 
     pub fn preview_has_work(&mut self, until: Instant) -> Result<bool, Error> {

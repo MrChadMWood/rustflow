@@ -39,7 +39,8 @@ Activation under a new incarnation holds pending retries without rewriting
 their audits and does not rebind the preview marker; it is not a preview restart.
 
 The native attach check requires the retry columns and constraints including
-`invocation_state_v3`. Earlier layouts are not reinterpreted or upgraded in
+`invocation_state_v4`, which also reserves a separate cooperative deferral
+state. Earlier layouts are not reinterpreted or upgraded in
 place. This does not implement backoff, jitter, arbitrary exception retry,
 external-effect replay, or general continuation.
 

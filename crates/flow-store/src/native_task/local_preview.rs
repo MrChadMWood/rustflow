@@ -30,6 +30,12 @@ pub const MAX_ARTIFACT_BYTES: u64 = 2048;
 #[doc(hidden)]
 pub const MAX_AUTHORED_CHECKPOINT_BYTES: usize = 2048;
 
+#[doc(hidden)]
+pub fn valid_authored_checkpoint(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_AUTHORED_CHECKPOINT_BYTES
+        && super::ordinary_deferral::valid_checkpoint(bytes)
+}
+
 /// Pin the canonical map of ordinary keyword inputs separately from control edges.
 pub fn input_bindings_digest(inputs: &BTreeMap<String, String>) -> Result<String> {
     let mut bytes = b"rustflow/local-preview/bindings/v1\0".to_vec();

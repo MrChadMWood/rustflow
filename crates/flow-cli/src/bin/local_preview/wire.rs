@@ -377,10 +377,7 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
-        plan.validate_deferral(matches!(
-            ordinary_execution,
-            Some(OrdinaryExecution::Sqlite)
-        ))?;
+        plan.validate_deferral(ordinary_execution)?;
         #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
             return Err(Error::Contract);
@@ -462,13 +459,21 @@ impl Plan {
         Ok(plan)
     }
 
-    fn validate_deferral(&self, ordinary_sqlite: bool) -> Result<()> {
+    fn validate_deferral(&self, ordinary: Option<OrdinaryExecution>) -> Result<()> {
         let mut opted_in = self.tasks.iter().filter(|task| task.deferral.is_some());
         let Some(root) = opted_in.next() else {
             return Ok(());
         };
-        if !ordinary_sqlite
-            || !flow_store::native_task::SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL
+        let supported = match ordinary {
+            Some(OrdinaryExecution::Sqlite) => {
+                flow_store::native_task::SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL
+            }
+            Some(OrdinaryExecution::Postgres) => {
+                self.placement.is_none() && self.tasks.iter().all(|task| task.retry.is_none())
+            }
+            None => false,
+        };
+        if !supported
             || !root.inputs.is_empty()
             || !root.after.is_empty()
             || opted_in.next().is_some()

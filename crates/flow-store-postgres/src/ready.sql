@@ -4,6 +4,8 @@ WITH candidates AS MATERIALIZED (
     FROM flow_native_v1.invocation i
     WHERE i.state IN ('ready', 'retry_waiting') AND i.protected_binding IS NULL AND NOT i.once_only
       AND i.run <> 'local-materialization-v1'
+      AND NOT EXISTS (SELECT 1 FROM flow_native_v1.ordinary_deferral d WHERE (d.run,d.revision,d.task)=(i.run,i.revision,i.task))
+      AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt a WHERE (a.run,a.revision,a.task)=(i.run,i.revision,i.task) AND a.state='deferred')
       AND (i.run, i.revision, i.task) > ($1, $2, $3)
     ORDER BY i.run, i.revision, i.task LIMIT $4
 )

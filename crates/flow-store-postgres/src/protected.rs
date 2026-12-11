@@ -8,6 +8,7 @@ use flow_model::{
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
+    DeferredOrdinary(&'a mut Option<Vec<u8>>),
     PreviewMaterialization,
     Protected(ProtectedClaim<'a>),
     Once { gated: bool },
@@ -199,7 +200,12 @@ impl<'a> ClaimRequest<'a> {
             route,
         } = self;
         let materialization = matches!(&route, ClaimRoute::PreviewMaterialization);
+        let mut checkpoint = None;
         let (protected, once_only, gated) = match route {
+            ClaimRoute::DeferredOrdinary(bytes) => {
+                checkpoint = Some(bytes);
+                (None, false, false)
+            }
             ClaimRoute::Ordinary | ClaimRoute::PreviewMaterialization => (None, false, false),
             ClaimRoute::Protected(claim) => {
                 let gated = claim.gated;
@@ -210,11 +216,26 @@ impl<'a> ClaimRequest<'a> {
         let ordered = protected.as_ref().is_some_and(|claim| claim.ordered);
         let policy = placement::lock_head_state(tx, false)?;
         let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
-        let Some(invocation) = lock_invocation(tx, id)?
-            .filter(|inv| matches!(inv.state.as_str(), "ready" | "retry_waiting"))
-        else {
+        let Some(invocation) = lock_invocation(tx, id)? else {
             return Ok(None);
         };
+        if checkpoint.is_some() {
+            if !invocation.checkpoint_v1 {
+                return Err(Rejection::Conflict.into());
+            }
+            if invocation.state != "deferral_waiting" {
+                return Ok(None);
+            }
+        } else {
+            if !matches!(invocation.state.as_str(), "ready" | "retry_waiting")
+                || ordinary_deferral::bound(tx, id)?
+            {
+                return Ok(None);
+            }
+            if invocation.checkpoint_v1 {
+                ordinary_deferral::validate_dispatch(tx, deployment, &invocation)?;
+            }
+        }
         if !invocation.invocation.is_valid() {
             return Err(Error::Invariant);
         }
@@ -297,9 +318,20 @@ impl<'a> ClaimRequest<'a> {
         {
             return Ok(None);
         }
-        if !ordinary_retry::claimable(tx, &invocation, deployment, &policy, scoped)? {
+        let checkpoint_bytes = if checkpoint.is_some() {
+            if policy.revision.is_some() || policy.installed_preview || scoped {
+                return Err(Rejection::Conflict.into());
+            }
+            let Some(bytes) = ordinary_deferral::claimed_checkpoint(tx, deployment, &invocation)?
+            else {
+                return Ok(None);
+            };
+            Some(bytes)
+        } else if ordinary_retry::claimable(tx, &invocation, deployment, &policy, scoped)? {
+            None
+        } else {
             return Ok(None);
-        }
+        };
         let epoch = invocation.epoch.checked_add(1).ok_or(Error::Invariant)?;
         if let Some((operation, applications)) = retained
             && !reserve_keys(tx, id, epoch, &operation, &applications)?
@@ -320,6 +352,9 @@ impl<'a> ClaimRequest<'a> {
         };
         if once_only {
             once::retain(tx, id, &deployment.namespace, &attempt)?;
+        }
+        if let Some(checkpoint) = checkpoint {
+            *checkpoint = checkpoint_bytes;
         }
         Ok(Some(Admission {
             fence: Fence {
@@ -348,6 +383,9 @@ pub(super) fn insert_claim(
     scoped: bool,
 ) -> Result<Option<InsertedClaim>, Error> {
     let id = &invocation.invocation.id;
+    if scoped && (invocation.checkpoint_v1 || ordinary_deferral::bound(tx, id)?) {
+        return Err(Rejection::Conflict.into());
+    }
     let [run, rev, task] = params(id);
     let now = clock_ms(tx)?;
     let deadline = cap_lease(now + i64::from(lease_ms), invocation.deadline_at_ms);

@@ -709,6 +709,7 @@ impl<'a> PreparedAcceptance<'a> {
         // Sample the database clock *after* the source lock wait, not before it.
         let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
         let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
+        ordinary_deferral::validate_dispatch(tx, deployment, invocation)?;
         let contract = named_returns::read_contract(tx, id)?;
         match (&contract, &named) {
             (Some(contract), Some(named)) => {

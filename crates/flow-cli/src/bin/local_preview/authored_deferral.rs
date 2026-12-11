@@ -6,14 +6,8 @@ use super::{
     },
     Deadline, Error, LEASE_MS, Launch, PIPE_LIMIT, Result, exchange,
 };
-use flow_model::{
-    identity::hex,
-    native_task::{Admission, TaskCommands},
-    release::decode_hex,
-};
-use flow_store::native_task::{
-    SqliteTaskStore, local_preview::MAX_AUTHORED_CHECKPOINT_BYTES as CHECKPOINT_LIMIT,
-};
+use flow_model::{identity::hex, native_task::Admission, release::decode_hex};
+use flow_store::native_task::local_preview::MAX_AUTHORED_CHECKPOINT_BYTES as CHECKPOINT_LIMIT;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -22,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+#[cfg(test)]
+use {flow_model::native_task::TaskCommands, flow_store::native_task::SqliteTaskStore};
 
 const MODULE: &str = "flow_sdk._local_deferral_worker";
 
@@ -124,8 +120,9 @@ fn send(python: &Path, frame: &serde_json::Value, live: impl Fn() -> bool) -> Re
     )
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
-pub(in super::super) enum Route {
+enum Route {
     OrdinaryReady,
     Continuation,
 }
@@ -167,48 +164,25 @@ enum ValidatedStatus {
     Validated,
 }
 
-/// The claim, not the readiness hint, determines the phase and gives custody
-/// of the checkpoint. No ordinary claim may substitute for a lost private one.
-pub(in super::super) fn claim(
-    store: &mut SqliteTaskStore,
-    worker: &str,
+/// Only the admitted fence and native checkpoint bytes determine the phase.
+pub(in super::super) fn phase(
     entry: &Entry<'_>,
-    route: Route,
-) -> Result<Option<(Admission, Phase)>> {
-    let id = &entry.invocation.id;
+    admission: &Admission,
+    checkpoint: Option<Vec<u8>>,
+) -> Result<Phase> {
     let opted_in = entry.task.deferral.is_some();
-    let claimed = match route {
-        Route::Continuation => {
-            if !opted_in {
-                return Err(Error::Contract);
-            }
-            let Some((claim, bytes)) =
-                store.claim_deferred_ordinary_preview(id, worker, LEASE_MS)?
-            else {
-                return Ok(None);
-            };
-            if claim.fence.epoch <= 1 || !(1..=CHECKPOINT_LIMIT).contains(&bytes.len()) {
-                return Err(Error::Native);
-            }
-            (claim, Phase::Continuation(bytes))
+    match (checkpoint, opted_in, admission.fence.epoch) {
+        (Some(bytes), true, epoch)
+            if epoch > 1 && (1..=CHECKPOINT_LIMIT).contains(&bytes.len()) =>
+        {
+            Ok(Phase::Continuation(bytes))
         }
-        Route::OrdinaryReady => {
-            let Some(claim) = store.claim(id, worker, LEASE_MS)? else {
-                return Ok(None);
-            };
-            let phase = if !opted_in {
-                Phase::Ordinary
-            } else if claim.fence.epoch == 1 {
-                Phase::First
-            } else {
-                // Native ordinary claim positively checked a classified retry
-                // prefix without deferral. This is not a continuation fallback.
-                Phase::ClassifiedRetry
-            };
-            (claim, phase)
-        }
-    };
-    Ok(Some(claimed))
+        (None, false, _) => Ok(Phase::Ordinary),
+        (None, true, 1) => Ok(Phase::First),
+        // SQLite's ordinary claim verified a classified retry prefix.
+        (None, true, _) if entry.task.retry.is_some() => Ok(Phase::ClassifiedRetry),
+        _ => Err(Error::Native),
+    }
 }
 
 pub(in super::super) enum Phase {
@@ -311,9 +285,19 @@ fn step(
 ) -> Result<Transition> {
     use super::super::{Publication, finish};
     let started = Instant::now();
-    let Some((claim, phase)) = claim(store, worker, entry, route)? else {
+    let id = &entry.invocation.id;
+    let admitted = match route {
+        Route::Continuation => store
+            .claim_deferred_ordinary_preview(id, worker, LEASE_MS)?
+            .map(|(claim, bytes)| (claim, Some(bytes))),
+        Route::OrdinaryReady => store
+            .claim(id, worker, LEASE_MS)?
+            .map(|claim| (claim, None)),
+    };
+    let Some((claim, checkpoint)) = admitted else {
         return Ok(Transition::NoClaim);
     };
+    let phase = phase(entry, &claim, checkpoint)?;
     let value = match execute(
         store,
         python,

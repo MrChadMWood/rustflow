@@ -78,6 +78,222 @@ fn state<'a>(tasks: &'a [TaskSnapshot], name: &str) -> &'a TaskState {
 
 mod configured_placement;
 
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn cooperative_deferral_closed_cut_and_competing_continuations() {
+    use std::collections::BTreeMap;
+
+    const CHECKPOINT: &[u8] = br#"{"cursor":7}"#;
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_COOPERATIVE_DEFERRAL").unwrap();
+    let mut admin = connect(&url);
+    let mut first = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let deployment = first.deployment().clone();
+    let worker = call(first.register_worker("original"));
+    let mut second = call(PostgresTasks::open_local_preview(connect(&url)));
+    let other = call(second.register_worker("replacement"));
+    let [root, independent, loss] = ["root", "independent", "loss"].map(task);
+    let submissions = [&root, &independent, &loss].map(|invocation| PreviewSubmission {
+        invocation,
+        predecessors: &[],
+        retry: None,
+    });
+    let cutoff: i64 = admin
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 15000",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    call(first.submit_local_preview_deferral_plan(
+        &submissions,
+        &BTreeMap::from([("root".into(), cutoff)]),
+        &root.id,
+    ));
+    assert!(first.verify_local_preview_plan(&submissions).is_err());
+    let original = call(first.claim(&root.id, &worker, 60_000)).unwrap();
+    assert_eq!(original.lease_until_ms, cutoff);
+    let fence = original.fence;
+    assert!(
+        first
+            .defer_ordinary_preview(&fence, 60_000, CHECKPOINT)
+            .is_err()
+    );
+    assert!(
+        first
+            .defer_ordinary_preview(&fence, 1, br#"{"cursor": 7}"#)
+            .is_err()
+    );
+    assert!(first.record_preview_retry(&fence).is_err());
+
+    admin.batch_execute("ALTER TABLE flow_native_v1.invocation ADD CONSTRAINT fixture_no_end CHECK (state <> 'deferral_waiting')").unwrap();
+    assert!(
+        first
+            .defer_ordinary_preview(&fence, 1500, CHECKPOINT)
+            .is_err()
+    );
+    let count: i64 = admin
+        .query_one("SELECT count(*) FROM flow_native_v1.ordinary_deferral", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 0);
+    assert_eq!(call(first.renew(&fence, 60_000)), cutoff);
+    admin
+        .batch_execute("ALTER TABLE flow_native_v1.invocation DROP CONSTRAINT fixture_no_end")
+        .unwrap();
+
+    let ack = call(first.defer_ordinary_preview(&fence, 1500, CHECKPOINT));
+    assert_eq!(ack.writer, fence);
+    assert_eq!(
+        ack,
+        call(second.defer_ordinary_preview(&fence, 1500, CHECKPOINT))
+    );
+    assert!(
+        second
+            .defer_ordinary_preview(&fence, 1501, CHECKPOINT)
+            .is_err()
+    );
+    assert!(matches!(
+        first.renew(&fence, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(
+        first
+            .complete(&Completion {
+                fence: fence.clone(),
+                commit: "late-first".into(),
+                status: OutcomeStatus::Failed,
+                outcome: failed_outcome(),
+            })
+            .is_err()
+    );
+    assert!(
+        matches!(state(&call(second.local_preview_snapshot()), "root"),
+        TaskState::Deferred { eligible_at_ms } if *eligible_at_ms == ack.eligible_at_ms)
+    );
+    assert!(call(second.claim_deferred_ordinary_preview(&root.id, &other, 60_000)).is_none());
+    succeed(
+        &mut second,
+        call(first.claim(&independent.id, &worker, 60_000)).unwrap(),
+        ReturnValue::Bool(false),
+    );
+    let lost = call(first.claim(&loss.id, &worker, 1)).unwrap().fence;
+    thread::sleep(Duration::from_millis(10));
+    assert_eq!(call(second.recover_expired(&loss.id)), Recovery::Held);
+    assert!(call(second.claim(&loss.id, &other, 60_000)).is_none());
+    assert!(second.defer_ordinary_preview(&lost, 1, CHECKPOINT).is_err());
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut admin, &deployment),
+        Err(Error::UnsupportedFormat)
+    ));
+
+    // Simulate an unsupported torn cut in either direction. Deliberately
+    // remove the schedule and opt-in from the invocation so only the one
+    // surviving half can keep it off the otherwise ordinary ready path.
+    let patch = |admin: &mut Client, statement: &str| {
+        admin
+            .batch_execute(&format!(
+                "BEGIN;
+             ALTER TABLE flow_native_v1.invocation DISABLE TRIGGER protect_checkpoint_root;
+             ALTER TABLE flow_native_v1.attempt DISABLE TRIGGER protect_ended_deferral;
+             ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes;
+             {statement}
+             ALTER TABLE flow_native_v1.ordinary_deferral ENABLE TRIGGER protect_checkpoint_bytes;
+             ALTER TABLE flow_native_v1.attempt ENABLE TRIGGER protect_ended_deferral;
+             ALTER TABLE flow_native_v1.invocation ENABLE TRIGGER protect_checkpoint_root;
+             COMMIT;"
+            ))
+            .unwrap();
+    };
+    patch(
+        &mut admin,
+        "CREATE TEMP TABLE saved_checkpoint AS SELECT * FROM flow_native_v1.ordinary_deferral;
+        DELETE FROM flow_native_v1.ordinary_deferral;
+        UPDATE flow_native_v1.invocation SET checkpoint_v1=false, state='ready' WHERE task='root';",
+    );
+    let assert_cold_refused = |store: &mut PostgresTasks| {
+        assert!(!call(store.ready(None, 64)).ready.contains(&root.id));
+        assert!(call(store.claim(&root.id, &other, 60_000)).is_none());
+        assert!(store.local_preview_snapshot().is_err());
+    };
+    assert_cold_refused(&mut second);
+    patch(
+        &mut admin,
+        "INSERT INTO flow_native_v1.ordinary_deferral SELECT * FROM saved_checkpoint;
+        UPDATE flow_native_v1.attempt SET state='held' WHERE task='root';",
+    );
+    assert_cold_refused(&mut second);
+    patch(&mut admin, "UPDATE flow_native_v1.attempt SET state='deferred' WHERE task='root';
+        UPDATE flow_native_v1.invocation SET checkpoint_v1=true, state='deferral_waiting' WHERE task='root';");
+    let remaining: i64 = admin
+        .query_one(
+            "SELECT greatest(0, $1 - floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)",
+            &[&ack.eligible_at_ms],
+        )
+        .unwrap()
+        .get(0);
+    thread::sleep(Duration::from_millis(remaining as u64 + 5));
+    assert_cold_refused_for_healthy_cut(&mut second, &root.id, &other);
+    drop(first);
+    let races = Barrier::new(2);
+    let outcomes = thread::scope(|scope| {
+        let compete = || {
+            let mut store = call(PostgresTasks::open_local_preview(connect(&url)));
+            let worker = call(store.register_worker("replacement"));
+            races.wait();
+            call(store.claim_deferred_ordinary_preview(&root.id, &worker, 60_000))
+        };
+        let one = scope.spawn(compete);
+        let two = scope.spawn(compete);
+        [one.join().unwrap(), two.join().unwrap()]
+    });
+    let mut winners = outcomes.into_iter().flatten();
+    let (continued, bytes) = winners.next().expect("a committed continuation");
+    assert!(winners.next().is_none());
+    assert_eq!(bytes, CHECKPOINT);
+    assert_eq!(continued.fence.epoch, 2);
+    assert_ne!(continued.fence.worker_incarnation, fence.worker_incarnation);
+    assert_eq!(continued.lease_until_ms, cutoff);
+    assert_eq!(
+        call(second.defer_ordinary_preview(&fence, 1500, CHECKPOINT)),
+        ack
+    );
+    succeed(&mut second, continued, ReturnValue::Integer(42));
+    assert!(call(second.claim_deferred_ordinary_preview(&root.id, &other, 60_000)).is_none());
+    assert!(matches!(
+        state(&call(second.local_preview_snapshot()), "root"),
+        TaskState::Succeeded { .. }
+    ));
+    let unchanged: bool = admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM flow_native_v1.attempt WHERE task='root')=2
+           AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE retry_recorded_ms IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM flow_native_v1.ordinary_deferral d
+                       JOIN saved_checkpoint s ON to_jsonb(d)=to_jsonb(s))",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(unchanged);
+    admin
+        .batch_execute(
+            "ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes",
+        )
+        .unwrap();
+    assert!(matches!(
+        PostgresTasks::open_local_preview(connect(&url)),
+        Err(Error::UnsupportedFormat)
+    ));
+}
+
+fn assert_cold_refused_for_healthy_cut(
+    store: &mut PostgresTasks,
+    root: &InvocationId,
+    worker: &str,
+) {
+    assert!(!call(store.ready(None, 64)).ready.contains(root));
+    assert!(call(store.claim(root, worker, 60_000)).is_none());
+}
+
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database and its Unix socket"]
@@ -112,7 +328,10 @@ fn scalar_cutoff_fences_native_completion_and_renewal() {
             &config,
             &tasks,
             None,
-            deadlines,
+            flow_store_postgres::owned_control::PreviewSchedule {
+                deadlines,
+                checkpoint_root: None,
+            },
             fresh,
             Instant::now() + Duration::from_secs(5),
         )
@@ -1583,7 +1802,7 @@ fn ordinary_retry_exact_restart_fences_and_restore() {
         PostgresTasks::open_local_preview(connect(url)),
         Err(Error::UnsupportedFormat)
     ));
-    admin.batch_execute("ALTER TABLE flow_native_v1.invocation RENAME CONSTRAINT invocation_state_v3 TO invocation_state_v2").unwrap();
+    admin.batch_execute("ALTER TABLE flow_native_v1.invocation RENAME CONSTRAINT invocation_state_v4 TO invocation_state_v3").unwrap();
     assert!(matches!(
         PostgresTasks::attach(connect(url), fresh),
         Err(Error::UnsupportedFormat)

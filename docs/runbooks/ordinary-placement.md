@@ -147,7 +147,7 @@ are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
 
 Configured scalar Python on SQLite supports
-[one checkpoint-deferring root](ordinary-resume.md#resume-an-authored-sqlite-checkpoint).
+[one checkpoint-deferring root](ordinary-resume.md#resume-an-authored-checkpoint).
 Replacement keeps the writer's placement revision, the exact checkpoint and
 its wake. A due continuation claims under the current policy.
 

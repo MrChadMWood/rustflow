@@ -59,6 +59,11 @@ tasks. It returns `0` on a successful read even if a task failed. A second
 `flow run` against the same database is refused; inspect it instead. To start
 another run, provision another empty dedicated database.
 
+[Authored checkpoint deferral](ordinary-resume.md#resume-an-authored-checkpoint)
+is available for one unconfigured scalar Python root on this socket route.
+The continuation needs the original database and source; a future wake returns
+incomplete and can be resumed after the reported eligibility time.
+
 ## Renewal and lost replies
 
 Unconfigured scalar and configured built-in JSON `flow run` and `flow resume`

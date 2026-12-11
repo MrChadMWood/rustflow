@@ -17,10 +17,10 @@ use flow_model::{
     },
     result_bundle::ResultBundle,
 };
-use flow_store::native_artifacts::LocalArtifacts;
+use flow_store::{native_artifacts::LocalArtifacts, native_task::local_preview::DeferralWork};
 use flow_store_postgres::{
     Error as PgError,
-    owned_control::{Acceptance, Control},
+    owned_control::{Acceptance, Control, PreviewSchedule},
 };
 use std::{
     cell::RefCell,
@@ -48,7 +48,9 @@ impl Cohort {
         let (socket, config) = endpoint.owned_unix();
         let tasks = graph.submissions();
         let deadlines = graph.deadlines();
-        let inputs = (deadlines.is_empty()
+        let checkpoint_root = graph.deferral_root();
+        let inputs = (checkpoint_root.is_none()
+            && deadlines.is_empty()
             && tasks
                 .iter()
                 .all(|task| task.invocation.loss_policy == LossPolicy::Hold))
@@ -63,7 +65,10 @@ impl Cohort {
                     config.clone().application_name("rustflow-scalar-launcher"),
                     &tasks,
                     inputs.as_ref(),
-                    &deadlines,
+                    PreviewSchedule {
+                        deadlines: &deadlines,
+                        checkpoint_root,
+                    },
                     matches!(mode, Mode::Run),
                     until,
                 )
@@ -74,10 +79,12 @@ impl Cohort {
                     (_, error) => error.into(),
                 })
             })?;
-        if matches!(mode, Mode::Resume)
-            && !deadlines.is_empty()
-            && !launcher.preview_has_work(deadline())?
-        {
+        let idle_resume = matches!(mode, Mode::Resume)
+            && match checkpoint_root {
+                Some(root) => !launcher.preview_deferral_work(root, deadline())?.has_work,
+                None => !deadlines.is_empty() && !launcher.preview_has_work(deadline())?,
+            };
+        if idle_resume {
             return Ok(Self {
                 launcher,
                 workers: Vec::new(),
@@ -210,6 +217,31 @@ impl Worker {
         Ok(self.commands.get_mut().preview_ready(deadline())?)
     }
 
+    pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {
+        if self.placed_json {
+            return Err(Error::Contract);
+        }
+        Ok(self
+            .commands
+            .get_mut()
+            .preview_deferral_work(root, deadline())?)
+    }
+
+    pub(super) fn claim_continuation(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        started: Instant,
+    ) -> Result<Option<(Admission, Vec<u8>)>> {
+        if self.placed_json {
+            return Err(Error::Contract);
+        }
+        self.commands
+            .get_mut()
+            .claim_preview_continuation(id, worker, LEASE_MS, started + EXCHANGE_BUDGET)
+            .map_err(|_| Error::LeaseLost)
+    }
+
     pub(super) fn expired(&mut self) -> Result<Vec<InvocationId>> {
         Ok(self.commands.get_mut().preview_expired(deadline())?)
     }
@@ -298,6 +330,23 @@ impl Worker {
         let until = publication_deadline(timing)?;
         let result = self.acceptance.record_preview_retry(fence, until);
         self.accepted_response(result)
+    }
+
+    pub(super) fn defer(
+        &mut self,
+        fence: &Fence,
+        delay_ms: u32,
+        bytes: &[u8],
+        timing: Publication,
+    ) -> Result<()> {
+        if self.placed_json {
+            return Err(Error::Contract);
+        }
+        let until = publication_deadline(timing)?;
+        let result = self
+            .acceptance
+            .defer_ordinary_preview(fence, delay_ms, bytes, until);
+        self.accepted_response(result).map(|_| ())
     }
 
     pub(super) fn complete(

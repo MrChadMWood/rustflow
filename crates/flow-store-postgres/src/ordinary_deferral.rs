@@ -1,0 +1,373 @@
+//! A clean cooperative end and an explicitly claimed continuation.
+
+use super::*;
+use flow_model::{identity::blob_digest, preview_submission::PreviewSubmission};
+use flow_store::native_task::{
+    DeferredOrdinary,
+    local_preview::{
+        DeferralWork, MAX_TASKS, NAMESPACE, output_contract, valid_authored_checkpoint,
+    },
+};
+use std::collections::BTreeMap;
+
+struct Retained {
+    ack: DeferredOrdinary,
+    delay_ms: u32,
+    checkpoint: Vec<u8>,
+}
+
+impl PostgresTasks {
+    #[doc(hidden)]
+    pub fn submit_local_preview_deferral_plan(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        deadlines: &BTreeMap<String, i64>,
+        root: &InvocationId,
+    ) -> Result<(), Error> {
+        validate_plan(tasks, deadlines, root)?;
+        self.command(|tx| {
+            local_preview::submit_plan_in(tx, &self.deployment, tasks, None, deadlines, Some(root))
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn defer_ordinary_preview(
+        &mut self,
+        fence: &Fence,
+        delay_ms: u32,
+        checkpoint: &[u8],
+    ) -> Result<DeferredOrdinary, Error> {
+        validate_end(fence, delay_ms, checkpoint)?;
+        self.command(|tx| end(tx, &self.deployment, fence, delay_ms, checkpoint))
+    }
+
+    #[doc(hidden)]
+    pub fn claim_deferred_ordinary_preview(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
+        self.command(|tx| claim(tx, &self.deployment, id, worker, lease_ms))
+    }
+}
+
+pub(super) fn validate_plan(
+    tasks: &[PreviewSubmission<'_>],
+    deadlines: &BTreeMap<String, i64>,
+    root: &InvocationId,
+) -> Result<(), Error> {
+    flow_model::preview_submission::validate_scalar_preview_plan(tasks)?;
+    validate(
+        tasks.iter().all(|task| {
+            ordinary_retry::preview_invocation(task.invocation)
+                && task.invocation.output_contract == output_contract()
+                && task.retry.is_none()
+        }) && tasks
+            .iter()
+            .any(|task| task.invocation.id == *root && task.predecessors.is_empty())
+            && deadlines.iter().all(|(name, &cutoff)| {
+                cutoff > 0 && tasks.iter().any(|task| task.invocation.id.task == *name)
+            }),
+    )
+}
+
+pub(super) fn validate_end(fence: &Fence, delay_ms: u32, checkpoint: &[u8]) -> Result<(), Error> {
+    validate(
+        valid_fence(fence)
+            && (1..=60_000).contains(&delay_ms)
+            && valid_authored_checkpoint(checkpoint),
+    )
+}
+
+pub(super) fn end(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    fence: &Fence,
+    delay_ms: u32,
+    checkpoint: &[u8],
+) -> Result<DeferredOrdinary, Error> {
+    if deployment != &fence.deployment {
+        return Err(Rejection::Stale.into());
+    }
+    // Same order as claim and cancellation: deployment, placement, invocation, attempt.
+    let policy = placement::lock_head_state(tx, false)?;
+    let id = &fence.invocation;
+    let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
+    if !invocation.checkpoint_v1 || policy.revision.is_some() || policy.installed_preview {
+        return Err(Rejection::Conflict.into());
+    }
+    if let Some(prior) = read(tx, deployment, &invocation)? {
+        if prior.ack.writer != *fence {
+            return Err(Rejection::Stale.into());
+        }
+        if prior.delay_ms != delay_ms || prior.checkpoint != checkpoint {
+            return Err(Rejection::Conflict.into());
+        }
+        return Ok(prior.ack);
+    }
+    let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
+    let eligible_at_ms = now
+        .checked_add(i64::from(delay_ms))
+        .ok_or(Error::Invariant)?;
+    if invocation
+        .deadline_at_ms
+        .is_some_and(|cutoff| eligible_at_ms >= cutoff)
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    let [run, revision, task] = params(id);
+    tx.execute(
+        "INSERT INTO flow_native_v1.ordinary_deferral
+          (run, revision, task, attempt, deferred_at_ms, delay_ms, eligible_at_ms, checkpoint, digest)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        &[run, revision, task, &attempt.id, &now, &(delay_ms as i32), &eligible_at_ms,
+            &checkpoint, &blob_digest(checkpoint)],
+    )?;
+    end_attempt(tx, id, &attempt.id, "deferred", "deferral_waiting")?;
+    let ended = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+    Ok(read(tx, deployment, &ended)?.ok_or(Error::Invariant)?.ack)
+}
+
+pub(super) fn claim(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    id: &InvocationId,
+    worker: &str,
+    lease_ms: u32,
+) -> Result<Option<(Admission, Vec<u8>)>, Error> {
+    let mut checkpoint = None;
+    let request = protected::ClaimRequest::new(
+        id,
+        worker,
+        lease_ms,
+        protected::ClaimRoute::DeferredOrdinary(&mut checkpoint),
+    )?
+    .ok_or(Rejection::Invalid)?;
+    match (request.decide(tx, deployment)?, checkpoint) {
+        (Some(admission), Some(checkpoint)) => Ok(Some((admission, checkpoint))),
+        (None, None) => Ok(None),
+        _ => Err(Error::Invariant),
+    }
+}
+
+pub(super) fn claimed_checkpoint(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+) -> Result<Option<Vec<u8>>, Error> {
+    let retained = read(tx, deployment, invocation)?.ok_or(Rejection::Conflict)?;
+    let now = clock_ms(tx)?;
+    Ok((invocation.state == "deferral_waiting"
+        && now >= retained.ack.eligible_at_ms
+        && invocation.deadline_at_ms.is_none_or(|cutoff| now < cutoff))
+    .then_some(retained.checkpoint))
+}
+
+// Either witness independently excludes a cold claim, including a corrupt cut
+// in which the invocation or the other witness no longer records the end.
+pub(super) fn bound(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
+    Ok(tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM flow_native_v1.ordinary_deferral WHERE (run,revision,task)=($1,$2,$3))
+            OR EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE (run,revision,task)=($1,$2,$3) AND state='deferred')",
+        &params(id),
+    )?.try_get(0)?)
+}
+
+pub(super) fn has_evidence(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    Ok(tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM flow_native_v1.ordinary_deferral)
+            OR EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE state='deferred')
+            OR EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE checkpoint_v1 OR state='deferral_waiting')",
+        &[],
+    )?.try_get(0)?)
+}
+
+pub(super) fn wake(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<Option<i64>, Error> {
+    let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+    Ok(read(tx, deployment, &invocation)?.map(|r| r.ack.eligible_at_ms))
+}
+
+pub(super) fn work(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    root: &InvocationId,
+) -> Result<DeferralWork, Error> {
+    let invocation = read_invocation(tx, root, false)?
+        .filter(|inv| inv.checkpoint_v1)
+        .ok_or(Rejection::Conflict)?;
+    let retained = read(tx, deployment, &invocation)?;
+    let now = clock_ms(tx)?;
+    local_preview::snapshot_in(tx, deployment)?;
+    let continuation_due = invocation.state == "deferral_waiting"
+        && retained.is_some_and(|r| r.ack.eligible_at_ms <= now)
+        && invocation.deadline_at_ms.is_none_or(|cutoff| now < cutoff);
+    let ordinary = ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?.ready;
+    // Even expired active rows need the native recovery sweep.
+    let active: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE state='active')",
+            &[],
+        )?
+        .try_get(0)?;
+    let has_work = active || continuation_due || !ordinary.is_empty();
+    Ok(DeferralWork {
+        ordinary,
+        continuation_due,
+        has_work,
+    })
+}
+
+pub(super) fn validate_dispatch(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+) -> Result<(), Error> {
+    if invocation.checkpoint_v1 {
+        read(tx, deployment, invocation)?;
+    }
+    Ok(())
+}
+
+fn read(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    invocation: &LockedInvocation,
+) -> Result<Option<Retained>, Error> {
+    let id = &invocation.invocation.id;
+    if !invocation.checkpoint_v1 {
+        return if bound(tx, id)? {
+            Err(Error::Invariant)
+        } else {
+            Ok(None)
+        };
+    }
+    let head = placement::read_head_state(tx)?;
+    if deployment.namespace != NAMESPACE
+        || !invocation.ordinary
+        || !ordinary_retry::preview_invocation(&invocation.invocation)
+        || invocation.invocation.output_contract != output_contract()
+        || !invocation.predecessors.is_empty()
+        || invocation.retry.is_some()
+        || invocation.placement.is_some()
+        || head.preview_revision()?.is_some()
+        || !local_preview::has_marker(tx)?
+        || local_preview::has_link(tx)?
+        || ordinary_object::exists(tx)?
+        || !write_scope::matches_declaration(tx, id, None)?
+        || worker_checkpoint::has_pin(tx, id)?
+    {
+        return Err(Error::Invariant);
+    }
+    if tx
+        .query_opt(
+            "SELECT 1 FROM flow_native_v1.local_preview_v1
+         WHERE singleton AND incarnation=$1 AND NOT linked AND NOT ordinary_inputs_sealed",
+            &[&deployment.incarnation],
+        )?
+        .is_none()
+    {
+        return Err(Error::Invariant);
+    }
+    let attempts = tx.query(
+        "SELECT a.id, a.state, a.epoch, a.worker, a.deadline_ms, w.deployment,
+                a.placement_revision IS NULL AND a.dispatch_gate IS NULL
+                   AND a.retry_recorded_ms IS NULL AND a.retry_eligible_ms IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
+                        WHERE (r.run,r.revision,r.task,r.epoch)=(a.run,a.revision,a.task,a.epoch))
+                   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.once_guard g WHERE g.attempt=a.id)
+                   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
+                        WHERE (k.run,k.revision,k.task,k.epoch)=(a.run,a.revision,a.task,a.epoch)),
+                EXISTS (SELECT 1 FROM flow_native_v1.acceptance c WHERE c.attempt=a.id)
+         FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON a.worker=w.incarnation
+         WHERE (a.run,a.revision,a.task)=($1,$2,$3) ORDER BY a.epoch LIMIT 3",
+        &params(id),
+    )?;
+    let evidence = tx.query_opt(
+        "SELECT attempt, deferred_at_ms, delay_ms, eligible_at_ms, checkpoint, digest
+         FROM flow_native_v1.ordinary_deferral WHERE (run,revision,task)=($1,$2,$3)",
+        &params(id),
+    )?;
+    let expected_head = match (
+        invocation.epoch,
+        invocation.state.as_str(),
+        evidence.is_some(),
+    ) {
+        (0, "ready" | "cancelled", false) => None,
+        (1, "deferral_waiting" | "cancelled", true) => None,
+        (1, "active", false) | (2, "active", true) => Some("active"),
+        (1, "held" | "cancel_held", false) | (2, "held" | "cancel_held", true) => Some("held"),
+        (1, "complete", false) | (2, "complete", true) => Some("complete"),
+        _ => return Err(Error::Invariant),
+    };
+    if attempts.len() as i64 != invocation.epoch {
+        return Err(Error::Invariant);
+    }
+    for (index, attempt) in attempts.iter().enumerate() {
+        let state = if index == 0 && evidence.is_some() {
+            Some("deferred")
+        } else {
+            expected_head
+        };
+        let deadline: i64 = attempt.try_get(4)?;
+        if Some(attempt.try_get::<_, &str>(1)?) != state
+            || attempt.try_get::<_, i64>(2)? != index as i64 + 1
+            || attempt.try_get::<_, &str>(5)? != deployment.incarnation
+            || !valid_key(attempt.try_get(0)?)
+            || !valid_key(attempt.try_get(3)?)
+            || !attempt.try_get::<_, bool>(6)?
+            || attempt.try_get::<_, bool>(7)? != (state == Some("complete"))
+            || deadline <= 0
+            || invocation
+                .deadline_at_ms
+                .is_some_and(|cutoff| deadline > cutoff)
+        {
+            return Err(Error::Invariant);
+        }
+    }
+    let Some(evidence) = evidence else {
+        return Ok(None);
+    };
+    let first = attempts.first().ok_or(Error::Invariant)?;
+    let attempt: String = evidence.try_get(0)?;
+    let at: i64 = evidence.try_get(1)?;
+    let delay_ms = u32::try_from(evidence.try_get::<_, i32>(2)?).map_err(|_| Error::Invariant)?;
+    let eligible_at_ms: i64 = evidence.try_get(3)?;
+    let checkpoint: Vec<u8> = evidence.try_get(4)?;
+    if attempt != first.try_get::<_, &str>(0)?
+        || at <= 0
+        || at >= first.try_get(4)?
+        || !(1..=60_000).contains(&delay_ms)
+        || at.checked_add(i64::from(delay_ms)) != Some(eligible_at_ms)
+        || invocation
+            .deadline_at_ms
+            .is_some_and(|cutoff| eligible_at_ms >= cutoff)
+        || !valid_authored_checkpoint(&checkpoint)
+        || blob_digest(&checkpoint) != evidence.try_get::<_, &str>(5)?
+    {
+        return Err(Error::Invariant);
+    }
+    if let Some(next) = attempts.get(1)
+        && next.try_get::<_, i64>(4)? <= eligible_at_ms
+    {
+        return Err(Error::Invariant);
+    }
+    Ok(Some(Retained {
+        ack: DeferredOrdinary {
+            writer: Fence {
+                invocation: id.clone(),
+                deployment: deployment.clone(),
+                epoch: 1,
+                attempt,
+                worker_incarnation: first.try_get(3)?,
+            },
+            eligible_at_ms,
+        },
+        delay_ms,
+        checkpoint,
+    }))
+}

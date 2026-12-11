@@ -95,7 +95,9 @@ impl PostgresTasks {
         // and output contract pins. Require the reserved preview values.
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
 
-        self.command(|tx| submit_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new()))
+        self.command(|tx| {
+            submit_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new(), None)
+        })
     }
 
     /// Verify the complete retained graph in one read-only snapshot before resume.
@@ -111,7 +113,7 @@ impl PostgresTasks {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
         self.inspect_preview(|tx| {
-            verify_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new())
+            verify_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new(), None)
         })
     }
 
@@ -141,7 +143,7 @@ impl PostgresTasks {
             // Read and validate the preview pins after acquiring the invocation
             // lock: claim, retry recording and completion may have won first.
             read_tasks(tx, &self.deployment, Some(&id))?;
-            cancel_locked(tx, &locked)
+            cancel_locked(tx, &self.deployment, &locked)
         })
     }
 
@@ -175,9 +177,15 @@ pub(super) fn submit_plan_in(
     tasks: &[PreviewSubmission<'_>],
     inputs: Option<&OrdinaryInputBindings>,
     deadlines: &BTreeMap<String, i64>,
+    checkpoint: Option<&InvocationId>,
 ) -> Result<(), Error> {
     prepare_fresh_plan(tx, deployment)?;
     insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
+        if checkpoint == Some(&task.invocation.id) {
+            return placement::CompletionPin::PreviewDeferral(
+                deadlines.get(&task.invocation.id.task).copied(),
+            );
+        }
         match deadlines.get(&task.invocation.id.task) {
             Some(&cutoff) => placement::CompletionPin::PreviewCutoff(Some(cutoff)),
             None => placement::CompletionPin::PreviewRetry(task.retry),
@@ -192,6 +200,7 @@ pub(super) fn verify_plan_in(
     tasks: &[PreviewSubmission<'_>],
     inputs: Option<&OrdinaryInputBindings>,
     deadlines: &BTreeMap<String, i64>,
+    checkpoint: Option<&InvocationId>,
 ) -> Result<(), Error> {
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
@@ -203,6 +212,15 @@ pub(super) fn verify_plan_in(
         return Err(Rejection::Conflict.into());
     }
     ordinary_inputs::verify(tx, deployment, None, inputs)?;
+    let retained = tx
+        .query_opt(
+            "SELECT run, revision, task FROM flow_native_v1.invocation WHERE checkpoint_v1",
+            &[],
+        )?
+        .map(|row| invocation_id(&row));
+    if retained.as_ref() != checkpoint {
+        return Err(Rejection::Conflict.into());
+    }
     for task in tasks {
         if task.invocation.loss_policy == LossPolicy::RetrySafe {
             // The validated scalar projection above checked the route and
@@ -240,8 +258,9 @@ pub(super) fn require_scalar_cutoff(
         || invocation.invocation.output_contract != output_contract()
         || invocation.retry.is_some()
         || invocation.placement.is_some()
-        || !invocation.deadline_at_ms.is_some_and(|cutoff| cutoff > 0)
-        || !(0..=1).contains(&invocation.epoch)
+        || invocation.deadline_at_ms.is_some_and(|cutoff| cutoff <= 0)
+        || (!invocation.checkpoint_v1 && invocation.deadline_at_ms.is_none())
+        || !(0..=1 + i64::from(invocation.checkpoint_v1)).contains(&invocation.epoch)
         || placement::read_head_state(tx)?
             .preview_revision()?
             .is_some()
@@ -573,6 +592,16 @@ fn read_tasks_at(
             return Err(Error::Invariant);
         }
         let epoch: i64 = row.try_get("epoch")?;
+        let checkpoint: bool = row.try_get("checkpoint_v1")?;
+        let witness: bool = row.try_get("deferral_witness")?;
+        let wake = if checkpoint || witness {
+            if !unconfigured_scalar {
+                return Err(Error::Invariant);
+            }
+            ordinary_deferral::wake(tx, deployment, &id)?
+        } else {
+            None
+        };
         let invocation: &str = row.try_get("invocation_state")?;
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
@@ -598,7 +627,7 @@ fn read_tasks_at(
         } else {
             None
         };
-        if epoch == 2 && !retry_safe {
+        if epoch == 2 && !retry_safe && !checkpoint {
             let deadline: i64 = row.try_get("deadline_ms")?;
             if eligible.is_none_or(|at| deadline <= at) {
                 return Err(Error::Invariant);
@@ -618,6 +647,18 @@ fn read_tasks_at(
             (0, "ready", None, None) => TaskState::Queued,
             (_, "ready", Some("expired"), None) if retry_safe => TaskState::Queued,
             (0, "cancelled", None, None) => TaskState::Cancelled,
+            (1, "cancelled", Some("deferred"), None) if wake.is_some() => TaskState::Cancelled,
+            (1, "deferral_waiting", Some("deferred"), None)
+                if wake.is_some()
+                    && let Some(deadline_at_ms) =
+                        row.try_get::<_, Option<i64>>("deadline_at_ms")?
+                    && deadline_at_ms <= now =>
+            {
+                TaskState::DeadlineExpired { deadline_at_ms }
+            }
+            (1, "deferral_waiting", Some("deferred"), None) => TaskState::Deferred {
+                eligible_at_ms: wake.ok_or(Error::Invariant)?,
+            },
             (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
                 eligible_at_ms: eligible.ok_or(Error::Invariant)?,
             },

@@ -44,7 +44,7 @@ flow inspect --db run.sqlite
   stay blocked. A hold fences native acceptance, not physical execution or
   external effects. See [named cancellation](ordinary-cancel.md).
 - In an unconfigured scalar Python SQLite DAG, an authored
-  [checkpoint deferral](#resume-an-authored-sqlite-checkpoint) returns
+  [checkpoint deferral](#resume-an-authored-checkpoint) returns
   the exact checkpoint to a due continuation. An early resume returns
   incomplete while independent tasks can still proceed.
 - `resume` returns `0` if all tasks succeeded, `1` with a usable report if the
@@ -77,10 +77,11 @@ is a separate opt-in policy; this journey does not depend on it. SQLite
 revision rather than changing this one. Hold resolution, protected operations,
 and cross-host continuation are out of scope.
 
-## Resume an authored SQLite checkpoint
+## Resume an authored checkpoint
 
-With stock Linux SQLite, one scalar Python root can return a durable
-checkpoint and release its worker slot. Save this trusted example as `poll.py`:
+With stock Linux SQLite or a dedicated PostgreSQL Unix-socket database, one
+unconfigured scalar Python root can return a durable checkpoint and release
+its worker slot. Save this trusted example as `poll.py`:
 
 ```python
 from flow_sdk.local import defer, task
@@ -106,16 +107,22 @@ flow inspect --db poll.sqlite
 flow resume poll.py --db poll.sqlite
 ```
 
+For PostgreSQL, use `--postgres` in place of `--db poll.sqlite` for all
+three commands, with the same [dedicated socket configuration](postgres-preview.md)
+and database. In the SDK, use `postgres=True`.
+
 The waiting report includes `status: deferred` and the absolute
 `eligible_at_ms`; it never includes checkpoint bytes. Resume uses the original
 source. A successful continuation releases the dependent with value `43`.
 The corresponding SDK calls are `flow_sdk.local.run`, `inspect`, and `resume`.
 
 Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
-Only the first dispatch may defer. A classified retry after deferral keeps the
-same checkpoint and uses its own retry eligibility time. Cancellation can end
-a waiting continuation. Unconfigured scalar Python runs support one or two
-local workers, and any original absolute cutoff still applies.
+Only the first dispatch may defer. SQLite classified retries after deferral
+keep the same checkpoint and use their own eligibility times. The dedicated
+PostgreSQL checkpoint route requires a Python DAG without classified retry
+or RetrySafe, configuration, placement, or an artifact store. Cancellation can
+end a waiting continuation. Unconfigured scalar Python runs support one or
+two local workers, and any original absolute cutoff still applies.
 
 For [configured SQLite placement](ordinary-placement.md#activate-placement),
 pass `--placement placement.json` on run and a replacement with the current
@@ -126,9 +133,8 @@ original placement revision. A due continuation needs a fresh native attempt
 under the currently accepted placement policy. Uncertain loss holds the
 continuation, and deferral does not charge the one fixed retry available on the
 configured route. Absolute `deadline_at_ms` and extended retry remain
-unconfigured-only for scalar tasks. Deferral has no artifact-store or PostgreSQL
-route. Copy and restore refuse retained deferral history and configured
-deferral plans.
+unconfigured-only for scalar tasks. Copy and restore refuse retained deferral
+history and configured deferral plans.
 
 ## Verify the exact wheel
 
