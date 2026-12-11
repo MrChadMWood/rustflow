@@ -1,7 +1,9 @@
 use super::{Error, Result};
 use flow_core::worker_policy::prebound::{PolicySnapshot, TaskPlacement};
 use flow_model::{
-    native_task::{Cancellation, Completion, Deployment, Fence, Receipt, Rejection, TaskCommands},
+    native_task::{
+        Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection, TaskCommands,
+    },
     ordinary_object::ObjectPlan,
     preview_submission::PreviewSubmission,
     result_bundle::ResultBundle,
@@ -9,7 +11,7 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, SqliteTaskStore,
+        CommandError, RetainedPlacementExplanation, SqliteTaskStore,
         local_preview::{
             MAX_ARTIFACT_BYTES, NAMESPACE, PreviewEnvironment, PreviewRerun, TaskSnapshot,
         },
@@ -330,6 +332,39 @@ pub(super) struct PreviewInspection {
 }
 
 impl Backend {
+    pub(super) fn explain_retained_placement(
+        &self,
+        invocation: &InvocationId,
+        worker: &str,
+    ) -> Result<RetainedPlacementExplanation> {
+        let report = match self {
+            Self::Sqlite(db) => {
+                let store = open_sqlite_read_only(db)?;
+                if store.deployment().namespace != NAMESPACE {
+                    return Err(Error::Native);
+                }
+                store
+                    .explain_retained_placement(invocation, worker)
+                    .map_err(|error| match error {
+                        CommandError::Rejected(Rejection::Stale) => {
+                            Error::PlacementRegistrationStale
+                        }
+                        other => other.into(),
+                    })?
+            }
+            Self::Postgres => SocketEndpoint::from_env()?
+                .open_read_only()?
+                .explain_retained_placement(invocation, worker)
+                .map_err(|error| match error {
+                    flow_store_postgres::Error::Rejected(Rejection::Stale) => {
+                        Error::PlacementRegistrationStale
+                    }
+                    other => other.into(),
+                })?,
+        };
+        report.ok_or(Error::PlacementInvocationMissing)
+    }
+
     pub(super) fn snapshot(&self) -> Result<PreviewInspection> {
         match self {
             Self::Sqlite(db) => {

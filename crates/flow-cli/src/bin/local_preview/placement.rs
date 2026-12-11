@@ -5,7 +5,10 @@ use super::{Error, Graph, Mode, Result, wire::Object};
 use flow_core::worker_policy::{
     DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Ineligible, Route, TaskGroup,
     TaskRequirements, TaskSelection, WorkerEligibility, WorkerFacts,
-    prebound::{PolicySnapshot, TaskPlacement},
+    prebound::{PlacementDenial, PolicySnapshot, TaskPlacement},
+};
+use flow_store::native_task::{
+    RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -195,6 +198,39 @@ impl From<Ineligible> for CompatibilityReason {
             Ineligible::MissingCapability(capability) => Self::MissingCapability { capability },
         }
     }
+}
+
+pub(super) fn retained_report(report: RetainedPlacementExplanation) -> impl Serialize {
+    let policy = match report.policy {
+        RetainedPlacementStatus::Unconfigured => serde_json::json!({"status": "unconfigured"}),
+        RetainedPlacementStatus::Compatible => serde_json::json!({"status": "compatible"}),
+        RetainedPlacementStatus::Denied(denial) => match denial {
+            PlacementDenial::UnboundInvocation => {
+                serde_json::json!({"status": "denied", "code": "unbound_invocation"})
+            }
+            PlacementDenial::WorkerNotAccepted => {
+                serde_json::json!({"status": "denied", "code": "worker_not_accepted"})
+            }
+            PlacementDenial::Incompatible(reasons) => {
+                let reasons: Vec<_> = reasons.into_iter().map(CompatibilityReason::from).collect();
+                serde_json::json!({"status": "denied", "code": "incompatible", "reasons": reasons})
+            }
+        },
+    };
+    let runtime = match report.runtime {
+        RuntimeCompatibility::Unknown => "unknown",
+    };
+    serde_json::json!({
+        "version": 1,
+        "deployment": report.deployment,
+        "invocation": report.invocation,
+        "definition": report.definition,
+        "worker_incarnation": report.worker_incarnation,
+        "worker_slot": report.worker_slot,
+        "placement_revision": report.placement_revision,
+        "policy": policy,
+        "runtime": runtime,
+    })
 }
 
 struct Compiled {

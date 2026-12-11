@@ -233,6 +233,54 @@ def successful(case, stdout, revision, slots, revisions):
     return {row[0]: row for row in rows}
 
 
+def check_retained_placement(case, final):
+    (run, revision, definition), = case.rows(
+        f"SELECT run, revision, definition FROM {case.schema}invocation WHERE task = 'c_capped'"
+    )
+
+    def inspect(worker, *, task="c_capped", **kwargs):
+        return case.run(
+            "inspect retained placement",
+            [case.journey.flow, "inspect-placement", run, revision, task, worker, *case.storage],
+            **kwargs,
+        )
+
+    selected = final["c_capped"][2]
+    report = json.loads(inspect(selected))
+    require(
+        report["version"] == 1
+        and report["invocation"] == {"run": run, "revision": revision, "task": "c_capped"}
+        and report["definition"] == definition
+        and report["worker_incarnation"] == selected
+        and report["worker_slot"] == "replacement"
+        and report["placement_revision"] == 2
+        and report["runtime"] == "unknown"
+        and report["policy"] == {"status": "compatible"},
+        f"incorrect retained placement explanation: {report}",
+    )
+    current_peer = final["e_joined"][2]
+    require(
+        json.loads(inspect(current_peer))["policy"] == {
+            "status": "denied", "code": "incompatible",
+            "reasons": [{"code": "missing_capability", "capability": "write"}],
+        },
+        "current wrong-capability worker did not report its denial",
+    )
+    require(
+        json.loads(inspect(final["a_held"][2]))["policy"]
+        == {"status": "denied", "code": "worker_not_accepted"},
+        "original incarnation was mistaken for a current worker",
+    )
+    require(
+        not inspect(selected, task="absent", codes=(2,), error="no matching retained invocation"),
+        "missing invocation returned a report",
+    )
+    require(
+        not inspect("absent", codes=(2,), error="registration or deployment is stale or absent"),
+        "missing registration returned a report",
+    )
+
+
 def check_cli(case):
     empty = case.snapshot()
 
@@ -347,10 +395,12 @@ def check_cli(case):
         "source drift committed a replacement or changed claims",
     )
     case.source.unlink()
+    case.config.unlink()
     require(
         json.loads(case.inspect()) == json.loads(completed),
         "source-free inspect lost placement",
     )
+    check_retained_placement(case, final)
     require(case.snapshot() == before, "inspect changed the store")
     require(
         case.imports.read_bytes() == imports, "a refusal or inspect imported source"

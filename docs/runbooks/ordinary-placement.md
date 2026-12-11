@@ -87,6 +87,34 @@ just as at local launch; this does not compare external worker installations.
 YAML, artifact and asset tasks, `all_done`, absolute deadlines and extended
 retry policies are outside this query's scope.
 
+### Inspect the current policy after launch
+
+Use the exact retained run, plan revision, task key and worker incarnation:
+
+```sh
+flow inspect-placement local-preview-v1 "$REVISION" load "$WORKER_INCARNATION" --db run.sqlite
+```
+
+Use `--postgres` for the trusted local PostgreSQL socket. An ordinary run uses
+`local-preview-v1` and the plan revision printed by the original `flow explain`.
+Use the registered incarnation, which changes on replacement even when the
+logical slot stays the same. If you did not retain these IDs, an owner can look
+them up over a read-only connection to the preview database: `SELECT run,
+revision, task FROM invocation` and `SELECT logical_id, incarnation FROM
+worker` (prefix the two tables with `flow_native_v1.` on PostgreSQL).
+
+The versioned JSON contains the selected invocation, worker slot and
+incarnation, definition digest, and current placement revision. `policy.status`
+is `compatible`, `unconfigured`, or `denied`; a denial includes a code and,
+for an incompatible pair, the hard-policy reasons. A worker registered in the
+deployment but removed by replacement reports `worker_not_accepted`. A missing
+registration or invocation fails without returning a compatibility report.
+
+This read-only snapshot needs no task source, placement JSON, or running worker.
+It reports current policy. It cannot describe the policy of an earlier claim,
+prove runtime compatibility (`runtime` is `unknown`), or establish worker
+liveness, readiness, artifact access, or dispatch authority.
+
 ### Activate placement
 
 Run installs revision 1 on a fresh store. To reopen or edit policy, include the

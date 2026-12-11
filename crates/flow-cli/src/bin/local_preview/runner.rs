@@ -3,7 +3,7 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Admission, Cancellation, Completion, Deployment, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, PredecessorEvidence, TaskCommands,
+        OutcomeStatus, PredecessorEvidence, TaskCommands, valid_key,
     },
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     preview_submission::PreviewSubmission,
@@ -119,6 +119,8 @@ pub(crate) enum Error {
     PlacementOffline(String),
     PlacementDenied(PlacementDenial),
     PlacementUnsupported,
+    PlacementInvocationMissing,
+    PlacementRegistrationStale,
     Recovery,
     InboxConfig,
     InboxUnconfirmed,
@@ -130,7 +132,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
             }
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {
                 return error.to_string().into();
@@ -171,6 +173,8 @@ impl Error {
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is available only for ordinary scalar/control run and resume",
+            Self::PlacementInvocationMissing => "no matching retained invocation",
+            Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
             Self::InboxUnconfirmed => "inbox delivery not confirmed; resolve the exact retained plan, do not repeat",
@@ -243,6 +247,11 @@ enum Args {
     Inspect {
         backend: Backend,
     },
+    InspectPlacement {
+        backend: Backend,
+        invocation: InvocationId,
+        worker: String,
+    },
     InspectRetained {
         name: String,
     },
@@ -273,6 +282,7 @@ enum Mode {
 impl Args {
     fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut args = args.peekable();
+        let mut placement = None;
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => {
                 if args.peek().is_some_and(|flag| flag == "--retained") {
@@ -308,6 +318,21 @@ impl Args {
                     }
                     return Ok(Self::InspectRetained { name });
                 }
+                (None, None)
+            }
+            Some("inspect-placement") => {
+                let mut key = || {
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .filter(|value| valid_key(value))
+                        .ok_or(Error::Usage)
+                };
+                let invocation = InvocationId {
+                    run: key()?,
+                    revision: key()?,
+                    task: key()?,
+                };
+                placement = Some((invocation, key()?));
                 (None, None)
             }
             Some("inspect-environment") => {
@@ -409,6 +434,12 @@ impl Args {
             })
         } else if let Some(task) = task {
             Ok(Self::Cancel { backend, task })
+        } else if let Some((invocation, worker)) = placement {
+            Ok(Self::InspectPlacement {
+                backend,
+                invocation,
+                worker,
+            })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -940,6 +971,15 @@ fn command() -> Result<u8> {
         Args::Inspect { backend } => {
             let view = backend.snapshot()?;
             report(view.tasks, view.link.as_ref(), view.placement_revision)?;
+            Ok(0)
+        }
+        Args::InspectPlacement {
+            backend,
+            invocation,
+            worker,
+        } => {
+            let report = backend.explain_retained_placement(&invocation, &worker)?;
+            write_response(&placement::retained_report(report))?;
             Ok(0)
         }
         Args::InspectRetained { name } => {

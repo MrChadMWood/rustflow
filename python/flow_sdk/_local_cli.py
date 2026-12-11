@@ -465,6 +465,17 @@ def main(argv=None):
         "--retained", metavar="NAME", action="append",
         help="read one owner-provisioned retained named execution (Linux SQLite)",
     )
+    inspect_placement = commands.add_parser(
+        "inspect-placement", help="read current policy for an exact retained pair",
+        allow_abbrev=False,
+    )
+    inspect_placement.add_argument("run", metavar="RUN", help="exact retained run ID")
+    inspect_placement.add_argument("revision", metavar="REVISION", help="exact retained plan revision")
+    inspect_placement.add_argument("task", metavar="TASK", help="exact retained task key")
+    inspect_placement.add_argument(
+        "worker_incarnation", metavar="WORKER_INCARNATION", help="exact registered incarnation",
+    )
+    _add_backend(inspect_placement, db_help="existing SQLite database")
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task", allow_abbrev=False
     )
@@ -775,6 +786,11 @@ def main(argv=None):
                 request = ["inspect", "--retained", options.retained[0]], None
             else:
                 inspect.error("specify exactly one retained name")
+        elif options.command == "inspect-placement":
+            request = [
+                "inspect-placement", options.run, options.revision, options.task,
+                options.worker_incarnation, *local._backend_args(options.db, options.postgres),
+            ], None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
             if options.operation in ("inspect", "launch-task", "resolve-task"):
