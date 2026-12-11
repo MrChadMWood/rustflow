@@ -114,6 +114,39 @@ class LocalYamlSDK(unittest.TestCase):
         frame = json.loads(data)
         self.assertIn("@task(inputs={}, after=['root'])\ndef gate", frame["source"])
 
+    def test_placement_run_resume_and_explain_share_the_exact_yaml_plan(self):
+        placement = {"profiles": {"local": {}}}
+        _, run_frame = local._run_request(
+            self.source, self.db, 1, yaml=self.yaml, placement=placement,
+        )
+        _, resume_frame = local._run_request(
+            self.source, self.db, 1, yaml=self.yaml,
+            placement={**placement, "expected_revision": 1}, command="resume",
+        )
+        self.assertEqual(
+            json.loads(resume_frame),
+            {**json.loads(run_frame), "placement": {**placement, "expected_revision": 1}},
+        )
+        report = {
+            "version": 1, "plan_revision": "sha256:" + "a" * 64,
+            "matches": [{
+                "task": "root", "worker": "local", "online": True,
+                "compatible": True, "reasons": [],
+            }],
+        }
+
+        def explain(request, *, capture, diagnostic=False):
+            args, frame = request
+            if args == ["authoring-yaml"]:
+                return self.project(request, capture=capture, diagnostic=diagnostic)
+            self.assertEqual(args, ["explain", *local._python_args(), "--task", "root"])
+            self.assertEqual(frame, run_frame)
+            return subprocess.CompletedProcess(args, 0, stdout=local._encode(report))
+
+        self.native.side_effect = explain
+        self.assertEqual(local.explain(self.source, yaml=self.yaml, placement=placement, task="root"), report)
+        self.assertFalse(self.db.exists())
+
     def test_all_done_uses_existing_control_only_python_declaration(self):
         raw = _YAML.replace(
             b"gate: {callable: tasks.gate}",
@@ -366,7 +399,7 @@ class LocalYamlSDK(unittest.TestCase):
         for execute in (local.run, local.resume):
             for args in (
                 {"artifact_root": "ignored"}, {"placement": {}}, {"workers": 3},
-                {"postgres": True},
+                {"postgres": True}, {"placement": {"profiles": {"local": {}}}, "workers": 2},
             ):
                 with self.subTest(execute=execute, args=args), self.assertRaises(ValueError):
                     execute(self.source, self.db, yaml=self.yaml, **args)
@@ -389,7 +422,7 @@ class LocalYamlSDK(unittest.TestCase):
         for verb in ("run", "resume"):
             for extras, diagnostic in (
                 (["--artifact-root", "private-path-not-in-output"], "YAML execution"),
-                (["--placement", "private-path-not-in-output"], "YAML execution"),
+                (["--placement", "private-path-not-in-output"], "cannot read placement file"),
             ):
                 with self.subTest(verb=verb, extras=extras), redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(_local_cli.main([

@@ -728,7 +728,7 @@ def check_yaml_exact_resume(case, revised, completed, final):
         file.write_bytes(original + b"\n# comment-only change\n")
         case.run(
             f"YAML {label} drift with current CAS", case.cli("resume"), codes=(2,),
-            error="resume plan does not match the retained ordinary dag",
+            error="could not confirm placement activation",
         )
         require(case.snapshot() == before, f"YAML {label} drift changed retained native facts")
         file.write_bytes(original)
