@@ -229,6 +229,12 @@ again. Existing admitted attempts keep their fences. `inspect` reads the
 accepted object references and current policy revision without loading source
 or opening the artifact root.
 
+If an accepted JSON object is missing, use
+[`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
+with an independent copy of the exact bytes, then retry the placed resume. The
+restore command needs no source or placement file, cannot overwrite a corrupt
+occupied slot, and does not rerun the producer or replace the policy.
+
 Pass `artifact_root=...` and `placement=...` together for the same SDK route.
 This combination supports required-success graphs without retry or
 `--max-attempts`. It does not include legacy byte artifacts, pickle, custom

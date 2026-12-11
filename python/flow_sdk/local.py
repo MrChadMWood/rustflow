@@ -2063,6 +2063,16 @@ def _check_artifact(ref, *, limit=_ARTIFACT_LIMIT):
         raise ValueError
 
 
+def _check_object_reference(obj, *, json_only=False):
+    if type(obj) is not dict or obj.keys() != {"artifact", "codec"}:
+        raise ValueError
+    codec = _codec_descriptor(obj["codec"], normalized=True)
+    if json_only and codec["id"] != "json":
+        raise ValueError
+    _check_artifact(obj["artifact"], limit=codec["max_bytes"])
+    return codec
+
+
 def _report(
     result,
     *,
@@ -2162,15 +2172,11 @@ def _report(
                 _check_artifact(info["artifact"])
             if "object" in result_fields:
                 obj = info["object"]
-                if (
-                    info.keys() != {"status", "worker", "object"}
-                    or type(obj) is not dict or obj.keys() != {"artifact", "codec"}
-                ):
+                if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
-                codec = _codec_descriptor(obj["codec"], normalized=True)
-                if (json_objects_only or "placement_revision" in fields) and codec["id"] != "json":
-                    raise ValueError
-                _check_artifact(obj["artifact"], limit=codec["max_bytes"])
+                codec = _check_object_reference(
+                    obj, json_only=json_objects_only or "placement_revision" in fields,
+                )
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
@@ -2902,7 +2908,10 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
     change the accepted result, or run tasks.
 
     Return a version-1 report with the exact task name and its retained local
-    artifact reference. LocalCommandError means no usable report was received,
+    ``artifact`` reference. A configured SQLite built-in JSON v1 task instead
+    returns ``object`` containing its retained ``artifact`` and ``codec``.
+    The engine verifies and restores those bytes without decoding them or
+    changing placement. LocalCommandError means no usable report was received,
     not that nothing changed. The SDK never automatically retries.
     """
     request = _restore_artifact_request(
@@ -2916,13 +2925,14 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
         )
     try:
         report = _decode(result.stdout)
-        if (
-            not _version_one(report)
-            or report.keys() != {"version", "task", "artifact"}
-            or report["task"] != task
-        ):
+        if not _version_one(report) or report.get("task") != task:
             raise ValueError
-        _check_artifact(report["artifact"])
+        if report.keys() == {"version", "task", "artifact"}:
+            _check_artifact(report["artifact"])
+        elif not postgres and report.keys() == {"version", "task", "object"}:
+            _check_object_reference(report["object"], json_only=True)
+        else:
+            raise ValueError
     except (ValueError, RecursionError):
         raise LocalCommandError(
             "local engine returned an invalid artifact restoration report"

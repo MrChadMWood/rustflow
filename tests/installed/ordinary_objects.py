@@ -146,7 +146,7 @@ import json
 import sys
 
 from pathlib import Path
-from flow_sdk.local import LocalRunIncomplete, inspect, resume, run
+from flow_sdk.local import LocalRunIncomplete, inspect, restore_artifact, resume, run
 
 mode, db, *args = sys.argv[1:]
 try:
@@ -155,6 +155,9 @@ try:
     elif mode == "placed-resume":
         source, cas, policy = args
         report = resume(source, db, artifact_root=cas, placement=json.loads(Path(policy).read_bytes()))
+    elif mode == "restore":
+        task, backup, cas = args
+        report = restore_artifact(task, backup, db, artifact_root=cas)
     else:
         assert mode == "run"
         source, cas = args
@@ -441,6 +444,55 @@ def check_resume(case, codec, *, failure=None):
     return finished
 
 
+def restore_placed_json(case, blob, backup, object_result):
+    require(not case.source.exists(), "placed object restore fixture still has its source")
+    exact = backup.read_bytes()
+    corrupt = bytes([exact[0] ^ 1]) + exact[1:]
+    short = case.cwd / "short-object"
+    wrong = case.cwd / "wrong-object"
+    short.write_bytes(exact[:-1])
+    wrong.write_bytes(corrupt)
+
+    def cli(file=backup, task="producer"):
+        return [case.flow, "artifact-restore", task, file, *case.storage]
+
+    def refuse(label, argv):
+        require(
+            not command(label, argv, case.cwd, case.env, code=2),
+            f"{label} returned a restoration acknowledgement",
+        )
+
+    refuse("short object backup", cli(short))
+    refuse("crossed digest at exact object length", cli(wrong))
+    refuse("crossed retained task", cli(task="wait_gate"))
+    require(not blob.exists(), "bad backup or selector installed an object")
+
+    blob.symlink_to(backup)
+    refuse("symlink in the exact CAS slot", cli())
+    require(blob.is_symlink() and blob.readlink() == backup, "restore changed a crossed entry")
+    blob.unlink()
+    blob.write_bytes(corrupt)
+    blob.chmod(0o400)
+    before = blob.stat()
+    refuse("corrupt occupied JSON object", cli())
+    after = blob.stat()
+    require(
+        blob.read_bytes() == corrupt
+        and (after.st_ino, after.st_mode, after.st_mtime_ns)
+        == (before.st_ino, before.st_mode, before.st_mtime_ns),
+        "restore modified a corrupt occupied JSON object",
+    )
+    blob.unlink()
+
+    expected = {"version": 1, "task": "producer", "object": object_result}
+    require(case.invoke("source-free placed JSON restore", cli()) == expected, "wrong CLI restore report")
+    installed = blob.stat()
+    sdk = [case.python, "-I", "-c", SDK, "restore", case.db, "producer", backup, case.cas]
+    require(case.invoke("source-free placed JSON SDK replay", sdk) == expected, "wrong SDK restore report")
+    require(blob.stat().st_ino == installed.st_ino and blob.read_bytes() == exact,
+            "exact restore replay changed the accepted object")
+
+
 def check_placed_json(case):
     # A control-only barrier lets the producer commit while the consumer is
     # still queued. The original writer remains live during replacement.
@@ -539,16 +591,18 @@ def wait_gate():
 
             saved = case.cwd / "saved-object"
             blob.rename(saved)
-            try:
-                refuse("missing retained input", resume, b"verified bytes in a trusted root")
-                require(native_facts() == before, "missing input changed native authority or history")
-                blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
-                blob.chmod(0o400)
-                refuse("corrupt retained input", resume, b"verified bytes in a trusted root")
-                require(native_facts() == before, "corrupt input changed native authority or history")
-            finally:
-                blob.unlink(missing_ok=True)
-                saved.rename(blob)
+            refuse("missing retained input", resume, b"verified bytes in a trusted root")
+            require(native_facts() == before, "missing input changed native authority or history")
+            blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+            blob.chmod(0o400)
+            refuse("corrupt retained input", resume, b"verified bytes in a trusted root")
+            require(native_facts() == before, "corrupt input changed native authority or history")
+            blob.unlink()
+            case.source.unlink()
+            restore_placed_json(case, blob, saved, first["tasks"]["producer"]["object"])
+            require(native_facts() == before, "object restore changed authority, attempts, or receipts")
+            saved.unlink()
+            case.source.write_text(source, encoding="utf-8")
             check_effects(case.cwd, {"producer": 1, "wait_gate": 1})
             case.input.write_text("wrong if recomputed", encoding="utf-8")
             continuation = [

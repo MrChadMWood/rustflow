@@ -960,7 +960,7 @@ fn command() -> Result<u8> {
                         &asset,
                     )?,
                 };
-                restore_artifact_bytes(&artifact, &file, &root)?;
+                restore_artifact_bytes(&artifact, &file, &root, MAX_ARTIFACT_BYTES)?;
                 write_response(&serde_json::json!({
                     "version": 1, "task": task, "asset": asset, "commit": commit,
                     "artifact": artifact.to_value(),
@@ -1400,22 +1400,34 @@ fn authoring_yaml(input: impl Read) -> Result<u8> {
 
 fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> Result<u8> {
     let view = backend.snapshot()?;
-    if view.placement_revision.is_some() {
-        return Err(Error::PlacementUnsupported);
-    }
-    let snapshot = view.tasks;
-    let artifact = snapshot
+    let state = view
+        .tasks
         .into_iter()
         .find(|row| row.name == task)
-        .and_then(|row| match row.state {
-            TaskState::Succeeded { bundle, .. } => preview_artifact(&bundle).cloned(),
-            _ => None,
-        })
-        .ok_or(Error::Artifact)?;
-    restore_artifact_bytes(&artifact, path, root)?;
-    write_response(
-        &serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()}),
-    )?;
+        .map(|row| row.state);
+    let report = match (view.placement_revision, state) {
+        (None, Some(TaskState::Succeeded { bundle, .. })) => {
+            let artifact = preview_artifact(&bundle).ok_or(Error::Artifact)?;
+            restore_artifact_bytes(artifact, path, root, MAX_ARTIFACT_BYTES)?;
+            serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()})
+        }
+        (Some(_), Some(TaskState::ObjectSucceeded { bundle, codec, .. }))
+            if matches!(backend, Backend::Sqlite(_))
+                && codec.id == CodecId::Json
+                && codec.is_valid() =>
+        {
+            let artifact = object_reference(&bundle)?;
+            restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;
+            serde_json::json!({
+                "version": 1,
+                "task": task,
+                "object": ReportObject { artifact: artifact.to_value(), codec },
+            })
+        }
+        (Some(_), _) => return Err(Error::PlacementUnsupported),
+        _ => return Err(Error::Artifact),
+    };
+    write_response(&report)?;
     Ok(0)
 }
 
@@ -1423,16 +1435,25 @@ fn restore_artifact_bytes(
     artifact: &flow_model::artifact_ref::ArtifactRef,
     path: &Path,
     root: &Path,
+    byte_limit: u64,
 ) -> Result<()> {
-    let cas = LocalArtifacts::open(root, NAMESPACE).map_err(|_| Error::Artifact)?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    let bytes = read_artifact_backup(path, artifact.byte_count())?;
-    cas.restore_exact(artifact, &bytes, MAX_ARTIFACT_BYTES, deadline)
+    let cas = LocalArtifacts::open(root, NAMESPACE).map_err(|_| Error::Artifact)?;
+    let bytes = read_artifact_backup(path, artifact.byte_count(), byte_limit, deadline)?;
+    cas.restore_exact(artifact, &bytes, byte_limit, deadline)
         .map_err(|_| Error::Artifact)
 }
 
-fn read_artifact_backup(path: &Path, count: u64) -> Result<Vec<u8>> {
+fn read_artifact_backup(
+    path: &Path,
+    count: u64,
+    byte_limit: u64,
+    deadline: Instant,
+) -> Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags, PROC_SUPER_MAGIC, fstatfs, open, openat};
+    if count > byte_limit || Instant::now() >= deadline {
+        return Err(Error::Artifact);
+    }
     // Check a pinned descriptor before opening for I/O: no device opens or
     // FIFO reads, and no pathname replacement between the check and read.
     let entry = std::fs::File::from(
@@ -1444,7 +1465,7 @@ fn read_artifact_backup(path: &Path, count: u64) -> Result<Vec<u8>> {
         .map_err(|_| Error::Artifact)?,
     );
     let meta = entry.metadata().map_err(|_| Error::Artifact)?;
-    if !meta.is_file() || meta.len() != count || count > MAX_ARTIFACT_BYTES {
+    if !meta.is_file() || meta.len() != count {
         return Err(Error::Artifact);
     }
     let proc = open(
@@ -1463,12 +1484,23 @@ fn read_artifact_backup(path: &Path, count: u64) -> Result<Vec<u8>> {
         Mode::empty(),
     )
     .map_err(|_| Error::Artifact)?;
+    let mut input = std::fs::File::from(input);
+    let length = usize::try_from(count).map_err(|_| Error::Artifact)?;
     let mut bytes = Vec::new();
-    std::fs::File::from(input)
-        .take(count + 1)
-        .read_to_end(&mut bytes)
+    bytes
+        .try_reserve_exact(length)
         .map_err(|_| Error::Artifact)?;
-    if bytes.len() as u64 != count {
+    bytes.resize(length, 0);
+    for chunk in bytes.chunks_mut(64 * 1024) {
+        if Instant::now() >= deadline {
+            return Err(Error::Artifact);
+        }
+        input.read_exact(chunk).map_err(|_| Error::Artifact)?;
+    }
+    if Instant::now() >= deadline
+        || input.read(&mut [0]).map_err(|_| Error::Artifact)? != 0
+        || Instant::now() >= deadline
+    {
         return Err(Error::Artifact);
     }
     Ok(bytes)
