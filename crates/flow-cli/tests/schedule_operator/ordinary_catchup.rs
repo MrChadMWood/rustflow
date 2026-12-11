@@ -693,3 +693,143 @@ fn wheel_installed_ordinary_daily_skip_competes_with_admission() {
         assert_eq!(decision["invocation"]["run"], run.unwrap().id);
     }
 }
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock ordinary daily queue inspection"]
+fn wheel_installed_ordinary_daily_pending_recovers_selectors_after_reply_loss() {
+    let owner = Operator::new();
+    let first = owner.step("pending-first", OBSERVED, Some(0));
+    let cut = owner.provision(&first);
+    owner.discard_reply("wake-once", &first, &[]);
+    let second = owner.step("pending-second", OBSERVED, Some(1));
+    owner.discard_reply("wake-once", &second, &[]);
+
+    let mut pins = owner.base.clone();
+    pins["definition"] = json!(cut.definition);
+    pins["inputs"] = json!(cut.inputs);
+    pins["output_contract"] = json!(cut.output_contract);
+    pins["ordinary_root"] = json!({
+        "plan":owner.scratch.0.join("unavailable-plan"),
+        "retained_inputs":owner.scratch.0.join("unavailable-inputs"),
+    });
+    let pinned = owner.profile("stopped-pins", pins.clone());
+    fs::remove_dir(pinned.with_extension("")).unwrap();
+    let mut no_source = pins.clone();
+    no_source.as_object_mut().unwrap().remove("ordinary_root");
+    let no_source = owner.profile("pins-only-pending", no_source);
+    let mut crossed = pins.clone();
+    crossed["first_day"] = json!(2);
+    let crossed = owner.profile("crossed-pending", crossed);
+    let mut other = owner.base.clone();
+    other["trigger"] = json!("daily-other-queue");
+    let other = owner.profile("other-queue", other);
+    owner.provision(&other);
+
+    let snapshot = || {
+        // Read-only opens may create an empty WAL for coordination.
+        let [database, wal, journal] = scheduled_capture::durable_bytes(&owner.scratch.0);
+        [database, wal.filter(|bytes| !bytes.is_empty()), journal]
+    };
+    let before = snapshot();
+    let page = owner.call("pending", &pinned, &["--limit", "1"]);
+    assert_eq!(page["occurrences"], json!([]));
+    let next = page["next"].as_str().unwrap();
+    assert_eq!(owner.call("pending", &second, &["--limit", "1"]), page);
+    assert_eq!(owner.call("pending", &no_source, &["--limit", "1"]), page);
+    let page = owner.call("pending", &pinned, &["--after", next, "--limit", "1"]);
+    let rows = page["occurrences"].as_array().unwrap();
+    let [skipped, successor] = rows.as_slice() else {
+        panic!("expected the two retained waiting requests: {rows:?}");
+    };
+    let evaluation = skipped["evaluation_id"].as_str().unwrap();
+    assert_eq!(successor["evaluation_id"], evaluation);
+    assert_eq!(
+        (skipped["request_key"].as_str(), skipped["day"].as_i64()),
+        (Some(DAY_THREE), Some(3))
+    );
+    assert_eq!(
+        (successor["request_key"].as_str(), successor["day"].as_i64()),
+        (Some(DAY_FOUR), Some(4))
+    );
+    let end = page["next"].as_str().unwrap();
+    assert_eq!(
+        owner.call("pending", &pinned, &["--after", end]),
+        json!({"occurrences":[],"next":null})
+    );
+    for (profile, args, error) in [
+        (&crossed, &[][..], "DAILY_OPERATOR_INSPECTION_FAILED"),
+        (
+            &other,
+            &["--after", next][..],
+            "INVALID_DAILY_PENDING_CURSOR",
+        ),
+        (
+            &pinned,
+            &["--limit", "17"][..],
+            "DAILY_OPERATOR_INSPECTION_FAILED",
+        ),
+    ] {
+        assert_eq!(
+            run(&owner.flow, "schedule", "pending", profile, args, false),
+            format!("flow-local: {error}")
+        );
+    }
+    assert_eq!(snapshot(), before);
+    assert!(!owner.scratch.0.join("entered").exists());
+    assert!(!pinned.with_extension("").exists());
+    assert_eq!(
+        owner.call("resolve", &second, &[])["acceptance"]["result"]["id"],
+        evaluation
+    );
+
+    let reason = "Skip the occurrence recovered from the pending page";
+    let request_key = skipped["request_key"].as_str().unwrap();
+    owner.discard_reply(
+        "skip-task",
+        &second,
+        &[evaluation, request_key, "--reason", reason],
+    );
+    assert_eq!(
+        owner.call("pending", &pinned, &["--after", next]),
+        json!({"occurrences":[successor],"next":null})
+    );
+    let resolved = owner.call("resolve", &first, &[]);
+    let first_eval = resolved["admission"]["result"]["evaluation_id"]
+        .as_str()
+        .unwrap();
+    owner.call("launch-task", &first, &[first_eval, DAY_TWO]);
+    let later = owner.step("pending-resume", FINAL_CUT, None);
+    let wake = owner.call("wake-once", &later, &[]);
+    assert_eq!(wake["status"], "admitted");
+    assert_eq!(wake["selected"]["request_key"], DAY_FOUR);
+    assert_eq!(wake["selected"]["evaluation_id"], evaluation);
+    let following = owner.call("pending", &pinned, &["--after", end]);
+    let last_eval = following["occurrences"][0]["evaluation_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(last_eval, wake["evaluation"]["id"]);
+    assert_eq!(
+        following,
+        json!({"occurrences":[{"evaluation_id":last_eval,"request_key":DAY_FIVE,"day":5}],"next":null})
+    );
+    assert_eq!(owner.call("pending", &pinned, &[]), following);
+    assert_eq!(
+        owner.inspect(&second, evaluation, "3"),
+        json!({"kind":"skipped","due_utc":3*DAY,"request_key":DAY_THREE,"reason":reason,"invocation":null})
+    );
+    owner.call("launch-task", &later, &[evaluation, DAY_FOUR]);
+    let final_step = owner.step("pending-final", FINAL_CUT, None);
+    let last = owner.call("wake-once", &final_step, &[]);
+    assert_eq!(last["selected"]["request_key"], DAY_FIVE);
+    assert_eq!(last["selected"]["evaluation_id"], last_eval);
+    owner.call("launch-task", &final_step, &[last_eval, DAY_FIVE]);
+    assert_eq!(
+        owner.call("pending", &pinned, &[]),
+        json!({"occurrences":[],"next":null})
+    );
+    assert_eq!(owner.inspect(&second, evaluation, "3")["reason"], reason);
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(3)
+    );
+}

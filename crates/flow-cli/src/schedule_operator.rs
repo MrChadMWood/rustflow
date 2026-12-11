@@ -9,6 +9,7 @@ use flow_core::schedule::{
 use flow_model::native_trigger::CatalogTaskCut;
 use flow_model::{
     Error,
+    identity::blob_digest,
     native_task::{InvocationId, TaskCommands, valid_key},
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
@@ -41,6 +42,10 @@ enum Operation<'a> {
     InspectDay {
         evaluation_id: &'a str,
         day: i64,
+    },
+    Pending {
+        after: &'a str,
+        limit: u32,
     },
     Skip {
         evaluation_id: &'a str,
@@ -84,6 +89,14 @@ pub(crate) fn execute_with_cut(
         [mode, path] if mode == "provision-batch" => (Operation::Provision { batch: true }, path),
         [mode, path] if mode == "wake-once" => (Operation::Wake, path),
         [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
+        [mode, path, after, limit] if mode == "pending" => {
+            let after = after.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
+            let limit = limit
+                .to_str()
+                .and_then(|limit| limit.parse().ok())
+                .ok_or(Error("INVALID_ARGUMENTS"))?;
+            (Operation::Pending { after, limit }, path)
+        }
         [mode, path, evaluation_id, day] if mode == "inspect-day" => {
             let evaluation_id = evaluation_id
                 .to_str()
@@ -127,7 +140,11 @@ pub(crate) fn execute_with_cut(
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
     let config = read_profile(Path::new(path))?;
-    let cut = ordinary_cut(&config)?;
+    let cut = if matches!(operation, Operation::Pending { .. }) && config.has_target_pins() {
+        None
+    } else {
+        ordinary_cut(&config)?
+    };
     execute_operation(config, operation, cut)
 }
 
@@ -152,9 +169,11 @@ fn execute_operation(
     );
     let uid = rustix::process::geteuid().as_raw();
     let request_key = config.request_key();
+    let pending = matches!(operation, Operation::Pending { .. });
     if (wake && !config.wake.as_ref().is_some_and(Wake::is_valid))
         || (matches!(operation, Operation::Provision { .. }) && request_key.is_none())
-        || config.ordinary_root.is_some() != ordinary_cut.is_some()
+        || (pending && config.orders().is_some())
+        || (!pending && config.ordinary_root.is_some() != ordinary_cut.is_some())
     {
         return Err(INVALID);
     }
@@ -214,12 +233,15 @@ fn execute_operation(
     }
     if matches!(
         operation,
-        Operation::Inspect { .. } | Operation::InspectDay { .. }
+        Operation::Inspect { .. } | Operation::InspectDay { .. } | Operation::Pending { .. }
     ) {
         let store = SqliteTaskStore::open_read_only(&config.native_db)
             .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
         if store.deployment() != &deployment {
             return Err(INVALID);
+        }
+        if let Operation::Pending { after, limit } = operation {
+            return pending_page(&store, &schedule, after, limit, &mut meter);
         }
         if let Operation::InspectDay { evaluation_id, day } = operation {
             if config.ordinary_root.is_none() {
@@ -430,6 +452,49 @@ fn execute_operation(
         data["capture_receipt"] = json!(capture_receipt);
     }
     Ok(data)
+}
+
+fn pending_page(
+    store: &SqliteTaskStore,
+    schedule: &DailyCivilSchedule<'_>,
+    after: &str,
+    limit: u32,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<Value, Error> {
+    let deployment = store.deployment();
+    let mut scope = b"rustflow/daily-pending-page/v1\0".to_vec();
+    scope.extend_from_slice(schedule.pin());
+    scope.extend_from_slice(deployment.namespace.as_bytes());
+    scope.push(0);
+    scope.extend_from_slice(deployment.incarnation.as_bytes());
+    let binding = blob_digest(&scope);
+    let after_revision = if after.is_empty() {
+        0
+    } else {
+        let (bound, revision) = after
+            .rsplit_once(':')
+            .ok_or(Error("INVALID_DAILY_PENDING_CURSOR"))?;
+        revision
+            .parse::<i64>()
+            .ok()
+            .filter(|value| bound == binding && *value > 0 && value.to_string() == revision)
+            .ok_or(Error("INVALID_DAILY_PENDING_CURSOR"))?
+    };
+    let page = store
+        .inspect_pending_ordinary_daily_schedule(schedule, after_revision, limit, charge)
+        .map_err(|_| INSPECTION_FAILED)?;
+    let occurrences = page
+        .occurrences
+        .into_iter()
+        .map(|row| {
+            let day = schedule.occurrence_day(&row.request.key)?;
+            Ok(json!({"evaluation_id":row.evaluation_id, "request_key":row.request.key, "day":day}))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(json!({
+        "occurrences":occurrences,
+        "next":page.next.map(|revision| format!("{binding}:{revision}")),
+    }))
 }
 
 fn inspect_day(

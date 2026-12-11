@@ -839,6 +839,13 @@ the original plan and input pins, and give each explicit wake its own
 empty, mode-0700 `commands_dir`. Set `wake.after_revision` to `0` and
 `wake.evaluation_limit` to at least the number of days in the range. One
 wake examines at most one page and admits at most one root.
+After a lost wake reply, `flow schedule pending "$profile" --limit 1` lists
+retained queued occurrences without starting a wake. Entries include the
+original evaluation ID, request key and civil epoch day. Pass each `next`
+as `--after "$next"` until it is `null`, even if a page is empty. The limit
+counts evaluation revisions; admitted or skipped occurrences are excluded.
+This works with timers and workers stopped, using the active SQLite database.
+
 `flow schedule inspect-day "$profile" "$evaluation_id" "$epoch_day"` reads the
 retained decision for one day, including whether an eligible occurrence
 is queued, admitted, or explicitly skipped. To permanently skip a queued

@@ -122,6 +122,32 @@ under its own name; do not repoint an earlier profile to a later directory.
   remaining pending occurrence once the admission slot is open. A skip
   neither advances the cursor nor changes the status of an earlier admission.
 
+### Inspect the pending queue
+
+`flow schedule pending PROFILE [--limit 16] [--after NEXT]` lists queued
+ordinary daily requests from already accepted evaluations, in evaluation
+revision and request order. Each `occurrences` entry contains `evaluation_id`,
+`request_key`, and `day` (civil epoch day). These are the original selectors for
+`inspect-day` and `skip-task`. Admitted and explicitly skipped requests, civil
+gaps, and missed deadlines do not appear.
+
+The limit counts evaluation revisions (1–16), so one page may return several
+requests from the same evaluation or none at all. Follow `next` as `--after`
+even when `occurrences` is empty. `next: null` ends the sweep. A continuation
+belongs to the same deployment incarnation and exact schedule pin. Each page
+is its own read snapshot; start again without `--after` for a fresh sweep.
+Listing confers no admission or execution authority and makes no change to
+the wake cursor, handoff, or task attempts.
+
+The command can read the owner-private schedule profile while timers and
+workers are stopped. Keep the database active. If the profile has the exact
+`task`, `definition`, `inputs`, and `output_contract` returned in
+`provision-task`'s `target`, listing verifies those pins against the registered
+schedule without opening the plan or retained-input files; `ordinary_root`
+may be omitted from that read profile. Keep the original operational profile
+for `inspect-day`, `skip-task`, and launch. No `wake` or usable handoff directory
+is needed to list pending requests.
+
 This is explicit local daily catch-up. Generic backfill membership,
 cross-host scheduling, and automatic release of held tasks are outside this route.
 

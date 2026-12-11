@@ -58,6 +58,18 @@ mod scheduled_batch;
 pub(super) mod scheduled_capture;
 
 impl SqliteTaskStore {
+    /// Inspect the stock ordinary queue without selecting or admitting a run.
+    pub fn inspect_pending_ordinary_daily_schedule(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        after_revision: i64,
+        limit: u32,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<PendingSchedulePage> {
+        require(disposition::ordinary_scalar(schedule.target()))?;
+        self.discover_daily(schedule, after_revision, limit, charge)
+    }
+
     /// Discover pending occurrences in a bounded revision seek on this
     /// registered trigger. Zero starts the sweep; follow `next` even on an
     /// empty page. This snapshot neither admits nor acknowledges delivery.

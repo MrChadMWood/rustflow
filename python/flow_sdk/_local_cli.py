@@ -584,6 +584,7 @@ def main(argv=None):
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("inspect-day", "read one civil day's decision from an exact ordinary schedule evaluation"),
+        ("pending", "page through retained queued ordinary daily occurrences"),
         ("skip-task", "permanently skip one queued ordinary daily occurrence"),
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
@@ -599,6 +600,9 @@ def main(argv=None):
         elif verb == "inspect-day":
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("day", metavar="EPOCH_DAY", type=int)
+        elif verb == "pending":
+            operation.add_argument("--after", default="", help="next cursor from the same schedule")
+            operation.add_argument("--limit", type=int, default=16, help="evaluation revisions (1–16)")
         if verb == "skip-task":
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
@@ -825,6 +829,8 @@ def main(argv=None):
                 args.extend((options.evaluation_id, options.request_key))
             elif options.operation == "inspect-day":
                 args.extend((options.evaluation_id, str(options.day)))
+            elif options.operation == "pending":
+                args.extend((options.after, str(options.limit)))
             if options.operation in ("provision-task", "launch-task"):
                 args.extend(local._python_args())
             if options.operation == "skip-task":

@@ -235,6 +235,16 @@ impl<'a> DailyCivilSchedule<'a> {
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<TriggerRequest, Error> {
         let invalid = Error("INVALID_SCHEDULE_OCCURRENCE");
+        let local = local_seconds(self.occurrence_day(key)?, self.spec.second_of_day)?;
+        charge(512)?;
+        let candidates = self.calendar.resolve_local(local, charge)?;
+        Ok(self.request(local, *candidates.first().ok_or(invalid)?))
+    }
+
+    /// Read the epoch day from a canonical civil request key in this range.
+    /// A key alone proves neither eligibility nor acceptance.
+    pub fn occurrence_day(&self, key: &str) -> Result<i64, Error> {
+        let invalid = Error("INVALID_SCHEDULE_OCCURRENCE");
         if !valid_key(key) {
             return Err(invalid);
         }
@@ -244,17 +254,11 @@ impl<'a> DailyCivilSchedule<'a> {
             .ok_or(invalid)?;
         let day = local.div_euclid(DAY);
         if !(self.spec.first_day..=self.spec.last_day).contains(&day)
-            || local.rem_euclid(DAY) != i64::from(self.spec.second_of_day)
+            || self.day_request_key(day)? != key
         {
             return Err(invalid);
         }
-        charge(512)?;
-        let candidates = self.calendar.resolve_local(local, charge)?;
-        let request = self.request(local, *candidates.first().ok_or(invalid)?);
-        if request.key != key {
-            return Err(invalid);
-        }
-        Ok(request)
+        Ok(day)
     }
 
     /// `observed_utc` is an explicit, inclusive wake cut in UTC epoch seconds.

@@ -108,6 +108,10 @@ impl Wake {
 }
 
 impl Config {
+    pub(super) fn has_target_pins(&self) -> bool {
+        !self.definition.is_empty() && self.inputs.is_some() && self.output_contract.is_some()
+    }
+
     pub(super) fn read(path: &Path, uid: u32) -> Result<Self, Error> {
         let config: Self = read_private_config(path, uid, MAX_CONFIG).map_err(|_| INVALID)?;
         if config.version != 1
