@@ -1190,3 +1190,75 @@ fn managed_v2_refuses_packed_request_and_root_without_opt_in() {
     drop(guard);
     assert!(read_head(f.paths.clone(), &scope, &f.deployment).is_err());
 }
+
+#[test]
+fn stock_pack_rechecks_proof_at_rename_and_reuses_the_sealed_intent() {
+    let f = Fixture::new();
+    let scope = f.enroll().unwrap();
+    let first = selection(&f, &scope, "first");
+    let old = publish(&f, &scope, &request("old", &first, None));
+    let old_bytes = assert_pin(&f.paths.destination, &old);
+    let mut ids = vec![first, selection(&f, &scope, "second")];
+    ids.sort();
+    let native = SqliteTaskStore::open_read_only(&f.paths.native).unwrap();
+    let acks = ids
+        .iter()
+        .map(|id| native.history_batch(id).unwrap().unwrap().manifest.unwrap())
+        .collect::<Vec<_>>();
+    let mut guard = f.acquire(&scope).unwrap();
+    let pack = guard.pack_history(&acks).unwrap();
+    let mut req = request("packed-stock", &ids[0], Some(old.clone()));
+    req.batches = ids;
+    req.packed_layout = Some(pack.layout);
+    let data = f.paths.archive.join(&pack.parquet.path);
+    let original = fs::read(&data).unwrap();
+    let damaged = [&[original[0] ^ 1], &original[1..]].concat();
+    let before_rename = guard.catalog(
+        &req,
+        |read, bytes| {
+            let mut candidate = render_generation(&req, read, bytes)?;
+            candidate.root["format"] = json!("rustflow.static-catalog/1");
+            Ok(candidate)
+        },
+        |boundary| {
+            if boundary == Boundary::Renaming {
+                fs::write(&data, &damaged)?;
+            }
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        before_rename,
+        Err(CatalogPublicationError::Refused(_))
+    ));
+    assert_eq!(observed_head(&f, "old"), old);
+    assert_eq!(fs::read(&data).unwrap(), damaged);
+    fs::write(&data, original).unwrap();
+    drop(guard);
+
+    let guard = f.acquire(&scope).unwrap();
+    let after_rename = guard.catalog(
+        &req,
+        |_, _| panic!("sealed intent was rebuilt"),
+        |boundary| {
+            if boundary == Boundary::Renamed {
+                return Err(CommandError::Format);
+            }
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        after_rename,
+        Err(CatalogPublicationError::Unknown(_))
+    ));
+    let visible = observed_head(&f, &req.generation);
+    drop(guard);
+    let guard = f.acquire(&scope).unwrap();
+    assert_eq!(
+        guard
+            .catalog(&req, |_, _| panic!("sealed intent was rebuilt"), |_| Ok(()))
+            .unwrap(),
+        visible
+    );
+    assert_eq!(assert_pin(&f.paths.destination, &old), old_bytes);
+}

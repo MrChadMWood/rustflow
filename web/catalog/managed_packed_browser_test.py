@@ -41,7 +41,7 @@ def publish(flow, root):
         return json.loads(result.stdout)
 
     source, db_path = state / "tasks.py", state / "native.sqlite"
-    tasks = ["first", "second", "third", "fourth", "fifth"]
+    tasks = ["first", "second", *(f"task_{i}" for i in range(3, 10))]
     source.write_text("from flow_sdk.local import task\n" + "".join(
         f"@task\ndef {task}():\n    return {i}\n" for i, task in enumerate(tasks)
     ), encoding="utf-8")
@@ -63,17 +63,19 @@ def publish(flow, root):
     owner["scope"] = call("history", "enroll", profile)["scope"]
     private_json(profile, owner)
     acks, manifests, expected = {}, {}, {}
-    for _ in tasks:
-        exported = call("history", "export-next", profile, "--limit", "1", "--run", RUN)
+    limits = (2, 1, 2, 3, 1)
+    for limit in limits:
+        exported = call("history", "export-next", profile, "--limit", str(limit), "--run", RUN)
         assert exported["status"] == "acknowledged"
         ack = exported["manifest"]
         data = (archive / ack["path"]).read_bytes()
         assert ack == pin(ack["path"], data)
         manifest = json.loads(data)
+        assert len(manifest["member_ids"]) == limit
         batch = manifest["batch_id"]
         acks[batch], manifests[batch] = ack, data
         expected[batch] = [events[e] for e in manifest["member_ids"]]
-    assert len(acks) == len(tasks)
+    assert len(acks) == len(limits)
     ids = sorted(acks)
     ack_file, request = state / "acks.json", state / "request.json"
 
@@ -121,9 +123,12 @@ def publish(flow, root):
     reject(run="another-run")
     reject(expected=old_pin)
     reject(assets=["unsupported-paired-asset"])
-    reject(observation=dict(workspace=str(state), workspace_id="unused", incarnation="unused",
-                            catalog_intent="unused", source_intent="unused",
-                            source_registration_record_id="unused"))
+    reject(observation=dict(
+        workspace=str(state), workspace_id="workspace:r128:" + "0" * 32,
+        incarnation="incarnation:r128:" + "1" * 32, catalog_intent="command:r128:" + "2" * 32,
+        source_intent="command:r128:" + "3" * 32,
+        source_registration_record_id="observation:sha256:" + "4" * 64,
+    ))
     reject(error=invalid, extra=("--capture-pins", ack_file))
     for proof in (full["layout"], full["parquet"], acks[ids[0]]):
         path = archive / proof["path"]
