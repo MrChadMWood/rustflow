@@ -45,6 +45,14 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.postgres("ordinary_placed_json_cancel"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_retry"), journeys)
+        self.assertIn(
+            qualify.journey("ordinary_placed_json_retry", "--yaml", name="yaml-sqlite-placed-json-retry"),
+            journeys,
+        )
+        self.assertIn(
+            qualify.journey("ordinary_postgres_placed_json_retry", "--yaml", name="yaml-postgres-placed-json-retry"),
+            journeys,
+        )
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_renewal"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_retry_safe_loss"), journeys)
