@@ -155,6 +155,18 @@ NATIVE = (
                 test_args="--exact",
             ),
             pg_test(
+                "preview-retained-loss-policy",
+                "local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume",
+                databases=(("LOSS_POLICY", "preview_loss_policy"),),
+                test_args="--exact",
+            ),
+            pg_test(
+                "preview-retained-inspection",
+                "local_preview_postgres local_preview_exact_reopen_and_retained_evidence",
+                databases=(("PREVIEW", "preview_inspection"),),
+                test_args="--exact",
+            ),
+            pg_test(
                 "preview-configured-json-cut",
                 "local_preview_postgres configured_placement::configured_json_rechecks_cut_after_concurrent_completion",
                 databases=(("PREVIEW_JSON_PLACEMENT", "preview_json_placement"),),
@@ -509,6 +521,7 @@ class Gate:
                         f"RUSTFLOW_TEST_POSTGRES_{key}": fixture.flow_env(db)[DSN]
                         for key, db in spec.databases
                     }
+                    env["RUSTFLOW_TEST_POSTGRES_SOCKET"] = str(fixture.socket)
                     if spec.completion_fixture:
                         # The relay uses a fresh default database and requires TCP.
                         # Never point it at the socket fixture or an inherited address.
