@@ -80,7 +80,7 @@ and cross-host continuation are out of scope.
 ## Resume an authored checkpoint
 
 With stock Linux SQLite or a dedicated PostgreSQL Unix-socket database, one
-unconfigured scalar Python root can return a durable checkpoint and release
+scalar Python root can return a durable checkpoint and release
 its worker slot. Save this trusted example as `poll.py`:
 
 ```python
@@ -120,21 +120,29 @@ Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 m
 Only the first dispatch may defer. SQLite classified retries after deferral
 keep the same checkpoint and use their own eligibility times. The dedicated
 PostgreSQL checkpoint route requires a Python DAG without classified retry
-or RetrySafe, configuration, placement, or an artifact store. Cancellation can
+or RetrySafe, typed configuration, or an artifact store. Cancellation can
 end a waiting continuation. Unconfigured scalar Python runs support one or
 two local workers, and any original absolute cutoff still applies.
 
-For [configured SQLite placement](ordinary-placement.md#activate-placement),
+For [configured placement](ordinary-placement.md#activate-placement),
 pass `--placement placement.json` on run and a replacement with the current
 `expected_revision` on resume. Keep the exact Python source and bound task
 requirements. Early replacement leaves the deferred task at its original wake;
 independent eligible tasks can still run. The checkpoint's writer retains its
 original placement revision. A due continuation needs a fresh native attempt
 under the currently accepted placement policy. Uncertain loss holds the
-continuation, and deferral does not charge the one fixed retry available on the
-configured route. Absolute `deadline_at_ms` and extended retry remain
+continuation. On SQLite, deferral does not charge the one fixed retry available
+on the configured route. Absolute `deadline_at_ms` and extended retry remain
 unconfigured-only for scalar tasks. Copy and restore refuse retained deferral
 history and configured deferral plans.
+
+On dedicated socket PostgreSQL, configured checkpoint tasks use separate
+command, renewal, acceptance and readback connections. If the first
+checkpoint's acknowledgement is lost, the runner retires that worker and
+can report the original checkpoint only after exact readback. A miss is
+inconclusive and cannot authorize replay: an unresolved attempt holds on
+expiry, while a confirmed checkpoint grants no dispatch without a new due
+claim by a currently eligible worker.
 
 ## Verify the exact wheel
 
@@ -143,6 +151,7 @@ From the matching checkout, pass the composed wheel from outside the checkout:
 ```sh
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --placed
 ```
 
 Both invocations install offline in fresh venvs and run outside the checkout.

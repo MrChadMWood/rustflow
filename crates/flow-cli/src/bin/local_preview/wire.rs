@@ -468,9 +468,7 @@ impl Plan {
             Some(OrdinaryExecution::Sqlite) => {
                 flow_store::native_task::SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL
             }
-            Some(OrdinaryExecution::Postgres) => {
-                self.placement.is_none() && self.tasks.iter().all(|task| task.retry.is_none())
-            }
+            Some(OrdinaryExecution::Postgres) => self.tasks.iter().all(|task| task.retry.is_none()),
             None => false,
         };
         if !supported

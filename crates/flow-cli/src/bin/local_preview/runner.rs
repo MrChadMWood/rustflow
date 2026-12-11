@@ -1312,6 +1312,7 @@ fn command() -> Result<u8> {
                     let cas =
                         artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
                     let placed_json = pg_local_json && prepared.is_some();
+                    let placed_checkpoint = graph.deferral_root().is_some() && prepared.is_some();
                     run(
                         match mode {
                             Mode::Run => endpoint.initialize()?,
@@ -1330,16 +1331,16 @@ fn command() -> Result<u8> {
                         &graph,
                         cas.as_ref(),
                         |store, workers| {
-                            if placed_json {
+                            if placed_json || placed_checkpoint {
                                 let deployment = store.deployment().clone();
                                 drop(store);
-                                run_postgres_placed_json(
+                                run_postgres_placed(
                                     &endpoint,
                                     deployment,
                                     &python,
                                     workers,
                                     &graph,
-                                    cas.as_ref().ok_or(Error::Artifact)?,
+                                    cas.as_ref(),
                                 )
                             } else {
                                 run_workers(
@@ -1798,15 +1799,13 @@ where
                     &graph.input_bindings(),
                 )?
             } else if let Some(root) = graph.deferral_root() {
-                store
-                    .deferral_store_mut()?
-                    .configure_local_preview_deferral(
-                        &tasks,
-                        &placement.bindings,
-                        placement.expected,
-                        &placement.snapshot,
-                        root,
-                    )?
+                store.configure_local_preview_deferral(
+                    &tasks,
+                    &placement.bindings,
+                    placement.expected,
+                    &placement.snapshot,
+                    root,
+                )?
             } else {
                 store.configure_local_preview(
                     &tasks,
@@ -2011,19 +2010,20 @@ fn run_postgres_scalar(
     run_postgres_workers(cohort, python, Workers::Unconfigured(workers), graph, None)
 }
 
-fn run_postgres_placed_json(
+fn run_postgres_placed(
     endpoint: &SocketEndpoint,
     deployment: Deployment,
     python: &Path,
     workers: Workers,
     graph: &Graph<'_>,
-    cas: &LocalArtifacts,
+    cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
     let Workers::Configured(_, members) = &workers else {
         return Err(Error::Contract);
     };
-    let cohort = scalar_postgres::Cohort::attach_placed_json(endpoint, deployment, members.len())?;
-    run_postgres_workers(cohort, python, workers, graph, Some(cas))
+    let cohort =
+        scalar_postgres::Cohort::attach_placed(endpoint, deployment, members.len(), cas.is_some())?;
+    run_postgres_workers(cohort, python, workers, graph, cas)
 }
 
 fn run_postgres_workers(
@@ -2579,12 +2579,13 @@ where
         id: &InvocationId,
         worker: &str,
         started: Instant,
+        revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
         match self {
             Self::Standard(store) => Ok(store
                 .deferral_store_mut()?
                 .claim_deferred_ordinary_preview(id, worker, child::LEASE_MS)?),
-            Self::Postgres(store) => store.claim_continuation(id, worker, started),
+            Self::Postgres(store) => store.claim_continuation(id, worker, started, revision),
         }
     }
 
@@ -2729,7 +2730,7 @@ where
             let started = Instant::now();
             let claimed = if continuation == Some(&id) {
                 store
-                    .claim_continuation(&id, &worker, started)
+                    .claim_continuation(&id, &worker, started, revision)
                     .map(|claim| claim.map(|(claim, bytes)| (claim, Some(bytes))))
             } else {
                 store

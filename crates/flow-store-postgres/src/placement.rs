@@ -126,6 +126,7 @@ impl PostgresTasks {
                 || local_preview::has_marker(tx)?
                 || preview_materialization::has_marker(tx)?
                 || head.revision != expected_revision
+                || ordinary_deferral::has_evidence(tx)?
             {
                 return Err(Rejection::Conflict.into());
             }
@@ -210,9 +211,6 @@ pub(super) fn publish_locked(
     bytes: &[u8],
     installed_preview: bool,
 ) -> Result<i64, Error> {
-    if ordinary_deferral::has_evidence(tx)? {
-        return Err(Rejection::Conflict.into());
-    }
     for (incarnation, worker) in &snapshot.workers {
         validate(registered_slot(tx, deployment, incarnation)? == worker.slot)?;
     }

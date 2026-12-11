@@ -412,13 +412,13 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                    AND conname = 'attempt_ordinary_retry' AND contype = 'c')
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
-                   AND conname = 'attempt_state_v2' AND contype = 'c' AND convalidated)
+                   AND conname = 'attempt_state_v3' AND contype = 'c' AND convalidated)
                AND 14 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
                AND 6 = (SELECT count(*) FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_v1') AND contype = 'c' AND convalidated)",
+                   AND conname IN ('invocation_state_v4', 'invocation_protected_consumption', 'invocation_dispatch_route_v2', 'invocation_ordinary_retry', 'invocation_absolute_cutoff_v2', 'invocation_checkpoint_placement_v2') AND contype = 'c' AND convalidated)",
             &[],
         )?
         .get(0);

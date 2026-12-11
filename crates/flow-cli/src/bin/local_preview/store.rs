@@ -58,6 +58,14 @@ pub(super) trait PreviewStore: TaskCommands {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>)>;
+    fn configure_local_preview_deferral(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        root: &InvocationId,
+    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn verify_local_json_placement(
         &self,
         tasks: &[PreviewSubmission<'_>],
@@ -129,6 +137,18 @@ macro_rules! impl_preview_store {
                 snapshot: &PolicySnapshot,
             ) -> Result<(i64, BTreeMap<String, String>)> {
                 <$store>::configure_local_preview(self, tasks, bindings, expected, snapshot)
+                    .map_err(|_| Error::PlacementConflict)
+            }
+
+            fn configure_local_preview_deferral(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: Option<i64>,
+                snapshot: &PolicySnapshot,
+                root: &InvocationId,
+            ) -> Result<(i64, BTreeMap<String, String>)> {
+                <$store>::configure_local_preview_deferral(self, tasks, bindings, expected, snapshot, root)
                     .map_err(|_| Error::PlacementConflict)
             }
 

@@ -319,7 +319,7 @@ impl<'a> ClaimRequest<'a> {
             return Ok(None);
         }
         let checkpoint_bytes = if checkpoint.is_some() {
-            if policy.revision.is_some() || policy.installed_preview || scoped {
+            if scoped {
                 return Err(Rejection::Conflict.into());
             }
             let Some(bytes) = ordinary_deferral::claimed_checkpoint(tx, deployment, &invocation)?

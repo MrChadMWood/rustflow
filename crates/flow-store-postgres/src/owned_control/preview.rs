@@ -1,4 +1,4 @@
-//! Owned SQL for the installed, unconfigured scalar preview.
+//! Owned SQL for installed ordinary scalar and placed previews.
 
 use super::*;
 use flow_model::preview_submission::{PreviewSubmission, validate_scalar_preview_plan};
@@ -136,10 +136,11 @@ impl Control {
         id: &InvocationId,
         worker: &str,
         lease_ms: u32,
+        expected_policy: Option<i64>,
         until: Instant,
     ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
         self.command(until, |tx, deployment| {
-            ordinary_deferral::claim(tx, deployment, id, worker, lease_ms)
+            ordinary_deferral::claim(tx, deployment, id, worker, lease_ms, expected_policy)
         })
     }
 
@@ -187,13 +188,49 @@ impl Control {
         })
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn placed_json_revision(&mut self, until: Instant) -> Result<i64, Error> {
+    pub fn placed_preview_revision(&mut self, until: Instant) -> Result<i64, Error> {
         self.snapshot(until, |tx, deployment| {
             local_preview::require_preview(tx, deployment)?;
             placement::read_head_state(tx)?
                 .preview_revision()?
                 .ok_or(Error::Invariant)
+        })
+    }
+
+    pub fn placed_checkpoint_snapshot(
+        &mut self,
+        until: Instant,
+    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
+        self.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            let head = placement::read_head_state(tx)?
+                .preview_revision()?
+                .ok_or(Error::Invariant)?;
+            validate(ordinary_deferral::root(tx)?.is_some())?;
+            Ok((head, local_preview::snapshot_in(tx, deployment)?))
+        })
+    }
+
+    pub fn claim_placed_checkpoint(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        revision: i64,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        validate(id.run == RUN && revision > 0)?;
+        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
+            return Ok(None);
+        };
+        self.command(until, |tx, deployment| {
+            let head = placement::lock_head_state(tx, false)?;
+            if head.preview_revision()? != Some(revision) {
+                return Ok(None);
+            }
+            local_preview::require_unlinked_preview(tx, deployment)?;
+            validate(ordinary_deferral::root(tx)?.is_some() && !ordinary_object::exists(tx)?)?;
+            request.decide(tx, deployment)
         })
     }
 

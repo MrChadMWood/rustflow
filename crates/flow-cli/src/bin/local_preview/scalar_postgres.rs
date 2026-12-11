@@ -1,4 +1,4 @@
-//! Dedicated Unix-socket owners for ordinary scalar and placed JSON execution.
+//! Dedicated Unix-socket owners for ordinary scalar and placed execution.
 
 use super::{
     Error, Graph, Mode, Preparation, Publication, Result,
@@ -35,7 +35,14 @@ const PLAN_BUDGET: Duration = Duration::from_secs(5);
 pub(super) struct Cohort {
     launcher: Control,
     pub(super) workers: Vec<Worker>,
-    placed_json: bool,
+    route: Route,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Scalar,
+    PlacedCheckpoint,
+    PlacedJson,
 }
 
 impl Cohort {
@@ -88,28 +95,34 @@ impl Cohort {
             return Ok(Self {
                 launcher,
                 workers: Vec::new(),
-                placed_json: false,
+                route: Route::Scalar,
             });
         }
-        Self::attach_workers(&pool, &socket, &config, launcher, workers, false)
+        Self::attach_workers(&pool, &socket, &config, launcher, workers, Route::Scalar)
     }
 
-    pub(super) fn attach_placed_json(
+    pub(super) fn attach_placed(
         endpoint: &SocketEndpoint,
         deployment: Deployment,
         workers: usize,
+        placed_json: bool,
     ) -> Result<Self> {
         let (socket, config) = endpoint.owned_unix();
         let pool = capacity(workers)?;
+        let (route, name) = if placed_json {
+            (Route::PlacedJson, "rustflow-json-report")
+        } else {
+            (Route::PlacedCheckpoint, "rustflow-scalar-report")
+        };
         let launcher = ReservedControl::attach_with(&pool, None, |until| {
             Control::attach(
                 &socket,
-                config.clone().application_name("rustflow-json-report"),
+                config.clone().application_name(name),
                 deployment,
                 until,
             )
         })?;
-        Self::attach_workers(&pool, &socket, &config, launcher, workers, true)
+        Self::attach_workers(&pool, &socket, &config, launcher, workers, route)
     }
 
     fn attach_workers(
@@ -118,24 +131,28 @@ impl Cohort {
         config: &Config,
         launcher: Control,
         count: usize,
-        placed_json: bool,
+        route: Route,
     ) -> Result<Self> {
         let workers = (0..count)
-            .map(|_| Worker::attach(pool, socket, config, launcher.deployment(), placed_json))
+            .map(|_| Worker::attach(pool, socket, config, launcher.deployment(), route))
             .collect::<Result<_>>()?;
         Ok(Self {
             launcher,
             workers,
-            placed_json,
+            route,
         })
     }
 
     pub(super) fn report(&mut self) -> Result<u8> {
-        let (revision, tasks) = if self.placed_json {
-            let (revision, tasks) = self.launcher.placed_json_snapshot(deadline())?;
-            (Some(revision), tasks)
-        } else {
+        let (revision, tasks) = if self.route == Route::Scalar {
             (None, self.launcher.preview_snapshot(deadline())?)
+        } else {
+            let (revision, tasks) = if self.route == Route::PlacedJson {
+                self.launcher.placed_json_snapshot(deadline())?
+            } else {
+                self.launcher.placed_checkpoint_snapshot(deadline())?
+            };
+            (Some(revision), tasks)
         };
         Ok(u8::from(!report(tasks, None, revision)?))
     }
@@ -162,7 +179,7 @@ pub(super) struct Worker {
     acceptance: Acceptance,
     readback: RefCell<Acceptance>,
     retired: bool,
-    placed_json: bool,
+    route: Route,
 }
 
 impl Worker {
@@ -171,10 +188,14 @@ impl Worker {
         socket: &Path,
         config: &Config,
         deployment: &Deployment,
-        placed_json: bool,
+        route: Route,
     ) -> Result<Self> {
         let config_for = |name| {
-            let route = if placed_json { "json" } else { "scalar" };
+            let route = if route == Route::PlacedJson {
+                "json"
+            } else {
+                "scalar"
+            };
             let mut config = config.clone();
             config.application_name(format!("rustflow-{route}-{name}"));
             config
@@ -198,7 +219,7 @@ impl Worker {
             acceptance: attach("acceptance")?,
             readback: RefCell::new(attach("readback")?),
             retired: false,
-            placed_json,
+            route,
         })
     }
 
@@ -218,7 +239,7 @@ impl Worker {
     }
 
     pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {
-        if self.placed_json {
+        if self.route == Route::PlacedJson {
             return Err(Error::Contract);
         }
         Ok(self
@@ -232,13 +253,14 @@ impl Worker {
         id: &InvocationId,
         worker: &str,
         started: Instant,
+        revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
-        if self.placed_json {
+        if self.route == Route::PlacedJson {
             return Err(Error::Contract);
         }
         self.commands
             .get_mut()
-            .claim_preview_continuation(id, worker, LEASE_MS, started + EXCHANGE_BUDGET)
+            .claim_preview_continuation(id, worker, LEASE_MS, revision, started + EXCHANGE_BUDGET)
             .map_err(|_| Error::LeaseLost)
     }
 
@@ -266,21 +288,27 @@ impl Worker {
     ) -> Result<Option<Admission>> {
         let until = started + EXCHANGE_BUDGET;
         let control = self.commands.get_mut();
-        match (self.placed_json, revision) {
-            (true, Some(revision)) => {
+        match (self.route, revision) {
+            (Route::PlacedJson, Some(revision)) => {
                 control.claim_placed_json(id, worker, LEASE_MS, revision, until)
             }
-            (false, None) => control.claim_ordinary(id, worker, LEASE_MS, until),
+            (Route::PlacedCheckpoint, Some(revision)) => {
+                control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
+            }
+            (Route::Scalar, None) => control.claim_ordinary(id, worker, LEASE_MS, until),
             _ => return Err(Error::Contract),
         }
         .map_err(|_| Error::LeaseLost)
     }
 
     pub(super) fn placement_revision(&mut self) -> Result<i64> {
-        if !self.placed_json {
+        if self.route == Route::Scalar {
             return Err(Error::Contract);
         }
-        Ok(self.commands.get_mut().placed_json_revision(deadline())?)
+        Ok(self
+            .commands
+            .get_mut()
+            .placed_preview_revision(deadline())?)
     }
 
     pub(super) fn supervise<T>(
@@ -301,7 +329,7 @@ impl Worker {
             Some(stop),
             |watch| prepare(Preparation::Renewing(watch)),
         )?;
-        if artifact && !self.placed_json {
+        if artifact && self.route != Route::PlacedJson {
             return Err(Error::Contract);
         }
         Ok((value, Publication::Fenced(window)))
@@ -318,7 +346,7 @@ impl Worker {
         };
         let cutoff = exchange_deadline(watch.window()?)?;
         let mut commands = self.commands.borrow_mut();
-        if self.placed_json {
+        if self.route == Route::PlacedJson {
             commands.lookup_placed_json_predecessor(commit, with_bundle, cutoff)?
         } else {
             commands.lookup_preview_predecessor(commit, with_bundle, cutoff)?
@@ -339,14 +367,26 @@ impl Worker {
         bytes: &[u8],
         timing: Publication,
     ) -> Result<()> {
-        if self.placed_json {
+        if self.route == Route::PlacedJson {
             return Err(Error::Contract);
         }
         let until = publication_deadline(timing)?;
         let result = self
             .acceptance
             .defer_ordinary_preview(fence, delay_ms, bytes, until);
-        self.accepted_response(result).map(|_| ())
+        let result = self.accepted_response(result).map(|_| ());
+        if self.route == Route::PlacedCheckpoint
+            && matches!(result, Err(Error::CompletionUnknown))
+            && matches!(
+                self.readback
+                    .get_mut()
+                    .lookup_preview_deferral(fence, delay_ms, bytes, deadline()),
+                Ok(Some(_))
+            )
+        {
+            return Ok(());
+        }
+        result
     }
 
     pub(super) fn complete(
@@ -357,7 +397,7 @@ impl Worker {
         timing: Publication,
     ) -> Result<Receipt> {
         let until = publication_deadline(timing)?;
-        let result = match (self.placed_json, artifact) {
+        let result = match (self.route == Route::PlacedJson, artifact) {
             (true, Some((cas, Some(limit)))) => {
                 let Publication::Fenced(window) = timing else {
                     return Err(Error::Contract);
@@ -405,7 +445,7 @@ impl Worker {
         bundle: Option<&ResultBundle>,
     ) -> bool {
         let mut readback = self.readback.borrow_mut();
-        let receipt = if self.placed_json {
+        let receipt = if self.route == Route::PlacedJson {
             readback.lookup_placed_json(completion, bundle, deadline())
         } else {
             readback.lookup_preview_inline(completion, bundle, deadline())

@@ -42,6 +42,164 @@ fn wait_blocked(admin: &mut Client, waiter: i32, blocker: i32) {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database and Unix socket"]
+fn placed_checkpoint_keeps_the_writer_and_fences_continuation() {
+    use flow_store_postgres::owned_control::{Acceptance, Control};
+    use std::{path::Path, time::Instant};
+
+    let url = std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_CHECKPOINT_PLACEMENT").unwrap();
+    let socket = std::env::var("RUSTFLOW_TEST_POSTGRES_SOCKET").unwrap();
+    let mut config = url.parse::<tokio_postgres::Config>().unwrap();
+    config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+    let mut admin = connect(&url);
+    let mut store = call(PostgresTasks::initialize_local_preview(connect(&url)));
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let deployment = store.deployment().clone();
+    let attach = || {
+        call(Control::attach(
+            Path::new(&socket),
+            &config,
+            deployment.clone(),
+            deadline(),
+        ))
+    };
+    let mut control = attach();
+    let mut readback = call(Acceptance::attach(
+        Path::new(&socket),
+        &config,
+        store.deployment().clone(),
+        deadline(),
+    ));
+    let root = task("poll");
+    let plan = [PreviewSubmission {
+        invocation: &root,
+        predecessors: &[],
+        retry: None,
+    }];
+    let binding = BTreeMap::from([(
+        "poll".into(),
+        TaskPlacement {
+            task: "poll".into(),
+            capabilities: BTreeSet::new(),
+        },
+    )]);
+    let policy = |slot: &str| PolicySnapshot {
+        tasks: ["poll".into()].into(),
+        workers: BTreeMap::from([(
+            slot.into(),
+            WorkerFacts {
+                slot: slot.into(),
+                supported: [DefinitionRevision {
+                    task: root.id.task.clone(),
+                    revision: root.definition.clone(),
+                }]
+                .into(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let (v1, first) = call(store.configure_local_preview_deferral(
+        &plan,
+        &binding,
+        None,
+        &policy("original"),
+        &root.id,
+    ));
+    let original = &first["original"];
+    let writer = call(control.claim_placed_checkpoint(&root.id, original, 60_000, v1, deadline()))
+        .unwrap()
+        .fence;
+    let (v2, replacement) = call(store.configure_local_preview_deferral(
+        &plan,
+        &binding,
+        Some(v1),
+        &policy("replacement"),
+        &root.id,
+    ));
+    let worker = &replacement["replacement"];
+
+    // Even while a later policy is active, only the original fence can close
+    // the first attempt, and the closed row keeps its original policy.
+    const BYTES: &[u8] = br#"{"cursor":7}"#;
+    let ack = call(store.defer_ordinary_preview(&writer, 750, BYTES));
+    let changed = admin
+        .execute(
+            "UPDATE flow_native_v1.attempt SET placement_revision=$1 WHERE id=$2",
+            &[&v2, &writer.attempt],
+        )
+        .unwrap_err();
+    assert_eq!(changed.code().map(|code| code.code()), Some("RF001"));
+    assert_eq!(
+        call(readback.lookup_preview_deferral(&writer, 750, BYTES, deadline())),
+        Some(ack.clone())
+    );
+    assert!(matches!(
+        store.renew(&writer, 60_000),
+        Err(Error::Rejected(Rejection::Stale))
+    ));
+    assert!(call(readback.lookup_preview_deferral(&writer, 750, b"{}", deadline())).is_none());
+    assert!(
+        call(control.claim_preview_continuation(&root.id, worker, 60_000, Some(v2), deadline()))
+            .is_none()
+    );
+    let wait: i64 = admin
+        .query_one(
+            "SELECT greatest(0,$1 - floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)",
+            &[&ack.eligible_at_ms],
+        )
+        .unwrap()
+        .get(0);
+    thread::sleep(Duration::from_millis(wait as u64 + 5));
+    assert!(
+        call(control.claim_placed_checkpoint(&root.id, worker, 60_000, v2, deadline())).is_none()
+    );
+    assert!(
+        call(control.claim_preview_continuation(&root.id, worker, 60_000, Some(v1), deadline()))
+            .is_none()
+    );
+    assert!(matches!(
+        control.claim_preview_continuation(&root.id, original, 60_000, Some(v2), deadline()),
+        Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+    ));
+    let mut control = attach();
+    let (continued, bytes) =
+        call(control.claim_preview_continuation(&root.id, worker, 100, Some(v2), deadline()))
+            .unwrap();
+    assert_eq!(bytes, BYTES);
+    assert_eq!(continued.fence.worker_incarnation, *worker);
+    assert_eq!(continued.fence.epoch, 2);
+    thread::sleep(Duration::from_millis(110));
+    assert_eq!(call(store.recover_expired(&root.id)), Recovery::Held);
+    let (v3, successor) = call(store.configure_local_preview_deferral(
+        &plan,
+        &binding,
+        Some(v2),
+        &policy("after-hold"),
+        &root.id,
+    ));
+    assert!(
+        call(control.claim_preview_continuation(
+            &root.id,
+            &successor["after-hold"],
+            60_000,
+            Some(v3),
+            deadline(),
+        ))
+        .is_none()
+    );
+    assert!(matches!(
+        state(&call(store.local_preview_snapshot()), "poll"),
+        TaskState::Held
+    ));
+    assert_eq!(
+        call(readback.lookup_preview_deferral(&writer, 750, BYTES, deadline())),
+        Some(ack)
+    );
+}
+
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
 fn configured_json_rechecks_cut_after_concurrent_completion() {

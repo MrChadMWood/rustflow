@@ -26,7 +26,20 @@ impl PostgresTasks {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        self.configure_preview(tasks, bindings, expected, snapshot, None)
+        self.configure_preview(tasks, bindings, expected, snapshot, None, None)
+    }
+
+    /// Publish a scalar cohort for an exact authored checkpoint graph.
+    pub fn configure_local_preview_deferral(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        root: &InvocationId,
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        ordinary_deferral::validate_plan(tasks, &BTreeMap::new(), root)?;
+        self.configure_preview(tasks, bindings, expected, snapshot, None, Some(root))
     }
 
     /// Read the exact bound JSON plan and task cut for same-host CAS preflight.
@@ -68,6 +81,7 @@ impl PostgresTasks {
                 checked_cut: expected.map(|(_, cut)| cut),
                 inputs,
             }),
+            None,
         )
     }
 
@@ -78,6 +92,7 @@ impl PostgresTasks {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
         objects: Option<PlacedJson<'_, '_>>,
+        checkpoint: Option<&InvocationId>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         if objects.is_none() {
             validate_preview_plan(tasks)?;
@@ -114,9 +129,15 @@ impl PostgresTasks {
             // commit. These reads take no row locks: a completion may already
             // hold an invocation row lock and still need to update its state.
             lock_plan_table(tx)?;
+            if checkpoint.is_none() && ordinary_deferral::has_evidence(tx)? {
+                return Err(Rejection::Conflict.into());
+            }
             if expected.is_none() {
                 require_empty_invocations(tx)?;
             } else {
+                if ordinary_deferral::root(tx)?.as_ref() != checkpoint {
+                    return Err(Rejection::Conflict.into());
+                }
                 let current = verify_replacement(
                     tx,
                     &self.deployment,
@@ -159,7 +180,13 @@ impl PostgresTasks {
                         json.inputs,
                     )?;
                 } else {
-                    insert_plan(tx, tasks, &bindings)?;
+                    insert_plan_with(tx, tasks, &bindings, |task| {
+                        if checkpoint == Some(&task.invocation.id) {
+                            placement::CompletionPin::PreviewDeferral(None)
+                        } else {
+                            placement::CompletionPin::PreviewRetry(task.retry)
+                        }
+                    })?;
                 }
             }
             Ok((revision, incarnations))

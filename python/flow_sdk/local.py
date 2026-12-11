@@ -1480,7 +1480,8 @@ def _execution_request(
     placement=None,
     unconfigured_scalar_sqlite=False,
     unconfigured_scalar_postgres=False,
-    placed_scalar_sqlite=False,
+    placed_scalar=False,
+    postgres=False,
     unconfigured_object_sqlite=False,
     object_postgres=False,
     linked_json=False,
@@ -1509,11 +1510,11 @@ def _execution_request(
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(
         source, yaml=yaml, config=config,
-        allow_deferral=(unconfigured_scalar_sqlite or placed_scalar_sqlite
+        allow_deferral=(unconfigured_scalar_sqlite or placed_scalar
                         or unconfigured_scalar_postgres)
         and max_attempts is None,
     )
-    if (unconfigured_scalar_postgres
+    if (postgres
             and any("deferral" in entry for entry in plan["tasks"])
             and any("retry" in entry for entry in plan["tasks"])):
         raise ValueError("PostgreSQL checkpoint deferral does not support classified retry")
@@ -1613,13 +1614,13 @@ def _run_request(
             and artifact_root is None
             and placement is None
         ),
-        placed_scalar_sqlite=(
+        placed_scalar=(
             command in ("run", "resume")
-            and not postgres
             and artifact_root is None
             and placement is not None
             and yaml is None
         ),
+        postgres=postgres,
         unconfigured_object_sqlite=(
             command in ("run", "resume")
             and not postgres

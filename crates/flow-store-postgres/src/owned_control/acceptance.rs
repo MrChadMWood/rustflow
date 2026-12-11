@@ -27,6 +27,22 @@ impl Acceptance {
         })
     }
 
+    /// Read back the original cooperative end on an independent owner.
+    /// This does not claim a continuation or permit retransmitting the end.
+    pub fn lookup_preview_deferral(
+        &mut self,
+        fence: &Fence,
+        delay_ms: u32,
+        bytes: &[u8],
+        until: Instant,
+    ) -> Result<Option<flow_store::native_task::DeferredOrdinary>, Error> {
+        ordinary_deferral::validate_end(fence, delay_ms, bytes)?;
+        self.0.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            ordinary_deferral::lookup_exact(tx, deployment, fence, delay_ms, bytes)
+        })
+    }
+
     #[cfg(any(test, feature = "unix-control"))]
     pub fn attach(
         path: &Path,

@@ -214,12 +214,7 @@ pub(super) fn verify_plan_in(
         return Err(Rejection::Conflict.into());
     }
     ordinary_inputs::verify(tx, deployment, None, inputs)?;
-    let retained = tx
-        .query_opt(
-            "SELECT run, revision, task FROM flow_native_v1.invocation WHERE checkpoint_v1",
-            &[],
-        )?
-        .map(|row| invocation_id(&row));
+    let retained = ordinary_deferral::root(tx)?;
     if retained.as_ref() != checkpoint {
         return Err(Rejection::Conflict.into());
     }
@@ -281,7 +276,11 @@ pub(super) fn validate_scalar_cutoff_result(
     bundle: Option<&flow_model::result_bundle::ResultBundle>,
     ordinary: bool,
 ) -> Result<(), Error> {
-    require_scalar_cutoff(tx, deployment, invocation)?;
+    // Checkpoint admission and retained history were already verified by
+    // ordinary_deferral::validate_dispatch in the acceptance transaction.
+    if !invocation.checkpoint_v1 {
+        require_scalar_cutoff(tx, deployment, invocation)?;
+    }
     if !ordinary
         || !match completion.status {
             OutcomeStatus::Succeeded => bundle.is_some_and(|bundle| bundle.is_inline_ordinary()),
@@ -597,7 +596,7 @@ fn read_tasks_at(
         let checkpoint: bool = row.try_get("checkpoint_v1")?;
         let witness: bool = row.try_get("deferral_witness")?;
         let wake = if checkpoint || witness {
-            if !unconfigured_scalar {
+            if objects.is_some() || linked {
                 return Err(Error::Invariant);
             }
             ordinary_deferral::wake(tx, deployment, &id)?

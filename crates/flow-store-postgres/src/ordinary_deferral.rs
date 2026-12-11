@@ -48,7 +48,7 @@ impl PostgresTasks {
         worker: &str,
         lease_ms: u32,
     ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
-        self.command(|tx| claim(tx, &self.deployment, id, worker, lease_ms))
+        self.command(|tx| claim(tx, &self.deployment, id, worker, lease_ms, None))
     }
 }
 
@@ -91,10 +91,10 @@ pub(super) fn end(
         return Err(Rejection::Stale.into());
     }
     // Same order as claim and cancellation: deployment, placement, invocation, attempt.
-    let policy = placement::lock_head_state(tx, false)?;
+    placement::lock_head_state(tx, false)?;
     let id = &fence.invocation;
     let invocation = lock_invocation(tx, id)?.ok_or(Rejection::Stale)?;
-    if !invocation.checkpoint_v1 || policy.revision.is_some() || policy.installed_preview {
+    if !invocation.checkpoint_v1 {
         return Err(Rejection::Conflict.into());
     }
     if let Some(prior) = read(tx, deployment, &invocation)? {
@@ -135,7 +135,12 @@ pub(super) fn claim(
     id: &InvocationId,
     worker: &str,
     lease_ms: u32,
+    expected_policy: Option<i64>,
 ) -> Result<Option<(Admission, Vec<u8>)>, Error> {
+    let head = placement::lock_head_state(tx, false)?.preview_revision()?;
+    if head != expected_policy {
+        return Ok(None);
+    }
     let mut checkpoint = None;
     let request = protected::ClaimRequest::new(
         id,
@@ -181,6 +186,16 @@ pub(super) fn has_evidence(tx: &mut impl TransactionSql) -> Result<bool, Error> 
             OR EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE checkpoint_v1 OR state='deferral_waiting')",
         &[],
     )?.try_get(0)?)
+}
+
+pub(super) fn root(tx: &mut impl TransactionSql) -> Result<Option<InvocationId>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT run, revision, task FROM flow_native_v1.invocation WHERE checkpoint_v1",
+            &[],
+        )?
+        .as_ref()
+        .map(invocation_id))
 }
 
 pub(super) fn wake(
@@ -234,6 +249,29 @@ pub(super) fn validate_dispatch(
     Ok(())
 }
 
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
+))]
+pub(super) fn lookup_exact(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    fence: &Fence,
+    delay_ms: u32,
+    checkpoint: &[u8],
+) -> Result<Option<DeferredOrdinary>, Error> {
+    let Some(invocation) = read_invocation(tx, &fence.invocation, false)? else {
+        return Ok(None);
+    };
+    Ok(read(tx, deployment, &invocation)?
+        .filter(|retained| {
+            retained.ack.writer == *fence
+                && retained.delay_ms == delay_ms
+                && retained.checkpoint == checkpoint
+        })
+        .map(|retained| retained.ack))
+}
+
 fn read(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -247,15 +285,15 @@ fn read(
             Ok(None)
         };
     }
-    let head = placement::read_head_state(tx)?;
+    let head = placement::read_head_state(tx)?.preview_revision()?;
     if deployment.namespace != NAMESPACE
         || !invocation.ordinary
         || !ordinary_retry::preview_invocation(&invocation.invocation)
         || invocation.invocation.output_contract != output_contract()
         || !invocation.predecessors.is_empty()
         || invocation.retry.is_some()
-        || invocation.placement.is_some()
-        || head.preview_revision()?.is_some()
+        || invocation.placement.is_some() != head.is_some()
+        || (head.is_some() && invocation.deadline_at_ms.is_some())
         || !local_preview::has_marker(tx)?
         || local_preview::has_link(tx)?
         || ordinary_object::exists(tx)?
@@ -276,14 +314,15 @@ fn read(
     }
     let attempts = tx.query(
         "SELECT a.id, a.state, a.epoch, a.worker, a.deadline_ms, w.deployment,
-                a.placement_revision IS NULL AND a.dispatch_gate IS NULL
+                a.dispatch_gate IS NULL
                    AND a.retry_recorded_ms IS NULL AND a.retry_eligible_ms IS NULL
                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation r
                         WHERE (r.run,r.revision,r.task,r.epoch)=(a.run,a.revision,a.task,a.epoch))
                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.once_guard g WHERE g.attempt=a.id)
                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.protected_key k
                         WHERE (k.run,k.revision,k.task,k.epoch)=(a.run,a.revision,a.task,a.epoch)),
-                EXISTS (SELECT 1 FROM flow_native_v1.acceptance c WHERE c.attempt=a.id)
+                EXISTS (SELECT 1 FROM flow_native_v1.acceptance c WHERE c.attempt=a.id),
+                a.placement_revision, w.logical_id
          FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON a.worker=w.incarnation
          WHERE (a.run,a.revision,a.task)=($1,$2,$3) ORDER BY a.epoch LIMIT 3",
         &params(id),
@@ -308,6 +347,7 @@ fn read(
     if attempts.len() as i64 != invocation.epoch {
         return Err(Error::Invariant);
     }
+    let mut previous_policy = None;
     for (index, attempt) in attempts.iter().enumerate() {
         let state = if index == 0 && evidence.is_some() {
             Some("deferred")
@@ -315,6 +355,7 @@ fn read(
             expected_head
         };
         let deadline: i64 = attempt.try_get(4)?;
+        let policy: Option<i64> = attempt.try_get(8)?;
         if Some(attempt.try_get::<_, &str>(1)?) != state
             || attempt.try_get::<_, i64>(2)? != index as i64 + 1
             || attempt.try_get::<_, &str>(5)? != deployment.incarnation
@@ -322,6 +363,9 @@ fn read(
             || !valid_key(attempt.try_get(3)?)
             || !attempt.try_get::<_, bool>(6)?
             || attempt.try_get::<_, bool>(7)? != (state == Some("complete"))
+            || policy.is_some() != head.is_some()
+            || policy < previous_policy
+            || policy > head
             || deadline <= 0
             || invocation
                 .deadline_at_ms
@@ -329,6 +373,18 @@ fn read(
         {
             return Err(Error::Invariant);
         }
+        if let Some(policy) = policy {
+            // Evaluate each attempt against its own admitted declarations.
+            // Replacement cannot rebase the writer or the continuation.
+            placement::check_claim(
+                tx,
+                policy,
+                invocation,
+                attempt.try_get(3)?,
+                attempt.try_get(9)?,
+            )?;
+        }
+        previous_policy = policy;
     }
     let Some(evidence) = evidence else {
         return Ok(None);
