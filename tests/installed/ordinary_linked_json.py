@@ -467,33 +467,41 @@ def repaired_selection(root, flow, python, env):
     b_blob.write_bytes(b_bytes)
     b_blob.chmod(0o400)
     # Continue the exact target with its own B: the original DB need not be open.
-    offline = parent.rename(root / "parent-offline.db")
+    offline_dir = root / "parent-offline"
+    offline_dir.mkdir()
+    for path in root.glob(f"{parent.name}*"):
+        path.rename(offline_dir / path.name)
+    offline = offline_dir / parent.name
     finished = invoke("SDK resumes C", [*sdk, "resume", source, edit, target, cas])
-    offline.rename(parent)
     require(finished["rerun"] == lineage and finished["tasks"]["B"] == partial["tasks"]["B"]
             and finished["tasks"]["C"]["value"] == 300000, "continuation changed B or failed C")
     require(facts(target)[3]["B"] == partial_receipts["B"], "continuation replaced B's receipt")
     source.unlink()
     edit.unlink()
-    for db, report in ((parent, original), (target, finished)):
+    for db, report in ((offline, original), (target, finished)):
         require(invoke("source-free inspect", [flow, "inspect", "--db", db]) == report,
                 "history is no longer passively readable")
-    require(snapshot(parent) == before and facts(parent)[3] == receipts
+    require(snapshot(offline) == before and facts(offline)[3] == receipts
             and a_blob.read_bytes() == a_bytes, "original receipts or bytes changed")
 
-    a_attempt = accepted_attempt(parent, "A")
-    crossed_attempt = accepted_attempt(parent, "D")
-    old_b_attempt = accepted_attempt(parent, "B", succeeded=False)
+    a_attempt = accepted_attempt(offline, "A")
+    crossed_attempt = accepted_attempt(offline, "D")
+    old_b_attempt = accepted_attempt(offline, "B", succeeded=False)
     repaired_b_attempt = accepted_attempt(target, "B")
     c_attempt = accepted_attempt(target, "C")
-    parent.rename(offline)
     cas.rename(root / "cas-offline")
     settled = snapshot(target)
     check_ancestry(invoke, flow, target, parent_facts, a_attempt,
                    tasks=("A", "B", "C"), inputs=("a", "b"), retained_control=[])
-    selector = [flow, "catalog", "ordinary-upstream"]
-    invoke("refuse original failed B attempt on repaired B", [*selector, target, "B", old_b_attempt], code=2)
-    invoke("refuse repaired B attempt on target C", [*selector, target, "C", repaired_b_attempt], code=2)
+    def refuse_ancestry(db, task, attempt):
+        result = subprocess.run([flow, "catalog", "ordinary-upstream", db, task, attempt],
+                                cwd=root, env=env, capture_output=True, timeout=120)
+        require(result.returncode == 2 and not result.stdout
+                and b"ORDINARY_ANCESTRY_UNAVAILABLE" in result.stderr,
+                f"{db.name}: expected ancestry refusal, got {result!r}")
+
+    refuse_ancestry(target, "B", old_b_attempt)
+    refuse_ancestry(target, "C", repaired_b_attempt)
 
     # Change only fixture copies. Recompute the outer checksum so refusal
     # depends on the sealed evidence and the independently pinned target graph.
@@ -517,8 +525,8 @@ def repaired_selection(root, flow, python, env):
                                  ("sha256:" + hashlib.sha256(changed).hexdigest(),))
                 copy.commit()
         damaged.chmod(0o600)
-        invoke(f"refuse {case}", [*selector, damaged, "C", c_attempt], code=2)
-    require(snapshot(target) == settled and snapshot(offline) == before,
+        refuse_ancestry(damaged, "C", c_attempt)
+    require(not parent.exists() and snapshot(target) == settled and snapshot(offline) == before,
             "offline ancestry changed the original or repaired receipts")
     check_effects(root, dict(A=1, B=2, C=1, D=1))
 
