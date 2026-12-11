@@ -470,9 +470,9 @@ either or both roots). Both roots must have committed success receipts before th
 producer can be claimed or reserve assets. A known failure does not stop the
 other independent root, but leaves the producer pending without publication.
 
-On a fresh SQLite database, one required asset can also be produced after
-**two dependent scalar tasks**. Bind the middle task to the first task and
-the materializer to the middle task using named `inputs`:
+On a fresh SQLite or dedicated socket-only PostgreSQL database, one required
+asset can also be produced after **two dependent scalar tasks**. Bind the middle
+task to the first task and the materializer to the middle task using named `inputs`:
 
 ```python
 @task
@@ -493,8 +493,9 @@ inputs. Failure or uncertain loss of either prerequisite leaves the producer
 pending without an attempt or asset reservation. On success,
 `inspect-materialization` reports `supplied_inputs` with the two named edges
 and their original task, attempt and commit pins. This read needs only the
-SQLite database. It shows which values were supplied, without claiming
-that task code read them or deriving lineage from matching artifact bytes.
+database; the source files and artifact store can be offline. It shows which
+values were supplied, without claiming that task code read them or deriving
+lineage from matching artifact bytes.
 
 For a multi-task run, the report contains `version`, `producer` (the
 same report as for a single task), and `downstream` (a map of all ordinary

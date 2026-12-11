@@ -22,10 +22,10 @@ use flow_store::{
             valid_preview_asset_key,
         },
         preview_materialization::{
-            InstalledMaterializationGraphPlan, MaterializationGraphPlan,
+            DependentScalarPlan, InstalledMaterializationGraphPlan, MaterializationGraphPlan,
             PreviewCompletedEmptyEvidence, PreviewMaterialization, PreviewMaterializationDag,
             PreviewMaterializationEvidence, PreviewMaterializationReport,
-            PreviewMaterializationSelection, PreviewMixedOutputEvidence,
+            PreviewMaterializationSelection, PreviewMixedOutputEvidence, PreviewSuppliedInput,
             RetainedMaterializationDag, preview_outputs,
         },
     },
@@ -142,6 +142,18 @@ impl PostgresTasks {
         Self::initialize_materialization_graph(client, plan, Some(dag))
     }
 
+    /// Atomically install the single required asset and its two named scalar
+    /// inputs on a fresh dedicated PostgreSQL 16+ database.
+    pub fn initialize_preview_dependent_scalar_materialization_dag(
+        client: Client,
+        plan: &PreviewMaterialization,
+        chain: DependentScalarPlan,
+    ) -> Result<Self, Error> {
+        let dag = InstalledMaterializationGraphPlan::dependent(plan, chain)
+            .map_err(|_| Rejection::Invalid)?;
+        Self::initialize_materialization_graph(client, plan, Some(dag))
+    }
+
     fn initialize_materialization_graph(
         mut client: Client,
         plan: &PreviewMaterialization,
@@ -183,6 +195,12 @@ impl PostgresTasks {
         let producer_after = dag
             .as_ref()
             .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
+        let producer = match &dag {
+            Some(dag) => dag
+                .producer_invocation(&expected)
+                .map_err(|_| Error::Invariant)?,
+            None => expected.invocation.clone(),
+        };
         let mut tx = transaction(&mut client)?;
         require_fresh(&mut tx)?;
         let deployment = Deployment {
@@ -194,13 +212,16 @@ impl PostgresTasks {
         Self::initialize_schema(&mut tx, &deployment)?;
         tx.batch_execute(include_str!("preview_materialization.sql"))?;
         if let Some(dag) = &dag {
-            for (invocation, _) in prerequisites(&expected, dag) {
-                submit_ordinary(&mut tx, &invocation, &[])?;
+            for (invocation, after) in dag
+                .prerequisite_bindings(&expected)
+                .map_err(|_| Error::Invariant)?
+            {
+                submit_ordinary(&mut tx, &invocation, after)?;
             }
         }
         if !placement::submit_bound_in(
             &mut tx,
-            &expected.invocation,
+            &producer,
             None,
             producer_after,
             Some(&writes),
@@ -588,7 +609,7 @@ struct Graph {
     ordinary: Vec<(LockedInvocation, Role)>,
     // Only this shape has a SQL NULL plan pin, not even a degenerate DAG.
     full_standalone: bool,
-    two_scalar_gate: bool,
+    dag: Option<InstalledMaterializationGraphPlan>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -612,19 +633,6 @@ impl Role {
         bundle.is_inline_ordinary()
             || (self == Self::ArtifactPrerequisite && preview_artifact(bundle).is_some())
     }
-}
-
-fn prerequisites<'a>(
-    plan: &'a PreviewMaterialization,
-    dag: &'a InstalledMaterializationGraphPlan,
-) -> impl Iterator<Item = (Invocation, Role)> + 'a {
-    dag.producer_after().iter().map(move |task| {
-        if dag.has_artifact_input() {
-            (plan.artifact_prerequisite(task), Role::ArtifactPrerequisite)
-        } else {
-            (plan.follower(task), Role::Scalar)
-        }
-    })
 }
 
 impl Graph {
@@ -694,7 +702,7 @@ pub(super) fn verify_mixed_request(
 }
 
 /// Under the invocation lock, capture the committed predecessor evidence and
-/// verify both exact scalar receipts before a two-input producer can reserve.
+/// validate any required scalar receipts before a claim or reservation.
 pub(super) fn claim_predecessors(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -706,34 +714,39 @@ pub(super) fn claim_predecessors(
     // first could see it in flight and then observe its newly committed receipt.
     let evidence = predecessors::successful(tx, id, &invocation.predecessors)?;
     let graph = read_graph(tx, deployment, head)?;
-    let (_, role) = graph.binding(id)?;
+    let (bound, _) = graph.binding(id)?;
+    if bound.predecessors != invocation.predecessors {
+        return Err(Error::Invariant);
+    }
     graph.validate_standalone_authority(tx, deployment)?;
-    if role == Role::Producer
-        && graph.two_scalar_gate
-        && let Some(evidence) = &evidence
-    {
-        let [first, second] = evidence.as_slice() else {
-            return Err(Error::Invariant);
-        };
-        // read_graph binds the canonical prerequisites first.
-        let [first_root, second_root, ..] = graph.ordinary.as_slice() else {
-            return Err(Error::Invariant);
-        };
-        for ((node, role), expected) in [first_root, second_root].into_iter().zip([first, second]) {
+    let Some(evidence) = evidence else {
+        return Ok(None);
+    };
+    let gates = graph
+        .dag
+        .as_ref()
+        .map_or(0, |dag| dag.scalar_gate(&graph.plan.invocation.id, id));
+    if gates != 0 {
+        let nodes = graph.ordinary.get(..gates).ok_or(Error::Invariant)?;
+        // Direct evidence is the suffix of the required topological prefix:
+        // both roots for a two-input producer, or only B for A → B → M.
+        let indirect = gates.checked_sub(evidence.len()).ok_or(Error::Invariant)?;
+        for (index, (node, role)) in nodes.iter().enumerate() {
             let (_, completion) = ordinary_state(tx, deployment, node, *role)?;
-            if *role != Role::Scalar
-                || node.invocation.id.task != expected.task
-                || !completion.is_some_and(|c| {
-                    c.status == OutcomeStatus::Succeeded
-                        && c.commit == expected.commit
-                        && c.outcome == expected.outcome
-                })
+            let completion = completion.ok_or(Error::Invariant)?;
+            if *role != Role::Scalar || completion.status != OutcomeStatus::Succeeded {
+                return Err(Error::Invariant);
+            }
+            if let Some(direct) = index.checked_sub(indirect).and_then(|i| evidence.get(i))
+                && (node.invocation.id.task != direct.task
+                    || completion.commit != direct.commit
+                    || completion.outcome != direct.outcome)
             {
                 return Err(Error::Invariant);
             }
         }
     }
-    Ok(evidence)
+    Ok(Some(evidence))
 }
 
 /// Verify retained result metadata without requiring the CAS to exist.
@@ -820,28 +833,40 @@ fn read_graph(
     let followers = dag
         .as_ref()
         .map_or(&[][..], InstalledMaterializationGraphPlan::followers);
+    let (producer_invocation, prerequisites, prerequisite_role) = match &dag {
+        Some(dag) => (
+            dag.producer_invocation(&plan)
+                .map_err(|_| Error::Invariant)?,
+            dag.prerequisite_bindings(&plan)
+                .map_err(|_| Error::Invariant)?,
+            if dag.has_artifact_input() {
+                Role::ArtifactPrerequisite
+            } else {
+                Role::Scalar
+            },
+        ),
+        None => (plan.invocation.clone(), Vec::new(), Role::Scalar),
+    };
     let count: i64 = tx
         .query_one(
             "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 5) graph",
             &[],
         )?
         .try_get(0)?;
-    if count != 1 + producer_after.len() as i64 + followers.len() as i64 {
+    if count != 1 + prerequisites.len() as i64 + followers.len() as i64 {
         return Err(Error::Invariant);
     }
     let (writes, contract) = output_pin(&plan)?;
     let producer = check_binding(
         tx,
-        &plan.invocation,
+        &producer_invocation,
         producer_after,
         Some(&writes),
         Some(&contract),
     )?;
-    let ordinary = dag
-        .as_ref()
+    let ordinary = prerequisites
         .into_iter()
-        .flat_map(|dag| prerequisites(&plan, dag))
-        .map(|(invocation, role)| (invocation, &[][..], role))
+        .map(|(invocation, after)| (invocation, after, prerequisite_role))
         .chain(
             followers
                 .iter()
@@ -856,9 +881,7 @@ fn read_graph(
         producer,
         ordinary,
         full_standalone: retained.is_none(),
-        two_scalar_gate: dag
-            .as_ref()
-            .is_some_and(InstalledMaterializationGraphPlan::has_two_scalar_inputs),
+        dag,
     })
 }
 
@@ -999,20 +1022,6 @@ fn accepted(
     Ok((completed, bytes))
 }
 
-fn ordinary_counts(
-    tx: &mut impl TransactionSql,
-    deployment: &Deployment,
-    ordinary: &[(LockedInvocation, Role)],
-) -> Result<(i64, i64), Error> {
-    let (mut attempts, mut acceptances) = (0, 0);
-    for (node, role) in ordinary {
-        let (has_attempt, completion) = ordinary_state(tx, deployment, node, *role)?;
-        attempts += i64::from(has_attempt);
-        acceptances += i64::from(completion.is_some());
-    }
-    Ok((attempts, acceptances))
-}
-
 fn ordinary_state(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -1078,10 +1087,16 @@ fn inspect(
     if !declared.iter().any(|key| key == asset) {
         return Err(Rejection::Conflict.into());
     }
-    let (mut materialization, mut materializations) = (None, None);
+    let (mut materialization, mut materializations, mut supplied_inputs) = (None, None, None);
     if !plan.assets().iter().any(|key| key == asset) {
         status = "unrequested";
-    } else if let Some(MaterializedProducer { mut evidence, .. }) = materialized {
+    } else if let Some(MaterializedProducer {
+        mut evidence,
+        supplied_inputs: inputs,
+        ..
+    }) = materialized
+    {
+        supplied_inputs = inputs;
         if plan.assets().len() == 1 {
             materialization = Some(evidence.remove(asset).ok_or(Error::Invariant)?);
         } else {
@@ -1097,7 +1112,7 @@ fn inspect(
         materializations,
         selection: selection.cloned(),
         mixed_outputs,
-        supplied_inputs: None,
+        supplied_inputs,
         completed_empty,
     })
 }
@@ -1113,6 +1128,7 @@ struct MaterializedProducer {
     evidence: BTreeMap<String, PreviewMaterializationEvidence>,
     // The typed bundle is retained for restore; the report is only a projection.
     bundle: ResultBundle,
+    supplied_inputs: Option<Vec<PreviewSuppliedInput>>,
 }
 
 fn read_producer(
@@ -1124,11 +1140,24 @@ fn read_producer(
     let invocation = &graph.producer;
     let id = &invocation.invocation.id;
     let plan = &graph.plan;
-    let (ordinary_attempts, ordinary_accepted) = ordinary_counts(tx, deployment, &graph.ordinary)?;
-    let attempts = ordinary_attempts + invocation.epoch;
-    let acceptances = ordinary_accepted + i64::from(invocation.state == "complete");
+    let chain = graph.dag.as_ref().and_then(|dag| dag.dependent_chain());
+    let mut scalar_receipts = Vec::new();
+    let mut attempts = invocation.epoch;
+    let mut acceptances = i64::from(invocation.state == "complete");
+    for (node, role) in &graph.ordinary {
+        let (has_attempt, completion) = ordinary_state(tx, deployment, node, *role)?;
+        attempts += i64::from(has_attempt);
+        acceptances += i64::from(completion.is_some());
+        if chain.is_some()
+            && let Some(completion) = completion
+            && completion.status == OutcomeStatus::Succeeded
+        {
+            scalar_receipts.push(completion);
+        }
+    }
     if invocation.epoch == 1
-        && predecessors::successful(tx, id, &invocation.predecessors)?.is_none()
+        && (predecessors::successful(tx, id, &invocation.predecessors)?.is_none()
+            || (chain.is_some() && scalar_receipts.len() != 2))
     {
         return Err(Error::Invariant);
     }
@@ -1216,7 +1245,23 @@ fn read_producer(
                             let evidence = plan
                                 .evidence(commit, &bundle)
                                 .map_err(|_| Error::Invariant)?;
-                            materialized = Some(MaterializedProducer { evidence, bundle });
+                            let supplied_inputs = if let Some(chain) = chain {
+                                let [first, second] = scalar_receipts.as_slice() else {
+                                    return Err(Error::Invariant);
+                                };
+                                Some(
+                                    chain
+                                        .supplied_inputs(first, second, &completed)
+                                        .map_err(|_| Error::Invariant)?,
+                                )
+                            } else {
+                                None
+                            };
+                            materialized = Some(MaterializedProducer {
+                                evidence,
+                                bundle,
+                                supplied_inputs,
+                            });
                             "succeeded"
                         }
                     }

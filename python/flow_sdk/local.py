@@ -2657,7 +2657,7 @@ def _mixed_producer(tasks, empty_asset):
     )
 
 
-def _materialization_graph(tasks, *, allow_sqlite_chain=False):
+def _materialization_graph(tasks):
     _reject_subsettable(tasks)
     if len(tasks) == 1:
         entry = tasks[0]
@@ -2682,7 +2682,7 @@ def _materialization_graph(tasks, *, allow_sqlite_chain=False):
         )
     producer = producers[0]
     if (
-        allow_sqlite_chain and len(tasks) == 3 and len(producer["assets"]) == 1
+        len(tasks) == 3 and len(producer["assets"]) == 1
         and len(producer["inputs"]) == 1 and not any(entry.get("after") for entry in tasks)
     ):
         by_name = {entry["name"]: entry for entry in tasks}
@@ -2870,6 +2870,8 @@ def materialize(
     contain statuses and scalar values (only on success, including False and None).
     Only a sole named prerequisite can succeed with bytes; its report contains
     the local reference in "artifact", never the bytes themselves.
+    A three-task chain of two scalar prerequisites and one required asset
+    reports both exact named inputs in "supplied_inputs" on either backend.
     A definitive failure raises LocalRunIncomplete with the report. If any
     prerequisite definitively failed, other independent roots still run, the
     producer is pending without evidence and all followers are blocked.
@@ -2918,9 +2920,7 @@ def materialize(
         entry = _subset_producer(plan["tasks"], asset)
         plan["requested_asset"] = asset
     else:
-        entry, ordinary, prerequisites = _materialization_graph(
-            plan["tasks"], allow_sqlite_chain=not postgres,
-        )
+        entry, ordinary, prerequisites = _materialization_graph(plan["tasks"])
     declared = entry["assets"]
     artifact_prerequisite = (
         prerequisites[0] if len(prerequisites) == 1 and len(entry["inputs"]) == 1 else None

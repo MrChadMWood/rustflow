@@ -159,7 +159,9 @@ fn dependent_scalar_claims_validate_original_bindings_and_bundles_before_reservi
             row.get(0)
         })
         .unwrap();
-    assert!(InstalledMaterializationGraphPlan::parse(&producer, &raw).is_err());
+    let shared = InstalledMaterializationGraphPlan::parse(&producer, &raw).unwrap();
+    assert!(shared.dependent_chain().is_some());
+    assert_eq!(shared.canonical().unwrap(), raw);
     let crossed = raw.replace("\"value\":\"first\"", "\"other\":\"first\"");
     assert_ne!(raw, crossed);
     store
@@ -301,7 +303,10 @@ fn two_scalar_dag_rejects_invalid_shapes_and_installs_atomically() {
     assert!(RetainedMaterializationDag::parse(&plan, &raw).is_err());
     assert!(MaterializationGraphPlan::parse(&plan, &raw).is_err());
     let shared = InstalledMaterializationGraphPlan::parse(&plan, &raw).unwrap();
-    assert!(shared.has_two_scalar_inputs());
+    assert_eq!(
+        shared.scalar_gate(&plan.invocation.id, &plan.invocation.id),
+        2
+    );
     assert!(!shared.has_artifact_input());
     assert_eq!(shared.producer_after(), ["left", "right"]);
     assert_eq!(shared.canonical().unwrap(), raw);

@@ -514,7 +514,7 @@ pub struct PreviewMaterializationReport {
     pub supplied_inputs: Option<Vec<PreviewSuppliedInput>>,
 }
 
-/// Exact named input and retained scalar receipt on the closed SQLite chain.
+/// Exact named input and retained scalar receipt on the closed materialization chain.
 #[derive(Debug, Serialize)]
 pub struct PreviewSuppliedInput {
     consumer: String,
@@ -617,12 +617,9 @@ impl SqliteTaskStore {
         let dag = dag::Plan::new(plan, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(
-                InstalledMaterializationGraphPlan::Shared(MaterializationGraphPlan::Shared(
-                    dag::RetainedPlan::Root(dag),
-                ))
-                .into(),
-            ),
+            Some(InstalledMaterializationGraphPlan::Shared(
+                MaterializationGraphPlan::Shared(dag::RetainedPlan::Root(dag)),
+            )),
         )
     }
 
@@ -638,10 +635,9 @@ impl SqliteTaskStore {
         let dag = dag::RetainedPlan::gated(plan, prerequisite, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(
-                InstalledMaterializationGraphPlan::Shared(MaterializationGraphPlan::Shared(dag))
-                    .into(),
-            ),
+            Some(InstalledMaterializationGraphPlan::Shared(
+                MaterializationGraphPlan::Shared(dag),
+            )),
         )
     }
 
@@ -658,7 +654,7 @@ impl SqliteTaskStore {
         let dag = MaterializationGraphPlan::artifact_input(plan, prerequisite, followers)?;
         self.submit_materialization_graph(
             plan,
-            Some(InstalledMaterializationGraphPlan::Shared(dag).into()),
+            Some(InstalledMaterializationGraphPlan::Shared(dag)),
         )
     }
 
@@ -673,7 +669,7 @@ impl SqliteTaskStore {
         followers: &[(String, Vec<String>)],
     ) -> Result<()> {
         let dag = InstalledMaterializationGraphPlan::two_scalar(plan, prerequisites, followers)?;
-        self.submit_materialization_graph(plan, Some(dag.into()))
+        self.submit_materialization_graph(plan, Some(dag))
     }
 
     /// Install the closed SQLite scalar chain with both named DATA inputs.
@@ -683,15 +679,16 @@ impl SqliteTaskStore {
         chain: DependentScalarPlan,
     ) -> Result<()> {
         require(ordinary_deferral::enabled(&self.conn)?)?;
-        let dag = dag::SqliteGraphPlan::dependent(chain);
-        let raw = dag.canonical()?;
-        self.submit_materialization_graph(plan, Some(dag.validate(plan, &raw)?))
+        self.submit_materialization_graph(
+            plan,
+            Some(InstalledMaterializationGraphPlan::dependent(plan, chain)?),
+        )
     }
 
     fn submit_materialization_graph(
         &mut self,
         plan: &PreviewMaterialization,
-        dag: Option<dag::SqliteGraphPlan>,
+        dag: Option<InstalledMaterializationGraphPlan>,
     ) -> Result<()> {
         let id = &plan.invocation.id;
         require(
@@ -720,7 +717,7 @@ impl SqliteTaskStore {
         let writes = expected.writes()?;
         let after = dag
             .as_ref()
-            .map_or(&[][..], dag::SqliteGraphPlan::producer_after);
+            .map_or(&[][..], InstalledMaterializationGraphPlan::producer_after);
         let invocation = match &dag {
             Some(dag) => dag.producer_invocation(&expected)?,
             None => expected.invocation.clone(),

@@ -38,12 +38,12 @@ The stock Linux wheel's ordinary runs and materializations instead use
 `SqliteTaskStore`. An ordinary `flow run` can supply data across several
 hops, but an asset declaration on the final task still produces an ordinary
 task result. Stock `flow materialize` accepts an exact asset and commit. The
-SQLite-only three-task shape admits two ordinary scalar tasks linked by
+SQLite and dedicated PostgreSQL three-task shape admits two ordinary scalar tasks linked by
 named DATA inputs to a producer of one required asset. It pins the maps in
 the closed materialization DAG and their digests in the native invocations.
-Claim checks the required scalar acceptances before the materializer can
-reserve its scope. The accepted report exposes `supplied_inputs` alongside
-the exact materialization; it reconstructs both pins from immutable unique
+The middle claim requires the first exact scalar acceptance; claim checks both
+acceptances before the materializer can reserve its scope. The accepted report
+exposes `supplied_inputs` alongside the exact materialization; it reconstructs both pins from immutable unique
 same-revision acceptances and verifies their bundles in the same read.
 Control-only followers on other materialization shapes do not extend DATA lineage.
 
@@ -71,6 +71,7 @@ catalog head. This probe does not qualify transitive lineage.
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
 python3 -B tests/installed/dependent_materialization.py "$INSTALLED_FLOW"
+python3 -B tests/installed/dependent_materialization.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 ```
 
 For ordinary tasks, the stock

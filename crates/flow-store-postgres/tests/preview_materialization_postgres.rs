@@ -18,7 +18,7 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
         local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE, failed_outcome},
-        preview_materialization::PreviewMaterialization,
+        preview_materialization::{DependentScalarPlan, PreviewMaterialization},
     },
 };
 use flow_store_postgres::{CatalogTaskCut, Error, PostgresTasks, TriggerEvaluation};
@@ -1651,6 +1651,7 @@ fn required_materialization_dag_gates_followers_and_inspects_only_the_root() {
 #[ignore = "requires RUSTFLOW_TEST_POSTGRES_PREVIEW_GATED_MATERIALIZATION, a fresh disposable PostgreSQL 16+ database"]
 fn prerequisite_gates_producer_attempt_reservation_and_publication() {
     let mut admin = connect(GATED);
+    dependent_scalar_claim_controls(&mut admin);
     two_scalar_input_controls(&mut admin);
     artifact_input_controls(&mut admin);
     let keys = [
@@ -1918,6 +1919,88 @@ fn prerequisite_gates_producer_attempt_reservation_and_publication() {
         }
         assert!(matches!(install(), Err(Error::UnsupportedFormat)));
     }
+}
+
+fn dependent_scalar_claim_controls(admin: &mut Client) {
+    let plan = plan();
+    let first = plan.follower("raw").id;
+    let second = plan.follower("prepared").id;
+    let producer = &plan.invocation.id;
+    let chain = DependentScalarPlan::new(
+        &plan,
+        &first.task,
+        &second.task,
+        &BTreeMap::from([("record".into(), first.task.clone())]),
+        &BTreeMap::from([("amount".into(), second.task.clone())]),
+    )
+    .unwrap();
+    let mut store = PostgresTasks::initialize_preview_dependent_scalar_materialization_dag(
+        connect(GATED),
+        &plan,
+        chain,
+    )
+    .unwrap();
+    let worker = store.register_worker("dependent-fixture").unwrap();
+    let claim = |store: &mut PostgresTasks, id: &InvocationId| {
+        store.claim_preview_materialization(id, &worker, 60_000)
+    };
+    assert!(claim(&mut store, &second).unwrap().is_none());
+    assert!(claim(&mut store, producer).unwrap().is_none());
+    let raw = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Bool(false)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let accepted = Completion {
+        fence: claim(&mut store, &first).unwrap().unwrap().fence,
+        commit: "dependent-raw".into(),
+        outcome: raw.outcome_digest(),
+        status: raw.status(),
+    };
+    store.complete_bundle(&accepted, &raw).unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET bundled = false, bundle = NULL WHERE task = 'raw'",
+            &[],
+        )
+        .unwrap();
+    assert!(matches!(claim(&mut store, &second), Err(Error::Invariant)));
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET bundled = true, bundle = $1 WHERE task = 'raw'",
+            &[&raw.canonical_bytes()],
+        )
+        .unwrap();
+    let middle = claim(&mut store, &second).unwrap().unwrap();
+    assert_eq!(middle.predecessors[0].commit, accepted.commit);
+    assert_eq!(
+        store.cancel(&second).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    assert!(claim(&mut store, producer).unwrap().is_none());
+    assert!(
+        admin
+            .query_one(
+                "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt WHERE task = 'snapshot')
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_reservation)
+                 AND NOT EXISTS (SELECT 1 FROM flow_native_v1.write_anchor)
+                 AND NOT (SELECT is_called FROM flow_native_v1.write_reservation_generation_seq)",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    let report = PostgresTasks::inspect_preview_materialization(admin, ASSET).unwrap();
+    assert_eq!(report.status, "pending");
+    assert!(report.supplied_inputs.is_none());
+    drop(store);
+    admin
+        .batch_execute("DROP SCHEMA flow_native_v1 CASCADE")
+        .unwrap();
 }
 
 fn two_scalar_input_controls(admin: &mut Client) {

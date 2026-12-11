@@ -54,8 +54,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err(Error::Usage);
     };
     let plan = Plan::read_materialization(io::stdin().lock())?;
-    let (prerequisites, task, followers) =
-        materialization_order(&plan, matches!(backend, Backend::Sqlite(_)))?;
+    let (prerequisites, task, followers) = materialization_order(&plan)?;
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
     validate_semantic_yield(&backend, &plan, task, &prerequisites, semantic_yield)?;
     if plan.completed_empty {
@@ -195,7 +194,13 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             PostgresTasks::require_fresh_preview_materialization(&mut endpoint.connect(true)?)?;
             let cas = initialize_cas(&root)?;
             let client = endpoint.connect(false)?;
-            let store = if let Some(roots) = &two_roots {
+            let store = if let Some(chain) = &chain {
+                PostgresTasks::initialize_preview_dependent_scalar_materialization_dag(
+                    client,
+                    &publication,
+                    chain.clone(),
+                )?
+            } else if let Some(roots) = &two_roots {
                 PostgresTasks::initialize_preview_two_scalar_materialization_dag(
                     client,
                     &publication,
@@ -422,7 +427,7 @@ fn selected_assets(plan: &Plan) -> Option<&[String]> {
         .or_else(|| plan.requested_asset.as_ref().map(std::slice::from_ref))
 }
 
-fn materialization_order(plan: &Plan, allow_chain: bool) -> Result<MaterializationOrder<'_>> {
+fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
     if plan.placement.is_some()
         || plan.repair_source.is_some()
         || plan.tasks.len() > 4
@@ -502,8 +507,7 @@ fn materialization_order(plan: &Plan, allow_chain: bool) -> Result<Materializati
                             .map(String::as_str)
                             .eq([task.name.as_str()])) => {}
         [first, second]
-            if allow_chain
-                && order.len() == 3
+            if order.len() == 3
                 && producer.assets.len() == 1
                 && [*first, *second, producer]
                     .iter()
@@ -984,10 +988,6 @@ fn inspect_backend(backend: &Backend, asset: &str) -> Result<PreviewMaterializat
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn materialization_order(plan: &Plan) -> Result<MaterializationOrder<'_>> {
-        super::materialization_order(plan, false)
-    }
 
     #[cfg(feature = "sqlite-semantic-yield-candidate")]
     #[test]

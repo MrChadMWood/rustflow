@@ -318,6 +318,8 @@ JOURNEYS = (
             ),
             journey("ordinary_two_scalar_materialization"),
             postgres("ordinary_two_scalar_materialization"),
+            journey("dependent_materialization"),
+            postgres("dependent_materialization"),
             *map(
                 journey,
                 (
