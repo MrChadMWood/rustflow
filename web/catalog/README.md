@@ -503,30 +503,36 @@ cargo test --offline --locked -j 1 -p flow-cli --bin flow -- \
   commands::catalog::invocation_detail::fixture::sqlite_engine_stopped_hold_and_acceptance --exact
 ```
 
-### Opt in to exact invocation evidence in the SQLite export
+### Include exact invocation evidence in the SQLite export
 
 ```sh
-flow catalog export-sqlite run.sqlite snapshot RUN --invocations REVISION/TASK [REVISION/TASK ...] --json
+flow catalog export-sqlite run.sqlite snapshot RUN --invocations REVISION/TASK [REVISION/TASK ...]
 ```
 
-Select 1–64 distinct revision/task pairs for the named run. Each pair specifies
-an exact triple with `RUN`; there are no wildcards or automatic discovery.
-Place `--invocations` before any `--archive` or `--observation` arguments.
+The stock wheel accepts one `--invocations` section with 1–64 distinct
+revision/task pairs for the named run. Each pair specifies an exact triple
+with `RUN`; there are no wildcards or automatic discovery.
 The existing requirement for at least one accepted receipt in the run still
 applies, but individual points can be accepted, held, neither, or exact
 misses. The special `local-materialization-v1` preview run is not eligible
 for invocation points. Omitting the flag leaves invocation evidence unknown.
 
 The export reads these points with the same typed validator as the point
-command, in the SQLite transaction that captures the accepted run and any
-selected archive pins. It binds the resulting triples, misses, receipts
+command, in the SQLite transaction that captures the accepted run.
+An optional `--observation` selection still captures a separate passive
+journal cut; it does not link or change the native invocation points.
+`--archive` remains source-native only. The source-built `flow` also accepts
+`--invocations`, placed before any `--archive` or `--observation` section,
+and reads any selected archive pins from the same native transaction.
+The publisher binds the resulting triples, misses, receipts
 and holds to the native selection digest and seals them inline in the run
 page. Contradictory evidence or a detail page exceeding the existing byte
 cap refuses the export, without replacing the root. A successor can show
 the same receipt with no hold visible after release. An open view still
 shows its original cut while its immutable generation files remain available.
-This option does not add a release command, release history, or retention
-authority.
+The absence of a visible hold does not establish physical stop or external
+settlement or authorize a retry. This option adds no release command,
+release history, or retention authority.
 
 ### Publish a managed SQLite catalog
 
@@ -1290,10 +1296,13 @@ M5 task.
   pins its transaction; only the refreshed read can see that receipt.
 - Build `flow` with `cargo build --offline --locked -j 1 -p flow-cli --bin flow`
   and the helper with `cargo test --offline --locked -j 1 -p flow-cli --bin flow --no-run`
-  into the same private target. With prepared Playwright, run
-  `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_invocation_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_TEST_EXE`.
-  The helper seeds real native receipts and holds and records an audited
-  release between two real CLI exports. Both exports run with the engine
+  into the same private target. With prepared Playwright and the wheel
+  installed, run
+  `"$CATALOG_BROWSER_PYTHON" -B web/catalog/native_invocation_browser_test.py "$INSTALLED_FLOW" "$CATALOG_FLOW_TEST_EXE" --installed`,
+  where `CATALOG_FLOW_TEST_EXE` is the `flow` test executable printed by Cargo.
+  Omit `--installed` and pass the source-built `flow` to exercise its existing route.
+  The private test executable alone seeds native receipts and holds and records
+  an audited release; the exporter only reads those records. Both exports run with the engine
   stopped. The test checks exact content and selection digest, malformed
   selectors, contradictory native evidence without root turnover, and
   GET-only Chromium reads of both generations after disconnecting the

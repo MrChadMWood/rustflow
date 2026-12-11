@@ -177,6 +177,10 @@ def main(argv=None):
     export_sqlite.add_argument("run", metavar="RUN", help="exact retained native run")
     export_sqlite.add_argument("assets", metavar="ASSET", nargs="*", help="selected native asset keys (up to four)")
     export_sqlite.add_argument(
+        "--invocations", action="append", nargs="+", metavar="REVISION/TASK",
+        help="include up to 64 distinct exact invocation receipts and holds from the selected run",
+    )
+    export_sqlite.add_argument(
         "--observation", action="append", nargs=3, metavar=("OBS_WORKSPACE", "CATALOG_INTENT", "SOURCE_INTENT"),
         help="include passive lineage from one source in the stock observation journal",
     )
@@ -969,18 +973,32 @@ def main(argv=None):
                 options.task, options.attempt,
             ], None
         elif options.command == "catalog" and options.operation == "export-sqlite":
+            # The native argument stream uses section markers. A literal after
+            # argparse's '--' must not turn into a section the caller did not select.
+            if any(asset in ("--archive", "--invocations", "--observation", "--supplied-inputs")
+                   for asset in options.assets):
+                export_sqlite.error("expected asset keys")
             args = [
                 "__catalog_export_sqlite", os.path.abspath(options.db),
                 os.path.abspath(options.directory), options.run, *options.assets,
             ]
+            if options.invocations is not None:
+                if len(options.invocations) != 1:
+                    export_sqlite.error("select invocation points in one --invocations section")
+                [points] = options.invocations
+                # Attached values (e.g. --invocations=--observation) can look
+                # like new markers to the native parser. It validates the exact keys.
+                if any("/" not in point for point in points):
+                    export_sqlite.error("expected REVISION/TASK invocation points")
+                args.extend(("--invocations", *points))
             if options.observation is not None:
                 if len(options.observation) != 1:
                     export_sqlite.error("select one observation source")
                 [(workspace, catalog_intent, source_intent)] = options.observation
                 args.extend(("--observation", os.path.abspath(workspace), catalog_intent, source_intent))
             if options.supplied_inputs is not None:
-                if len(options.supplied_inputs) != 1 or options.assets or options.observation:
-                    export_sqlite.error("--supplied-inputs requires one exact selection without other asset or observation selectors")
+                if len(options.supplied_inputs) != 1 or options.assets or options.observation or options.invocations:
+                    export_sqlite.error("--supplied-inputs requires one exact selection without other selectors")
                 [pins] = options.supplied_inputs
                 args.extend(("--supplied-inputs", *pins))
             request = args, None

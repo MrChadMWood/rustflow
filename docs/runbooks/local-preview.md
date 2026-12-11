@@ -1138,6 +1138,24 @@ Serve the dedicated directory over static HTTP after the command exits.
 Both databases and the artifact store can be offline. Omit `--observation`
 for a native-only generation.
 
+#### Include exact SQLite invocation and hold evidence
+
+For an ordinary native run with at least one accepted task, select 1–64
+distinct revision/task pairs in one `--invocations` section:
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" \
+  --invocations "$REVISION/$TASK"
+```
+
+The run page shows the accepted receipt and unresolved hold independently
+at that cut. An exact miss means no retained invocation matched the run,
+revision and task together; points you did not select remain unknown.
+A new export after a separate native resolution can show the same receipt
+without a visible hold while an open view keeps its original generation.
+The absence of a visible hold does not establish physical stop or external
+settlement and does not authorize retry or resolution.
+
 #### Browse a dedicated PostgreSQL run with the engine stopped
 
 From the stock Linux wheel, export one exact accepted native run and, for

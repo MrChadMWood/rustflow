@@ -72,9 +72,9 @@ fn main() -> std::process::ExitCode {
         .as_deref()
         .is_some_and(|verb| verb == "__catalog_export_sqlite")
     {
-        // Three selectors, four assets, and the four observation operands,
-        // plus one excess operand so a longer request cannot become valid.
-        12
+        // Three selectors, up to four assets, both optional sections, and
+        // one extra operand so overlong requests cannot be truncated to valid ones.
+        3 + 4 + (1 + flow_store::native_task::MAX_CATALOG_INVOCATIONS) + 4 + 1
     } else {
         8
     };

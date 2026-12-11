@@ -232,7 +232,7 @@ fn export_sqlite(
         Some(i) => (&assets[..i], Some(&assets[i + 1..])),
         None => (assets, None),
     };
-    if assets.len() > 4 || installed && (archive_root.is_some() || invocation_args.is_some()) {
+    if assets.len() > 4 || installed && archive_root.is_some() {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     let run = run.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;

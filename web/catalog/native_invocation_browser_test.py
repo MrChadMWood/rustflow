@@ -1,4 +1,4 @@
-"""Real stopped-engine SQLite invocation exports across audited hold release."""
+"""SQLite invocation exports across an audited release by a private native fixture."""
 
 import hashlib
 import json
@@ -84,6 +84,10 @@ def inspect_run(page, url, requests, root, paths, held):
     expect(page.locator("#status")).to_contain_text(f'run run in generation {root["generation"]}')
     detail = page.locator("#detail")
     expect(detail).to_contain_text("Unlisted invocations are unknown.")
+    expect(detail).to_contain_text(
+        "No visible hold does not prove settlement, physical stop, or permission to retry."
+    )
+    expect(detail.get_by_role("button")).to_have_count(0)
     scoped = detail.locator("details").filter(has_text="rev / task")
     summary = scoped.locator("summary")
     status = "scoped recovery hold" if held else "none visible at capture"
@@ -105,7 +109,11 @@ def inspect_run(page, url, requests, root, paths, held):
 
 
 def main():
-    flow, helper = (Path(arg).resolve() for arg in sys.argv[1:])
+    tail = sys.argv[3:]
+    if len(sys.argv) < 3 or tail not in ([], ["--installed"]):
+        raise SystemExit("usage: native_invocation_browser_test.py FLOW NATIVE_TEST_EXE [--installed]")
+    flow, helper = (Path(arg).absolute() for arg in sys.argv[1:3])
+    installed = tail == ["--installed"]
     with tempfile.TemporaryDirectory(prefix="rf-static-invocation-") as temp, sync_playwright() as pw:
         work = Path(temp)
         db = work / "native.sqlite"
@@ -122,36 +130,65 @@ def main():
                 text=True, timeout=15)
 
         pins = json.loads(fixture("seed").split("CATALOG_FIXTURE_PINS ", 1)[1].splitlines()[0])
-        export = [flow, "catalog", "export-sqlite", db, docroot, "run", "--json"]
+        db.chmod(0o600)
+        export = [flow, "catalog", "export-sqlite", db, docroot]
         select = ["--invocations", "rev-next/task", "rev/unscoped", "rev/task", "rev-missing/task"]
 
-        def checked_export(args, error=None):
+        def checked_export(args, error=None, *, run="run"):
             def native_bytes():
                 return db.read_bytes(), wal.read_bytes() if wal.exists() else b""
 
             before = native_bytes()
             saved = members(docroot) if error else None
-            result = subprocess.run(export + args, capture_output=True, timeout=10)
+            flags = [] if installed else ["--json"]
+            result = subprocess.run([*export, run, *flags, *args], capture_output=True, timeout=10)
             assert native_bytes() == before
             if error:
-                assert result.returncode and error in result.stdout, (result.stdout, result.stderr)
+                diagnostic = result.stderr if installed else result.stdout
+                assert result.returncode == 2 and error in diagnostic, (result.stdout, result.stderr)
+                if installed:
+                    assert not result.stdout
                 assert members(docroot) == saved
                 return None
             result.check_returncode()
-            return json.loads(root_path.read_bytes())
+            root = json.loads(root_path.read_bytes())
+            if installed:
+                assert not result.stderr
+                reply = json.loads(result.stdout)
+                assert (reply["generation"], reply["native"]) == (root["generation"], root["native"])
+            return root
+
+        def run_detail(root):
+            [range_] = root["indexes"]["run"]
+            [row] = json.loads((docroot / range_["ref"]["path"]).read_bytes())["data"]
+            return json.loads((docroot / row["detail"]["path"]).read_bytes())["data"]
 
         unselected = checked_export([])
-        [range_] = unselected["indexes"]["run"]
-        [row] = json.loads((docroot / range_["ref"]["path"]).read_bytes())["data"]
-        assert "invocation_evidence" not in json.loads((docroot / row["detail"]["path"]).read_bytes())["data"]
+        assert "invocation_evidence" not in run_detail(unselected)
+        if installed:
+            maximum = checked_export(["--invocations", *(f"miss-{i:02d}/task" for i in range(64))])
+            points = run_detail(maximum)["invocation_evidence"]["points"]
+            assert [point["invocation"]["revision"] for point in points] == [f"miss-{i:02d}" for i in range(64)]
+            assert all(not point["found"] for point in points)
 
         first = checked_export(select)
         held, old_paths = check_generation(docroot, first, pins, held=True)
         old_dir = docroot / "generations" / first["generation"]
         old_files = members(old_dir)
-        for bad in ([], ["rev"], ["rev/*"], ["rev/task/extra"], ["rev/task", "rev/task"],
+        for bad in (["rev/*"], ["rev/task/extra"], ["rev/task", "rev/task"],
                     [f"rev-{i}/task" for i in range(65)]):
             checked_export(["--invocations", *bad], b"INVALID_ARGUMENTS")
+        arguments_error = b"invalid command arguments" if installed else b"INVALID_ARGUMENTS"
+        for bad in ([], ["rev"]):
+            checked_export(["--invocations", *bad], arguments_error)
+        checked_export(select, b"CATALOG_SELECTION_UNAVAILABLE", run="missing-run")
+        if installed:
+            for args in (["--", "--invocations", "rev/task"],
+                         ["--", "--archive", str(work), "sha256:" + "1" * 64],
+                         ["--invocations=--observation"],
+                         ["--invocations", "rev/task", "--invocations", "rev-next/task"],
+                         [*select, "--supplied-inputs", "sales:Daily", "version", "commit"]):
+                checked_export(args, arguments_error)
 
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
@@ -169,6 +206,7 @@ def main():
                 # lazily only after the writer and source have gone offline.
                 assert all("/pages/" not in target for _, target in old_requests)
                 fixture("release")
+                assert json.loads(root_path.read_bytes()) == first
                 second = checked_export(select)
                 released, new_paths = check_generation(docroot, second, pins, held=False)
                 assert first["generation"] != second["generation"]
@@ -189,7 +227,8 @@ def main():
                 inspect_run(fresh, url, fresh_requests, second, new_paths, held=False)
         finally:
             browser.close()
-    print("Static catalog: real SQLite receipt and hold at one cut; audited release turnover, pinned old view and refusal verified")
+    channel = "Installed" if installed else "Source-native"
+    print(f"{channel} SQLite static catalog: exact receipts and holds, audited turnover, pinned GET-only views and refusal verified")
 
 
 if __name__ == "__main__":
