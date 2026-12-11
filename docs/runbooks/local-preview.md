@@ -1146,12 +1146,33 @@ From the stock Linux wheel, export one exact accepted native run and, for
 flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"
 ```
 
-Use the [owner-private reader profile and SQL grants](../../web/catalog/README.md#export-accepted-native-postgresql-metadata-linux)
-with a verified Unix socket and a separate SELECT-only peer login. The
-profile pins the active deployment and selection. This command does not use
-`RUSTFLOW_POSTGRES_DSN` or the execution role. Serve the dedicated output
-directory over static HTTP once the export exits; the browser needs neither
-the source database nor the artifact store.
+Use an absolute path to an owner-private profile file (mode `0600`) with
+trusted, symlink-free parents. The profile pins the active deployment and
+the complete selection:
+
+```json
+{
+  "version": 1,
+  "socket_dir": "/absolute/private/postgres-socket",
+  "socket_owner_uid": 999,
+  "port": 5432,
+  "database": "catalog_db",
+  "reader_role": "catalog_reader",
+  "namespace": "EXACT_NATIVE_NAMESPACE",
+  "deployment_incarnation": "EXACT_ACTIVE_INCARNATION",
+  "run": "local-materialization-v1",
+  "assets": ["sales:Daily"]
+}
+```
+
+The database owner provisions a separate SELECT-only login through a
+database- and role-specific Unix peer map. Give it `CONNECT`, native schema
+`USAGE`, and only the `SELECT` grants needed by the selection. The repository's
+`web/catalog/README.md` documents the socket modes and the grant sets for
+run, materialization, and invocation reads. The export does not use
+`RUSTFLOW_POSTGRES_DSN` or the execution role. Serve only the dedicated
+output directory after the export exits; the source database and artifact
+store can both be offline while browsing.
 
 For a non-materialization run with at least one accepted task, the profile
 can also select exact invocation triples under `invocations` (up to 64
