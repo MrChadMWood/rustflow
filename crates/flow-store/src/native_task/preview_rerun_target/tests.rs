@@ -53,6 +53,7 @@ fn linked_plan() -> PreviewRerun {
         recomputed: Default::default(),
         asset_selection: None,
         objects: None,
+        supplied_inputs: None,
     }
 }
 

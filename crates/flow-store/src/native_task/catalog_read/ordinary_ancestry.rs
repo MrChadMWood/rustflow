@@ -1,7 +1,7 @@
-//! Read-only proof of supplied ordinary task inputs within one native revision.
+//! Read-only proof of supplied ordinary task inputs, including direct rerun pins.
 
 use super::*;
-use local_preview::{NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState};
+use local_preview::{NAMESPACE, OrdinaryInputBindings, PreviewRerun, RUN, TaskSnapshot, TaskState};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -13,6 +13,25 @@ pub struct OrdinaryAncestry {
     root: InvocationId,
     nodes: Vec<OrdinaryNode>,
     edges: Vec<DataEdge>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<RetainedParent>,
+}
+
+#[derive(Serialize)]
+struct RetainedParent {
+    deployment: Deployment,
+    revision: String,
+    nodes: Vec<RetainedNode>,
+}
+
+#[derive(Serialize)]
+struct RetainedNode {
+    invocation: InvocationId,
+    deployment: Deployment,
+    attempt: String,
+    epoch: i64,
+    commit: String,
+    outcome: String,
 }
 
 #[derive(Serialize)]
@@ -22,6 +41,10 @@ struct OrdinaryNode {
     commit: String,
     outcome: String,
     control_only: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deployment: Option<Deployment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    retained_control_only: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -29,6 +52,8 @@ struct DataEdge {
     consumer: String,
     input: String,
     upstream: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_scope: Option<&'static str>,
 }
 
 impl SqliteTaskStore {
@@ -43,8 +68,9 @@ impl SqliteTaskStore {
         )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        let link = preview_rerun_target::read_validated_link(&tx)?;
         require(
-            preview_retry::unconfigured_route(&tx)?
+            (link.is_some() || preview_retry::unconfigured_route(&tx)?)
                 && !predecessors::control_graph(&tx)?
                 && !predecessors::deadline_graph(&tx)?
                 && !local_preview::loss_recovery_graph(&tx)?
@@ -52,18 +78,29 @@ impl SqliteTaskStore {
         )?;
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
         let revision = read.revision.ok_or(Rejection::Conflict)?;
-        let bindings = read.inputs.ok_or(Rejection::Conflict)?;
+        let bindings = match &link {
+            Some(link) => {
+                require(link.repair.is_none() && read.inputs.is_none())?;
+                &link
+                    .supplied_inputs
+                    .as_ref()
+                    .ok_or(Rejection::Conflict)?
+                    .bindings
+            }
+            None => read.inputs.as_ref().ok_or(Rejection::Conflict)?,
+        };
         let root = InvocationId {
             run: RUN.into(),
             revision,
             task: task.into(),
         };
-        let ancestry = OrdinaryAncestry::project(
+        let ancestry = OrdinaryAncestry::project_cut(
             &self.deployment,
             root,
             attempt,
             &read.tasks,
-            &bindings,
+            bindings,
+            link.as_ref(),
             |id| accepted(&tx, &self.deployment, id),
         )?;
         tx.commit()?;
@@ -81,14 +118,34 @@ impl OrdinaryAncestry {
         attempt: &str,
         tasks: &[TaskSnapshot],
         bindings: &OrdinaryInputBindings,
+        accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
+    ) -> std::result::Result<Self, E> {
+        Self::project_cut(deployment, root, attempt, tasks, bindings, None, accepted)
+    }
+
+    fn project_cut<E: From<Rejection>>(
+        deployment: &Deployment,
+        root: InvocationId,
+        attempt: &str,
+        tasks: &[TaskSnapshot],
+        bindings: &OrdinaryInputBindings,
+        link: Option<&PreviewRerun>,
         mut accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
         let tasks: BTreeMap<_, _> = tasks.iter().map(|row| (row.name.as_str(), row)).collect();
+        let linked_tasks: BTreeMap<_, _> = link
+            .iter()
+            .flat_map(|link| link.tasks.iter().map(|row| (row.name.as_str(), row)))
+            .collect();
+        let parent_receipts = link
+            .and_then(|link| link.supplied_inputs.as_ref())
+            .map(|inputs| &inputs.parent_receipts);
         let task = root.task.as_str();
         let mut seen = BTreeSet::from([task]);
         let mut pending = VecDeque::from([task]);
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
+        let mut parent_nodes = BTreeMap::new();
         while let Some(name) = pending.pop_front() {
             let row = tasks.get(name).ok_or(Rejection::Conflict)?;
             let id = InvocationId {
@@ -99,7 +156,8 @@ impl OrdinaryAncestry {
                 return Err(Rejection::Conflict.into());
             }
             let completion = accepted(&id)?;
-            if completion.fence.deployment != *deployment
+            if completion.fence.deployment.namespace != deployment.namespace
+                || (link.is_none() && completion.fence.deployment != *deployment)
                 || completion.fence.invocation != id
                 || completion.fence.epoch != 1
                 || completion.status != OutcomeStatus::Succeeded
@@ -125,13 +183,37 @@ impl OrdinaryAncestry {
                 }
             }
             for (input, upstream) in inputs {
-                if seen.insert(upstream.as_str()) {
+                let from_parent = linked_tasks
+                    .get(name)
+                    .is_some_and(|task| task.retained.contains_key(upstream));
+                if from_parent {
+                    let retained = parent_receipts
+                        .and_then(|receipts| receipts.get(upstream))
+                        .ok_or(Rejection::Conflict)?;
+                    parent_nodes
+                        .entry(upstream)
+                        .or_insert_with(|| RetainedNode {
+                            invocation: retained.fence.invocation.clone(),
+                            deployment: retained.fence.deployment.clone(),
+                            attempt: retained.fence.attempt.clone(),
+                            epoch: retained.fence.epoch,
+                            commit: retained.commit.clone(),
+                            outcome: retained.outcome.clone(),
+                        });
+                } else if seen.insert(upstream.as_str()) {
                     pending.push_back(upstream.as_str());
                 }
                 edges.push(DataEdge {
                     consumer: name.into(),
                     input: input.clone(),
                     upstream: upstream.clone(),
+                    upstream_scope: link.map(|_| {
+                        if from_parent {
+                            "retained-parent"
+                        } else {
+                            "target"
+                        }
+                    }),
                 });
             }
             nodes.push(OrdinaryNode {
@@ -140,6 +222,14 @@ impl OrdinaryAncestry {
                 commit: completion.commit,
                 outcome: completion.outcome,
                 control_only,
+                deployment: link.map(|_| completion.fence.deployment),
+                retained_control_only: linked_tasks
+                    .get(name)
+                    .into_iter()
+                    .flat_map(|task| task.retained.keys())
+                    .filter(|key| !supplied.contains(key))
+                    .cloned()
+                    .collect(),
             });
         }
         Ok(Self {
@@ -147,6 +237,11 @@ impl OrdinaryAncestry {
             root,
             nodes,
             edges,
+            parent: link.map(|link| RetainedParent {
+                deployment: link.parent.clone(),
+                revision: link.parent_revision.clone(),
+                nodes: parent_nodes.into_values().collect(),
+            }),
         })
     }
 }

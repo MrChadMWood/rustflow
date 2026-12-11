@@ -1184,7 +1184,9 @@ to the same upstream task.
 
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
-and managed JSON results. The PostgreSQL preview marker must include the
+and managed JSON results. It also supports
+[selected SQLite linked reruns with sealed input proof](ordinary-rerun.md#trace-a-linked-targets-supplied-inputs).
+The PostgreSQL preview marker must include the
 input-pin columns and immutability guard. It refuses
 crossed attempt IDs, missing or contradictory evidence and out-of-scope
 execution, without returning a partial graph. The limits are 64 tasks and 512

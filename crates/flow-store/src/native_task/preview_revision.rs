@@ -2,8 +2,8 @@
 
 use super::{
     local_preview::{
-        MAX_TASKS, NAMESPACE, RUN, artifact_output_contract, output_contract,
-        preview_value_artifact,
+        MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, artifact_output_contract,
+        input_bindings_digest, output_contract, preview_value_artifact,
     },
     *,
 };
@@ -37,6 +37,17 @@ pub struct PreviewRerun {
     /// outputs and resolves retained producer codecs without the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objects: Option<ObjectPlan>,
+    /// Captured only by the stock SQLite planner from verified parent pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied_inputs: Option<PreviewLinkedInputs>,
+}
+
+/// Immutable DATA bindings and original accepted receipts for omitted DATA producers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewLinkedInputs {
+    pub(super) bindings: OrdinaryInputBindings,
+    pub(super) parent_receipts: BTreeMap<String, Completion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,7 +302,46 @@ impl PreviewRerun {
             }
             seen.insert(task.name.as_str());
         }
+        if let Some(inputs) = &self.supplied_inputs {
+            self.validate_supplied_inputs(inputs)?;
+        }
         Ok(())
+    }
+
+    fn validate_supplied_inputs(&self, inputs: &PreviewLinkedInputs) -> Result<()> {
+        require(inputs.bindings.len() == self.tasks.len())?;
+        let mut retained_data = BTreeSet::new();
+        for task in &self.tasks {
+            let bindings = inputs.bindings.get(&task.name).ok_or(Rejection::Invalid)?;
+            require(
+                bindings.len() <= flow_model::native_task::MAX_PREDECESSORS
+                    && input_bindings_digest(bindings)? == task.source_inputs,
+            )?;
+            for (input, producer) in bindings {
+                require(identifier(input))?;
+                if task.predecessors.binary_search(producer).is_ok() {
+                    continue;
+                }
+                let retained = task.retained.get(producer).ok_or(Rejection::Invalid)?;
+                let completion = inputs
+                    .parent_receipts
+                    .get(producer)
+                    .ok_or(Rejection::Invalid)?;
+                let fence = &completion.fence;
+                require(
+                    valid_fence(fence)
+                        && fence.deployment.namespace == self.parent.namespace
+                        && fence.invocation.run == RUN
+                        && fence.invocation.revision == self.parent_revision
+                        && fence.invocation.task == *producer
+                        && completion.status == OutcomeStatus::Succeeded
+                        && completion.commit == retained.commit
+                        && completion.outcome == retained.outcome,
+                )?;
+                retained_data.insert(producer);
+            }
+        }
+        require(retained_data.len() == inputs.parent_receipts.len())
     }
 
     pub fn revision(&self) -> Result<String> {
@@ -852,6 +902,7 @@ mod tests {
             recomputed: BTreeMap::new(),
             asset_selection: None,
             objects: None,
+            supplied_inputs: None,
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();

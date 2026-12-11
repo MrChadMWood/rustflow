@@ -2,8 +2,8 @@
 
 use super::{
     local_preview::{
-        MAX_TASKS, PreviewRerun, PreviewRerunError, PreviewRerunTask, PreviewRetained,
-        TaskSnapshot, TaskState, artifact_output_contract,
+        MAX_TASKS, OrdinaryInputBindings, PreviewLinkedInputs, PreviewRerun, PreviewRerunError,
+        PreviewRerunTask, PreviewRetained, TaskSnapshot, TaskState, artifact_output_contract,
     },
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},
@@ -115,19 +115,22 @@ impl SqliteTaskStore {
                 },
             )?;
         }
-        let (revision, snapshots) = Self::read_local_preview(&tx)?;
-        let parent_revision = revision.ok_or(CommandError::Format)?;
-        let plan = plan_selection(
+        let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
+        let parent_revision = read.revision.ok_or(CommandError::Format)?;
+        let mut plan = plan_selection(
             &self.deployment,
             &parent_revision,
             source,
-            &snapshots,
+            &read.tasks,
             selected,
             include_downstream,
             include_upstream,
             objects,
             |id, bundle| pin_success(&tx, id, bundle).map_err(PreviewRerunError::from),
         )?;
+        if let Some(bindings) = read.inputs {
+            plan.supplied_inputs = Some(capture_supplied_inputs(&tx, &plan, bindings)?);
+        }
         plan.validate()?;
         tx.commit().map_err(CommandError::from)?;
         Ok(plan)
@@ -309,6 +312,36 @@ fn plan_selection<E: From<PreviewRerunError>>(
         recomputed,
         asset_selection: None,
         objects: objects.cloned(),
+        supplied_inputs: None,
+    })
+}
+
+fn capture_supplied_inputs(
+    tx: &Connection,
+    plan: &PreviewRerun,
+    mut parent_bindings: OrdinaryInputBindings,
+) -> Result<PreviewLinkedInputs> {
+    let mut bindings = OrdinaryInputBindings::new();
+    let mut parent_receipts = BTreeMap::new();
+    for task in &plan.tasks {
+        let inputs = parent_bindings
+            .remove(&task.name)
+            .ok_or(CommandError::Format)?;
+        for name in inputs.values() {
+            if let Some(retained) = task.retained.get(name) {
+                // read_preview_with_inputs already verified the exact
+                // acceptance, including its historical deployment and bundle.
+                let completion = lookup(tx, &plan.parent.namespace, &retained.commit)?
+                    .ok_or(CommandError::Format)?
+                    .completion;
+                parent_receipts.insert(name.clone(), completion);
+            }
+        }
+        bindings.insert(task.name.clone(), inputs);
+    }
+    Ok(PreviewLinkedInputs {
+        bindings,
+        parent_receipts,
     })
 }
 

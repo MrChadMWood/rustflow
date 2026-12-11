@@ -84,18 +84,27 @@ map against invocation digests and predecessor sets; resume also compares
 it to the exact submitted maps. Missing sealed data refuses. No source,
 saved plan or CAS is needed by the ancestry command.
 
+For selected SQLite linked reruns, the planner takes the verified source
+input maps and omitted DATA producers' original fences from the same parent
+snapshot as the retained commits. The canonical target link binds them to
+the linked revision at admission. Validation checks the source input digest,
+the selected/retained predecessor split, and the direct parent receipt against
+the corresponding retained commit and outcome. The reader reuses the target
+graph check, follows recomputed receipts in that revision, and stops at the
+sealed direct parent pins. The parent database is not needed. Repair links and
+links lacking this evidence are outside the linked reader.
+
 Control-only names are computed from the retained required predecessors
-minus verified DATA producers. This cannot distinguish a redundant
-`after` declaration on a task
-that also supplied DATA. Linked reruns have a different binding digest and
-may take inputs from another deployment; placement, loss/retry replacement
-attempts, explicit deadlines, deferral, named returns and `all_done` also
-fall outside this bounded reader. The owner-private database must retain its
+minus verified DATA producers. This cannot distinguish a redundant `after`
+declaration on a task that also supplied DATA. Placement, target loss/retry
+replacement attempts, explicit deadlines, deferral, named returns and
+`all_done` fall outside this bounded reader. The owner-private database must retain its
 native history; the query is not an integrity proof against a database owner
 rewriting that history outside the native store.
 
 ```sh
 python3 -B tests/installed/ordinary_upstream.py "$INSTALLED_FLOW"
+python3 -B tests/installed/linked_ancestry.py "$INSTALLED_FLOW"
 ```
 
 #### Opt-in reader and fixtures

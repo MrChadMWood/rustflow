@@ -107,6 +107,30 @@ file is refused before the target is created or tasks are dispatched. Task
 selection and expansion work as above, but YAML cannot be combined with repair,
 asset seeds, artifacts, configured placement or deferral.
 
+## Trace a linked target's supplied inputs
+
+For a newly admitted, unconfigured SQLite linked rerun without source
+repairs, select the exact accepted target task and attempt:
+
+```sh
+flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+```
+
+The query opens only the target database, read-only. The parent database,
+source and CAS can all be offline. A `target` edge follows a recomputed
+task in the linked revision. A `retained-parent` edge stops at the direct
+parent receipt sealed when the target was admitted. The `parent` section
+gives its revision and deployment; each receipt gives the original attempt,
+commit and outcome digest. After a supported restore, the attached target
+deployment can differ from the deployment on a historical receipt.
+
+`control_only` and `retained_control_only` list dependencies that supplied no
+named input. They are excluded from DATA edges. Matching values do not
+establish an edge, and a supplied argument does not prove a read. The query
+covers target first attempts and refuses a crossed attempt or a link with
+missing or contradictory pins. A link admitted without this evidence can
+still be resumed or restored through its existing supported route.
+
 ## Reuse managed JSON on SQLite
 
 For an unconfigured SQLite parent using only built-in JSON codecs and inline
