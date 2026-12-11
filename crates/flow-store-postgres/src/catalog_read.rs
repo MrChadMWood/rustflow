@@ -3,8 +3,9 @@ use super::*;
 use flow_model::{native_hold::HoldReason, protected_admission::MAX_WRITE_SCOPES};
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogSuppliedInputSelection, CatalogSuppliedInputs,
-    MAX_CATALOG_INVOCATIONS, local_preview::valid_preview_asset_key,
+    MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS, local_preview::valid_preview_asset_key,
 };
+use std::collections::BTreeSet;
 
 mod checked;
 
@@ -122,8 +123,8 @@ impl PostgresTasks {
         Ok((read, supplied))
     }
 
-    /// Select one pre-acknowledged archive batch and its accepted run from
-    /// the same snapshot. The caller separately verifies the local objects
+    /// Select pre-acknowledged batches, accepted run and exact invocation points
+    /// from the same snapshot. The caller separately verifies the local objects
     /// behind the checked archive binding before publishing anything.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
@@ -132,39 +133,51 @@ impl PostgresTasks {
         deployment: &Deployment,
         run: &str,
         archive_binding: &str,
-        batch_id: &str,
-        manifest: &flow_model::native_history::ObjectPin,
-    ) -> Result<CatalogAcceptedRun, Error> {
+        batches: &[(String, flow_model::native_history::ObjectPin)],
+        invocations: &[InvocationId],
+    ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>), Error> {
         validate(
             valid_deployment(deployment)
                 && valid_key(run)
-                && valid_digest(batch_id)
-                && valid_digest(archive_binding),
+                && run != preview_materialization::RUN
+                && valid_digest(archive_binding)
+                && (1..=MAX_CATALOG_BATCHES).contains(&batches.len())
+                && batches.iter().all(|(id, _)| valid_digest(id))
+                && batches.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                && invocations.len() <= MAX_CATALOG_INVOCATIONS
+                && invocations.iter().all(|id| id.is_valid() && id.run == run)
+                && invocations.windows(2).all(|ids| ids[0] < ids[1]),
         )?;
         let mut tx = read_transaction(client)?;
         let captured_at = pin(&mut tx, deployment)?;
         outbox::require_archive_binding(&mut tx, deployment, archive_binding)?;
         let mut read = read_at(&mut tx, deployment, run, &[], captured_at)?;
-        let batch = outbox::load_batch(&mut tx, &deployment.namespace, batch_id)?
-            .ok_or(Rejection::Conflict)?;
-        validate(
-            &batch.source == deployment
-                && batch.manifest.as_ref() == Some(manifest)
-                && batch.events.iter().all(|event| {
-                    read.tasks.iter().any(|task| {
-                        let completion = &task.receipt.completion;
-                        completion.commit == event.event_id
-                            && &completion.fence.deployment == deployment
-                            && completion.fence.invocation == event.invocation
-                            && completion.fence.epoch == event.epoch
-                            && (completion.status == OutcomeStatus::Succeeded) == event.succeeded
-                            && completion.outcome == event.outcome_digest
-                    })
-                }),
-        )?;
-        read.archives.push(batch);
+        let prior_commits: BTreeSet<_> = read
+            .tasks
+            .iter()
+            .map(|task| &task.receipt.completion)
+            .filter(|completion| &completion.fence.deployment != deployment)
+            .map(|completion| completion.commit.as_str())
+            .collect();
+        let mut acknowledged = Vec::with_capacity(batches.len());
+        for (id, manifest) in batches {
+            let batch = outbox::load_batch(&mut tx, &deployment.namespace, id)?
+                .ok_or(Rejection::Conflict)?;
+            validate(
+                &batch.source == deployment
+                    && batch.manifest.as_ref() == Some(manifest)
+                    && batch
+                        .events
+                        .iter()
+                        .all(|event| !prior_commits.contains(event.event_id.as_str())),
+            )?;
+            acknowledged.push(batch);
+        }
+        read.attach_acknowledged_archives(acknowledged)
+            .map_err(|_| Rejection::Conflict)?;
+        let points = export_points_at(&mut tx, &read, invocations)?;
         tx.commit()?;
-        Ok(read)
+        Ok((read, points))
     }
 }
 

@@ -838,7 +838,7 @@ read-only repeatable-read session before handing the result to the **same**
 v1 projection, sealing and publication code used by the SQLite CLI. The
 PostgreSQL-domain read-cut digest describes selected evidence, not a reusable
 snapshot token or watermark. The default route is native-only; the explicit
-archive selection below attaches one batch. Observation joins and
+archive selection below attaches up to eight exact batches. Observation joins and
 managed/packed export are outside this route.
 It covers dedicated local previews; shared, remote and production PostgreSQL
 catalogs are outside this boundary. Serve only the output directory over
@@ -891,14 +891,14 @@ input receipts come from one read-only repeatable-read transaction. The
 shared static asset page displays the original pins without deriving
 reads, asset-to-asset lineage, or any archive or observation join.
 
-#### Attach one acknowledged native history batch
+#### Attach acknowledged native history batches
 
-Follow the [owner runbook](../../docs/runbooks/local-preview.md#attach-one-acknowledged-batch-to-a-postgresql-run-catalog)
-for the `archive` selection and original ACK pin. This selection is for
+Follow the [owner runbook](../../docs/runbooks/local-preview.md#attach-acknowledged-batches-to-a-postgresql-run-catalog)
+for the `archive` selection and original ACK pins. This selection is for
 an active, unlinked dedicated PostgreSQL task preview with `assets: []`;
-it does not combine with invocation, materialization, or observation
-selectors. A batch may cover a subset of the accepted run, but every batch
-member must match a receipt in that run.
+it can include exact invocation points with their additional SELECT grants.
+Every member must match a receipt in the selected run, and receipt membership
+must be disjoint across batches.
 
 Use the trusted OS owner of the existing private archive. The exporter
 opens the enrolled directory and keeps its guard through publication. It
@@ -911,13 +911,13 @@ dedicated database. No writer role membership or lifecycle grants are
 needed. This path does not delegate archive access across OS users.
 
 One read-only repeatable-read snapshot checks the enrolled archive's
-binding, active deployment, the exact batch's committed pin and the selected
-run's receipts. Local verification uses the original manifest bytes and
-matches the typed Parquet rows before staging and again before the head
-switch. The existing static publisher copies only the manifest into the
+binding, active deployment, the exact committed batch pins and the selected
+run's receipts and invocation points. Local verification uses the original
+manifest bytes and matches the typed Parquet rows before staging and again
+before the head switch. The existing static publisher copies only manifests into the
 sealed generation; keep the archive and profiles outside the static
-document root. A replay has a new generation with the same native cut and
-manifest pin; retain earlier generations for already-open views.
+document root. A replay has a new generation with the same original manifest
+pins; retain earlier generations for already-open views.
 
 #### Verify the installed PostgreSQL exports
 

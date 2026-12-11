@@ -1,4 +1,4 @@
-//! Installed SELECT-only export of one pre-acknowledged archive batch.
+//! Installed SELECT-only export of acknowledged batches and invocation evidence.
 use super::*;
 use flow_model::{
     native_history::{BatchManifest, ObjectPin},
@@ -110,16 +110,17 @@ fn postgres_static_acknowledged_archive() {
                 .strip_suffix(".json")
                 .unwrap()
         );
-        json!({"root":archive,"batch_id":id,"manifest":pin})
+        json!({"batch_id":id,"manifest":pin})
     };
     checked(&mut history("enroll-postgres"));
-    let original = selector(checked(&mut export("2")));
+    let original = selector(checked(&mut export("1")));
+    let second = selector(checked(&mut export("1")));
     let original_id = original["batch_id"].as_str().unwrap();
     let pin: ObjectPin = serde_json::from_value(original["manifest"].clone()).unwrap();
     let report = checked(history("read-ack-postgres").arg(original_id));
     assert_eq!(report["manifest"], original["manifest"]);
     let accepted = native.history_batch(original_id).unwrap().unwrap();
-    assert_eq!(accepted.events.len(), 2);
+    assert_eq!(accepted.events.len(), 1);
     assert!(
         accepted
             .events
@@ -129,6 +130,11 @@ fn postgres_static_acknowledged_archive() {
     let manifest_path = archive.join(&pin.path);
     let bytes = fs::read(&manifest_path).unwrap();
     let manifest = BatchManifest::decode_pinned(&pin, &bytes).unwrap();
+    let second_pin: ObjectPin = serde_json::from_value(second["manifest"].clone()).unwrap();
+    let second_path = archive.join(&second_pin.path);
+    let second_bytes = fs::read(&second_path).unwrap();
+    let second_manifest = BatchManifest::decode_pinned(&second_pin, &second_bytes).unwrap();
+    let point = &accepted.events[0].invocation;
 
     // Native-only fixture members distinguish a crossed batch from a mixed
     // one which also contains a genuine accepted outcome of the selected run.
@@ -205,7 +211,7 @@ fn postgres_static_acknowledged_archive() {
         .unwrap()
         .unwrap()
         .manifest;
-    let pending = json!({"root":archive,"batch_id":pending_id,"manifest":pending_pin});
+    let pending = json!({"batch_id":pending_id,"manifest":pending_pin});
 
     admin.batch_execute(
         "CREATE ROLE catalog_archive_reader LOGIN NOINHERIT;
@@ -217,7 +223,12 @@ fn postgres_static_acknowledged_archive() {
          GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.attempt, flow_native_v1.worker,
            flow_native_v1.acceptance TO catalog_archive_reader, catalog_archive_limited;
          GRANT SELECT ON flow_native_v1.local_preview_v1, flow_native_v1.history_local_archive,
-           flow_native_v1.history_batch, flow_native_v1.outcome_outbox TO catalog_archive_reader;
+            flow_native_v1.history_batch, flow_native_v1.outcome_outbox TO catalog_archive_reader;
+         GRANT SELECT ON flow_native_v1.invocation, flow_native_v1.write_reservation,
+            flow_native_v1.write_exclusion_release, flow_native_v1.dispatch_gate_seal,
+            flow_native_v1.non_start_use, flow_native_v1.deliberate_repeat,
+            flow_native_v1.deliberate_repeat_use, flow_native_v1.once_recovery_use
+            TO catalog_archive_reader;
          GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO catalog_archive_reader;",
     ).unwrap();
     let mut profile = endpoint;
@@ -225,7 +236,8 @@ fn postgres_static_acknowledged_archive() {
     profile["deployment_incarnation"] = json!(deployment.incarnation);
     profile["run"] = json!(RUN);
     profile["assets"] = json!([]);
-    profile["archive"] = original.clone();
+    profile["archive"] = json!({"root":archive,"batches":[original, second]});
+    profile["invocations"] = json!([point]);
     let catalog = |profile: &Value| {
         private_json(&reader_profile, profile);
         let mut command = flow();
@@ -255,15 +267,26 @@ fn postgres_static_acknowledged_archive() {
     };
     for selection in [mixed, crossed, pending] {
         let mut invalid = profile.clone();
-        invalid["archive"] = selection;
+        invalid["archive"]["batches"] = json!([original, selection]);
         // The pending reservation matches this other run; only ACK is absent.
-        if invalid["archive"]["batch_id"] == pending_id {
+        if selection["batch_id"] == pending_id {
             invalid["run"] = json!("other-run");
+            invalid["invocations"] = json!([]);
+            invalid["archive"]["batches"] = json!([selection]);
         }
         refuse(&invalid);
     }
     let mut invalid = profile.clone();
-    invalid["archive"]["manifest"]["sha256"] = json!(identity::blob_digest(b"crossed-pin"));
+    invalid["archive"]["batches"][1]["manifest"]["sha256"] =
+        json!(identity::blob_digest(b"crossed-pin"));
+    refuse(&invalid);
+    invalid = profile.clone();
+    invalid["archive"]["batches"] = json!([original, original]);
+    refuse(&invalid);
+    invalid["archive"]["batches"] = json!([]);
+    refuse(&invalid);
+    invalid = profile.clone();
+    invalid["invocations"][0]["run"] = json!("other-run");
     refuse(&invalid);
     invalid = profile.clone();
     invalid["reader_role"] = json!(LIMITED);
@@ -276,7 +299,7 @@ fn postgres_static_acknowledged_archive() {
     invalid["archive"]["root"] = json!(alternate);
     refuse(&invalid);
     fs::rename(&alternate, &archive).unwrap();
-    for path in [&manifest_path, &archive.join(&manifest.parquet.path)] {
+    for path in [&manifest_path, &archive.join(&second_manifest.parquet.path)] {
         let saved = archive.join("fixture-saved");
         fs::rename(path, &saved).unwrap();
         refuse(&profile);
@@ -284,8 +307,8 @@ fn postgres_static_acknowledged_archive() {
         refuse(&profile);
         fs::rename(saved, path).unwrap();
     }
+    profile["archive"]["batches"] = json!([second, original]);
     let repeat = checked(&mut catalog(&profile));
-    assert_eq!(repeat["native"], first["native"]);
     assert_ne!(repeat["generation"], first["generation"]);
     assert_eq!(
         native.history_batch(original_id).unwrap().unwrap(),
@@ -293,25 +316,27 @@ fn postgres_static_acknowledged_archive() {
     );
     let second_root: Value = serde_json::from_slice(&fs::read(&head_path).unwrap()).unwrap();
     for root in [&first_root, &second_root] {
-        let [copy] = root["archives"].as_array().unwrap().as_slice() else {
-            panic!("expected exactly one manifest");
-        };
-        assert_eq!(
-            fs::read(destination.join(copy["path"].as_str().unwrap())).unwrap(),
-            bytes
-        );
-        assert_eq!(
-            copy["sha256"].as_str().unwrap(),
-            pin.sha256.strip_prefix("sha256:").unwrap()
-        );
-        assert_eq!(copy["size"], pin.size);
+        let copies = root["archives"].as_array().unwrap();
+        assert_eq!(copies.len(), 2);
+        for (pin, bytes) in [(&pin, &bytes), (&second_pin, &second_bytes)] {
+            let copy = copies
+                .iter()
+                .find(|copy| copy["sha256"].as_str() == pin.sha256.strip_prefix("sha256:"))
+                .unwrap();
+            assert_eq!(
+                fs::read(destination.join(copy["path"].as_str().unwrap())).unwrap(),
+                *bytes
+            );
+            assert_eq!(copy["size"], pin.size);
+        }
     }
     fs::rename(&archive, work.join("archive-offline")).unwrap();
     println!(
         "CATALOG_PG_ARCHIVE {}",
         json!({
             "run": RUN, "original":first_root,"repeat":second_root,
-            "pin":pin,"manifest":manifest,
+            "batches":[{"pin":pin,"manifest":manifest},{"pin":second_pin,"manifest":second_manifest}],
+            "invocation":point,"commit":accepted.events[0].event_id,
         })
     );
 }

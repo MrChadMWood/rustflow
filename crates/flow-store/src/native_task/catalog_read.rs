@@ -246,6 +246,40 @@ pub struct CatalogAcceptedRun {
     pub archives: Vec<OutcomeBatch>,
 }
 
+impl CatalogAcceptedRun {
+    /// Attach acknowledged batches whose rows agree with this cut, without
+    /// counting any acceptance more than once across the complete selection.
+    #[doc(hidden)]
+    pub fn attach_acknowledged_archives(&mut self, batches: Vec<OutcomeBatch>) -> Result<()> {
+        let receipts: std::collections::BTreeMap<_, _> = self
+            .tasks
+            .iter()
+            .map(|task| {
+                let completion = &task.receipt.completion;
+                (completion.commit.as_str(), completion)
+            })
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for batch in &batches {
+            require(batch.manifest.is_some())?;
+            for event in &batch.events {
+                let completion = receipts
+                    .get(event.event_id.as_str())
+                    .ok_or(Rejection::Conflict)?;
+                require(
+                    event.invocation == completion.fence.invocation
+                        && event.epoch == completion.fence.epoch
+                        && event.succeeded == (completion.status == OutcomeStatus::Succeeded)
+                        && event.outcome_digest == completion.outcome
+                        && seen.insert(event.event_id.as_str()),
+                )?;
+            }
+        }
+        self.archives = batches;
+        Ok(())
+    }
+}
+
 /// The accepted run, exact invocation points, and optional selected subject
 /// and evaluation evidence from the same read-only cut.
 pub type CatalogExportExactCheck = (
@@ -548,36 +582,13 @@ impl SqliteTaskStore {
         selection: &mut CatalogAcceptedRun,
         ids: &[String],
     ) -> Result<()> {
-        let receipts: std::collections::BTreeMap<_, _> = selection
-            .tasks
-            .iter()
-            .map(|task| {
-                let c = &task.receipt.completion;
-                (c.commit.as_str(), c)
-            })
-            .collect();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut batches = Vec::new();
+        let mut batches = Vec::with_capacity(ids.len());
         for id in ids {
             let batch = outbox::load_batch(tx, &selection.deployment.namespace, id)?
                 .ok_or(Rejection::Conflict)?;
-            require(batch.manifest.is_some())?;
-            for e in &batch.events {
-                let c = receipts
-                    .get(e.event_id.as_str())
-                    .ok_or(Rejection::Conflict)?;
-                require(
-                    e.invocation == c.fence.invocation
-                        && e.epoch == c.fence.epoch
-                        && e.succeeded == (c.status == OutcomeStatus::Succeeded)
-                        && e.outcome_digest == c.outcome
-                        && seen.insert(e.event_id.clone()),
-                )?;
-            }
             batches.push(batch);
         }
-        selection.archives = batches;
-        Ok(())
+        selection.attach_acknowledged_archives(batches)
     }
 
     pub(super) fn read_accepted_catalog_at(

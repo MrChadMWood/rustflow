@@ -147,38 +147,20 @@ pub(crate) fn publish_postgres_installed(
     invocations: &[flow_model::native_task::InvocationId],
     points: &[Option<flow_store::native_task::CatalogInvocationEvidence>],
     supplied_inputs: Option<CatalogSuppliedInputs>,
-) -> Result<Value, Error> {
-    export_selected_with_invocations(
-        NativeBackend::Postgres,
-        destination,
-        run,
-        read,
-        None,
-        None,
-        Details {
-            invocations: invocation_detail::project_selection(invocations, points),
-            supplied_inputs,
-            ..Details::default()
-        },
-    )
-}
-
-#[cfg(target_os = "linux")]
-#[allow(dead_code, reason = "installed flow-local entry point")]
-pub(crate) fn publish_postgres_archive(
-    destination: &Path,
-    run: &str,
-    read: CatalogAcceptedRun,
-    archive: ArchiveReader<'_>,
+    archive: Option<ArchiveReader<'_>>,
 ) -> Result<Value, Error> {
     export_with_archive_reader(
         NativeBackend::Postgres,
         destination,
         run,
         read,
-        Some(archive),
+        archive,
         None,
-        Details::default(),
+        Details {
+            invocations: invocation_detail::project_selection(invocations, points),
+            supplied_inputs,
+            ..Details::default()
+        },
     )
 }
 

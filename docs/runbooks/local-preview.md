@@ -1206,21 +1206,27 @@ generation while its published files remain available. The absence of a
 visible hold does not establish physical stop or external settlement and
 does not authorize retry or resolution.
 
-#### Attach one acknowledged batch to a PostgreSQL run catalog
+#### Attach acknowledged batches to a PostgreSQL run catalog
 
 For an ordinary run on an active, unlinked dedicated PostgreSQL deployment,
-set `assets` to `[]`, omit `invocations` and `supplied_inputs`, and add this
-selection to the same SELECT-only catalog profile:
+set `assets` to `[]`, omit `supplied_inputs`, and add this selection to the
+same SELECT-only catalog profile. You can also include exact `invocations`
+for that run using the read permissions above.
 
 ```json
 "archive": {
   "root": "/srv/rustflow/pg-history",
-  "batch_id": "sha256:EXACT_BATCH_ID",
-  "manifest": {"path": "batch-EXACT_BATCH_ID.json", "sha256": "sha256:EXACT_MANIFEST_DIGEST", "size": 512}
+  "batches": [
+    {
+      "batch_id": "sha256:EXACT_BATCH_ID",
+      "manifest": {"path": "batch-EXACT_BATCH_ID.json", "sha256": "sha256:EXACT_MANIFEST_DIGEST", "size": 512}
+    }
+  ]
 }
 ```
 
-Use the exact ID and pin from [history ACK readback](#read-back-one-exact-postgresql-history-ack)
+Select one to eight distinct batches. Use the exact IDs and pins from
+[history ACK readback](#read-back-one-exact-postgresql-history-ack)
 or retain the pin from the original successful export. Run `flow catalog
 export-postgres` as the trusted OS owner of the enrolled archive. Keep the
 catalog profile on its separate SELECT-only SQL role; the history writer
@@ -1228,17 +1234,20 @@ profile and credentials are not inputs. Keep the archive and all profiles
 outside the directory you serve. The repository's `web/catalog/README.md`
 lists the additional read permissions.
 
-The exporter verifies the archive binding, acknowledged manifest pin, and
-every member against the selected run's accepted receipts in one SQL
-snapshot. It verifies the exact manifest and typed Parquet rows locally
-before publishing and again before switching the serving head. A crossed,
-mixed-run, pending, missing, or damaged selection leaves the head unchanged.
+In one SQL snapshot the exporter checks the archive binding, all acknowledged
+manifest pins, every member against the selected run's accepted receipts,
+and any exact invocation points. A receipt cannot appear in two selected
+batches. The exporter verifies each exact manifest and its typed Parquet rows
+locally before publishing and again before switching the serving head.
+Crossed, mixed-run, duplicate, pending, missing, or damaged selections leave
+the head unchanged.
 
-The stopped catalog lists the manifest reference under **Accepted archive
-manifest references**. It serves the sealed manifest copy, without the
-Parquet file or archive root. The archive coverage is partial: one selected
-batch, with no watermark or completeness claim. Repeating the selection
-preserves the native cut and original manifest pin in a new generation.
+The stopped catalog lists the manifest references under **Accepted archive
+manifest references** and shows any exact invocation evidence on the run
+page. It serves sealed manifest copies, with partial archive coverage and no
+watermark or completeness claim. Repeating the same selection, even in a
+different order, preserves the original pins in a new generation. Exact
+invocation evidence records the time of each snapshot.
 
 #### Publish the supplied inputs of one exact PostgreSQL materialization
 
