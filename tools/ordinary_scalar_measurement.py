@@ -20,8 +20,13 @@ from ordinary_object_workload import (
 )
 from ordinary_postgres_microbatch import RETAINED, db_json, fixture_settings, new_database, verify_retained
 
-CUT = "154b16d905e938f90b962b1f96fd825e2a52bdf8"
-WHEEL_SHA256 = "c6f6489f3f6b541e91cd60e0c915fceb4dd685813f749fd64270f494174df28a"
+# Wheel digest -> (source revision, SQLite format).
+PINNED_WHEELS = {
+    "c6f6489f3f6b541e91cd60e0c915fceb4dd685813f749fd64270f494174df28a":
+        ("154b16d905e938f90b962b1f96fd825e2a52bdf8", 79),
+    "adf7326540012b9d42f5235caf385ba9743c44b5f80a740732529038ec96f6f5":
+        ("3017174bae2ed60150a878da76c4caa816029fdc", 80),
+}
 IMAGE = "postgres:16.4"
 IMAGE_ID = "sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412"
 PAIRS = 5
@@ -65,12 +70,12 @@ def check_report(report):
                 f"{task}: wrong scalar result")
 
 
-def sqlite_evidence(db, report):
+def sqlite_evidence(db, report, sqlite_format):
     summary, receipts = receipt_oracle(db, EXPECTED)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         marker, = connection.execute("PRAGMA user_version").fetchone()
         page_size, = connection.execute("PRAGMA page_size").fetchone()
-    require(marker == 80, "unexpected native SQLite format")
+    require(marker == sqlite_format, "unexpected native SQLite format")
     return {
         **summary, "user_version": marker, "page_size": page_size,
         "assignments": trace_assignments(db, report, receipts, workers=1),
@@ -97,7 +102,7 @@ def postgres_evidence(journey, db, report):
     return evidence
 
 
-def sample(journey, index, pair, backend, body_ms, source):
+def sample(journey, index, pair, backend, body_ms, source, sqlite_format):
     setup_started = perf_counter_ns()
     cwd = journey.root / f"sample-{index:02d}"
     cwd.mkdir()
@@ -120,7 +125,7 @@ def sample(journey, index, pair, backend, body_ms, source):
     def retained():
         if backend == "postgres":
             return postgres_evidence(journey, db, report)
-        return sqlite_evidence(db, report)
+        return sqlite_evidence(db, report, sqlite_format)
 
     before_resume = retained()
     raw, resume_ns = command(journey.flow, ("resume", *args), cwd, env, TIMEOUT, f"{backend} resume")
@@ -202,7 +207,9 @@ def collect(wheel, parent):
             "use Linux x86-64 and stock CPython 3.14 with venv")
     require(parent.is_dir() and parent.stat().st_uid == os.getuid() and parent.stat().st_mode & 0o077 == 0
             and not parent.is_relative_to(ROOT), "use a short owner-private scratch parent outside the checkout")
-    require(file_sha(wheel) == WHEEL_SHA256, "wrong retained wheel bytes")
+    wheel_digest = file_sha(wheel)
+    require(wheel_digest in PINNED_WHEELS, "wrong retained wheel bytes")
+    cut, sqlite_format = PINNED_WHEELS[wheel_digest]
     docker = shutil.which("docker")
     require(docker is not None, "local Docker with cached postgres:16.4 is required")
     sys.path.insert(0, str(ROOT / "tests/installed"))
@@ -220,7 +227,7 @@ def collect(wheel, parent):
         install_ns = perf_counter_ns() - start
         runtime = json.loads(journey.command("installed runtime", [journey.flow.with_name("python"), "-IB", "-c", PROBE]))
         identity = verify_install(wheel, root / "venv", runtime)
-        require(identity["source_commit"] == CUT, "wrong installed source revision")
+        require(identity["source_commit"] == cut, "wrong installed source revision")
         del runtime["prefix"], runtime["site"]
         image = journey.command("cached image", [*journey.docker, "image", "inspect", "--format={{.Id}}", IMAGE]).strip()
         require(image == IMAGE_ID, "the retained PostgreSQL 16.4 image is required")
@@ -242,9 +249,12 @@ def collect(wheel, parent):
                 for duration in durations:
                     backends = ("sqlite", "postgres") if (pair + BODY_MS.index(duration)) % 2 == 0 else ("postgres", "sqlite")
                     for backend in backends:
-                        samples.append(sample(journey, len(samples) + 1, pair + 1, backend, duration, sources[duration]))
+                        samples.append(sample(
+                            journey, len(samples) + 1, pair + 1, backend, duration,
+                            sources[duration], sqlite_format,
+                        ))
             loads["after_samples"] = os.getloadavg()
-    require(file_sha(wheel) == WHEEL_SHA256, "wheel changed during collection")
+    require(file_sha(wheel) == wheel_digest, "wheel changed during collection")
     return {
         "scope": "local installed scalar comparison; unflushed caches; no tail qualification",
         "artifact": identity, "runtime": runtime,

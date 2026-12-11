@@ -11,9 +11,10 @@ CPU-bound Python or a saturated task queue.
 ## Reproduce
 
 Use Linux x86-64, stock CPython 3.14 with `venv`/`pip`, and the already cached
-`postgres:16.4` image on the local Docker socket. The driver checks the wheel
-digest `c6f6489f3f6b541e91cd60e0c915fceb4dd685813f749fd64270f494174df28a`,
-the installed SDK/binary inventory, the cached image ID and the server version.
+`postgres:16.4` image on the local Docker socket. The driver checks the selected
+wheel digest, source revision, SQLite format, installed SDK/binary inventory,
+cached image ID and server version. It accepts the retained `154b16d9` format-79
+wheel and the retained `3017174b` format-80 wheel.
 It downloads nothing, builds no wheel, uses a private Unix socket and starts
 PostgreSQL with `--pull=never --network=none` on a disposable persistent volume.
 
@@ -68,7 +69,7 @@ apportion wall time among those phases.
 The match is **synchronous local commit**, with no replicas. In the exact
 wheel's source, `SqliteTaskStore` selects WAL and sets `synchronous=FULL`
 on each writable native connection. The post-run observer checks persistent
-WAL mode and native format 79; its SQLite connection-local synchronous
+WAL mode and the selected wheel's native format; its SQLite connection-local synchronous
 setting is not evidence about the writer. PostgreSQL reports `fsync=on`,
 `synchronous_commit=on`, `full_page_writes=on`, no synchronous standby, and
 checks that the invocation, attempt and acceptance relations are WAL-logged.
