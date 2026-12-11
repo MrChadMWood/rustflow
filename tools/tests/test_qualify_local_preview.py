@@ -39,6 +39,10 @@ class QualificationTests(unittest.TestCase):
         journeys = [spec for _, checks in qualify.JOURNEYS for spec in checks]
         self.assertEqual(len(journeys), len({spec.name for spec in journeys}))
         self.assertIn(qualify.journey("ordinary_linked_json"), journeys)
+        self.assertIn(
+            qualify.journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
+            journeys,
+        )
         self.assertIn(qualify.journey("ordinary_objects"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_cancel"), journeys)

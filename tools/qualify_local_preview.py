@@ -262,6 +262,7 @@ JOURNEYS = (
             journey("control_all_done", name="ordinary_tolerant_join"),
             journey("ordinary_environment"),
             journey("ordinary_objects"),
+            journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_placed_json_retry"),
             journey("ordinary_placed_json_retry", "--yaml", name="yaml-sqlite-placed-json-retry"),
             journey("ordinary_renewal"),
