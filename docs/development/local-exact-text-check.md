@@ -169,9 +169,11 @@ approval, attempt, reservation and any receipt. For combined history the
 sensor ledger must also be settled: an unresolved destination hold still
 refuses recovery. `recovery-status` validates the two retained histories
 without the CAS, and copy and validation verify both sets of references.
-Ungated checked capture workspaces use the passive preview recovery commands;
-generic restore and fresh activation refuse them. The PASS-gated ordered
-history is outside the current passive restore contract.
+Both evidence-only and PASS-required settled ordered histories use the passive
+preview recovery commands. For a PASS-required scope, recovery verifies the
+accepted PASS on the original selected materialization and reconstructs the
+original PASS-bound admission. Generic restore and fresh activation refuse
+ordered workspaces; passive copy does not transfer owner destination authority.
 
 ## Verification
 

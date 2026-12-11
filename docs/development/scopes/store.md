@@ -876,14 +876,20 @@ This bounded route supports the stock singleton evaluator. A different
 successor cannot progress under an earlier evaluation; advancing this scope
 requires native support and an owner-authorized binding for checks of later versions.
 Daily predecessor policies and the joined two-delivery catalog publication
-are outside this route. Passive restore refuses PASS-gated history until it can
-authenticate the PASS-scoped request and restore the owner target association;
-fresh ordered activation still requires a separate deployment handoff.
+are outside this route. The passive recovery commands also accept settled
+PASS-gated history. They rebuild the original request and evaluation from
+the retained scope commitment, and recheck the accepted PASS against the exact
+selected materialization. Copy and validation require the original landing and
+check report bytes in the trusted local CAS. The fresh database path remains
+inactive with the original incarnation and fences. Ordered activation still
+requires owner fencing and a separate destination handoff.
 
 Use `orders_merge_split_roles` with `"$fixture" "$merge_sidecar"
 --exact-pass-sensor "$installed_flow_local"` in the same mapped namespaces.
-The fixture uses the installed evaluator, tests exact PASS with lost-reply
-reconciliation, and verifies missing, failed, crossed and downgraded evidence.
+The fixture uses the installed evaluator and proves passive copy after direct
+acceptance and after lost-reply reconciliation, with the destination and owner
+manifest offline. It verifies missing, failed, crossed and downgraded evidence
+and refuses deactivation while the original hold is outstanding.
 The ungated `--checked-ordered-sensor` fixture still confirms delivery after
 an accepted `FAIL` and proves passive restore.
 

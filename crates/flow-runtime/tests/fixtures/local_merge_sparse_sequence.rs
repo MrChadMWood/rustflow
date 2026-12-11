@@ -515,11 +515,16 @@ pub(super) fn check_sensor_race(engine: &Path) {
 }
 
 pub(super) fn check_exact_pass_sensor(engine: &Path) {
-    for case in [PassCase::Missing, PassCase::Fail, PassCase::Pass] {
+    for (case, lose_ack) in [
+        (PassCase::Missing, false),
+        (PassCase::Fail, false),
+        (PassCase::Pass, false),
+        (PassCase::Pass, true),
+    ] {
         check_pair_with_policy(
             true,
             Some(engine),
-            case == PassCase::Pass,
+            lose_ack,
             false,
             true,
             SensorControl::Pass(case),
@@ -1626,15 +1631,78 @@ fn check_pair_with_policy(
         );
         assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
         assert_eq!(fs::read(&dest).unwrap(), before);
-        ordered_restore::Restore {
+        let restorer = ordered_restore::Restore {
             engine: capture_engine.unwrap(),
             native: &native,
             cas: &cas,
             deployment: &deployment,
-        }
-        .reject_deactivation();
+        };
+        let offline_target = dest.with_extension("offline");
+        let offline_pair = pair_path.with_extension("offline");
+        fs::rename(&dest, &offline_target).unwrap();
+        fs::rename(&pair_path, &offline_pair).unwrap();
+        let (_, later) = sensor_cut.as_ref().unwrap();
+        let target = restorer.prove(
+            (source, source_checkpoint.revision),
+            &[
+                &first_commit,
+                &empty_receipt.completion.commit,
+                &third_commit,
+                &later.completion.commit,
+                ordered_restore::CheckedLanding::EVALUATION,
+                commit,
+            ],
+            &[&original],
+            checked.as_ref(),
+        );
+        let restored = SqliteTaskStore::open_read_only(&target).unwrap();
+        let evaluation = resolved["admission"]["evaluation"].as_str().unwrap();
+        let request = original.intent.operation();
+        assert_eq!(
+            restored
+                .lookup_trigger_evaluation(SENSOR, evaluation)
+                .unwrap(),
+            store.lookup_trigger_evaluation(SENSOR, evaluation).unwrap(),
+        );
+        assert_eq!(
+            restored.lookup_trigger_run(SENSOR, request).unwrap(),
+            store.lookup_trigger_run(SENSOR, request).unwrap(),
+        );
+        assert!(
+            restored
+                .lookup_trigger_run(SENSOR, successor.intent.operation())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            restored
+                .read_consumed_input_confirmation(&scope, &input3.id)
+                .unwrap()
+                .is_none()
+        );
+        let pins = |path| {
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row(
+                "SELECT s.policy, s.check_pin, s.check_commit, i.gated_recipe FROM ordered_capture_scope s
+                 JOIN invocation i ON (i.run,i.revision,i.task) = (?1,?2,?3)",
+                params![original.id.run, original.id.revision, original.id.task],
+                |row| Ok([row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+            ).unwrap()
+        };
+        assert_eq!(pins(&target), pins(&native));
+        assert_eq!(fs::read(&offline_target).unwrap(), before);
+        fs::rename(offline_target, &dest).unwrap();
+        fs::rename(offline_pair, &pair_path).unwrap();
+        refused(launch(&dispatch, 0), "MERGE_BINDING_REFUSED");
+        let mut crossed = dispatch.clone();
+        crossed["native_db"] = json!(target);
+        refused(launch(&crossed, 0), "MERGE_BINDING_REFUSED");
+        refused(
+            invoke("sensor-resolve", &wake_profile(&crossed, 0)),
+            "MERGE_BINDING_REFUSED",
+        );
+        assert_eq!(fs::read(&dest).unwrap(), before);
         eprintln!(
-            "exact_pass_sensor PASS: original request and hold reconciled; crossed successor and downgrade refused"
+            "exact_pass_sensor PASS: exact inactive copy; original admission and receipt retained; lost_ack={lose_ack}"
         );
         return;
     }
@@ -2557,7 +2625,7 @@ fn check_pair_with_policy(
                             commit,
                             result["commit"].as_str().unwrap(),
                         ],
-                        [&original, &successor],
+                        &[&original, &successor],
                         None,
                     );
                     refused(launch(&next_dispatch, 1), "MERGE_BINDING_REFUSED");
@@ -2753,7 +2821,7 @@ fn check_pair_with_policy(
                     commit,
                     commit3,
                 ],
-                [&original, &successor],
+                &[&original, &successor],
                 Some(checked),
             );
             checked.inspect(&target, true);

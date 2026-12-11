@@ -182,7 +182,7 @@ impl Restore<'_> {
         &self,
         (source, cut): (&str, i64),
         commits: &[&str],
-        members: [&Singleton; 2],
+        members: &[&Singleton],
         checked: Option<&CheckedLanding>,
     ) -> PathBuf {
         let verify = |action, db: &Path| {
@@ -250,6 +250,7 @@ impl Restore<'_> {
         fs::rename(&offline, &blob).unwrap();
         assert_eq!(json_reply(copy()), inactive);
         assert_eq!(status(&target), inactive);
+        refused(copy(), "run requires a fresh private database path");
         assert_eq!(json_reply(verify("recovery-validate", &target)), inactive);
         let mode = fs::metadata(&blob).unwrap().permissions();
         fs::rename(&blob, &offline).unwrap();
@@ -271,6 +272,14 @@ impl Restore<'_> {
                 .activate_restored()
                 .is_err()
         );
+        assert!(matches!(
+            SqliteTaskStore::open(&target)
+                .unwrap()
+                .register_worker("restore-probe"),
+            Err(flow_store::native_task::CommandError::Rejected(
+                flow_model::native_task::Rejection::Inactive
+            ))
+        ));
         assert_eq!(status(&target), inactive);
         assert_eq!(status(self.native), inactive);
         if let Some(checked) = checked {
@@ -335,6 +344,44 @@ impl Restore<'_> {
             });
             reject(verify("recovery-validate", &missing));
             checked.inspect(&missing, false);
+
+            if checked.verdict == "PASS" {
+                // Substitute the genuine evidence-only policy and strip the
+                // PASS commitment from the recipe. The existing request must
+                // still reconstruct as PASS-gated or be refused.
+                let downgraded = target.with_extension("downgraded");
+                self.alter_copy(&target, &downgraded, |db| {
+                    let pin: String = db
+                        .query_row(
+                            "SELECT i.required_outputs FROM invocation i
+                         JOIN accepted a USING (run, revision, task) WHERE a.commit_id = ?1",
+                            [CheckedLanding::EVALUATION],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    let ungated = blob_digest(
+                        &serde_json::to_vec(&(
+                            "rustflow/ordered-scope-capture-check/v1",
+                            pin,
+                            &checked.receipt,
+                        ))
+                        .unwrap(),
+                    );
+                    assert_eq!(
+                        db.execute("UPDATE ordered_capture_scope SET check_pin = ?1", [ungated],)
+                            .unwrap(),
+                        1
+                    );
+                    assert_eq!(db.execute(
+                        "UPDATE invocation SET gated_recipe = json_remove(gated_recipe, '$[1].pass')
+                         WHERE (run,revision,task) = (?1,?2,?3)
+                           AND json_type(gated_recipe, '$[1].pass') = 'text'",
+                        params![members[0].id.run, members[0].id.revision, members[0].id.task],
+                    ).unwrap(), 1);
+                });
+                checked.inspect(&downgraded, true); // Same exact check, wrong admission.
+                reject(verify("recovery-validate", &downgraded));
+            }
         }
 
         let restored = SqliteTaskStore::open_read_only(&target).unwrap();
@@ -420,8 +467,8 @@ impl Restore<'_> {
                 db.execute(
                     "UPDATE trigger_evaluation
                  SET cursor = CAST(json_set(CAST(cursor AS TEXT), '$.cut', 999) AS BLOB)
-                 WHERE trigger_key LIKE 'ordered-capture-sensor:%' AND revision = 2",
-                    [],
+                 WHERE trigger_key LIKE 'ordered-capture-sensor:%' AND revision = ?1",
+                    [members.len() as i64],
                 )
                 .unwrap(),
                 1

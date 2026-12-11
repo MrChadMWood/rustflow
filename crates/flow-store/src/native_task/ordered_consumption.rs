@@ -737,7 +737,18 @@ fn verify_recipe_pass(
 ) -> Result<bool> {
     let checked = capture::read_bound_check(tx, deployment)?;
     let required = scope_pass(tx, intent.scope(), checked.as_ref())?;
-    require(recipe.pass.as_deref() == required.as_ref().map(|(digest, _)| digest.as_str()))?;
+    matches_recipe_pass(tx, deployment, intent, recipe, required.as_ref())
+}
+
+#[cfg(target_os = "linux")]
+fn matches_recipe_pass(
+    tx: &Connection,
+    deployment: &Deployment,
+    intent: &ProtectedConsumptionIntent,
+    recipe: &Recipe,
+    required: Option<&(String, OrderedCapturePass)>,
+) -> Result<bool> {
+    require(recipe.pass.as_deref() == required.map(|(digest, _)| digest.as_str()))?;
     let Some((_, pass)) = required else {
         return Ok(true);
     };
