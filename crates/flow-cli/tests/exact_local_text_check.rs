@@ -209,6 +209,10 @@ fn owner_pinned_local_text_check_is_exact_and_public_readback_is_passive() {
         .evaluate_local_text_check(&deployment, &check, &cas, deadline())
         .unwrap()
         .unwrap();
+    assert_eq!(
+        pass.completion.fence.invocation.run,
+        format!("local-text-check-v1:{}", blob_digest(b"evaluate-original"))
+    );
     let report = store
         .materializations("evaluate-original")
         .unwrap()

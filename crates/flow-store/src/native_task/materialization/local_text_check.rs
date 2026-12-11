@@ -82,7 +82,7 @@ impl LocalTextCheck {
         let invocation = Invocation {
             id: InvocationId {
                 run: format!(
-                    "{REVISION}:{}",
+                    "local-text-check-v1:{}",
                     blob_digest(self.evaluation_commit.as_str().as_bytes())
                 ),
                 revision: REVISION.into(),
