@@ -1,7 +1,7 @@
 //! Owned SQL for the installed, unconfigured scalar preview.
 
 use super::*;
-use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
+use flow_model::preview_submission::{PreviewSubmission, validate_scalar_preview_plan};
 use flow_store::native_task::local_preview::{
     MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
 };
@@ -14,14 +14,18 @@ impl Control {
         path: &Path,
         config: &Config,
         tasks: &[PreviewSubmission<'_>],
-        inputs: &OrdinaryInputBindings,
+        inputs: Option<&OrdinaryInputBindings>,
         fresh: bool,
         until: Instant,
     ) -> Result<Self, Error> {
-        validate_preview_plan(tasks)?;
+        validate_scalar_preview_plan(tasks)?;
         validate(
-            ordinary_retry::preview_invocation(tasks[0].invocation)
-                && tasks[0].invocation.output_contract == output_contract(),
+            tasks[0].invocation.id.run == RUN
+                && tasks[0].invocation.output_contract == output_contract()
+                && (inputs.is_none()
+                    || tasks
+                        .iter()
+                        .all(|task| task.invocation.loss_policy == LossPolicy::Hold)),
         )?;
         let mut session = Session::connect_peer(PeerStartup::legacy_fixture(path, config), until)?;
         let deployment = if fresh {
@@ -31,7 +35,7 @@ impl Control {
                 WRITE_SETTINGS,
                 |tx| {
                     let deployment = local_preview::initialize_preview(tx, None)?;
-                    local_preview::submit_plan_in(tx, &deployment, tasks, Some(inputs))?;
+                    local_preview::submit_plan_in(tx, &deployment, tasks, inputs)?;
                     Ok(deployment)
                 },
             )?
@@ -44,7 +48,7 @@ impl Control {
                     local_preview::require_preview_server(tx)?;
                     let deployment = local_preview::preview_deployment(tx)?;
                     verify_attach_format(tx)?;
-                    local_preview::verify_plan_in(tx, &deployment, tasks, Some(inputs))?;
+                    local_preview::verify_plan_in(tx, &deployment, tasks, inputs)?;
                     Ok(deployment)
                 },
             )?

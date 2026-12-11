@@ -91,8 +91,10 @@ After an abrupt child exit, `inspect` can show the task and its dependents as
 pending while the original lease is still live. Inspection leaves that state
 unchanged. `flow resume dag.py --postgres` with the exact original source can
 settle the expired attempt into a hold. Its dependents remain blocked, and
-independent work that was still queued can run. A selected `rerun` cannot bypass
-the hold.
+independent work that was still queued can run. An unconfigured scalar Python
+task can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss),
+which admits a fresh attempt of the same invocation after expiry. A selected
+`rerun` cannot bypass a hold.
 
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.

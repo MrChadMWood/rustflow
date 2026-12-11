@@ -1464,7 +1464,7 @@ attempt, resubmit the completion, or rerun the body based on a missing reply.
 An unconfirmed completion with no visible receipt is not proof of rollback;
 this runner does not durably spool the unconfirmed completion for replay.
 Explicit `RetryTask` classification remains a separate durable retry decision.
-An unconfigured scalar SQLite Python task can explicitly opt into
+An unconfigured scalar Python task on SQLite or dedicated PostgreSQL can explicitly opt into
 [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
 This permits a new attempt after lease expiry on the original invocation.
 

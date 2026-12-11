@@ -85,7 +85,7 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
-_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite run or resume"
+_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite or PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
@@ -278,7 +278,7 @@ def task(
     Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
     losing a dispatched attempt, including when that attempt already acted
     or is still running. The default is to hold the lost attempt. This option
-    requires an unconfigured scalar Python SQLite run or resume and cannot
+    requires an unconfigured scalar Python SQLite or PostgreSQL run or resume and cannot
     share a task with ``retry`` or ``deadline_at_ms``.
 
     Set ``deadline_at_ms`` to a literal positive signed 64-bit Unix millisecond
@@ -1454,6 +1454,7 @@ def _execution_request(
     artifact_root=None,
     placement=None,
     unconfigured_scalar_sqlite=False,
+    unconfigured_scalar_postgres=False,
     placed_scalar_sqlite=False,
     unconfigured_object_sqlite=False,
     object_postgres=False,
@@ -1519,7 +1520,7 @@ def _execution_request(
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
             raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
         attempt_args = ["--max-attempts", "1"]
-    if not (unconfigured_scalar_sqlite and yaml is None):
+    if not ((unconfigured_scalar_sqlite or unconfigured_scalar_postgres) and yaml is None):
         _reject_loss_policy(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
@@ -1571,6 +1572,12 @@ def _run_request(
         unconfigured_scalar_sqlite=(
             command in ("run", "resume")
             and not postgres
+            and artifact_root is None
+            and placement is None
+        ),
+        unconfigured_scalar_postgres=(
+            command in ("run", "resume")
+            and postgres
             and artifact_root is None
             and placement is None
         ),
@@ -3192,7 +3199,7 @@ def resume(
     No retry policy is needed to dispatch queued tasks whose prerequisites
     succeeded. Accepted results are reused; held, failed, and cancelled tasks
     are not reset. A still-eligible declared retry can repeat an invocation
-    after a classified failure. A scalar Python SQLite task that declared
+    after a classified failure. An unconfigured scalar Python task that declared
     ``loss_policy="retry_safe"`` can also get a new attempt after its lost
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive

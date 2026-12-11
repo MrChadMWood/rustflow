@@ -330,31 +330,41 @@ pub fn identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+#[derive(Clone, Copy)]
+enum OrdinaryExecution {
+    Sqlite,
+    Postgres,
+}
+
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, false)
+        Self::read_inner(stdin, false, false, None)
     }
 
-    /// The only entry allowed to lower RetrySafe or a cooperative checkpoint.
+    /// Ordinary SQLite execution allows RetrySafe and cooperative checkpoints.
     pub fn read_ordinary_sqlite(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, true)
+        Self::read_inner(stdin, false, false, Some(OrdinaryExecution::Sqlite))
+    }
+
+    pub fn read_ordinary_postgres(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, false, false, Some(OrdinaryExecution::Postgres))
     }
 
     pub fn read_sqlite_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true, false)
+        Self::read_inner(stdin, false, true, None)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true, false, false)
+        Self::read_inner(stdin, true, false, None)
     }
 
     fn read_inner(
         stdin: impl Read,
         materialization: bool,
         allow_object_repair: bool,
-        ordinary_sqlite: bool,
+        ordinary_execution: Option<OrdinaryExecution>,
     ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
@@ -367,7 +377,10 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
-        plan.validate_deferral(ordinary_sqlite)?;
+        plan.validate_deferral(matches!(
+            ordinary_execution,
+            Some(OrdinaryExecution::Sqlite)
+        ))?;
         #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
             return Err(Error::Contract);
@@ -383,7 +396,7 @@ impl Plan {
             || plan.tasks.len() > MAX_TASKS as usize
             || (plan.requested_asset.is_some() && plan.requested_assets.is_some())
             || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
-                && (!ordinary_sqlite
+                && (ordinary_execution.is_none()
                     || plan.artifacts
                     || plan.placement.is_some()
                     || plan.repair_source.is_some()
@@ -1243,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn loss_policy_requires_ordinary_sqlite_and_is_an_exact_plan_pin() {
+    fn loss_policy_requires_ordinary_scalar_execution_and_is_an_exact_plan_pin() {
         let raw = r#"{"version":1,"source":"...","tasks":[{"name":"root","inputs":{},"loss_policy":"retry_safe"}]}"#;
         let baseline = raw.replace(r#","loss_policy":"retry_safe""#, "");
         let plan = Plan::read_ordinary_sqlite(raw.as_bytes()).unwrap();
@@ -1256,11 +1269,19 @@ mod tests {
             Plan::read(baseline.as_bytes()).unwrap().digest().unwrap()
         );
         assert!(Plan::read(raw.as_bytes()).is_err());
+        assert_eq!(
+            Plan::read_ordinary_postgres(raw.as_bytes())
+                .unwrap()
+                .digest()
+                .unwrap(),
+            plan.digest().unwrap(),
+        );
         assert!(Plan::read_sqlite_linked(raw.as_bytes()).is_err());
         assert!(Plan::read_materialization(raw.as_bytes()).is_err());
         for value in [r#""hold""#, "null", "true", "1"] {
             let invalid = raw.replace(r#""retry_safe""#, value);
             assert!(Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err());
+            assert!(Plan::read_ordinary_postgres(invalid.as_bytes()).is_err());
         }
         for field in [
             r#""assets":["catalog:root"],"#,
@@ -1269,6 +1290,7 @@ mod tests {
         ] {
             let invalid = raw.replace(r#""loss_policy":"#, &format!(r#"{field}"loss_policy":"#));
             assert!(Plan::read_ordinary_sqlite(invalid.as_bytes()).is_err());
+            assert!(Plan::read_ordinary_postgres(invalid.as_bytes()).is_err());
         }
     }
 

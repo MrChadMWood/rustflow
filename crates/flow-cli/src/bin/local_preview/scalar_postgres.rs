@@ -12,7 +12,9 @@ use super::{
     store::SocketEndpoint,
 };
 use flow_model::{
-    native_task::{Admission, Completion, Deployment, Fence, InvocationId, Receipt, Rejection},
+    native_task::{
+        Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, Receipt, Rejection,
+    },
     result_bundle::ResultBundle,
 };
 use flow_store::native_artifacts::LocalArtifacts;
@@ -44,6 +46,11 @@ impl Cohort {
         workers: usize,
     ) -> Result<Self> {
         let (socket, config) = endpoint.owned_unix();
+        let tasks = graph.submissions();
+        let inputs = tasks
+            .iter()
+            .all(|task| task.invocation.loss_policy == LossPolicy::Hold)
+            .then(|| graph.input_bindings());
         // Four distinct owners for each worker and one launcher for plan
         // admission or verification and the final bounded status read.
         let pool = capacity(workers)?;
@@ -51,8 +58,8 @@ impl Cohort {
             Control::open_scalar_preview(
                 &socket,
                 config.clone().application_name("rustflow-scalar-launcher"),
-                &graph.submissions(),
-                &graph.input_bindings(),
+                &tasks,
+                inputs.as_ref(),
                 matches!(mode, Mode::Run),
                 until,
             )

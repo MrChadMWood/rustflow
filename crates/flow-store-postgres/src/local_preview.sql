@@ -1,13 +1,19 @@
 SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_retry_delay_ms, i.placement,
        i.state AS invocation_state, t.id AS attempt_id, t.state AS attempt_state,
-       t.worker, t.deadline_ms, i.deadline_at_ms, a.commit_id, a.succeeded, a.outcome,
+       t.worker, t.deadline_ms, i.deadline_at_ms, i.retry_safe, a.commit_id, a.succeeded, a.outcome,
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
        i.output_contract = $5 AS artifacts,
        (i.definition = i.revision AND CASE WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
                                          ELSE i.output_contract = $6 END
-        AND NOT i.retry_safe AND i.scope_count = 0
+        AND (NOT i.retry_safe OR (
+            $8::boolean AND i.output_contract = $1 AND i.deadline_at_ms IS NULL
+            AND i.ordinary_retry_delay_ms IS NULL AND NOT i.named_only AND i.named_returns IS NULL
+            AND (SELECT count(*) FROM flow_native_v1.attempt p
+                 WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
+                   AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0)))
+        AND i.scope_count = 0
         AND i.protected_binding IS NULL AND i.required_outputs IS NULL
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
@@ -19,7 +25,11 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
             JOIN flow_native_v1.worker w ON w.incarnation = h.worker
             WHERE (h.run, h.revision, h.task) = (i.run, i.revision, i.task)
             AND (h.epoch > i.epoch
-                 OR ((h.state = 'active' OR $4::bigint IS NOT NULL) AND w.deployment <> $3::text)
+                 OR ((i.retry_safe OR h.state = 'active' OR $4::bigint IS NOT NULL)
+                     AND w.deployment <> $3::text)
+                 OR (i.retry_safe AND h.state = 'expired'
+                     AND (h.deadline_ms > $9::bigint
+                          OR (h.epoch < i.epoch AND h.deadline_ms >= t.deadline_ms)))
                  OR (h.placement_revision IS NULL) <> ($4::bigint IS NULL)
                  OR h.placement_revision > $4::bigint OR h.dispatch_gate IS NOT NULL
                  OR h.id !~ '^[a-zA-Z0-9_.:-]{1,128}$' OR h.worker !~ '^[a-zA-Z0-9_.:-]{1,128}$'

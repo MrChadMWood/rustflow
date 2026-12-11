@@ -152,6 +152,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         .preview_revision()
         .map_err(|_| Error::UnsupportedFormat)?;
     if ordered_consumption::present(tx)?
+        || has_loss_recovery(tx)?
         || (placed.is_none() && ordinary_object::blocks_restore(tx)?)
     {
         return Err(Error::UnsupportedFormat);

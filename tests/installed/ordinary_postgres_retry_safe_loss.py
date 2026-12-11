@@ -1,0 +1,170 @@
+"""Exercise opted-in and default Hold runner loss on the installed PostgreSQL preview."""
+
+import argparse
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+from local_preview import NO_VALUE, ROOT, check_report, require
+from ordinary_recovery import copy_postgres
+from ordinary_renewal import LOSS, now_ms
+from ordinary_resume import lose_runner
+from postgres_preview import Journey
+from preview_matrix import POSTGRES_IMAGE
+
+OPT_IN = ', loss_policy="retry_safe"'
+
+
+def snapshot(pg, db):
+    return json.loads(pg.sql(db, """
+        SELECT json_build_object(
+            'pins', (SELECT jsonb_object_agg(task, jsonb_build_array(
+                run, revision, definition, inputs, predecessors, retry_safe,
+                ordinary_retry_delay_ms, deadline_at_ms)) FROM flow_native_v1.invocation),
+            'authority', (SELECT incarnation FROM flow_native_v1.deployment),
+            'attempts', (SELECT jsonb_object_agg(task, history) FROM (
+                SELECT a.task, jsonb_agg(jsonb_build_array(a.id, a.epoch, w.deployment,
+                    a.worker, a.deadline_ms, a.state) ORDER BY a.epoch) AS history
+                FROM flow_native_v1.attempt a
+                JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+                GROUP BY a.task) attempts),
+            'receipts', (SELECT jsonb_object_agg(task, to_jsonb(c)) FROM flow_native_v1.acceptance c),
+            'workers', (SELECT count(*) FROM flow_native_v1.worker))
+    """))
+
+
+def loss_journey(pg, *, opted_in):
+    db = "retry_safe_loss" if opted_in else "default_hold"
+    pg.sql("postgres", f"CREATE DATABASE {db}")
+    cwd = pg.root / db
+    cwd.mkdir()
+    source = cwd / "dag.py"
+    authored = LOSS.format(producer_options=OPT_IN if opted_in else "", independent_options="")
+    source.write_text(authored, encoding="utf-8")
+    env = pg.flow_env(db)
+    args = [source, "--postgres", "--workers", "1"]
+
+    def call(*argv, code=0):
+        return pg.command(str(argv[0]), [pg.flow, *argv], cwd=cwd, env=env, code=code, timeout=55)
+
+    lost = None
+
+    def before_kill():
+        nonlocal lost
+        lost = snapshot(pg, db)
+        [first] = lost["attempts"]["producer"]
+        assert first[1] == 1 and first[-1] == "active"
+        assert set(lost["receipts"]) == {"a_seed"}
+        assert lost["pins"]["producer"][4:] == [["a_seed"], opted_in, None, None]
+
+    lose_runner([pg.flow, "run", *args], cwd, env, pg.flow, before_kill, held_task="producer")
+    [first] = lost["attempts"]["producer"]
+    assert snapshot(pg, db) == lost
+    deadline = first[-2]
+    pending = ("pending", NO_VALUE)
+    seed = ("succeeded", False)
+    check_report(call("inspect", "--postgres"), {
+        "a_seed": seed, "producer": pending, "consumer": pending, "z_independent": pending,
+    })
+    # Flip only the immutable loss declaration, under both initial policies.
+    changed = authored.replace(OPT_IN, "") if opted_in else authored.replace(
+        '@task(inputs={"flag": "a_seed"})\ndef producer',
+        '@task(inputs={"flag": "a_seed"}' + OPT_IN + ')\ndef producer',
+    )
+    assert changed != authored
+    source.write_text(changed, encoding="utf-8")
+    call("resume", *args, code=2)
+    assert snapshot(pg, db) == lost
+    source.write_text(authored, encoding="utf-8")
+
+    reopened_at = now_ms()
+    assert reopened_at < deadline
+    expected = {
+        "a_seed": seed,
+        "producer": ("succeeded", 99) if opted_in else ("held", NO_VALUE),
+        "consumer": ("succeeded", 99) if opted_in else ("blocked", NO_VALUE),
+        "z_independent": ("succeeded", 42),
+    }
+    code = 0 if opted_in else 1
+    report = check_report(call("resume", *args, code=code), expected)
+    settled = snapshot(pg, db)
+    attempts = settled["attempts"]
+    receipts = settled["receipts"]
+    assert reopened_at <= int((cwd / "independent.ms").read_text()) < deadline <= now_ms()
+    assert settled["pins"] == lost["pins"] and settled["authority"] == lost["authority"]
+    assert receipts["a_seed"] == lost["receipts"]["a_seed"]
+    assert attempts["a_seed"] == lost["attempts"]["a_seed"]
+    [independent] = attempts["z_independent"]
+    assert independent[1:3] == [1, first[2]] and independent[-1] == "complete"
+    assert attempts["producer"][0] == [*first[:-1], "expired" if opted_in else "held"]
+    if opted_in:
+        _, replacement = attempts["producer"]
+        assert replacement[0] != first[0] and replacement[1:3] == [2, first[2]]
+        assert replacement[3] != first[3] and replacement[-1] == "complete"
+        assert deadline <= int((cwd / "return.ms").read_text()) < replacement[-2]
+        assert receipts["producer"]["attempt"] == replacement[0]
+        assert receipts["producer"]["revision"] == lost["pins"]["producer"][1]
+        assert set(receipts) == set(expected)
+    else:
+        assert len(attempts["producer"]) == 1 and "consumer" not in attempts
+        assert set(receipts) == {"a_seed", "z_independent"}
+
+    assert check_report(call("inspect", "--postgres"), expected) == report
+    assert check_report(call("resume", *args, code=code), expected) == report
+    after = snapshot(pg, db)
+    # Reopening can register another worker, but must not change any work.
+    assert {k: v for k, v in after.items() if k != "workers"} == {
+        k: v for k, v in settled.items() if k != "workers"
+    }
+    effects = {"a_seed": 1, "producer": 1, "late_return": 1, "z_independent": 1}
+    if opted_in:
+        effects.update(producer=2, late_return=2, consumer=1)
+    assert {p.stem: p.read_bytes() for p in cwd.glob("*.effect")} == {
+        name: b"once\n" * count for name, count in effects.items()
+    }
+    if opted_in:
+        assert not call(
+            "catalog", "ordinary-upstream", "--postgres", "a_seed",
+            receipts["a_seed"]["attempt"], code=2,
+        )
+        refuse_restore(pg, db, after["authority"])
+    print(f"{db}: original prerequisite and independent progress; producer ended at epoch {len(attempts['producer'])}")
+
+
+def refuse_restore(pg, source, authority):
+    target = "quarantined_retry_safe"
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    copy_postgres(pg, source, target)
+    pg.sql(target, "UPDATE flow_native_v1.deployment SET active = false")
+    before = pg.snapshot(target)
+    for operation in ("validate", "activate"):
+        assert not pg.command(
+            "refuse opted-in restore", [
+                pg.flow, f"recovery-{operation}", "--postgres", "--expect-incarnation", authority,
+            ],
+            env=pg.flow_env(target), code=2,
+        )
+    assert pg.snapshot(target) == before
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("--image", default=POSTGRES_IMAGE)
+    args = parser.parse_args()
+    wheel = args.wheel.resolve(strict=True)
+    docker = shutil.which("docker")
+    require(docker and wheel.suffix == ".whl" and not wheel.is_relative_to(ROOT),
+            "use a compatible external wheel and cached Docker image")
+    with tempfile.TemporaryDirectory(prefix="rf-pg-loss-") as directory:
+        pg = Journey(Path(directory), Path(docker))
+        pg.install(wheel)
+        with pg.server(args.image) as version:
+            for opted_in in (True, False):
+                loss_journey(pg, opted_in=opted_in)
+    print(f"PASS installed PostgreSQL {version} runner loss: {wheel}")
+
+
+if __name__ == "__main__":
+    main()

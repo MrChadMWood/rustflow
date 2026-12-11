@@ -25,11 +25,9 @@ pub fn validate_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Reje
     validate_plan(tasks, false)
 }
 
-/// Structural validation for the unconfigured ordinary scalar SQLite route.
+/// Structural validation for the unconfigured ordinary scalar route.
 /// The caller must check the reserved namespace and scalar output contract.
-pub fn validate_sqlite_scalar_preview_plan(
-    tasks: &[PreviewSubmission<'_>],
-) -> Result<(), Rejection> {
+pub fn validate_scalar_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
     validate_plan(tasks, true)
 }
 

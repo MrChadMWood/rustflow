@@ -2,7 +2,7 @@
 
 use super::{local_preview::*, ordinary_object::RetainedPlan, *};
 use flow_model::preview_submission::{
-    PreviewSubmission, validate_preview_plan, validate_sqlite_scalar_preview_plan,
+    PreviewSubmission, validate_preview_plan, validate_scalar_preview_plan,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -354,7 +354,7 @@ fn validate_control_plan<'a>(
 ) -> Result<BTreeSet<&'a str>> {
     let allow_loss_recovery = ordinary && all_done.is_empty();
     if allow_loss_recovery {
-        validate_sqlite_scalar_preview_plan(tasks)?;
+        validate_scalar_preview_plan(tasks)?;
     } else {
         validate_preview_plan(tasks)?;
     }

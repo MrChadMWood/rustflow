@@ -1184,12 +1184,14 @@ fn command() -> Result<u8> {
             environment,
         } => {
             let input = io::stdin().lock();
-            let plan = if matches!(backend, Backend::Sqlite(_))
-                && matches!(mode, Mode::Run | Mode::Resume)
+            let plan = if matches!(mode, Mode::Run | Mode::Resume)
                 && artifact_root.is_none()
                 && !stop_after_attempt
             {
-                Plan::read_ordinary_sqlite(input)?
+                match backend {
+                    Backend::Sqlite(_) => Plan::read_ordinary_sqlite(input)?,
+                    Backend::Postgres => Plan::read_ordinary_postgres(input)?,
+                }
             } else {
                 Plan::read(input)?
             };

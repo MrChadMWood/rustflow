@@ -15,13 +15,17 @@ Do not activate multiple copies or run two recovery operators concurrently.
 ## Resume after ordinary runner loss
 
 Use `flow inspect --db run.sqlite` to read the retained run. Resume with the
-original source and database: `flow resume dag.py --db run.sqlite`. Accepted
+original source and database: `flow resume dag.py --db run.sqlite`. For
+dedicated PostgreSQL, select the original database with the normal Unix-socket
+`RUSTFLOW_POSTGRES_DSN` and use `flow inspect --postgres` and
+`flow resume dag.py --postgres`. Accepted
 tasks keep their original results. By default an interrupted dispatch becomes
 held after its lease expires; a fresh runner can still run eligible independent
 tasks.
 
-For an unconfigured scalar Python DAG on SQLite, an author can explicitly permit
-a task to run again after losing a dispatched attempt:
+For an unconfigured scalar Python DAG on SQLite or dedicated Unix-socket
+PostgreSQL, an author can explicitly permit a task to run again after losing a
+dispatched attempt:
 
 ```python
 from flow_sdk.local import task
@@ -46,10 +50,11 @@ This declaration does not enable retries for a classified failure and cannot
 be combined with `retry` or `deadline_at_ms` on the same task. It does not
 authorize selected reexecution, replay of a prepared acceptance, or recovery
 of an uncertain protected destination apply. Plans using assets, managed
-output codecs, artifacts, configured placement, `all_done`, deferral, or
-PostgreSQL are outside this option. YAML has no corresponding declaration.
+output codecs, artifacts, configured placement, `all_done`, or deferral are
+outside this option. YAML has no corresponding declaration.
 The opt-in covers resuming the original database after runner loss; copy and
-restore with the opt-in are outside this journey.
+restore with the opt-in are outside this journey. PostgreSQL recovery
+commands refuse opted-in graphs, including activation of an inactive dump/load.
 
 ## SQLite
 

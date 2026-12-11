@@ -195,13 +195,24 @@ pub(super) fn verify_plan_in(
     }
     ordinary_inputs::verify(tx, deployment, None, inputs)?;
     for task in tasks {
-        ordinary_retry::verify_preview_pins(
-            tx,
-            task.invocation,
-            task.predecessors,
-            task.retry,
-            None,
-        )?;
+        if task.invocation.loss_policy == LossPolicy::RetrySafe {
+            // The validated scalar projection above checked the route and
+            // expiry history. Also require the exact source and loss-policy pins.
+            let retained =
+                read_invocation(tx, &task.invocation.id, false)?.ok_or(Rejection::Stale)?;
+            if &retained.invocation != task.invocation || retained.predecessors != task.predecessors
+            {
+                return Err(Rejection::Conflict.into());
+            }
+        } else {
+            ordinary_retry::verify_preview_pins(
+                tx,
+                task.invocation,
+                task.predecessors,
+                task.retry,
+                None,
+            )?;
+        }
     }
     Ok(())
 }
@@ -260,6 +271,15 @@ pub(super) fn prepare_fresh_plan(
 
 pub(super) fn has_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(rerun_target::read_link(tx)?.is_some())
+}
+
+fn has_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE retry_safe)",
+            &[],
+        )?
+        .try_get(0)?)
 }
 
 pub(super) fn insert_plan(
@@ -416,6 +436,8 @@ pub(super) fn read_tasks_with_objects(
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
+    let allow_loss_recovery =
+        head.is_none() && objects.is_none() && !rerun_target::check_link_presence(tx)?;
     let rows = tx.query(
         include_str!("local_preview.sql"),
         &[
@@ -426,6 +448,8 @@ pub(super) fn read_tasks_with_objects(
             &artifact_contract,
             &objects.map(|plan| plan.digest.as_str()),
             &ordinary_object::MAX_BUNDLE_BYTES,
+            &allow_loss_recovery,
+            &now,
         ],
     )?;
     if rows.len() > MAX_TASKS as usize || (head.is_some() && rows.is_empty()) {
@@ -462,6 +486,7 @@ pub(super) fn read_tasks_with_objects(
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
+        let retry_safe: bool = row.try_get("retry_safe")?;
         if let Some(plan) = objects
             && (id.revision != plan.revision
                 || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
@@ -482,12 +507,15 @@ pub(super) fn read_tasks_with_objects(
         } else {
             None
         };
-        if epoch == 2 {
+        if epoch == 2 && !retry_safe {
             let deadline: i64 = row.try_get("deadline_ms")?;
             if eligible.is_none_or(|at| deadline <= at) {
                 return Err(Error::Invariant);
             }
         }
+        // Classified retry has a fixed bound. Loss recovery can fence several
+        // expired dispatches under the same invocation without spending it.
+        let attempted = epoch == 1 || epoch == 2 || (retry_safe && epoch > 0);
         let state = match (epoch, invocation, attempt, commit) {
             (0, "ready", None, None)
                 if let Some(deadline_at_ms) =
@@ -497,19 +525,26 @@ pub(super) fn read_tasks_with_objects(
                 TaskState::DeadlineExpired { deadline_at_ms }
             }
             (0, "ready", None, None) => TaskState::Queued,
+            (_, "ready", Some("expired"), None) if retry_safe => TaskState::Queued,
             (0, "cancelled", None, None) => TaskState::Cancelled,
             (1, "retry_waiting", Some("retry_scheduled"), None) => TaskState::RetryWaiting {
                 eligible_at_ms: eligible.ok_or(Error::Invariant)?,
             },
             (1, "held" | "cancel_held", Some("retry_scheduled"), None) => TaskState::Held,
-            (1 | 2, "active", Some("active"), None)
-                if row.try_get::<_, i64>("deadline_ms")? > now =>
+            (_, "active", Some("active"), None)
+                if attempted && row.try_get::<_, i64>("deadline_ms")? > now =>
             {
                 TaskState::InFlight
             }
-            (1 | 2, "active", Some("active"), None)
-            | (1 | 2, "held" | "cancel_held", Some("held"), None) => TaskState::Held,
-            (1 | 2, "complete", Some("complete"), Some(commit)) if valid_key(commit) => {
+            (_, "active", Some("active"), None) if retry_safe => TaskState::Queued,
+            (_, "held" | "cancel_held", Some("expired"), None) if retry_safe => TaskState::Held,
+            (_, "active", Some("active"), None)
+            | (_, "held" | "cancel_held", Some("held"), None)
+                if attempted =>
+            {
+                TaskState::Held
+            }
+            (_, "complete", Some("complete"), Some(commit)) if attempted && valid_key(commit) => {
                 let worker: String = row.try_get("worker")?;
                 let outcome: &str = row.try_get("outcome")?;
                 let bytes: Option<&[u8]> = row.try_get("bundle")?;
