@@ -493,6 +493,7 @@ def repaired_selection(root, flow, python, env):
     settled = snapshot(target)
     check_ancestry(invoke, flow, target, parent_facts, a_attempt,
                    tasks=("A", "B", "C"), inputs=("a", "b"), retained_control=[])
+
     def refuse_ancestry(db, task, attempt):
         result = subprocess.run([flow, "catalog", "ordinary-upstream", db, task, attempt],
                                 cwd=root, env=env, capture_output=True, timeout=120)
@@ -520,7 +521,12 @@ def repaired_selection(root, flow, python, env):
                     else:
                         link.pop("supplied_inputs")
                     changed = json.dumps(link, ensure_ascii=False, separators=(",", ":")).encode()
+                    [(guard,)] = copy.execute(
+                        "SELECT sql FROM sqlite_schema WHERE name = 'preview_linked_object_no_update'"
+                    )
+                    copy.execute("DROP TRIGGER preview_linked_object_no_update")
                     copy.execute("UPDATE preview_rerun_link SET plan = ?", (changed,))
+                    copy.execute(guard)
                     copy.execute("UPDATE deployment SET preview_rerun_digest = ?",
                                  ("sha256:" + hashlib.sha256(changed).hexdigest(),))
                 copy.commit()
