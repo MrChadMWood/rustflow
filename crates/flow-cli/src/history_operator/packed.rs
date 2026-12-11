@@ -1,31 +1,38 @@
-//! Explicit two-ACK archive compaction and detached exact-run inspection.
+//! Explicit bounded archive compaction and detached exact-run inspection.
 use super::{CONFIG, Profile, acquire, read_private_config, trusted_parents, valid_key};
 use flow_model::{Error, native_history::ObjectPin};
-use flow_store::native_history::HistoryArchive;
+use flow_store::native_history::{HistoryArchive, MAX_PACK_BATCHES};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
 const SELECTION: Error = Error("INVALID_HISTORY_PACK_SELECTION");
+const ACKS: Error = Error("INVALID_HISTORY_PACK_ACKS");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AckPins {
-    manifests: [ObjectPin; 2],
+    manifests: Vec<ObjectPin>,
 }
 
-fn read_acks(path: &Path, uid: u32) -> Result<[ObjectPin; 2], Error> {
-    let pins: AckPins =
-        read_private_config(path, uid, 2048).map_err(|_| Error("INVALID_HISTORY_PACK_ACKS"))?;
+fn read_acks(path: &Path, uid: u32, max: usize) -> Result<Vec<ObjectPin>, Error> {
+    let pins: AckPins = read_private_config(path, uid, 2048).map_err(|_| ACKS)?;
+    if !(2..=max).contains(&pins.manifests.len()) {
+        return Err(ACKS);
+    }
     Ok(pins.manifests)
 }
 
-pub(super) fn pack(args: &[OsString]) -> Result<Value, Error> {
+pub(super) fn pack(args: &[OsString], two_only: bool) -> Result<Value, Error> {
     let [profile, acks] = args else {
         return Err(SELECTION);
     };
     let uid = rustix::process::geteuid().as_raw();
-    let acks = read_acks(Path::new(acks), uid)?;
+    let acks = read_acks(
+        Path::new(acks),
+        uid,
+        if two_only { 2 } else { MAX_PACK_BATCHES },
+    )?;
     let (paths, deployment, scope) = Profile::read(Path::new(profile))?.authority();
     let mut guard = acquire(paths, &deployment, &scope.ok_or(CONFIG)?)?;
     let packed = guard
@@ -45,7 +52,7 @@ pub(super) fn inspect(args: &[OsString]) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     let layout: ObjectPin = read_private_config(Path::new(layout), uid, 1024)
         .map_err(|_| Error("INVALID_HISTORY_LAYOUT_PIN"))?;
-    let acks = read_acks(Path::new(acks), uid)?;
+    let acks = read_acks(Path::new(acks), uid, MAX_PACK_BATCHES)?;
     let archive = Path::new(archive);
     let unavailable = Error("HISTORY_PACK_UNAVAILABLE");
     trusted_parents(archive, uid).map_err(|_| unavailable)?;
@@ -65,12 +72,12 @@ pub(super) fn inspect(args: &[OsString]) -> Result<Value, Error> {
         "status": status,
         "layout": layout,
         "run": run,
-        "groups": groups.map(|group| json!({
+        "groups": groups.into_iter().map(|group| json!({
             "batch_id": group.manifest.batch_id,
             "namespace": group.manifest.namespace,
             "reserved_incarnation": group.manifest.reserved_incarnation,
             "batch_member_count": group.manifest.member_ids.len(),
             "events": group.events,
-        })),
+        })).collect::<Vec<_>>(),
     }))
 }

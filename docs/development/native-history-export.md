@@ -469,17 +469,19 @@ API. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 
-#### Installed two-batch archive compaction (R32-H, R32-P19)
+#### Installed bounded archive compaction (R32-H, R32-P19)
 
-[`flow history pack-two` and `inspect-pack`](../runbooks/local-preview.md#pack-and-inspect-two-acknowledged-history-batches)
-use the two-group layout with the stock `rustflow.native-history-layout.v1`
-marker. `ScopeGuard` resolves and verifies both exact SQL ACKs in the
-enrolled archive. It rechecks them under the active native fence at each
-no-replace link. The packed Parquet is synced before naming the layout.
+[`flow history pack` and `inspect-pack`](../runbooks/local-preview.md#pack-and-inspect-acknowledged-history-batches)
+use the stock `rustflow.native-history-layout.v1` marker for 2–4 groups in
+batch-ID order. `pack-two` retains its two-pin limit and produces the same
+objects as `pack` for the same two ACKs. `ScopeGuard` resolves and verifies
+all exact SQL ACKs in the enrolled archive. It rechecks them under the active
+native fence at each no-replace link. The packed Parquet is synced before
+naming the layout.
 Both objects have deterministic content pins, so retry verifies the same
 files even when a response is lost after the layout link.
 
-Detached inspection needs the pack's retained layout pin and both original
+Detached inspection needs the pack's retained layout pin and all original
 ACK pins as independent inputs. It verifies the embedded manifest bytes,
 the packed Parquet pin, schema, groups, and typed ordered membership before
 filtering. The owner-retained layout pin comes from SQL-checked compaction;
@@ -488,9 +490,10 @@ membership. This is an additional archive representation. There is no
 sidecar schema change, new ACK, catalog switch, or reclamation.
 
 The reader opens only the content-addressed layout (up to 256 KiB) and
-packed Parquet (up to 1 MiB). Each of its two groups has at most 256
-events. Either group's failure refuses the entire read, including when the
-requested run has no matching rows.
+packed Parquet (up to 1 MiB). Each original batch is limited to 256 events,
+64 KiB of manifest and 1 MiB of Parquet; a pack contains at most 1,024
+events total. Any group's failure refuses the entire read, including when
+the requested run has no matching rows.
 
 To exercise the stock wheel and crash recovery with the installed CLI:
 
@@ -500,9 +503,13 @@ RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
   -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored
 ```
 
-The restart fixture kills a subprocess immediately before or after the
-layout link and retries with the installed CLI. It checks original links,
-the prior catalog head, and a pending export across both boundaries.
+The installed journey reads an old run from a detached four-batch pack,
+with another run in the same pack and the workspace removed. It also
+checks the two-batch commands agree and rejects crossed, missing and
+damaged input. The restart fixture kills a subprocess immediately before
+or after the layout link and retries two- and four-batch packs with the
+installed CLI. It checks original links, the prior catalog head, and a
+pending export across both boundaries.
 
 #### Private two-batch compaction and guarded generation switch (R32-H, R32-P19)
 

@@ -78,8 +78,8 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return detached_batch::inspect(operands);
     }
     if let [mode, operands @ ..] = args {
-        if mode == "pack-two" {
-            return packed::pack(operands);
+        if mode == "pack" || mode == "pack-two" {
+            return packed::pack(operands, mode == "pack-two");
         }
         if mode == "inspect-pack" {
             return packed::inspect(operands);

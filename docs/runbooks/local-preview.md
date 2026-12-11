@@ -1312,24 +1312,26 @@ The reader needs no database, task source, service or enrollment sidecar.
 It verifies evidence against your retained pin; neither a manifest on disk
 nor a pin generated from an arbitrary copy can establish acknowledgement.
 
-### Pack and inspect two acknowledged history batches
+### Pack and inspect acknowledged history batches
 
-On stock Linux, keep two distinct `manifest` pins from acknowledged
-exports in the same enrolled archive. Save both `path`, `sha256` and
-`size` objects in a mode-`0600` JSON file under the `manifests` key:
-`{"manifests": [FIRST_PIN, SECOND_PIN]}`. The batches can belong to
+On stock Linux, keep 2–4 distinct `manifest` pins from acknowledged
+exports in the same enrolled SQLite archive. Save each `path`, `sha256` and
+`size` object in a mode-`0600` JSON file under the `manifests` key:
+`{"manifests": [FIRST_PIN, SECOND_PIN, THIRD_PIN]}`. The batches can belong to
 different runs. Pass the enrolled profile used to export them:
 
 ```sh
-flow history pack-two /srv/rustflow/history.json /srv/rustflow/ack-pins.json
+flow history pack /srv/rustflow/history.json /srv/rustflow/ack-pins.json
 ```
 
 The reply contains a `layout` pin and a `parquet` pin. The pack has one
-group per batch in batch-ID order. The command verifies the current
-native ACKs and original rows before publishing either object. If the
-result is unconfirmed or lost, repeat with the same profile, pins and
-wheel; the same immutable objects are verified and reused. Original
-batches, pending exports and catalog roots remain in place.
+group per batch in batch-ID order, regardless of input order. Each group
+has up to 256 events. The packed Parquet is limited to 1 MiB, and the layout
+to 256 KiB. The command verifies the current native ACKs and original rows
+before publishing either object. If the result is unconfirmed or lost, repeat
+with the same profile, pins and wheel; the same immutable objects are verified
+and reused. Original batches, pending exports and catalog roots remain in
+place. `pack-two` uses the same layout and accepts exactly two ACK pins.
 
 Save just the reply's `layout` object in a mode-`0600` `layout-pin.json` file.
 Copy only the layout and its packed Parquet file to a detached directory,
@@ -1340,12 +1342,14 @@ flow history inspect-pack /srv/rustflow/detached-pack /srv/rustflow/layout-pin.j
   /srv/rustflow/ack-pins.json --run "$RUN"
 ```
 
-The reader verifies the retained layout pin and both embedded ACK
-manifests before returning exact-run rows, ordered by event ID within each
-batch. `no_match` applies only to this pack. It needs no SQLite database,
-original archive files, sidecar, or catalog. Use a layout pin from a
-successful `pack-two` response: a self-generated layout pin does not
-prove that the packed rows were verified against the original ACKs.
+The reader requires all the original ACK pins for the pack. It verifies every
+embedded manifest and all packed rows before returning exact-run rows, ordered
+by event ID within each batch. Groups without matching events retain their
+batch metadata and have an empty `events` list. `no_match` applies only to
+this pack. The read needs no SQLite database, original archive files, sidecar,
+or catalog. Use a layout pin from a successful pack response: a self-generated
+layout pin does not prove that the packed rows were verified against the
+original ACKs.
 
 ### Linux process and resource controls
 

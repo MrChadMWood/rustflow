@@ -16,7 +16,7 @@ const CHILD_TEST: &str =
 #[test]
 #[ignore = "stock pack interruption child"]
 fn stock_pack_child() {
-    let (root, scope, acks, after_link): (PathBuf, String, [ObjectPin; 2], bool) =
+    let (root, scope, acks, after_link): (PathBuf, String, Vec<ObjectPin>, bool) =
         serde_json::from_str(&std::env::var(CHILD_ENV).unwrap()).unwrap();
     let paths = Locators {
         native: root.join("native.sqlite"),
@@ -61,7 +61,7 @@ fn wheel_installed_stock_pack_resumes_after_link_loss() {
 }
 
 fn exercise_stock_pack_restart(installed: Option<&Path>) {
-    for after_link in [false, true] {
+    for (count, after_link) in [(2, false), (2, true), (4, false), (4, true)] {
         let f = Fixture::new();
         let scope = f.enroll().unwrap();
         let export_run = |run| {
@@ -80,6 +80,14 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
         let first = export_run("run");
         f.accept_in_run("other", "other-run");
         let second = export_run("other");
+        let mut acks = vec![second, first.clone()];
+        for (run, task) in [("third", "third-run"), ("fourth", "fourth-run")]
+            .into_iter()
+            .take(count - 2)
+        {
+            f.accept_in_run(run, task);
+            acks.push(export_run(run));
+        }
         let first_batch =
             BatchManifest::decode_pinned(&first, &assert_pin(&f.paths.archive, &first))
                 .unwrap()
@@ -104,13 +112,10 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
         };
         let before = files();
         let mut guard = f.acquire(&scope).unwrap();
-        assert!(
-            guard
-                .pack_history(&[first.clone(), pending_ref.manifest.clone()])
-                .is_err()
-        );
+        let mut unacknowledged = acks.clone();
+        unacknowledged[0] = pending_ref.manifest.clone();
+        assert!(guard.pack_history(&unacknowledged).is_err());
         assert_eq!(files(), before);
-        let acks = [second, first];
         drop(guard);
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", CHILD_TEST])
@@ -145,7 +150,7 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
             );
             write_private_json(&pins, json!({"manifests": acks}));
             let output = Command::new(flow)
-                .args(["history", "pack-two"])
+                .args(["history", if count == 2 { "pack-two" } else { "pack" }])
                 .arg(&profile)
                 .arg(&pins)
                 .env_remove("PYTHONPATH")
@@ -188,6 +193,7 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
         }
         let reader = HistoryArchive::open(detached.path()).unwrap();
         let groups = reader.read_pinned_pack(layout, &acks).unwrap();
+        assert_eq!(groups.len(), count);
         for group in &groups {
             let batch = native
                 .history_batch(&group.manifest.batch_id)
@@ -198,7 +204,7 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
         }
         assert_eq!(
             groups.iter().map(|group| group.events.len()).sum::<usize>(),
-            3
+            count + 1
         );
     }
 }

@@ -721,27 +721,29 @@ impl ScopeGuard {
         Ok(RunHistoryExport::Acknowledged(pin))
     }
 
-    /// Pack exactly two retained ACKs as an additional immutable archive
+    /// Pack a bounded set of retained ACKs as an additional immutable archive
     /// layout. Neither the outbox nor the managed serving head is changed.
-    pub fn pack_history(&mut self, acks: &[ObjectPin; 2]) -> Result<PackedHistoryReferences> {
+    pub fn pack_history(&mut self, acks: &[ObjectPin]) -> Result<PackedHistoryReferences> {
         self.pack_history_with(acks, |_| Ok(()))
     }
 
     fn pack_history_with(
         &self,
-        acks: &[ObjectPin; 2],
+        acks: &[ObjectPin],
         mut boundary: impl FnMut(ExportBoundary) -> Result<()>,
     ) -> Result<PackedHistoryReferences> {
         super::require(self.opened.format == SidecarFormat::Managed)?;
         let ordered = ordered_acks(acks)?;
         let load = |tx: &Connection, deployment: &Deployment| {
-            let [first, second] = ordered.each_ref().map(|(id, ack)| {
-                let batch =
-                    load_batch(tx, &deployment.namespace, id)?.ok_or(CommandError::Format)?;
-                super::require(batch.manifest.as_ref() == Some(*ack))?;
-                Ok::<_, CommandError>(batch)
-            });
-            Ok::<_, CommandError>([first?, second?])
+            ordered
+                .iter()
+                .map(|(id, ack)| {
+                    let batch =
+                        load_batch(tx, &deployment.namespace, id)?.ok_or(CommandError::Format)?;
+                    super::require(batch.manifest.as_ref() == Some(*ack))?;
+                    Ok(batch)
+                })
+                .collect::<Result<Vec<_>>>()
         };
         let mut store = self.open_active_native(false)?;
         let batches = store.write(|tx, deployment| load(tx, deployment))?;
