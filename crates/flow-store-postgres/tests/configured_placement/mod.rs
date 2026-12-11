@@ -110,8 +110,9 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         )]),
         ..PolicySnapshot::default()
     };
-    let (v1, workers) =
-        call(editor.configure_local_json_placement(&plan, &bindings, None, &policy, &objects));
+    let (v1, workers) = call(
+        editor.configure_local_json_placement(&plan, &bindings, None, &policy, &objects, None),
+    );
     let queued = call(editor.verify_local_json_placement(&plan, &bindings, v1, &objects));
     let admitted = call(worker.claim(&gate.id, &workers["local"], 60_000)).unwrap();
     assert!(matches!(
@@ -120,7 +121,8 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
             &bindings,
             Some((v1, &queued)),
             &policy,
-            &objects
+            &objects,
+            None,
         ),
         Err(Error::Rejected(Rejection::Conflict))
     ));
@@ -154,6 +156,7 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
                 Some((v1, &in_flight)),
                 &policy,
                 &objects,
+                None,
             )
         });
         wait_blocked(&mut admin, editor_pid, worker_pid);
@@ -177,6 +180,7 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         Some((v1, &current)),
         &policy,
         &objects,
+        None,
     ));
     assert_eq!(v2, v1 + 1);
     let first = call(worker.claim(&producer.id, &v2_workers["local"], 60_000)).unwrap();
@@ -187,6 +191,7 @@ fn configured_json_rechecks_cut_after_concurrent_completion() {
         Some((v2, &live)),
         &policy,
         &objects,
+        None,
     ));
     assert!(call(worker.claim(&producer.id, &v3_workers["local"], 60_000)).is_none());
     assert!(call(worker.record_preview_retry(&first.fence)));

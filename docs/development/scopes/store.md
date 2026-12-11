@@ -85,6 +85,13 @@ map against invocation digests and predecessor sets; resume also compares
 it to the exact submitted maps. Missing sealed data refuses. No source,
 saved plan or CAS is needed by the ancestry command.
 
+Installed configured JSON on both local stores seals the same map in the
+fresh graph transaction. A replacement leaves it unchanged. The ancestry
+adapter verifies each DATA node's accepted attempt against its retained
+worker registration, bound invocation and admission policy revision; the
+current worker cohort is irrelevant to that proof. A configured graph
+without a sealed map remains unavailable to this reader.
+
 For selected SQLite linked reruns and dedicated PostgreSQL linked JSON, the
 planner takes the verified source input maps and omitted DATA producers'
 original fences from the same parent snapshot as the retained commits. The
@@ -103,14 +110,16 @@ cannot supply ancestry.
 
 Control-only names are computed from the retained required predecessors
 minus verified DATA producers. This cannot distinguish a redundant `after`
-declaration on a task that also supplied DATA. Placement, target loss/retry
-replacement attempts, explicit deadlines, deferral, named returns and
+declaration on a task that also supplied DATA. Non-JSON placement, loss/retry
+epochs after the first attempt, explicit deadlines, deferral, named returns and
 `all_done` fall outside this bounded reader. The owner-private database must retain its
 native history; the query is not an integrity proof against a database owner
 rewriting that history outside the native store.
 
 ```sh
 python3 -B tests/installed/ordinary_upstream.py "$INSTALLED_FLOW"
+python3 -B tests/installed/ordinary_placed_upstream.py "$PREVIEW_WHEEL"
+python3 -B tests/installed/ordinary_placed_upstream.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 python3 -B tests/installed/linked_ancestry.py "$INSTALLED_FLOW"
 python3 -B tests/installed/ordinary_linked_json.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 ```

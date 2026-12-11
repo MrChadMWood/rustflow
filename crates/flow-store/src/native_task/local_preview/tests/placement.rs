@@ -88,7 +88,7 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
     ];
     let (bindings, policy) = policy(&tasks);
     let (revision, original) = store
-        .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects)
+        .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects, None)
         .unwrap();
     let mut old = SqliteTaskStore::open(&path).unwrap();
     let stale = store
@@ -104,7 +104,8 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
             &bindings,
             Some((revision, &stale)),
             &policy,
-            &objects
+            &objects,
+            None,
         ),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
@@ -124,6 +125,7 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
             Some((revision, &cut)),
             &policy,
             &objects,
+            None,
         )
         .unwrap();
     assert_eq!(replacement, revision + 1);

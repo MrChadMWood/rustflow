@@ -72,6 +72,7 @@ pub(super) trait PreviewStore: TaskCommands {
         expected: Option<(i64, &[TaskSnapshot])>,
         snapshot: &PolicySnapshot,
         objects: &ObjectPlan,
+        inputs: &OrdinaryInputBindings,
     ) -> Result<(i64, BTreeMap<String, String>)>;
     fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
     fn submit_local_preview_plan(
@@ -149,9 +150,10 @@ macro_rules! impl_preview_store {
                 expected: Option<(i64, &[TaskSnapshot])>,
                 snapshot: &PolicySnapshot,
                 objects: &ObjectPlan,
+                inputs: &OrdinaryInputBindings,
             ) -> Result<(i64, BTreeMap<String, String>)> {
                 <$store>::configure_local_json_placement(
-                    self, tasks, bindings, expected, snapshot, objects,
+                    self, tasks, bindings, expected, snapshot, objects, Some(inputs),
                 )
                 .map_err(|_| Error::PlacementConflict)
             }

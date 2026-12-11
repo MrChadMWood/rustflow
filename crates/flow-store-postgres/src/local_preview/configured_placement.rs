@@ -4,6 +4,12 @@ use super::*;
 use crate::ordinary_object::ObjectPlanPins;
 use flow_model::ordinary_object::ObjectPlan;
 
+struct PlacedJson<'a, 'plan> {
+    pins: ObjectPlanPins<'a, 'plan>,
+    checked_cut: Option<&'a [TaskSnapshot]>,
+    inputs: Option<&'a OrdinaryInputBindings>,
+}
+
 impl PostgresTasks {
     /// Atomically install a fresh bound DAG and policy, or replace the policy
     /// of the exact retained DAG by CAS. Worker keys in the proposal are
@@ -20,7 +26,7 @@ impl PostgresTasks {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        self.configure_preview(tasks, bindings, expected, snapshot, None, None)
+        self.configure_preview(tasks, bindings, expected, snapshot, None)
     }
 
     /// Read the exact bound JSON plan and task cut for same-host CAS preflight.
@@ -49,6 +55,7 @@ impl PostgresTasks {
         expected: Option<(i64, &[TaskSnapshot])>,
         snapshot: &PolicySnapshot,
         objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         let pins = ObjectPlanPins::placed_local_json(&self.deployment, tasks, objects)?;
         self.configure_preview(
@@ -56,8 +63,11 @@ impl PostgresTasks {
             bindings,
             expected.map(|(revision, _)| revision),
             snapshot,
-            Some(&pins),
-            expected.map(|(_, cut)| cut),
+            Some(PlacedJson {
+                pins,
+                checked_cut: expected.map(|(_, cut)| cut),
+                inputs,
+            }),
         )
     }
 
@@ -67,8 +77,7 @@ impl PostgresTasks {
         bindings: &BTreeMap<String, TaskPlacement>,
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
-        objects: Option<&ObjectPlanPins<'_, '_>>,
-        checked_cut: Option<&[TaskSnapshot]>,
+        objects: Option<PlacedJson<'_, '_>>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         if objects.is_none() {
             validate_preview_plan(tasks)?;
@@ -108,8 +117,17 @@ impl PostgresTasks {
             if expected.is_none() {
                 require_empty_invocations(tx)?;
             } else {
-                let current = verify_replacement(tx, &self.deployment, tasks, &bindings, objects)?;
-                if objects.is_some() && checked_cut != Some(current.as_slice()) {
+                let current = verify_replacement(
+                    tx,
+                    &self.deployment,
+                    tasks,
+                    &bindings,
+                    objects.as_ref().map(|json| &json.pins),
+                )?;
+                if objects
+                    .as_ref()
+                    .is_some_and(|json| json.checked_cut != Some(current.as_slice()))
+                {
                     return Err(Rejection::Conflict.into());
                 }
             }
@@ -132,8 +150,14 @@ impl PostgresTasks {
                 true,
             )?;
             if expected.is_none() {
-                if let Some(pins) = objects {
-                    pins.insert(tx, &bindings)?;
+                if let Some(json) = objects {
+                    json.pins.insert(tx, &bindings)?;
+                    ordinary_inputs::pin(
+                        tx,
+                        &self.deployment,
+                        &tasks[0].invocation.id.revision,
+                        json.inputs,
+                    )?;
                 } else {
                     insert_plan(tx, tasks, &bindings)?;
                 }
@@ -188,6 +212,9 @@ fn verify_replacement(
     objects: Option<&ObjectPlanPins<'_, '_>>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let objects = objects.map(|pins| pins.read_retained(tx)).transpose()?;
+    if let Some(objects) = &objects {
+        ordinary_inputs::read(tx, deployment, Some(objects))?;
+    }
     let cut = read_tasks_with_objects(tx, deployment, None, objects.as_ref())?;
     if cut.len() != tasks.len() {
         return Err(Rejection::Conflict.into());

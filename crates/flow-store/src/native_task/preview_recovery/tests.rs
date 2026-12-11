@@ -99,6 +99,7 @@ fn configured_json_copy_requires_terminal_receipts_and_grants_no_native_authorit
                     ..PolicySnapshot::default()
                 },
                 &objects,
+                None,
             )
             .unwrap();
         let fence = claim(&mut store, &invocation, &workers["runner"]);

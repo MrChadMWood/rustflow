@@ -1795,6 +1795,7 @@ where
                         .map(|(revision, rows)| (*revision, rows.as_slice())),
                     &placement.snapshot,
                     objects,
+                    &graph.input_bindings(),
                 )?
             } else if let Some(root) = graph.deferral_root() {
                 store

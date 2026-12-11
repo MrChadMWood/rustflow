@@ -84,9 +84,16 @@ fn validate(tx: &Connection, revision: &str, bindings: &OrdinaryInputBindings) -
     ordinary_deferral::refuse_present(tx)?;
     let namespace: String =
         tx.query_row("SELECT namespace FROM deployment", [], |row| row.get(0))?;
+    let eligible = match preview_placement::mode(tx)? {
+        None => preview_retry::unconfigured_route(tx)?,
+        Some((installed, _)) => {
+            installed.graph_revision == revision
+                && ordinary_object::read(tx)?.is_some_and(|plan| plan.supports_placement())
+        }
+    };
     require(
         namespace == NAMESPACE
-            && preview_retry::unconfigured_route(tx)?
+            && eligible
             && !predecessors::control_graph(tx)?
             && !predecessors::deadline_graph(tx)?
             && !local_preview::loss_recovery_graph(tx)?

@@ -1458,7 +1458,15 @@ to the same upstream task.
 
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
-and managed JSON results. It also supports
+and managed JSON results. It also covers unlinked built-in JSON with configured
+placement on both stores. For a compatible worker replacement, each DATA node
+is checked against the placement policy that admitted its accepted attempt.
+The current placement profile and worker processes are unnecessary. A run
+that predates input-map sealing for its route cannot supply ancestry; replacing
+its workers does not reconstruct that evidence. Retry epochs are outside this
+reader, even if a retry has an accepted output.
+
+The command also supports
 [selected SQLite linked reruns and dedicated PostgreSQL linked JSON with sealed input proof](ordinary-rerun.md#trace-a-linked-targets-supplied-inputs).
 The PostgreSQL preview marker must include the
 input-pin columns and immutability guard. It refuses

@@ -1,6 +1,7 @@
 //! Read supplied DATA ancestry in one dedicated preview snapshot.
 
 use super::*;
+use flow_core::worker_policy::prebound::check_accepted;
 use flow_store::native_task::OrdinaryAncestry;
 
 impl PostgresTasks {
@@ -13,11 +14,12 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         require_preview_server(&mut tx)?;
         let deployment = preview_deployment(&mut tx)?;
+        let head = placement::read_head_state(&mut tx)?.preview_revision()?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
         let inputs = ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?;
         let link = rerun_target::read_validated_link(&mut tx)?;
         let tasks = read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?;
-        let accepted = |id: &InvocationId| accepted(&mut tx, &deployment, id);
+        let accepted = |id: &InvocationId| accepted(&mut tx, &deployment, id, head);
         let graph = match link {
             Some(link) => {
                 validate(inputs.is_none() && link.objects.is_some())?;
@@ -49,6 +51,7 @@ fn accepted(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     id: &InvocationId,
+    head: Option<i64>,
 ) -> Result<Completion, Error> {
     let commit: String = tx.query_opt(
         "SELECT c.commit_id FROM flow_native_v1.acceptance c
@@ -66,6 +69,26 @@ fn accepted(
         .completion;
     if completion.fence.deployment != *deployment {
         return Err(Rejection::Conflict.into());
+    }
+    if let Some(head) = head {
+        let row = tx.query_opt(
+            "SELECT p.snapshot, i.placement, i.definition, w.logical_id
+             FROM flow_native_v1.attempt t JOIN flow_native_v1.invocation i USING (run, revision, task)
+             JOIN flow_native_v1.placement_policy p ON p.revision = t.placement_revision
+             JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+             WHERE t.id = $1 AND p.revision <= $2 AND $3 = 'local:' || t.id",
+            &[&completion.fence.attempt, &head, &commit],
+        )?.ok_or(Rejection::Conflict)?;
+        validate(
+            check_accepted(
+                row.try_get(0)?,
+                row.try_get(1)?,
+                row.try_get(2)?,
+                &completion.fence.worker_incarnation,
+                row.try_get(3)?,
+            )
+            .is_ok(),
+        )?;
     }
     Ok(completion)
 }

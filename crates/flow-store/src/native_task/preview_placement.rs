@@ -1,7 +1,7 @@
 //! Install and replace placement for one ordinary preview graph.
 
 use super::{
-    local_preview::{NAMESPACE, TaskSnapshot, output_contract},
+    local_preview::{NAMESPACE, OrdinaryInputBindings, TaskSnapshot, output_contract},
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},
     *,
@@ -56,7 +56,7 @@ impl SqliteTaskStore {
         expected: i64,
         objects: &ObjectPlan,
     ) -> Result<Vec<TaskSnapshot>> {
-        let pins = json_pins(&self.deployment, tasks, objects)?;
+        let pins = json_pins(&self.deployment, tasks, objects, None)?;
         let placements = encode_bindings(tasks, bindings)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -74,8 +74,9 @@ impl SqliteTaskStore {
         expected: Option<(i64, &[TaskSnapshot])>,
         snapshot: &PolicySnapshot,
         objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(i64, BTreeMap<String, String>)> {
-        let pins = json_pins(&self.deployment, tasks, objects)?;
+        let pins = json_pins(&self.deployment, tasks, objects, inputs)?;
         self.configure_preview(
             tasks,
             bindings,
@@ -92,7 +93,7 @@ impl SqliteTaskStore {
         bindings: &BTreeMap<String, TaskPlacement>,
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
-        objects: Option<(&ObjectPins, Option<&[TaskSnapshot]>)>,
+        objects: Option<(&ObjectPins<'_>, Option<&[TaskSnapshot]>)>,
         root: Option<&InvocationId>,
     ) -> Result<(i64, BTreeMap<String, String>)> {
         validate_preview_plan(tasks)?;
@@ -142,8 +143,8 @@ impl SqliteTaskStore {
                         Some(placement::CompletionPin::FreshPreview(task.retry)),
                     )?(tx, deployment)?;
                 }
-                if let Some(((digest, bytes), _)) = objects {
-                    ordinary_object::insert(tx, graph_revision, digest, bytes)?;
+                if let Some((pins, _)) = objects {
+                    ordinary_object::insert(tx, graph_revision, &pins.digest, &pins.bytes)?;
                 }
             }
 
@@ -161,6 +162,9 @@ impl SqliteTaskStore {
                     "INSERT INTO preview_placement VALUES (1, ?1, ?2, ?3)",
                     params![revision, graph_revision, tasks.len() as u32],
                 )?;
+                if let Some((pins, _)) = objects {
+                    super::ordinary_inputs::pin(tx, graph_revision, pins.inputs)?;
+                }
                 if let Some(root) = root {
                     if !super::ordinary_deferral::enabled(tx)? {
                         return Err(CommandError::Format);
@@ -188,15 +192,25 @@ impl SqliteTaskStore {
     }
 }
 
-type ObjectPins = (String, Vec<u8>);
+struct ObjectPins<'a> {
+    digest: String,
+    bytes: Vec<u8>,
+    inputs: Option<&'a OrdinaryInputBindings>,
+}
 
-fn json_pins(
+fn json_pins<'a>(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
-) -> Result<ObjectPins> {
+    inputs: Option<&'a OrdinaryInputBindings>,
+) -> Result<ObjectPins<'a>> {
     require(objects.is_builtin_json())?;
-    ordinary_object::validate_request(deployment, tasks, objects)
+    let (digest, bytes) = ordinary_object::validate_request(deployment, tasks, objects)?;
+    Ok(ObjectPins {
+        digest,
+        bytes,
+        inputs,
+    })
 }
 
 fn encode_bindings(
@@ -220,7 +234,7 @@ fn verify_replacement(
     tasks: &[PreviewSubmission<'_>],
     placements: &[Vec<u8>],
     expected: i64,
-    objects: Option<&ObjectPins>,
+    objects: Option<&ObjectPins<'_>>,
     deferral: Option<(&Deployment, &InvocationId)>,
 ) -> Result<Vec<TaskSnapshot>> {
     let (installed, head) = mode(tx)?.ok_or(Rejection::Conflict)?;
@@ -228,7 +242,7 @@ fn verify_replacement(
     let retained = ordinary_object::read(tx)?;
     let object_match = match (retained, objects) {
         (None, None) => true,
-        (Some(retained), Some((digest, bytes))) => retained.matches_pins(revision, digest, bytes),
+        (Some(retained), Some(pins)) => retained.matches_pins(revision, &pins.digest, &pins.bytes),
         _ => false,
     };
     if head != expected

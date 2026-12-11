@@ -1,6 +1,7 @@
 //! Read-only proof of supplied ordinary task inputs, including direct rerun pins.
 
 use super::*;
+use flow_core::worker_policy::prebound::check_accepted;
 use local_preview::{NAMESPACE, OrdinaryInputBindings, PreviewRerun, RUN, TaskSnapshot, TaskState};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -69,8 +70,11 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let link = preview_rerun_target::read_validated_link(&tx)?;
+        // A placed graph can only have a verified input map if it has the
+        // retained built-in JSON plan (checked by ordinary_inputs::read).
+        let placed = preview_placement::mode(&tx)?.is_some();
         require(
-            (link.is_some() || preview_retry::unconfigured_route(&tx)?)
+            (link.is_some() || placed || preview_retry::unconfigured_route(&tx)?)
                 && !predecessors::control_graph(&tx)?
                 && !predecessors::deadline_graph(&tx)?
                 && !local_preview::loss_recovery_graph(&tx)?
@@ -88,7 +92,7 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     link,
-                    |id| accepted(&tx, &self.deployment, id),
+                    |id| accepted(&tx, &self.deployment, id, false),
                 )?
             }
             None => {
@@ -103,7 +107,7 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     read.inputs.as_ref().ok_or(Rejection::Conflict)?,
-                    |id| accepted(&tx, &self.deployment, id),
+                    |id| accepted(&tx, &self.deployment, id, placed),
                 )?
             }
         };
@@ -286,13 +290,20 @@ fn succeeded(row: &TaskSnapshot) -> bool {
     )
 }
 
-fn accepted(tx: &Connection, deployment: &Deployment, id: &InvocationId) -> Result<Completion> {
+fn accepted(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    placed: bool,
+) -> Result<Completion> {
     let commit: String = tx
         .query_row(
             "SELECT a.commit_id
              FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
-             JOIN outcome_outbox o USING (commit_id)
-             WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
+         JOIN outcome_outbox o USING (commit_id)
+         JOIN attempt t USING (run, revision, task, epoch)
+         WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
+           AND i.state = 'accepted' AND t.state = 'accepted'
                AND a.epoch = 1 AND a.succeeded = 1 AND a.bundled = 1
                AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
                AND a.named_input IS NULL AND a.named_bundle = 0
@@ -303,7 +314,32 @@ fn accepted(tx: &Connection, deployment: &Deployment, id: &InvocationId) -> Resu
         )
         .optional()?
         .ok_or(Rejection::Conflict)?;
-    Ok(lookup(tx, &deployment.namespace, &commit)?
+    let completion = lookup(tx, &deployment.namespace, &commit)?
         .ok_or(CommandError::Format)?
-        .completion)
+        .completion;
+    if placed {
+        let (snapshot, binding, definition, slot): (Vec<u8>, Vec<u8>, String, String) = tx
+            .query_row(
+                "SELECT p.snapshot, i.placement, i.definition, w.logical_id
+                 FROM attempt t JOIN invocation i USING (run, revision, task)
+                 JOIN placement_policy p ON p.revision = t.placement_revision
+                 JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
+                 WHERE t.id = ?1 AND t.deployment = ?2 AND ?3 = 'local:' || t.id",
+                params![completion.fence.attempt, deployment.incarnation, commit],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or(Rejection::Conflict)?;
+        require(
+            check_accepted(
+                &snapshot,
+                Some(&binding),
+                &definition,
+                &completion.fence.worker_incarnation,
+                &slot,
+            )
+            .is_ok(),
+        )?;
+    }
+    Ok(completion)
 }

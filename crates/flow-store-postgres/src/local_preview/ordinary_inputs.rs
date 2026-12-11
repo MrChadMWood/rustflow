@@ -95,23 +95,24 @@ fn validate_bindings(
     bindings: &OrdinaryInputBindings,
     objects: Option<&ordinary_object::RetainedPlan>,
 ) -> Result<(), Error> {
+    let placed = placement::read_head_state(tx)?
+        .preview_revision()?
+        .is_some();
     validate(
         !bindings.is_empty()
             && bindings.len() <= MAX_TASKS as usize
             && valid_digest(revision)
             && deployment.namespace == NAMESPACE
-            && placement::read_head_state(tx)?
-                .preview_revision()?
-                .is_none()
+            && (!placed || objects.is_some())
             && !rerun_target::check_link_presence(tx)?
             && objects.is_none_or(|plan| plan.local_cas() && plan.revision == revision),
     )?;
     let rows = tx.query(
         "SELECT run, revision, task, inputs, predecessors,
                 NOT retry_safe AND NOT named_only AND named_returns IS NULL
-                AND placement IS NULL AND deadline_at_ms IS NULL
+                AND (placement IS NOT NULL) = $2 AND deadline_at_ms IS NULL
          FROM flow_native_v1.invocation LIMIT $1",
-        &[&i64::from(MAX_TASKS + 1)],
+        &[&i64::from(MAX_TASKS + 1), &placed],
     )?;
     validate(rows.len() == bindings.len())?;
     for row in rows {
