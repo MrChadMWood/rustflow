@@ -173,7 +173,7 @@ class LocalExplainSDK(unittest.TestCase):
                 cmd, [*cmd, "--task", "root", "--worker", "specialized"],
                 ["explain", str(self.source), "--task", "root"],
                 *([*cmd, "--task", "root", *flags] for flags in (
-                    ["--yaml", "tasks.yml"], ["--artifact-root", "cas"], ["--db", "db"],
+                    ["--artifact-root", "cas"], ["--db", "db"],
                     ["--postgres"], ["--workers", "1"], ["--expected-revision", "1"],
                 )),
             ):

@@ -63,6 +63,35 @@ The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
 
+### Explain and configure placement
+
+The required-success scalar/control DAG supports [configured task
+placement](local-preview.md#configure-task-placement) on SQLite and trusted
+local Unix-socket PostgreSQL. Define groups, recursive selections, exclusions
+and capabilities in the same placement JSON used for Python DAGs. The task
+names are the YAML producer names.
+
+```sh
+flow explain tasks.py --yaml dag.yaml --placement placement.json --task summarize
+flow run tasks.py --yaml dag.yaml --placement placement.json --db run.sqlite
+flow inspect --db run.sqlite
+flow resume tasks.py --yaml dag.yaml --placement replacement.json --db run.sqlite
+```
+
+Explain uses the same lowered plan and native policy evaluator without opening
+a store or importing your tasks. Use a fresh placement object for explain or
+run. For resume, supply both exact original files and a complete replacement
+placement object with `expected_revision` set to the current `placement_revision`
+from inspect. An edit to either authoring file or a stale revision refuses
+before committing the replacement. Existing claims and accepted results keep
+their original authority. Retained inspection needs neither authoring file
+nor the placement JSON.
+
+The SDK accepts `yaml=...` and `placement=...` together on `explain`, `run`,
+and `resume`. Use this placement route for ordinary `all_success` tasks;
+it does not combine with `all_done`, deadlines, artifacts, or linked
+execution. Leave the worker count unset when supplying placement.
+
 ### Run a control-only join after a definitive failure
 
 On unconfigured scalar SQLite `run` and exact `resume`, opt into `all_done`
@@ -165,6 +194,6 @@ scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in
 Each producer names a matching top-level function without decorators. The
 supported output is `result`, with an ordinary `None`, Boolean, or signed
 64-bit integer value. This route does not support repair, materialization,
-artifacts, assets (including selection seeds), deferral, placement, groups,
+artifacts, assets (including selection seeds), deferral,
 mapped inputs, or prepared projects. Existing
 Python-authored routes are unchanged.

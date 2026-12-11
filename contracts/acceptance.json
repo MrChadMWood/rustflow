@@ -1450,7 +1450,7 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "export TMPDIR=/tmp/opencode; python3 -B tests/installed/ordinary_explain.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
-        "covers": "Installed CLI and SDK query a proposed local scalar Python DAG's worker profiles in both directions without importing source or opening a database. Pairwise reasons expose hard group-route and declared capability mismatches separately from declared online status. After launch, exact retained CLI inspection on SQLite and local PostgreSQL distinguishes a compatible incarnation, a capability denial, a superseded incarnation and missing facts without source, placement configuration or writes.",
+        "covers": "Installed CLI and SDK query proposed local scalar Python and YAML DAGs' worker profiles in both directions without importing source or opening a database. Pairwise reasons expose hard group-route and declared capability mismatches separately from declared online status. After launch, exact retained CLI inspection on SQLite and local PostgreSQL distinguishes a compatible incarnation, a capability denial, a superseded incarnation and missing facts without source, manifest, placement configuration or writes.",
         "limitations": "Partial WP06: prospective executable support comes from the supplied plan; retained inspection reports current policy for one exact pair. No external runtime comparison, live worker discovery or historical claim policy.",
         "inputs": "Matching Linux x86_64 CPython preview wheel, fresh private local fixture directory, and cached PostgreSQL 16.4 Docker image for the socket-only PostgreSQL lane."
       }
@@ -1658,8 +1658,8 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl && python3 -B tests/installed/ordinary_placement.py /absolute/path/to/preview.whl --postgres",
-        "covers": "Ordinary configured placement on SQLite and local PostgreSQL uses direct and recursive group selectors, deduplicated allow unions, explicit exclusions, and existing routing and capability intersections. Prospective explain agrees with actual claims. A group-only revision changes queued admissions without altering an active claim or accepted receipt; malformed selectors and conflicting routes refuse before writes.",
-        "limitations": "Local ordinary configured worker profiles; no independently provisioned shared-host workers, public YAML placement, or protected dispatch.",
+        "covers": "Ordinary configured Python and YAML placement on SQLite and local PostgreSQL uses direct and recursive group selectors, deduplicated allow unions, explicit exclusions, and existing routing and capability intersections. Prospective explain agrees with actual claims. A group-only revision changes queued admissions without altering an active claim or accepted receipt. Malformed selectors, conflicting routes, stale revisions and YAML source or manifest drift refuse without advancing retained placement.",
+        "limitations": "Local ordinary scalar/control worker profiles; no independently provisioned shared-host workers, linked placement, or protected dispatch.",
         "inputs": "An exact source-built preview wheel and a cached disposable PostgreSQL 16 image for the Unix-socket lane."
       }
     },

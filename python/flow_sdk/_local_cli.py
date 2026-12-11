@@ -245,6 +245,7 @@ def main(argv=None):
         "explain", help="explain prospective worker placement as JSON", allow_abbrev=False
     )
     explain.add_argument("source", metavar="SOURCE", help="trusted UTF-8 Python file")
+    _add_yaml(explain)
     explain.add_argument("--placement", metavar="FILE", required=True, help="fresh UTF-8 JSON placement")
     selector = explain.add_mutually_exclusive_group(required=True)
     selector.add_argument("--task", metavar="NAME", action="append", help="show matches for this task")
@@ -687,7 +688,8 @@ def main(argv=None):
                 raise ValueError("select exactly one task or worker")
             selection = {"task" if options.task is not None else "worker": values[0]}
             report = local.explain(
-                options.source, placement=local._read_placement(options.placement), **selection
+                options.source, yaml=options.yaml,
+                placement=local._read_placement(options.placement), **selection
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
@@ -757,25 +759,16 @@ def main(argv=None):
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
         elif options.command in ("run", "resume"):
-            yaml = options.yaml
-            placement = None
-            if options.placement is not None:
-                if yaml is not None:
-                    raise ValueError("YAML execution does not support --placement")
-                if options.artifact_root is not None:
-                    raise ValueError(
-                        "--placement cannot be combined with --artifact-root"
-                    )
-                placement = local._read_placement(options.placement)
             request = local._run_request(
                 options.source,
                 options.db,
                 options.workers if options.workers is not None else 1,
                 postgres=options.postgres,
                 command=options.command,
-                yaml=yaml,
+                yaml=options.yaml,
                 artifact_root=options.artifact_root,
-                placement=placement,
+                placement=local._read_placement(options.placement)
+                if options.placement is not None else None,
                 max_attempts=options.max_attempts,
             )
         elif options.command == "resume-linked":

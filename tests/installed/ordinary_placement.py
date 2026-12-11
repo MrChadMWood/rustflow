@@ -1,6 +1,7 @@
 """Qualify configured ordinary placement against an installed wheel."""
 
 import argparse
+import ast
 import json
 import os
 import shutil
@@ -27,6 +28,43 @@ VALUES = {
 }
 INITIAL = {task: "primary" for task in VALUES} | {"d_peer": "peer", "e_joined": "peer"}
 REPLACED = INITIAL | {"b_routed": "replacement", "c_capped": "replacement"}
+
+MANIFEST = """\
+schema_version: 1
+dag_id: ordinary_placement
+producers:
+  a_held:
+    callable: tasks.a_held
+  b_routed:
+    callable: tasks.b_routed
+    after: [d_peer]
+  c_capped:
+    callable: tasks.c_capped
+  d_peer:
+    callable: tasks.d_peer
+  e_joined:
+    callable: tasks.e_joined
+    inputs:
+      old: {task: a_held, output: result}
+      routed: {task: b_routed, output: result}
+      flag: {task: c_capped, output: result}
+      peer: {task: d_peer, output: result}
+"""
+
+
+def undecorated(source):
+    # Reuse exactly the placement fixture's task bodies and import probe.
+    omit = set()
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ImportFrom) and node.module == "flow_sdk.local":
+            omit.add(node.lineno)
+        if isinstance(node, ast.FunctionDef):
+            for decorator in node.decorator_list:
+                omit.update(range(decorator.lineno, decorator.end_lineno + 1))
+    return b"".join(
+        line for number, line in enumerate(source.splitlines(keepends=True), 1)
+        if number not in omit
+    )
 
 
 def policy(*, replacement=False, unavailable=None):
@@ -57,12 +95,18 @@ def policy(*, replacement=False, unavailable=None):
 
 
 class Case:
-    def __init__(self, journey, name, postgres):
+    def __init__(self, journey, name, postgres, *, yaml=False):
         self.journey = journey
         self.cwd = journey.root / name
         self.cwd.mkdir()
         self.source = self.cwd / "dag.py"
         self.exact = (FIXTURES / "ordinary_placement_dag.py").read_bytes()
+        self.manifest = self.cwd / "dag.yaml" if yaml else None
+        self.authoring = []
+        if self.manifest is not None:
+            self.exact = undecorated(self.exact)
+            self.manifest.write_text(MANIFEST, encoding="utf-8")
+            self.authoring = ["--yaml", self.manifest]
         self.source.write_bytes(self.exact)
         self.config = self.cwd / "placement.json"
         self.release = self.cwd / "release"
@@ -85,12 +129,13 @@ class Case:
             self.journey.flow,
             operation,
             self.source,
+            *self.authoring,
             *self.storage,
             "--placement",
             self.config,
         ]
 
-    def sdk(self, operation):
+    def sdk(self, operation, *selector):
         return [
             self.journey.flow.with_name("python"),
             "-I",
@@ -99,6 +144,8 @@ class Case:
             self.source,
             self.config,
             "--postgres" if self.pg else self.db,
+            self.manifest or "",
+            *selector,
         ]
 
     def run(self, label, args, *, codes=(0,), error=None, timeout=15):
@@ -233,7 +280,7 @@ def successful(case, stdout, revision, slots, revisions):
     return {row[0]: row for row in rows}
 
 
-def check_retained_placement(case, final):
+def check_retained_placement(case, final, *, slot="replacement"):
     (run, revision, definition), = case.rows(
         f"SELECT run, revision, definition FROM {case.schema}invocation WHERE task = 'c_capped'"
     )
@@ -252,7 +299,7 @@ def check_retained_placement(case, final):
         and report["invocation"] == {"run": run, "revision": revision, "task": "c_capped"}
         and report["definition"] == definition
         and report["worker_incarnation"] == selected
-        and report["worker_slot"] == "replacement"
+        and report["worker_slot"] == slot
         and report["placement_revision"] == 2
         and report["runtime"] == "unknown"
         and report["policy"] == {"status": "compatible"},
@@ -454,6 +501,7 @@ def explain_command(case, direction, name):
         case.journey.flow,
         "explain",
         case.source,
+        *case.authoring,
         "--placement",
         case.config,
         f"--{direction}",
@@ -509,6 +557,9 @@ def explain_selector_policy(case, *, replacement):
                 },
                 f"unexpected selector explanation: {actual}",
             )
+            if case.manifest is not None and name in ("b_routed", "primary"):
+                sdk = case.run(f"SDK YAML explain {name}", case.sdk("explain", direction, name))
+                require(json.loads(sdk) == actual, f"SDK YAML explain disagreed for {name}")
     slots = {row["task"]: row["worker"] for row in expected if row["compatible"]}
     require(
         sum(row["compatible"] for row in expected) == len(slots) == len(VALUES),
@@ -562,6 +613,8 @@ def check_selector_refusals(case, revision=None):
 
 
 def check_selectors(case):
+    if case.manifest is not None:
+        check_yaml_placement_limits(case)
     check_selector_refusals(case)
     config = selector_policy()
     case.set_policy(config)
@@ -610,7 +663,8 @@ def check_selectors(case):
         )
         case.effects(initial)
         case.set_policy(revised | {"expected_revision": 1})
-        with case.live(case.cli("resume")) as replacement:
+        resume = case.sdk("resume") if case.manifest else case.cli("resume")
+        with case.live(resume) as replacement:
             # b cannot run on the blocked old primary; its first admission must
             # come from the new group membership while a's old fence is active.
             wait_for(case.cwd / "b_routed.effect", replacement)
@@ -639,6 +693,53 @@ def check_selectors(case):
     )
     check_selector_snapshots(case, config, revised)
     check_selector_refusals(case, revision=2)
+    if case.manifest is not None:
+        check_yaml_exact_resume(case, revised, completed, final)
+
+
+def check_yaml_placement_limits(case):
+    before = case.snapshot()
+    case.set_policy(selector_policy())
+    for field, value, diagnostic in (
+        ("trigger_rule", "all_done", "all_done"),
+        ("deadline_at_ms", "1234", "deadline_at_ms"),
+    ):
+        case.manifest.write_text(
+            MANIFEST.replace("after: [d_peer]", f"after: [d_peer]\n    {field}: {value}"),
+            encoding="utf-8",
+        )
+        for args in (case.cli("run"), explain_command(case, "task", "a_held")):
+            case.run(f"YAML placed {field}", args, codes=(2,), error=diagnostic)
+            require(case.snapshot() == before, f"YAML {field} initialized or changed the store")
+    case.manifest.write_text(MANIFEST, encoding="utf-8")
+    require(not case.imports.exists(), "YAML scope refusals imported source")
+    case.effects(())
+
+
+def check_yaml_exact_resume(case, revised, completed, final):
+    before, imports = case.snapshot(), case.imports.read_bytes()
+    case.set_policy(revised | {"expected_revision": 1})
+    case.run("YAML stale CAS", case.cli("resume"), codes=(2,))
+    require(case.snapshot() == before, "stale YAML CAS changed the store")
+
+    case.set_policy(revised | {"expected_revision": 2})
+    for label, file in (("manifest", case.manifest), ("source", case.source)):
+        original = file.read_bytes()
+        file.write_bytes(original + b"\n# comment-only change\n")
+        case.run(
+            f"YAML {label} drift with current CAS", case.cli("resume"), codes=(2,),
+            error="resume plan does not match the retained ordinary dag",
+        )
+        require(case.snapshot() == before, f"YAML {label} drift changed retained native facts")
+        file.write_bytes(original)
+    require(case.imports.read_bytes() == imports, "a refused YAML resume imported source")
+    case.manifest.unlink()
+    case.source.unlink()
+    case.config.unlink()
+    require(json.loads(case.inspect()) == json.loads(completed), "YAML inspect lost retained values")
+    check_retained_placement(case, final, slot="primary")
+    require(case.snapshot() == before, "source-free YAML inspection changed the store")
+    case.effects(VALUES)
 
 
 def check_selector_snapshots(case, config, revised):
@@ -715,6 +816,7 @@ def check_cases(journey, postgres):
     check_sdk(Case(journey, "placement_sdk", postgres))
     check_worker_loss(Case(journey, "placement_loss", postgres))
     check_selectors(Case(journey, "placement_selectors", postgres))
+    check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
 
 
 def main():

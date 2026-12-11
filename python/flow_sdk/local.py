@@ -1397,8 +1397,10 @@ def _backend_args(db, postgres):
 
 
 def _execution_plan(
-    source, *, subset_parameter=None, allow_assets=True, allow_deferral=False, config=None,
+    source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False, config=None,
 ):
+    if yaml is not None:
+        return _yaml_execution_plan(source, yaml)
     source = _read_source(source)
     if config is not None:
         # Host authoring only; isolated workers/verifiers load just the lowered plan.
@@ -1463,20 +1465,16 @@ def _execution_request(
     if yaml is not None and (
         command not in ("run", "resume", "rerun", "rerun-postgres", "resume-linked")
         or artifact_root is not None
-        or placement is not None
         or repair_source is not None
     ):
-        raise ValueError("YAML execution does not support repair, placement, or artifacts")
+        raise ValueError("YAML execution does not support repair or artifacts")
     artifact_args = []
     if artifact_root is not None:
         root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
         artifact_args.extend(("--artifact-root", root))
-    plan = (
-        _execution_plan(
-            source, config=config,
-            allow_deferral=unconfigured_scalar_sqlite and max_attempts is None,
-        )
-        if yaml is None else _yaml_execution_plan(source, yaml)
+    plan = _execution_plan(
+        source, yaml=yaml, config=config,
+        allow_deferral=unconfigured_scalar_sqlite and max_attempts is None,
     )
     if yaml is not None and command not in ("run", "resume"):
         _reject_all_done(plan["tasks"])
@@ -1532,7 +1530,7 @@ def _run_request(
 ):
     if config is not None and placement is not None:
         raise ValueError(_CONFIG_SCOPE_ERROR)
-    if placement is not None and yaml is None:
+    if placement is not None:
         if artifact_root is not None:
             raise ValueError("placement cannot be combined with --artifact-root")
         if type(workers) is not int or workers != 1:
@@ -1839,7 +1837,7 @@ def _explain_report(result, expected):
     return report
 
 
-def explain(source, *, placement, task=None, worker=None):
+def explain(source, *, placement, task=None, worker=None, yaml=None):
     """Explain prospective worker placement for one task or one worker slot.
 
     Pass a fresh run placement dict, without ``expected_revision``, and
@@ -1849,8 +1847,8 @@ def explain(source, *, placement, task=None, worker=None):
     flag, not a live check or permission to dispatch. An offline worker can
     still be compatible.
 
-    Only ordinary decorator-authored Python plans without assets or output codecs are
-    supported. This does not require a backend, import the source, or run tasks.
+    Pass ``yaml=PATH`` for the same scalar/control YAML plan used by run and
+    resume. This does not require a backend, import the source, or run tasks.
     """
     if (task is None) == (worker is None):
         raise ValueError("select exactly one of task or worker")
@@ -1859,7 +1857,7 @@ def explain(source, *, placement, task=None, worker=None):
     if worker is not None and not _native_key(worker):
         raise ValueError("worker must be a valid placement slot")
     _check_placement(placement, "explain")
-    plan = _execution_plan(source, allow_assets=False)
+    plan = _execution_plan(source, yaml=yaml, allow_assets=False)
     _reject_objects(plan["tasks"])
     _reject_loss_policy(plan["tasks"])
     _check_restricted_execution_tasks(plan["tasks"])
@@ -2199,8 +2197,9 @@ def run(
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
     Pass ``yaml=PATH`` to use a scalar YAML DAG over unadorned functions.
-    YAML uses the same ordinary worker as decorator authoring, without
-    artifacts or placement. A YAML ``deadline_at_ms`` requires SQLite.
+    YAML uses the same ordinary workers and configured placement as decorator
+    authoring, without artifacts. A YAML ``deadline_at_ms`` requires
+    unconfigured SQLite.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
@@ -3111,7 +3110,8 @@ def resume(
     require the original local CAS bytes for pending consumers.
     For an ordinary scalar YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
-    YAML continuation does not support placement, artifacts, or deferral.
+    YAML continuation supports configured placement for scalar/control plans.
+    It does not support artifacts or deferral.
 
     A due deferral receives its retained checkpoint; the original absolute
     cutoff still applies, and future wakes return incomplete.

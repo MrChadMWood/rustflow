@@ -202,6 +202,9 @@ The SDK equivalents are `run(..., placement=config)` and
 `resume(..., placement=replacement)`, where both configurations are Python
 dicts with the same fields as the JSON. Leave `workers` at its default.
 Configured execution and inspection reports include `placement_revision`.
+For [required-success YAML DAGs](ordinary-yaml.md#explain-and-configure-placement),
+add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
+`yaml=...`). Resume pins both original authoring files.
 
 ### Bounded local bytes on SQLite
 
