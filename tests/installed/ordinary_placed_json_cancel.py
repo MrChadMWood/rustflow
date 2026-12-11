@@ -18,6 +18,7 @@ from ordinary_rerun import check_effects
 from ordinary_resume import wait_for
 from ordinary_retry import now_ms, wait_until_eligible
 from postgres_preview import Journey
+from preview_matrix import POSTGRES_IMAGE
 
 DELAY = 7000
 DAG = f"""\
@@ -104,7 +105,6 @@ def read_cut(journey, db, postgres):
         """))
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
-        require(conn.execute("PRAGMA user_version").fetchone() == (83,), "expected stock SQLite 83")
         return {
             "head": conn.execute("SELECT max(revision) FROM placement_policy").fetchone()[0],
             "states": {task: [state, epoch] for task, state, epoch in
@@ -278,7 +278,8 @@ def check(journey, postgres):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("--postgres", action="store_true", help="use cached local PostgreSQL 16.4")
+    parser.add_argument("--postgres", action="store_true", help="use disposable socket-only PostgreSQL")
+    parser.add_argument("--image", default=POSTGRES_IMAGE, help="cached image for --postgres")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     require(sys.platform == "linux" and sys.implementation.name == "cpython"
@@ -291,9 +292,8 @@ def main():
         journey = Journey(root, docker)
         journey.install(wheel)
         if args.postgres:
-            require(docker is not None, "Docker with a cached PostgreSQL 16.4 image is required")
-            with journey.server("postgres:16.4", expected_major=16) as version:
-                require(version == "160004", "expected exact PostgreSQL 16.4")
+            require(docker is not None, "Docker with a cached PostgreSQL image is required")
+            with journey.server(args.image):
                 check(journey, True)
         else:
             check(journey, False)

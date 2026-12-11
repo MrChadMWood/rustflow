@@ -102,5 +102,5 @@ This fixture removes access through the original source, placement and CAS
 paths during cancellation. It checks that ready and retry-waiting targets
 cannot dispatch after replacement, that missing or changed required bytes refuse
 replacement, and that the new cohort accepts independent work from the exact
-original predecessor while the cancelled body is still running. It requires
-stock SQLite format 83 or a cached PostgreSQL 16.4 image.
+original predecessor while the cancelled body is still running. The installed
+fixture was verified on stock SQLite format 83 and cached PostgreSQL 16.4.

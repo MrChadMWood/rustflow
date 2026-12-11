@@ -2004,9 +2004,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl --postgres",
-        "covers": "Scoped ordinary cancellation versus native completion: fence a late result, keep an already accepted result immutable, and inspect the retained disposition without source after a missing acknowledgement.",
-        "limitations": "Installed Linux preview on SQLite and PostgreSQL over a local Unix socket. No physical-stop, hold release, run-wide cancellation, protected execution, or cross-host claim.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_cancel.py /absolute/path/to/preview.whl --postgres && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_placed_json_cancel.py /absolute/path/to/preview.whl --postgres",
+        "covers": "Scoped ordinary cancellation fences a late result, preserves accepted results, and exposes the retained disposition without source. Configured JSON cancellation needs neither the placement file nor CAS access. Replacement preserves the original accepted bytes and receipt, fences the active hold and blocks cancelled or retry-waiting work while independent work progresses.",
+        "limitations": "Installed Linux preview on SQLite and PostgreSQL over a local Unix socket, with same-host CAS for configured JSON. Physical stop, hold release, run-wide cancellation, protected execution and cross-host use remain unqualified.",
         "inputs": "A source-pinned preview wheel; the PostgreSQL case uses a disposable PostgreSQL 16 Unix-socket server."
       }
     },
