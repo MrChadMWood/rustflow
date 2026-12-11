@@ -444,6 +444,7 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     assert_eq!(identity["producer_command_id"], command_id);
     assert_eq!(identity["result_id"], payload["result_id"]);
     assert_eq!(identity["inputs"], object!({}));
+    drop(snapshot);
     let operation =
         read_operation::Operation::begin(&store.connection, store.profile, Instant::now()).unwrap();
     let family = expansion_families::read(&store.connection, store.profile, initial, "down")
@@ -505,6 +506,9 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     }
     let mut bounded_member_cases = Vec::new();
     for (ordinal, member) in members.iter().enumerate() {
+        // Each independent member probe owns one reader for its initial
+        // and repeated query. Preparing another probe does not age it.
+        let snapshot = Snapshot::open(&path, store.profile).unwrap();
         let source = member["command_id"].as_str().unwrap();
         collection_inputs::take_preparation_probe();
         assets::take_collection_consumption_probe();
@@ -574,6 +578,7 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     }
     // This genuine collector output is not a physical family member. Even an
     // empty result must authenticate both root bindings before filtering.
+    let snapshot = Snapshot::open(&path, store.profile).unwrap();
     collection_inputs::take_preparation_probe();
     assets::take_collection_consumption_probe();
     data_inputs::take_collection_comparison_probe();
@@ -617,8 +622,8 @@ pub(super) fn check(store: &mut Store<'_>, command: &Value, initial: &WorkflowIn
     );
     assets::take_collection_consumption_probe();
     data_inputs::take_collection_comparison_probe();
-    // This is a new operation, not a new Snapshot lifetime. All preceding
-    // queries, independent SQL oracles and assertions age this SAME reader.
+    // This is a new operation, not a new Snapshot lifetime. The self-impact
+    // queries and independent assertions age this same reader.
     // Never renew it merely to force a second positive All observation.
     let lifetime = std::time::Duration::from_millis(
         u64::try_from(store.profile.limit("reader_lifetime_ms").unwrap()).unwrap(),
