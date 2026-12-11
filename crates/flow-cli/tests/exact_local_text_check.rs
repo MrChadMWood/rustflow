@@ -288,7 +288,7 @@ fn owner_pinned_local_text_check_is_exact_and_public_readback_is_passive() {
 }
 
 #[test]
-fn stock_graph_binds_an_exact_check_without_admitting_it() {
+fn stock_graph_durably_admits_the_exact_check_without_dispatch() {
     const ASSET: &str = "warehouse:preview/orders";
     let root = Scratch::new();
     let db = root.0.join("tasks");
@@ -327,6 +327,14 @@ fn stock_graph_binds_an_exact_check_without_admitting_it() {
     let prepare =
         |check: &LocalTextCheck| reader.prepare_preview_local_text_check(&deployment, ASSET, check);
     let binding = prepare(&check).unwrap();
+    let original_report =
+        serde_json::to_value(reader.inspect_preview_materialization(ASSET).unwrap()).unwrap();
+    assert!(
+        reader
+            .read_preview_local_text_check(ASSET)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         binding.producer,
         store.lookup(&accepted.commit).unwrap().unwrap()
@@ -373,10 +381,65 @@ fn stock_graph_binds_an_exact_check_without_admitting_it() {
             .prepare_preview_local_text_check(&wrong_deployment, ASSET, &check)
             .is_err()
     );
+    assert!(store.submit(&binding.evaluation).is_err());
+    let mut standalone = binding.evaluation.clone();
+    standalone.id.run = "standalone-check".into();
     assert!(matches!(
-        store.submit_checked_outputs(&binding.evaluation, &binding.contract),
+        store.submit_checked_outputs(&standalone, &binding.contract),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
+    let mut wrong_receipt = binding.producer.clone();
+    wrong_receipt.completion.outcome = blob_digest(b"wrong producer receipt");
+    assert!(matches!(
+        store.admit_preview_local_text_check(&wrong_receipt, ASSET, &check),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    let admitted = store
+        .admit_preview_local_text_check(&binding.producer, ASSET, &check)
+        .unwrap();
+    assert_eq!(admitted.evaluation, binding.evaluation);
+    drop(store);
+    let mut store = SqliteTaskStore::open(&db).unwrap();
+    let replay = store
+        .admit_preview_local_text_check(&binding.producer, ASSET, &check)
+        .unwrap();
+    assert_eq!(replay.evaluation, binding.evaluation);
+    assert_eq!(replay.producer, binding.producer);
+    assert_eq!(
+        reader
+            .read_preview_local_text_check(ASSET)
+            .unwrap()
+            .unwrap()
+            .evaluation,
+        replay.evaluation
+    );
+    let mut changed = request(&accepted, "evaluate-preview");
+    changed.definition.predicate = Predicate::ValueEquals {
+        subject: "payload".into(),
+        expected: json!({"tag":"text","value":"different"}),
+    };
+    for changed in [changed, request(&accepted, "other-evaluation"), correction] {
+        assert!(matches!(
+            store.admit_preview_local_text_check(&binding.producer, ASSET, &changed),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+    }
+    assert!(store.ready(None, 32).unwrap().ready.is_empty());
+    let worker = store.register_worker("generic").unwrap();
+    assert!(
+        store
+            .claim(&binding.evaluation.id, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.cancel(&binding.evaluation.id).is_err());
+    assert!(store.expired(32).unwrap().is_empty());
+    assert!(
+        store
+            .lookup(check.evaluation_commit.as_str())
+            .unwrap()
+            .is_none()
+    );
 
     let output = Command::new(env!("CARGO_BIN_EXE_flow-local"))
         .args(["inspect-materialization", ASSET, "--db"])
@@ -389,8 +452,7 @@ fn stock_graph_binds_an_exact_check_without_admitting_it() {
         String::from_utf8_lossy(&output.stderr)
     );
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["status"], "succeeded");
-    assert_eq!(report["materialization"]["commit"], accepted.commit);
+    assert_eq!(report, original_report);
     assert_eq!(
         reader
             .preview_materialization_restore_target(ASSET)
@@ -406,19 +468,20 @@ fn stock_graph_binds_an_exact_check_without_admitting_it() {
     assert!(ok, "{detail}");
     assert!(detail["data"]["checks"].is_null());
 
-    // An unrelated native row is still a closed-graph violation, even though
-    // the original bundle and the owner's version pins remain valid.
-    let mut unrelated = binding.evaluation;
-    unrelated.output_contract = blob_digest(b"ordinary");
-    store.submit(&unrelated).unwrap();
-    assert!(matches!(
-        prepare(&check),
-        Err(CommandError::Rejected(Rejection::Conflict))
-    ));
-    assert!(reader.inspect_preview_materialization(ASSET).is_err());
-    assert!(
+    store.deactivate().unwrap();
+    assert!(prepare(&check).is_err());
+    let inactive = reader
+        .read_preview_local_text_check(ASSET)
+        .unwrap()
+        .unwrap();
+    assert_eq!(inactive.producer, binding.producer);
+    assert_eq!(inactive.evaluation, binding.evaluation);
+    assert_eq!(
         reader
-            .preview_materialization_restore_target(ASSET)
-            .is_err()
+            .inspect_preview_materialization(ASSET)
+            .unwrap()
+            .status,
+        "succeeded"
     );
+    assert!(reader.preview_materialization_restore_target(ASSET).is_ok());
 }

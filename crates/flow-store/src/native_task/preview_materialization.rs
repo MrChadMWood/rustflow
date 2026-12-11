@@ -16,6 +16,7 @@
 
 use super::{
     local_preview::{MAX_ARTIFACT_BYTES, NAMESPACE, require_fresh, valid_preview_asset_key},
+    materialization::local_text_check::{PREVIEW_CHECK_RUN, read_preview_check},
     *,
 };
 use flow_model::{
@@ -747,9 +748,13 @@ impl SqliteTaskStore {
         asset: &str,
     ) -> Result<(String, String, ArtifactRef)> {
         let tx = self.conn.unchecked_transaction()?;
-        let (id, record) = read_single_materialized_producer(&tx, &self.deployment, asset)?;
+        let (receipt, record, _) = read_single_materialized_producer(&tx, &self.deployment, asset)?;
         tx.commit()?;
-        Ok((id.task, record.commit, record.artifact))
+        Ok((
+            receipt.completion.fence.invocation.task,
+            record.commit,
+            record.artifact,
+        ))
     }
 }
 
@@ -759,7 +764,11 @@ pub(super) fn read_single_materialized_producer(
     tx: &Connection,
     deployment: &Deployment,
     asset: &str,
-) -> Result<(InvocationId, NativeMaterialization)> {
+) -> Result<(
+    Receipt,
+    NativeMaterialization,
+    Option<PreviewLocalTextCheckBinding>,
+)> {
     require(deployment.namespace == NAMESPACE && valid_preview_asset_key(asset))?;
     if tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)",
@@ -768,21 +777,27 @@ pub(super) fn read_single_materialized_producer(
     )? {
         return Err(Rejection::Conflict.into());
     }
-    let (plan, stored) = read_standalone_producer(tx, asset)?;
-    if plan.assets() != [asset]
-        || plan.selection().is_some()
-        || plan.is_completed_empty()
-        || plan.mixed.is_some()
-    {
+    let (plan, stored, check) = read_standalone_producer(tx, asset)?;
+    if !single_required_output(&plan, asset) {
         return Err(Rejection::Conflict.into());
     }
-    let ProducerInspection::Materialized(mut records) =
-        inspect_producer(tx, deployment, &plan, &stored, (0, 0))?
-    else {
+    let (inspected, binding) = inspect_standalone(tx, deployment, asset, &plan, &stored, check)?;
+    let ProducerInspection::Materialized(mut records) = inspected else {
         return Err(Rejection::Conflict.into());
     };
     let record = records.remove(asset).ok_or(CommandError::Format)?;
-    Ok((plan.invocation.id, record))
+    let receipt = match &binding {
+        Some(binding) => binding.producer.clone(),
+        None => producer_receipt(tx, &plan, &record)?,
+    };
+    Ok((receipt, record, binding))
+}
+
+fn single_required_output(plan: &PreviewMaterialization, asset: &str) -> bool {
+    plan.assets() == [asset]
+        && plan.selection().is_none()
+        && !plan.is_completed_empty()
+        && plan.mixed.is_none()
 }
 
 fn valid_references<'a>(references: impl IntoIterator<Item = &'a ArtifactRef>) -> bool {
@@ -842,10 +857,16 @@ pub(super) fn exists(tx: &Connection) -> Result<bool> {
 pub(super) fn closed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)
+          OR EXISTS (SELECT 1 FROM invocation WHERE run = ?4)
           OR EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND
               (inputs IN (?2, ?3) OR json_type(preview_materialization_assets) = 'text'
                OR json_type(preview_materialization_assets, '$.empty_asset') IS NOT NULL))",
-        params![RUN, completed_empty_inputs(), mixed_inputs()],
+        params![
+            RUN,
+            completed_empty_inputs(),
+            mixed_inputs(),
+            PREVIEW_CHECK_RUN
+        ],
         |r| r.get(0),
     )?)
 }
@@ -883,25 +904,46 @@ pub(super) fn inspect(
     deployment: &Deployment,
     asset: &str,
 ) -> Result<PreviewMaterializationReport> {
-    let (plan, stored, counts) = if let Some(graph) = dag::Graph::read(tx)? {
-        let counts = graph.ordinary_counts(tx, deployment)?;
-        (graph.producer, graph.producer_row, counts)
+    if let Some(graph) = dag::Graph::read(tx)? {
+        let (attempts, receipts) = graph.ordinary_counts(tx, deployment)?;
+        let inspected = inspect_producer(
+            tx,
+            deployment,
+            &graph.producer,
+            &graph.producer_row,
+            (attempts, receipts, 0),
+        )?;
+        inspected.report(&graph.producer, asset)
     } else {
-        let (plan, stored) = read_standalone_producer(tx, asset)?;
-        (plan, stored, (0, 0))
-    };
-    let inspected = inspect_producer(tx, deployment, &plan, &stored, counts)?;
-    inspected.report(&plan, asset)
+        let (plan, stored, check) = read_standalone_producer(tx, asset)?;
+        let (inspected, _) = inspect_standalone(tx, deployment, asset, &plan, &stored, check)?;
+        inspected.report(&plan, asset)
+    }
 }
 
 fn read_standalone_producer(
     tx: &Connection,
     asset: &str,
-) -> Result<(PreviewMaterialization, StoredInvocation)> {
-    let mut graph = tx.prepare("SELECT run, revision, task FROM invocation LIMIT 2")?;
+) -> Result<(
+    PreviewMaterialization,
+    StoredInvocation,
+    Option<StoredInvocation>,
+)> {
+    let mut graph = tx.prepare("SELECT run, revision, task FROM invocation LIMIT 3")?;
     let mut rows = graph.query([])?;
-    let id = read_id(rows.next()?.ok_or(Rejection::Conflict)?)?;
-    if id.run != RUN || rows.next()?.is_some() {
+    let first = read_id(rows.next()?.ok_or(Rejection::Conflict)?)?;
+    let second = rows.next()?.map(read_id).transpose()?;
+    let (id, check) = match (first, second) {
+        (producer, None) if producer.run == RUN => (producer, None),
+        (producer, Some(check)) if producer.run == RUN && check.run == PREVIEW_CHECK_RUN => {
+            (producer, Some(check))
+        }
+        (check, Some(producer)) if producer.run == RUN && check.run == PREVIEW_CHECK_RUN => {
+            (producer, Some(check))
+        }
+        _ => return Err(Rejection::Conflict.into()),
+    };
+    if rows.next()?.is_some() {
         return Err(Rejection::Conflict.into());
     }
     let plan = match read_retained_assets(tx, &id)? {
@@ -912,7 +954,52 @@ fn read_standalone_producer(
     if stored.predecessors != "[]" {
         return Err(CommandError::Format);
     }
-    Ok((plan, stored))
+    let check = check
+        .map(|id| read_invocation(tx, &id)?.ok_or(CommandError::Format))
+        .transpose()?;
+    Ok((plan, stored, check))
+}
+
+fn inspect_standalone(
+    tx: &Connection,
+    deployment: &Deployment,
+    asset: &str,
+    plan: &PreviewMaterialization,
+    stored: &StoredInvocation,
+    check: Option<StoredInvocation>,
+) -> Result<(ProducerInspection, Option<PreviewLocalTextCheckBinding>)> {
+    let inspected = inspect_producer(
+        tx,
+        deployment,
+        plan,
+        stored,
+        (0, 0, i64::from(check.is_some())),
+    )?;
+    let Some(check) = check else {
+        return Ok((inspected, None));
+    };
+    if !single_required_output(plan, asset) {
+        return Err(Rejection::Conflict.into());
+    }
+    let ProducerInspection::Materialized(records) = &inspected else {
+        return Err(CommandError::Format);
+    };
+    let subject = records.get(asset).ok_or(CommandError::Format)?;
+    let producer = producer_receipt(tx, plan, subject)?;
+    let binding = read_preview_check(tx, producer, subject.clone(), asset, check)?;
+    Ok((inspected, Some(binding)))
+}
+
+fn producer_receipt(
+    tx: &Connection,
+    plan: &PreviewMaterialization,
+    subject: &NativeMaterialization,
+) -> Result<Receipt> {
+    let receipt = lookup(tx, NAMESPACE, &subject.commit)?.ok_or(CommandError::Format)?;
+    if receipt.completion.fence.invocation != plan.invocation.id {
+        return Err(CommandError::Format);
+    }
+    Ok(receipt)
 }
 
 fn read_retained_assets(tx: &Connection, id: &InvocationId) -> Result<Option<String>> {
@@ -980,7 +1067,7 @@ fn inspect_producer(
     deployment: &Deployment,
     plan: &PreviewMaterialization,
     stored: &StoredInvocation,
-    (ordinary_attempts, ordinary_accepted): (i64, i64),
+    (ordinary_attempts, ordinary_accepted, check_writes): (i64, i64, i64),
 ) -> Result<ProducerInspection> {
     use ProducerInspection::*;
     let id = &plan.invocation.id;
@@ -997,6 +1084,7 @@ fn inspect_producer(
             id.task,
             ordinary_attempts,
             ordinary_accepted,
+            check_writes,
         ],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;

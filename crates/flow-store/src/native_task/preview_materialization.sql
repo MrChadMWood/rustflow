@@ -1,5 +1,6 @@
 -- The caller has already checked the graph bindings and counted validated
--- ordinary attempts/receipts. Scope and write generation belong only to producer.
+-- ordinary attempts/receipts. An admitted check adds only its exact declaration;
+-- reservations and write generation still belong only to the producer.
 SELECT d.active, coalesce((
     d.namespace = ?1 AND d.incarnation = ?2 AND d.preview_rerun_digest IS NULL
     AND i.scope_count = ?4 AND i.required_outputs = ?3
@@ -11,7 +12,7 @@ SELECT d.active, coalesce((
     AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1
         AND incarnation = d.incarnation AND generation_floor = 0)
     AND (SELECT count(*) FROM attempt) = i.epoch + ?8
-    AND (SELECT count(*) FROM declared_write) = ?4
+    AND (SELECT count(*) FROM declared_write) = ?4 + ?10
     AND (SELECT count(*) FROM write_reservation) = i.epoch
     AND (SELECT highwater FROM write_generation WHERE singleton = 1) = i.epoch
     AND (SELECT count(*) FROM accepted) = (i.state = 'accepted') + ?9

@@ -17,6 +17,8 @@ pub(super) enum CompletionPin<'a> {
     PreviewMaterialization,
     #[cfg(target_os = "linux")]
     PreviewMaterializationFollower,
+    #[cfg(target_os = "linux")]
+    PreviewLocalTextCheck,
     Once {
         gated: bool,
     },
@@ -293,6 +295,11 @@ impl SqliteTaskStore {
                     )
                 ),
         )?;
+        #[cfg(target_os = "linux")]
+        require(
+            (invocation.id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN)
+                == matches!(pin, Some(CompletionPin::PreviewLocalTextCheck)),
+        )?;
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
@@ -366,7 +373,8 @@ impl SqliteTaskStore {
                 CompletionPin::PreviewRetry(_)
                 | CompletionPin::FreshPreview(_)
                 | CompletionPin::PreviewMaterialization
-                | CompletionPin::PreviewMaterializationFollower,
+                | CompletionPin::PreviewMaterializationFollower
+                | CompletionPin::PreviewLocalTextCheck,
             ) => (None, None, None, None, false, None),
             Some(
                 CompletionPin::LateReport

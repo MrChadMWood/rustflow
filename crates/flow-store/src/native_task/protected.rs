@@ -173,6 +173,10 @@ impl SqliteTaskStore {
         #[cfg(not(test))]
         let writer = self;
         writer.write(|tx, deployment| {
+            #[cfg(target_os = "linux")]
+            if id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN {
+                return Ok(None);
+            }
             let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
             let Some(stored) = read_invocation(tx, id)? else {
                 return Ok(None);

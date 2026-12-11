@@ -504,7 +504,11 @@ fn ready_page_scoped(
             page.next = Some(id.clone());
         }
         #[cfg(target_os = "linux")]
-        if eligible && sql == ORDINARY_READY_SQL && ordinary_deferral::bound(conn, &id)? {
+        if eligible
+            && sql == ORDINARY_READY_SQL
+            && (id.run == materialization::local_text_check::PREVIEW_CHECK_RUN
+                || ordinary_deferral::bound(conn, &id)?)
+        {
             continue;
         }
         if eligible
@@ -859,7 +863,9 @@ fn cancel_in_transaction(
     id: &InvocationId,
 ) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
-    if id.run.starts_with(mapped_admission::RUN_PREFIX) {
+    if id.run.starts_with(mapped_admission::RUN_PREFIX)
+        || id.run == materialization::local_text_check::PREVIEW_CHECK_RUN
+    {
         return Err(Rejection::Conflict.into());
     }
     if named_returns::private_task(tx, id)? {

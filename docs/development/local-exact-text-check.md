@@ -55,17 +55,31 @@ returns the original producer receipt separately from the prospective
 evaluation invocation, commit and native checked-output contract. It works
 without the CAS, and reports neither a verdict nor a claim.
 
-Installed submission requires a durable, owner-authorized association between
-that exact producer receipt and the evaluation's commit and contract. The
-native writer must revalidate the association when admitting the evaluation.
-Before exposing that writer, producer inspection and artifact recovery must
-account for every authorized evaluation row (invocation, attempt, write
-scope and reservation, acceptance and outbox) while still refusing unrelated
-rows and supporting original graphs with no evaluation. Evaluation replay
-must read its own accepted receipt before any new claim or artifact I/O.
-The standalone evaluator and checked-output submission refuse to append to
-the stock graph. Dedicated materialization metadata restore remains
-unsupported; the artifact recovery target read is unchanged.
+`admit_preview_local_text_check` is the trusted native owner admission call.
+It compares the owner's complete producer receipt and exact subject with
+the accepted graph in the same SQLite write as admission. It retains the
+receipt, evaluation commit and canonical checked-output contract in a
+versioned invocation pin and declares one separate report scope. The same
+approval replays the existing binding; a different receipt, subject,
+evaluation commit, or contract conflicts.
+
+`read_preview_local_text_check` validates the sole optional binding and
+its write declaration, including on an inactive original-incarnation file.
+Materialization inspection and artifact recovery use the same full graph
+validation. The evaluation may account for one invocation and one declared
+write scope; the producer still owns every attempt, reservation,
+acceptance and outbox row. A producer-only graph needs no new data.
+Admission does not access the CAS or produce a verdict. Generic discovery,
+claim and cancellation are closed to the evaluation; its versioned
+envelope is not a generic checked-output claim pin.
+
+Installed dispatch remains closed. A future evaluator must consume the
+retained approval through the native fenced claim and acceptance path,
+verify the subject bytes before computing a verdict, and return the exact
+accepted evaluation receipt before another claim or CAS read. Inspection
+and recovery then need to validate every authorized evaluation attempt,
+reservation, acceptance and outbox row. Inactive metadata copy and
+fresh activation of dedicated materialization databases remain unsupported.
 
 ## Verification
 
@@ -81,8 +95,7 @@ cargo test --offline --locked -p flow-store --lib required_checked_materializati
 The native integration uses real accepted CAS bytes for both PASS and FAIL,
 refuses same-byte correction substitution and unavailable input, and checks
 exact receipt replay and source-built public inspection with the CAS removed.
-It also binds a stock producer from a read-only handle with the CAS offline,
-checks source-built materialization inspection and artifact recovery target
-readback, and verifies that an unrelated invocation still invalidates the
-whole-graph proof. This is a bounded R32-M4-02 native proof alongside S06, not
-an installed check authoring, freshness, or schema-only capture workflow.
+It also admits and reads back an exact stock-graph binding with the CAS
+offline, checks source-built producer inspection and inactive artifact
+recovery target readback, and refuses changed pins and unrelated graph
+rows. The admitted evaluation has no attempt, acceptance or verdict.

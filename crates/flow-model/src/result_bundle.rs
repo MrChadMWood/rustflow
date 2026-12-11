@@ -553,6 +553,10 @@ impl CheckedOutputContract {
     pub fn check_slots(&self) -> &[CheckSlot] {
         &self.checks
     }
+
+    pub fn output_slots(&self) -> &[EmptyOutputSlot] {
+        &self.outputs.0
+    }
 }
 
 /// Two exact slots, one explicitly completed empty and one materialized.

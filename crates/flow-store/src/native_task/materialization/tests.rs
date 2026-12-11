@@ -1956,6 +1956,31 @@ fn required_checked_materializations_publish_atomically_and_replay() {
     ));
     assert!(reader.pending_outcomes(10).unwrap().is_empty());
 
+    let lost = invocation("lost-check", pin.digest());
+    store.submit_checked_outputs(&lost, &pin).unwrap();
+    let lost_fence = store
+        .claim(&lost.id, &worker, 60_000)
+        .unwrap()
+        .unwrap()
+        .fence;
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET deadline = 1 WHERE id = ?1",
+            [&lost_fence.attempt],
+        )
+        .unwrap();
+    assert_eq!(reader.recover_expired(&lost.id).unwrap(), Recovery::Held);
+    assert!(reader.claim(&lost.id, &worker, 60_000).unwrap().is_none());
+    cas.install(&b"new data"[..], 32, deadline()).unwrap();
+    let lost_request = command(&lost_fence, "lost-check-commit", &changed);
+    assert!(matches!(
+        store.complete_local_materializations(&lost_request, &changed, &cas, 32, deadline()),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
+    assert!(reader.checks(&lost_request.commit).unwrap().is_empty());
+    assert!(reader.pending_outcomes(10).unwrap().is_empty());
+
     store.deactivate().unwrap();
     let copy = SqliteTaskStore::restore_inactive(&path, &root.join("copy")).unwrap();
     assert_eq!(copy.lookup(&request.commit).unwrap(), Some(receipt));

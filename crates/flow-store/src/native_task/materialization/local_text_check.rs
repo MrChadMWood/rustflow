@@ -9,12 +9,15 @@ use flow_model::{
     protected_admission::StableKey,
     result_bundle::{CheckSlot, EmptyOutputSlot},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Instant;
 
 const REVISION: &str = "local-artifact-utf8-v1";
 const MAX_SUBJECT_BYTES: u64 = 16 * 1024;
 const MAX_REPORT_BYTES: u64 = 4096;
+pub(in crate::native_task) const PREVIEW_CHECK_RUN: &str = "local-preview-materialization-check-v1";
+const PREVIEW_CHECK_PIN: &str = "rustflow/preview-local-text-check-pin/v1";
 const LIMITS: Limits = Limits {
     bytes: 32 * 1024,
     depth: 12,
@@ -32,9 +35,8 @@ pub struct LocalTextCheck {
     pub report_output: EmptyOutputSlot,
 }
 
-/// Exact readback of a preview producer and the native check bound to it.
-/// Preparing this binding does not admit an invocation, verify artifact bytes,
-/// or create a verdict.
+/// The original producer receipt and the exact check invocation and contract.
+/// A binding is not a claim or a verdict.
 pub struct PreviewLocalTextCheckBinding {
     pub producer: Receipt,
     pub subject: NativeMaterialization,
@@ -48,6 +50,17 @@ struct PreparedCheck<'a> {
     contract: CheckedOutputContract,
     invocation: Invocation,
     text: &'a str,
+}
+
+// A distinct envelope keeps even earlier format-79 generic claimers closed:
+// their coverage validator does not admit this as a generic checked pin.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedPreviewCheck {
+    format: String,
+    producer: Receipt,
+    evaluation_commit: String,
+    checked_output: String,
 }
 
 impl LocalTextCheck {
@@ -115,6 +128,116 @@ impl LocalTextCheck {
     }
 }
 
+impl PreviewLocalTextCheckBinding {
+    fn retained_pin(&self) -> Result<String> {
+        serde_json::to_string(&RetainedPreviewCheck {
+            format: PREVIEW_CHECK_PIN.into(),
+            producer: self.producer.clone(),
+            evaluation_commit: self.evaluation_commit.as_str().into(),
+            checked_output: self.contract.canonical_json(),
+        })
+        .map_err(|_| CommandError::Format)
+    }
+
+    fn new(
+        producer: Receipt,
+        subject: NativeMaterialization,
+        evaluation_commit: StableKey,
+        contract: CheckedOutputContract,
+    ) -> Result<Self> {
+        let [slot] = contract.check_slots() else {
+            return Err(CommandError::Format);
+        };
+        let output_contract = contract.digest();
+        let pin = serde_json::to_vec(&(
+            PREVIEW_CHECK_PIN,
+            &producer,
+            evaluation_commit.as_str(),
+            &output_contract,
+        ))
+        .map_err(|_| CommandError::Format)?;
+        let evaluation = Invocation {
+            id: InvocationId {
+                run: PREVIEW_CHECK_RUN.into(),
+                revision: REVISION.into(),
+                task: evaluation_commit.as_str().into(),
+            },
+            inputs: blob_digest(&pin),
+            definition: slot
+                .contract
+                .strip_prefix("contract:")
+                .ok_or(CommandError::Format)?
+                .into(),
+            output_contract,
+            loss_policy: LossPolicy::Hold,
+        };
+        Ok(Self {
+            producer,
+            subject,
+            evaluation_commit,
+            evaluation,
+            contract,
+        })
+    }
+}
+
+pub(in crate::native_task) fn read_preview_check(
+    tx: &Connection,
+    producer: Receipt,
+    subject: NativeMaterialization,
+    asset: &str,
+    stored: StoredInvocation,
+) -> Result<PreviewLocalTextCheckBinding> {
+    let id = &stored.invocation.id;
+    let raw = coverage::read_contract(tx, id)?.ok_or(CommandError::Format)?;
+    let retained: RetainedPreviewCheck =
+        serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
+    let contract =
+        CheckedOutputContract::parse(&retained.checked_output).map_err(|_| CommandError::Format)?;
+    let [slot] = contract.check_slots() else {
+        return Err(CommandError::Format);
+    };
+    let [output] = contract.output_slots() else {
+        return Err(CommandError::Format);
+    };
+    let plain: bool = tx.query_row(
+        "SELECT scope_count = 1 AND origin_required = 0 AND executable_origin IS NULL
+            AND named_returns IS NULL AND named_only = 0
+         FROM invocation WHERE (run, revision, task) = (?1, ?2, ?3)",
+        params![id.run, id.revision, id.task],
+        |row| row.get(0),
+    )?;
+    if !plain
+        || stored.epoch != 0
+        || stored.state != "ready"
+        || stored.all_done
+        || stored.deadline_at_ms.is_some()
+        || !coverage::standalone_output_route(tx, id)?
+        || slot.subject_commit != subject.commit
+        || slot.subject != subject.check_subject()
+        || output.coordinate == subject.coordinate
+        || output.asset == asset
+        || id.task == subject.commit
+    {
+        return Err(CommandError::Format);
+    }
+    let namespace = &producer.completion.fence.deployment.namespace;
+    let writes = contract
+        .writes(namespace)
+        .map_err(|_| CommandError::Format)?;
+    if !write_scope::matches_declaration(tx, id, Some(&writes))?
+        || !coverage::checked_subjects_match(tx, id, namespace, &contract)?
+    {
+        return Err(CommandError::Format);
+    }
+    let commit = StableKey::new(&id.task).map_err(|_| CommandError::Format)?;
+    let binding = PreviewLocalTextCheckBinding::new(producer, subject, commit, contract)?;
+    if binding.evaluation != stored.invocation || binding.retained_pin()? != raw {
+        return Err(CommandError::Format);
+    }
+    Ok(binding)
+}
+
 impl SqliteTaskStore {
     /// Check eligibility against the intact stock SQLite producer graph in a
     /// single passive read cut. The owner supplies the expected deployment and
@@ -126,32 +249,64 @@ impl SqliteTaskStore {
         check: &LocalTextCheck,
     ) -> Result<PreviewLocalTextCheckBinding> {
         executable_origin::require_deployment(self.deployment(), deployment)?;
-        let PreparedCheck {
-            contract,
-            invocation,
-            ..
-        } = check.prepare()?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
-        let (producer_id, subject) =
-            preview_materialization::read_single_materialized_producer(&tx, deployment, asset)?;
-        check.require_subject(&subject)?;
-        if check.evaluation_commit == check.subject_commit {
-            return Err(Rejection::Conflict.into());
-        }
-        let producer =
-            lookup(&tx, &deployment.namespace, &subject.commit)?.ok_or(CommandError::Format)?;
-        if producer.completion.fence.invocation != producer_id {
-            return Err(CommandError::Format);
-        }
+        let (binding, _) = prepare_preview_check_at(&tx, deployment, asset, check)?;
         tx.commit()?;
-        Ok(PreviewLocalTextCheckBinding {
-            producer,
-            subject,
-            evaluation_commit: check.evaluation_commit.clone(),
-            evaluation: invocation,
-            contract,
+        Ok(binding)
+    }
+
+    /// Durably admit one exact owner-approved check to the closed producer graph.
+    /// This verifies the owner's complete producer receipt and is idempotent
+    /// for the same evaluation commit and contract. Dispatch is closed.
+    pub fn admit_preview_local_text_check(
+        &mut self,
+        producer: &Receipt,
+        asset: &str,
+        check: &LocalTextCheck,
+    ) -> Result<PreviewLocalTextCheckBinding> {
+        executable_origin::require_deployment(
+            self.deployment(),
+            &producer.completion.fence.deployment,
+        )?;
+        self.write(|tx, deployment| {
+            let (binding, retained) = prepare_preview_check_at(tx, deployment, asset, check)?;
+            if &binding.producer != producer {
+                return Err(Rejection::Conflict.into());
+            }
+            if !retained {
+                let raw = binding.retained_pin()?;
+                let writes = binding
+                    .contract
+                    .writes(&deployment.namespace)
+                    .map_err(|_| Rejection::Invalid)?;
+                Self::prepare_bound_submission(
+                    &binding.evaluation,
+                    None,
+                    &[],
+                    Some(&writes),
+                    Some(&raw),
+                    Some(placement::CompletionPin::PreviewLocalTextCheck),
+                )?(tx, deployment)?;
+            }
+            Ok(binding)
         })
+    }
+
+    /// Read the retained binding without checking the CAS or granting dispatch.
+    /// This also accepts an inactive original-incarnation producer database.
+    pub fn read_preview_local_text_check(
+        &self,
+        asset: &str,
+    ) -> Result<Option<PreviewLocalTextCheckBinding>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let (_, _, binding) = preview_materialization::read_single_materialized_producer(
+            &tx,
+            &self.deployment,
+            asset,
+        )?;
+        tx.commit()?;
+        Ok(binding)
     }
 
     /// Verify the exact accepted local subject bytes, evaluate a reviewed text
@@ -267,4 +422,34 @@ impl SqliteTaskStore {
         )
         .map(Some)
     }
+}
+
+fn prepare_preview_check_at(
+    tx: &Connection,
+    deployment: &Deployment,
+    asset: &str,
+    check: &LocalTextCheck,
+) -> Result<(PreviewLocalTextCheckBinding, bool)> {
+    let (producer, subject, retained) =
+        preview_materialization::read_single_materialized_producer(tx, deployment, asset)?;
+    check.require_subject(&subject)?;
+    if check.evaluation_commit == check.subject_commit || check.report_output.asset == asset {
+        return Err(Rejection::Conflict.into());
+    }
+    let prepared = check.prepare()?;
+    let candidate = PreviewLocalTextCheckBinding::new(
+        producer,
+        subject,
+        check.evaluation_commit.clone(),
+        prepared.contract,
+    )?;
+    if let Some(binding) = retained {
+        if binding.evaluation != candidate.evaluation
+            || binding.contract.canonical_json() != candidate.contract.canonical_json()
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        return Ok((binding, true));
+    }
+    Ok((candidate, false))
 }
