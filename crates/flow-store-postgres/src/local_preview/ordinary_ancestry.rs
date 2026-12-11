@@ -14,18 +14,32 @@ impl PostgresTasks {
         require_preview_server(&mut tx)?;
         let deployment = preview_deployment(&mut tx)?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
-        let (revision, bindings) = ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?
-            .ok_or(Rejection::Conflict)?;
+        let inputs = ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?;
+        let link = rerun_target::read_validated_link(&mut tx)?;
         let tasks = read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?;
-        let root = InvocationId {
-            run: RUN.into(),
-            revision,
-            task: task.into(),
+        let accepted = |id: &InvocationId| accepted(&mut tx, &deployment, id);
+        let graph = match link {
+            Some(link) => {
+                validate(inputs.is_none() && link.objects.is_some() && link.repair.is_none())?;
+                OrdinaryAncestry::project_linked(
+                    &deployment,
+                    task,
+                    attempt,
+                    &tasks,
+                    &link,
+                    accepted,
+                )?
+            }
+            None => {
+                let (revision, bindings) = inputs.ok_or(Rejection::Conflict)?;
+                let root = InvocationId {
+                    run: RUN.into(),
+                    revision,
+                    task: task.into(),
+                };
+                OrdinaryAncestry::project(&deployment, root, attempt, &tasks, &bindings, accepted)?
+            }
         };
-        let graph =
-            OrdinaryAncestry::project(&deployment, root, attempt, &tasks, &bindings, |id| {
-                accepted(&mut tx, &deployment, id)
-            })?;
         tx.commit()?;
         Ok(graph)
     }
@@ -47,7 +61,11 @@ fn accepted(
            AND NOT c.reconciled AND c.consumption IS NULL AND c.cutoff_accepted_at_ms IS NULL",
         &params(id),
     )?.ok_or(Rejection::Conflict)?.try_get(0)?;
-    Ok(lookup_receipt(tx, &commit, &deployment.namespace)?
+    let completion = lookup_receipt(tx, &commit, &deployment.namespace)?
         .ok_or(Error::Invariant)?
-        .completion)
+        .completion;
+    if completion.fence.deployment != *deployment {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(completion)
 }

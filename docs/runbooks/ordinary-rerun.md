@@ -118,8 +118,19 @@ a Python body repair, select the exact accepted target task and attempt:
 flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
 ```
 
+For an unconfigured built-in JSON linked target on dedicated PostgreSQL,
+point the usual Unix-socket `RUSTFLOW_POSTGRES_DSN` at the target:
+
+```sh
+flow catalog ordinary-upstream --postgres "$TASK" "$ATTEMPT"
+```
+
+PostgreSQL requires the active target incarnation and its sealed input map
+and parent receipts. This route does not cover PostgreSQL scalar or local-byte
+links, body repair, or restored targets.
+
 The query opens only the target database, read-only. The parent database,
-the original and repaired source files, and CAS can all be offline.
+the plan, the original and repaired source files, and CAS can all be offline.
 A `target` edge follows the exact accepted recomputed task in the linked
 revision, including a repaired producer. A `retained-parent` edge stops at the direct
 parent receipt sealed when the target was admitted. The `parent` section
@@ -393,6 +404,8 @@ socket. It verifies both Python and YAML linked JSON. It stops after B accepts,
 takes the parent offline, and proves C uses the new B without repeating it.
 It also checks that wrong source or codec pins, unavailable required bytes,
 and a missing retained object-plan row refuse without changing the target.
+After removing the source and CAS, it checks C's DATA ancestry through the
+target B and original A receipts and refuses missing or crossed sealed pins.
 
 For a focused offline source check of the managed JSON journey without a wheel:
 

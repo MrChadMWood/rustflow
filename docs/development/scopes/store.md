@@ -85,17 +85,20 @@ map against invocation digests and predecessor sets; resume also compares
 it to the exact submitted maps. Missing sealed data refuses. No source,
 saved plan or CAS is needed by the ancestry command.
 
-For selected SQLite linked reruns, the planner takes the verified source
-input maps and omitted DATA producers' original fences from the same parent
-snapshot as the retained commits. The canonical target link binds them to
+For selected SQLite linked reruns and dedicated PostgreSQL linked JSON, the
+planner takes the verified source input maps and omitted DATA producers'
+original fences from the same parent snapshot as the retained commits. The
+canonical target link binds them to
 the linked revision at admission. Validation checks the source input digest,
 the selected/retained predecessor split, and the direct parent receipt against
 the corresponding retained commit and outcome. The reader reuses the target
 graph check, follows recomputed receipts in that revision, and stops at the
-sealed direct parent pins. Python body repairs preserve the named input maps
-and use the same read path; the repaired task's receipt belongs to the target
-revision. The parent database, source and CAS are not needed. Links lacking
-the sealed input evidence cannot supply ancestry.
+sealed direct parent pins. SQLite Python body repairs preserve the named
+input maps and use the same read path; the repaired task's receipt belongs
+to the target revision. PostgreSQL checks the retained local JSON object
+plan and requires target receipts from the active incarnation. The parent
+database, source and CAS are not needed. Links lacking sealed input evidence
+cannot supply ancestry.
 
 Control-only names are computed from the retained required predecessors
 minus verified DATA producers. This cannot distinguish a redundant `after`
@@ -108,6 +111,7 @@ rewriting that history outside the native store.
 ```sh
 python3 -B tests/installed/ordinary_upstream.py "$INSTALLED_FLOW"
 python3 -B tests/installed/linked_ancestry.py "$INSTALLED_FLOW"
+python3 -B tests/installed/ordinary_linked_json.py "$PREVIEW_WHEEL" --postgres --image postgres:16.4
 ```
 
 #### Opt-in reader and fixtures

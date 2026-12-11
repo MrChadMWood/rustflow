@@ -77,34 +77,36 @@ impl SqliteTaskStore {
                 && !named_returns::local_graph(&tx)?,
         )?;
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
-        let revision = read.revision.ok_or(Rejection::Conflict)?;
-        let bindings = match &link {
+        let ancestry = match &link {
             Some(link) => {
                 // Body repair preserves the named inputs and predecessor split.
                 // Use the map sealed into the linked revision, including for repairs.
                 require(read.inputs.is_none())?;
-                &link
-                    .supplied_inputs
-                    .as_ref()
-                    .ok_or(Rejection::Conflict)?
-                    .bindings
+                OrdinaryAncestry::project_linked(
+                    &self.deployment,
+                    task,
+                    attempt,
+                    &read.tasks,
+                    link,
+                    |id| accepted(&tx, &self.deployment, id),
+                )?
             }
-            None => read.inputs.as_ref().ok_or(Rejection::Conflict)?,
+            None => {
+                let root = InvocationId {
+                    run: RUN.into(),
+                    revision: read.revision.ok_or(Rejection::Conflict)?,
+                    task: task.into(),
+                };
+                OrdinaryAncestry::project(
+                    &self.deployment,
+                    root,
+                    attempt,
+                    &read.tasks,
+                    read.inputs.as_ref().ok_or(Rejection::Conflict)?,
+                    |id| accepted(&tx, &self.deployment, id),
+                )?
+            }
         };
-        let root = InvocationId {
-            run: RUN.into(),
-            revision,
-            task: task.into(),
-        };
-        let ancestry = OrdinaryAncestry::project_cut(
-            &self.deployment,
-            root,
-            attempt,
-            &read.tasks,
-            bindings,
-            link.as_ref(),
-            |id| accepted(&tx, &self.deployment, id),
-        )?;
         tx.commit()?;
         Ok(ancestry)
     }
@@ -123,6 +125,35 @@ impl OrdinaryAncestry {
         accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
         Self::project_cut(deployment, root, attempt, tasks, bindings, None, accepted)
+    }
+
+    /// Project the exact target receipts and stop at the direct parent
+    /// receipts sealed in the validated link. The adapter must verify the
+    /// link against the target graph in the same native read snapshot.
+    #[doc(hidden)]
+    pub fn project_linked<E: From<Rejection>>(
+        deployment: &Deployment,
+        task: &str,
+        attempt: &str,
+        tasks: &[TaskSnapshot],
+        link: &PreviewRerun,
+        accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
+    ) -> std::result::Result<Self, E> {
+        let inputs = link.supplied_inputs.as_ref().ok_or(Rejection::Conflict)?;
+        let root = InvocationId {
+            run: RUN.into(),
+            revision: link.revision().map_err(|_| Rejection::Conflict)?,
+            task: task.into(),
+        };
+        Self::project_cut(
+            deployment,
+            root,
+            attempt,
+            tasks,
+            &inputs.bindings,
+            Some(link),
+            accepted,
+        )
     }
 
     fn project_cut<E: From<Rejection>>(

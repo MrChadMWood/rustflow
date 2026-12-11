@@ -144,13 +144,20 @@ def accepted_attempt(db, task, *, succeeded=True):
 
 
 def check_ancestry(invoke, flow, target, parent_facts, a_attempt, *, tasks, inputs, retained_control):
+    selector = [flow, "catalog", "ordinary-upstream", target, tasks[-1]]
+    target_attempts = {task: accepted_attempt(target, task) for task in tasks[1:]}
+    reply = invoke("offline linked DATA ancestry", [*selector, target_attempts[tasks[-1]]])
+    assert_ancestry(reply, parent_facts, a_attempt, facts(target), target_attempts,
+                    tasks=tasks, inputs=inputs, retained_control=retained_control)
+    invoke("refuse crossed target attempt", [*selector, a_attempt], code=2)
+
+
+def assert_ancestry(reply, parent_facts, a_attempt, target_facts, target_attempts, *,
+                    tasks, inputs, retained_control):
     a, b, c = tasks
     b_input, c_input = inputs
     identity, run, revision, parent_receipts = parent_facts
-    target_identity, target_run, target_revision, receipts = facts(target)
-    c_attempt = accepted_attempt(target, c)
-    selector = [flow, "catalog", "ordinary-upstream", target, c]
-    reply = invoke("offline linked DATA ancestry", [*selector, c_attempt])
+    target_identity, target_run, target_revision, receipts = target_facts
     ancestry = reply["ancestry"]
     require(reply["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"
             and ancestry["deployment"] == target_identity
@@ -171,10 +178,9 @@ def check_ancestry(invoke, flow, target, parent_facts, a_attempt, *, tasks, inpu
     for node in ancestry["nodes"]:
         task = node["task"]
         require(node["deployment"] == target_identity
-                and node["attempt"] == accepted_attempt(target, task)
+                and node["attempt"] == target_attempts[task]
                 and {key: node[key] for key in receipts[task]} == receipts[task],
                 "ancestry did not use the exact target receipt")
-    invoke("refuse crossed target attempt", [*selector, a_attempt], code=2)
 
 
 def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
@@ -362,8 +368,8 @@ def postgres_journey(pg, flow, python, *, yaml):
     increment.write_text("0")
     opts = ["--postgres", "--artifact-root", cas]
 
-    def invoke(label, argv, db, *, code=0):
-        stdout = pg.command(label, argv, cwd=root, env=pg.flow_env(db), code=code)
+    def invoke(label, argv, db, *, code=0, error=None):
+        stdout = pg.command(label, argv, cwd=root, env=pg.flow_env(db), code=code, error=error)
         if code == 2:
             require(not stdout, f"{label} returned a report")
             return None
@@ -372,9 +378,17 @@ def postgres_journey(pg, flow, python, *, yaml):
     initial = invoke("JSON parent", [flow, "run", *authoring, *opts], parent)
     require(initial["tasks"]["c"]["value"] == 300000
             and initial["tasks"]["d"]["value"] is False, "unexpected parent outcomes")
-    identity, run, revision, receipts = postgres_facts(pg, parent)
+    parent_facts = postgres_facts(pg, parent)
+    identity, run, revision, receipts = parent_facts
+
+    def attempts(db):
+        return dict(json.loads(line) for line in pg.sql(db,
+            "SELECT json_build_array(task, attempt) FROM flow_native_v1.acceptance WHERE succeeded"
+        ).splitlines())
+
+    parent_attempts = attempts(parent)
     a = initial["tasks"]["a"]["object"]
-    a_attempt = pg.sql(parent, "SELECT attempt FROM flow_native_v1.acceptance WHERE task='a'").strip()
+    a_attempt = parent_attempts["a"]
     a_blob = blob(cas, a["artifact"])
     a_bytes = a_blob.read_bytes()
     require(json.loads(a_bytes) == {"key": "original", "padding": "q" * 300000},
@@ -437,8 +451,10 @@ def postgres_journey(pg, flow, python, *, yaml):
     require(target_deployment != identity and target_run == run
             and target_revision == lineage["revision"] != revision
             and set(b_receipt) == {"b"} and b_receipt["b"] != receipts["b"], "wrong accepted B")
-    link = json.loads(pg.sql(target,
-        "SELECT convert_from(plan, 'UTF8') FROM flow_native_v1.preview_rerun_link"))
+    raw_link = pg.sql(target, "SELECT convert_from(plan, 'UTF8') FROM flow_native_v1.preview_rerun_link").strip()
+    link = json.loads(raw_link)
+    require(json.dumps(link, separators=(",", ":"), ensure_ascii=False) == raw_link,
+            "fixture does not reproduce the canonical linked plan")
     a_pin = link["supplied_inputs"]["parent_receipts"]["a"]
     require(a_pin["fence"]["deployment"] == identity
             and a_pin["fence"]["invocation"] == dict(run=run, revision=revision, task="a")
@@ -481,7 +497,8 @@ def postgres_journey(pg, flow, python, *, yaml):
     finished = invoke("SDK resumes C with parent offline", [*sdk, "resume", *sdk_args], target)
     require(finished["rerun"] == lineage and finished["tasks"]["b"] == partial["tasks"]["b"]
             and finished["tasks"]["c"]["value"] == 300001, "C did not consume target B")
-    require(postgres_facts(pg, target)[3]["b"] == b_receipt["b"], "resume replaced B's receipt")
+    target_facts = postgres_facts(pg, target)
+    require(target_facts[3]["b"] == b_receipt["b"], "resume replaced B's receipt")
     check_effects(root, dict(a=1, b=2, c=2, d=1))
     settled = pg.snapshot(target)
     invoke("linked JSON recovery deactivation is out of scope", [
@@ -494,6 +511,34 @@ def postgres_journey(pg, flow, python, *, yaml):
     require(invoke("passive target metadata", [flow, "inspect", "--postgres"], target) == finished
             and invoke("passive SDK target metadata", [*sdk, "inspect", *sdk_args], target) == finished
             and pg.snapshot(target) == settled, "inspection changed receipts or required source/CAS")
+    offline_imports = imports.read_bytes()
+    target_attempts = attempts(target)
+    selector = [flow, "catalog", "ordinary-upstream", "--postgres", "c"]
+    ancestry = [*selector, target_attempts["c"]]
+    reply = invoke("offline linked PostgreSQL DATA ancestry", ancestry, target)
+    assert_ancestry(reply, parent_facts, a_attempt, target_facts, target_attempts,
+                    tasks=("a", "b", "c"), inputs=("upstream", "upstream"), retained_control=["a"])
+    unavailable = "ORDINARY_ANCESTRY_UNAVAILABLE"
+    for attempt in (parent_attempts["c"], target_attempts["b"]):
+        invoke("refuse crossed selector", [*selector, attempt], target, code=2, error=unavailable)
+
+    # Use settled fixture copies so failures cannot be explained by pending C.
+    for fault in ("missing_map", "missing_receipt", "crossed_parent_attempt"):
+        db = f"{name}_{fault}"
+        pg.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {target}")
+        changed = json.loads(json.dumps(link))
+        if fault == "missing_map":
+            del changed["supplied_inputs"]
+        elif fault == "missing_receipt":
+            del changed["supplied_inputs"]["parent_receipts"]["a"]
+        else:
+            changed["supplied_inputs"]["parent_receipts"]["a"]["fence"]["attempt"] = parent_attempts["b"]
+        encoded = json.dumps(changed, separators=(",", ":"), ensure_ascii=False).encode().hex()
+        pg.sql(db, f"UPDATE flow_native_v1.preview_rerun_link SET plan = decode('{encoded}', 'hex')")
+        invoke(f"refuse {fault}", ancestry, db, code=2, error=unavailable)
+    require(invoke("repeat offline DATA ancestry", ancestry, target) == reply
+            and pg.snapshot(target) == settled and imports.read_bytes() == offline_imports,
+            "offline inspection changed the target receipts or ran source")
     pg.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS true")
     require(pg.snapshot(parent) == parent_cut, "linked work changed original database")
 
