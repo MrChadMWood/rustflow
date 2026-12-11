@@ -879,9 +879,20 @@ authority and does not establish external finality or physical stop. The
 export does not show resolution history. Crossed points, inadequate grants,
 inconsistent evidence and over-limit pages refuse before the head switches.
 
+#### Include exact scalar materialization inputs
+
+To browse one accepted `A → B → M` materialization, set `run` to
+`local-materialization-v1`, choose exactly one asset in `assets`, and add
+`"supplied_inputs": {"materialization": "MATERIALIZATION_ID", "commit": "COMMIT"}`
+to the private profile. Omit `invocations`. The ordinary materialization
+`SELECT` grants suffice. The run, materialization, and two named supplied
+input receipts come from one read-only repeatable-read transaction. The
+shared static asset page displays the original pins without deriving
+reads, asset-to-asset lineage, or any archive or observation join.
+
 #### Verify the installed PostgreSQL exports
 
-To reproduce the materialization and invocation journeys with
+To reproduce the materialization, supplied-input and invocation journeys with
 cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
 
 ```sh
@@ -913,6 +924,14 @@ After shutdown, detached Chromium replays the captured head switch. The
 already-open view lazily reads its old hold, receipt and exact miss; a fresh
 view reads the same receipt and no unresolved hold. Both only GET the pinned
 generation's pages.
+
+For supplied inputs, the fixture installs two scalar chains with identical
+artifact bytes and different receipts. Source and CAS are disconnected
+before export. Wrong asset, crossed ID or commit, and run-only grants
+refuse without changing the head or creating a generation. Repeating an
+exact selection gives the same native cut and preserves the original
+generation. After PostgreSQL stops, detached Chromium reads both named
+inputs from the original generation and the successor over GET-only HTTP.
 
 The `catalog_holds` test above commits an audited release from a second
 session between reading the accepted run and its invocation points. The

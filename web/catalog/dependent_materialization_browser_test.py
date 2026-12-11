@@ -1,4 +1,4 @@
-"""Browse exact stock SQLite supplied execution inputs with only static files."""
+"""Browse exact stock supplied execution inputs with only static files."""
 
 import hashlib
 import json
@@ -26,6 +26,30 @@ def member(catalog, ref):
     data = (catalog / ref["path"]).read_bytes()
     assert len(data) == ref["size"] and hashlib.sha256(data).hexdigest() == ref["sha256"]
     return json.loads(data)["data"]
+
+
+def checked_view(catalog, raw, expected):
+    root = json.loads(raw)
+    assert root["observation"] is None
+    sealed = catalog / "generations" / root["generation"]
+    assert (sealed / "root.json").read_bytes() == raw
+    [index] = root["indexes"]["asset"]
+    [row] = member(catalog, index["ref"])
+    [run_index] = root["indexes"]["run"]
+    [run] = member(catalog, run_index["ref"])
+    sampled = member(catalog, row["detail"])
+    assert sampled["id"] == ASSET and sampled["lineage"] is None
+    assert sampled["source_url"] is None
+    assert sampled["partitions"] == [
+        dict(key="unpartitioned", version=expected["materialization"], schema=None, checks=None),
+    ]
+    assert sampled["supplied_inputs"] == expected
+    attempts = member(catalog, run["detail"])["attempts"]
+    for edge in expected["edges"]:
+        assert {"id": edge["consumer_attempt"], "status": f'accepted success (task {edge["consumer"]})'} in attempts
+        assert {"id": edge["upstream_attempt"], "status": f'accepted success (task {edge["upstream"]})'} in attempts
+    pages = (index["ref"]["path"], row["detail"]["path"], run_index["ref"]["path"], run["detail"]["path"])
+    return raw, root, pages, expected
 
 
 def publish(flow, work, catalog, *, managed=False):
@@ -70,32 +94,14 @@ def publish(flow, work, catalog, *, managed=False):
         for ref, expected in zip(root["archives"], archives, strict=True):
             assert (catalog / ref["path"]).read_bytes() == expected
             assert ref == dict(path=ref["path"], sha256=hashlib.sha256(expected).hexdigest(), size=len(expected))
-        sealed = catalog / "generations" / root["generation"]
-        assert (sealed / "root.json").read_bytes() == raw
-        [index] = root["indexes"]["asset"]
-        [row] = member(catalog, index["ref"])
-        [run_index] = root["indexes"]["run"]
-        [run] = member(catalog, run_index["ref"])
-        sampled = member(catalog, row["detail"])
-        assert sampled["id"] == ASSET and sampled["lineage"] is None
-        assert sampled["source_url"] is None
-        assert sampled["partitions"] == [
-            dict(key="unpartitioned", version=materialization, schema=None, checks=None),
-        ]
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as native:
             [revision] = native.execute(
                 "SELECT revision FROM accepted WHERE commit_id = ?", (commit,),
             ).fetchone()
-        assert sampled["supplied_inputs"] == dict(
+        return checked_view(catalog, raw, dict(
             run=RUN, revision=revision,
             materialization=materialization, commit=commit, edges=producer["supplied_inputs"],
-        )
-        attempts = member(catalog, run["detail"])["attempts"]
-        for edge in sampled["supplied_inputs"]["edges"]:
-            assert {"id": edge["consumer_attempt"], "status": f'accepted success (task {edge["consumer"]})'} in attempts
-            assert {"id": edge["upstream_attempt"], "status": f'accepted success (task {edge["upstream"]})'} in attempts
-        pages = (index["ref"]["path"], row["detail"]["path"], run_index["ref"]["path"], run["detail"]["path"])
-        return raw, root, pages, sampled["supplied_inputs"]
+        ))
 
     db, producer = materialize("first", SOURCE)
     if managed:
@@ -271,6 +277,32 @@ def browse(flow, work, *, managed=False):
     original, successor = publish(flow, work, catalog, managed=managed)
     if managed:
         assert set(work.iterdir()) == {host}
+    browse_views(host, original, successor, managed=managed)
+
+
+def browse_postgres(host, log):
+    catalog = host / "catalog"
+    assert {path.name for path in host.iterdir()} == {"catalog"}
+    fixture = json.loads(log.read_text().split("CATALOG_PG_SUPPLIED_INPUTS ", 1)[1].splitlines()[0])
+    views = []
+    for item in fixture:
+        root = item["root"]
+        raw = (catalog / "generations" / root["generation"] / "root.json").read_bytes()
+        assert json.loads(raw) == root
+        assert root["archives"] == [] and root["observation"] is None
+        assert root["coverage"]["archive"] == root["coverage"]["observed"] == "unknown"
+        assert root["native"]["cut_kind"] == "selected-native-sha256"
+        assert "One selected PostgreSQL run" in root["coverage"]["note"]
+        views.append(checked_view(catalog, raw, item["proof"]))
+    original, successor = views
+    assert (catalog / HEAD).read_bytes() == successor[0]
+    browse_views(host, original, successor)
+    print("Installed PostgreSQL: detached exact supplied inputs and GET-only Chromium "
+          "across pinned generation turnover passed.")
+
+
+def browse_views(host, original, successor, *, managed=False):
+    catalog = host / "catalog"
     # Replay the two already-sealed roots as a pointer switch with no store
     # or engine available. The first reader must follow only its pinned pages.
     def switch(raw):
@@ -337,6 +369,9 @@ def browse(flow, work, *, managed=False):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--postgres":
+        browse_postgres(*(Path(arg).resolve(strict=True) for arg in sys.argv[2:]))
+        raise SystemExit(0)
     flow = Path(sys.argv[1]).resolve(strict=True)
     managed = sys.argv[2:] == ["--managed"]
     assert managed or not sys.argv[2:]

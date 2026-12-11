@@ -146,6 +146,7 @@ pub(crate) fn publish_postgres_installed(
     read: CatalogAcceptedRun,
     invocations: &[flow_model::native_task::InvocationId],
     points: &[Option<flow_store::native_task::CatalogInvocationEvidence>],
+    supplied_inputs: Option<CatalogSuppliedInputs>,
 ) -> Result<Value, Error> {
     export_selected_with_invocations(
         NativeBackend::Postgres,
@@ -156,6 +157,7 @@ pub(crate) fn publish_postgres_installed(
         None,
         Details {
             invocations: invocation_detail::project_selection(invocations, points),
+            supplied_inputs,
             ..Details::default()
         },
     )

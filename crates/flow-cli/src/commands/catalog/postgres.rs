@@ -6,7 +6,8 @@ use flow_model::{
     native_task::{Deployment, InvocationId, valid_key},
 };
 use flow_store::native_task::{
-    MAX_CATALOG_INVOCATIONS, local_preview::valid_preview_asset_key, preview_materialization,
+    CatalogSuppliedInputSelection, MAX_CATALOG_INVOCATIONS, local_preview::valid_preview_asset_key,
+    preview_materialization,
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Deserialize;
@@ -44,6 +45,7 @@ struct Profile {
     assets: Vec<String>,
     #[serde(default)]
     invocations: Vec<ProfileInvocation>,
+    supplied_inputs: Option<CatalogSuppliedInputSelection>,
 }
 
 impl Profile {
@@ -68,6 +70,12 @@ impl Profile {
                 .iter()
                 .any(|key| !valid_preview_asset_key(key))
             || profile.assets.windows(2).any(|keys| keys[0] == keys[1])
+            || profile.supplied_inputs.as_ref().is_some_and(|pins| {
+                profile.run != preview_materialization::RUN
+                    || profile.assets.len() != 1
+                    || !profile.invocations.is_empty()
+                    || !pins.is_valid()
+            })
         {
             return Err(SELECTION);
         }
@@ -115,14 +123,30 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         namespace: profile.namespace,
         incarnation: profile.deployment_incarnation,
     };
-    let (read, points) = PostgresTasks::read_catalog_export(
-        &mut client,
-        &deployment,
-        &profile.run,
-        &profile.assets,
-        &invocations,
-    )
-    .map_err(|_| SELECTION)?;
+    let (read, points, supplied_inputs) = if let Some(selection) = &profile.supplied_inputs {
+        let [asset] = profile.assets.as_slice() else {
+            return Err(SELECTION);
+        };
+        let (read, proof) = PostgresTasks::read_catalog_export_with_supplied_inputs(
+            &mut client,
+            &deployment,
+            &profile.run,
+            asset,
+            selection,
+        )
+        .map_err(|_| SELECTION)?;
+        (read, Vec::new(), Some(proof))
+    } else {
+        let (read, points) = PostgresTasks::read_catalog_export(
+            &mut client,
+            &deployment,
+            &profile.run,
+            &profile.assets,
+            &invocations,
+        )
+        .map_err(|_| SELECTION)?;
+        (read, points, None)
+    };
     drop(client);
     publish_postgres_installed(
         Path::new(destination),
@@ -130,5 +154,6 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         read,
         &invocations,
         &points,
+        supplied_inputs,
     )
 }

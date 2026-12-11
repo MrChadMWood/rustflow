@@ -14,8 +14,8 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 [[ $CARGO_TARGET_DIR = /* ]]
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 
-mkdir -m700 "$work/s" "$work/cas" "$work/http" "$work/holds-http"
-mkdir -m700 "$work/http/catalog" "$work/holds-http/catalog"
+mkdir -m700 "$work/s" "$work/cas" "$work/http" "$work/holds-http" "$work/inputs-http"
+mkdir -m700 "$work/http/catalog" "$work/holds-http/catalog" "$work/inputs-http/catalog"
 "$INSTALLED_FLOW" --version
 
 # No TCP interface, host port or network pull. The same host UID is allowed
@@ -44,10 +44,12 @@ docker exec "$container" bash -ceu '
 local all postgres peer map=static_catalog
 local catalog_static catalog_static_reader,catalog_static_ungranted,catalog_static_writer peer map=static_catalog
 local catalog_static_holds catalog_static_hold_reader,catalog_static_hold_limited peer map=static_catalog
+local catalog_static_inputs,catalog_static_inputs_next catalog_static_input_reader,catalog_static_input_limited peer map=static_catalog
 local all all reject
 EOF
     for role in postgres catalog_static_reader catalog_static_ungranted catalog_static_writer \
-        catalog_static_hold_reader catalog_static_hold_limited; do
+        catalog_static_hold_reader catalog_static_hold_limited \
+        catalog_static_input_reader catalog_static_input_limited; do
         echo "static_catalog $runner $role"
     done > /data/pg/pg_ident.conf
     run pg_ctl -D /data/pg -l /data/pg/server.log -w -t 10 \
@@ -56,7 +58,7 @@ EOF
     version=$(run psql -XAtw -h /socket -U postgres -d postgres -c "SHOW server_version_num")
     test "$version" = 160004
     echo "Fixture PostgreSQL server_version_num=$version"
-    for db in catalog_static catalog_static_holds; do
+    for db in catalog_static catalog_static_holds catalog_static_inputs catalog_static_inputs_next; do
         run createdb -h /socket -U postgres "$db"
     done
 '
@@ -71,6 +73,10 @@ CATALOG_PG_OUTPUT="$work/holds-http/catalog" \
     cargo test --offline --locked -j1 -p flow-cli --bin flow \
     commands::catalog::postgres_fixture::postgres_static_invocation_generations \
     -- --ignored --exact --nocapture | tee "$work/fixture-holds.log"
+CATALOG_PG_OUTPUT="$work/inputs-http/catalog" \
+    cargo test --offline --locked -j1 -p flow-cli --bin flow \
+    commands::catalog::postgres_fixture::supplied_inputs::postgres_static_supplied_input_generations \
+    -- --ignored --exact --nocapture | tee "$work/fixture-inputs.log"
 
 docker exec "$container" gosu "$uid:$gid" pg_ctl -D /data/pg -w -t 10 -m fast stop
 test ! -e "$work/s/.s.PGSQL.5432"
@@ -78,10 +84,14 @@ docker rm -f "$container" >/dev/null
 container=
 test ! -e "$work/cas"
 echo "PostgreSQL stopped and removed; CAS disconnected before Chromium"
-mkdir -m700 "$work/detached" "$work/detached-holds"
+test ! -e "$work/catalog_static_inputs-cas" && test ! -e "$work/catalog_static_inputs_next-cas"
+mkdir -m700 "$work/detached" "$work/detached-holds" "$work/detached-inputs"
 cp -a "$work/http/catalog" "$work/detached/catalog"
 cp -a "$work/holds-http/catalog" "$work/detached-holds/catalog"
+cp -a "$work/inputs-http/catalog" "$work/detached-inputs/catalog"
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
     "$work/detached" "$work/fixture.log"
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
     "$work/detached-holds" "$work/fixture-holds.log" --invocations
+"${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/dependent_materialization_browser_test.py \
+    --postgres "$work/detached-inputs" "$work/fixture-inputs.log"

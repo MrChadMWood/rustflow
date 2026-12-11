@@ -14,6 +14,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod supplied_inputs;
+
 fn connect(database: &str, role: &str) -> Client {
     let socket = std::env::var_os("CATALOG_PG_SOCKET").expect("dedicated local fixture socket");
     Config::new()

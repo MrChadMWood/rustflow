@@ -1203,6 +1203,28 @@ generation while its published files remain available. The absence of a
 visible hold does not establish physical stop or external settlement and
 does not authorize retry or resolution.
 
+#### Publish the supplied inputs of one exact PostgreSQL materialization
+
+For the dedicated PostgreSQL three-task scalar chain, use the same owner
+profile as `flow catalog export-postgres`. Set `run` to
+`local-materialization-v1`, list exactly one asset under `assets`, and add
+the `id` and `commit` from the accepted `materialization` report:
+
+```json
+"supplied_inputs": {"materialization": "MATERIALIZATION_ID", "commit": "COMMIT"}
+```
+
+Omit `invocations`. The SELECT-only materialization grants also cover this
+projection. The exporter checks the exact materialization and both named
+input receipts in the same read-only snapshot as the accepted run. Source
+and CAS can already be offline. Wrong pins or insufficient grants leave the
+serving head unchanged. Omit `supplied_inputs` for ordinary asset browsing.
+
+Expand **Supplied execution inputs** on the stopped asset page to see the
+original task, argument, attempt and commit pins. The page shows supplied
+inputs; it does not prove that code read them or establish asset-to-asset
+lineage. This profile does not join archive or observation evidence.
+
 #### Publish the supplied inputs of one exact SQLite materialization
 
 For the three-task scalar materialization chain, take `id` and `commit` from

@@ -466,11 +466,11 @@ fn inspect_snapshot<T>(
 /// Reuse the retained materialization proof in a catalog transaction whose
 /// deployment identity and active state have already been checked.
 #[cfg(target_os = "linux")]
-pub(super) fn catalog_materializations(
+pub(super) fn catalog_materialization_reports(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     assets: &[String],
-) -> Result<Vec<(String, String, String)>, Error> {
+) -> Result<Vec<PreviewMaterializationReport>, Error> {
     local_preview::require_preview_server(tx)?;
     if deployment.namespace != NAMESPACE || !has_marker(tx)? {
         return Err(Error::UnsupportedFormat);
@@ -486,16 +486,7 @@ pub(super) fn catalog_materializations(
     let graph = read_graph(tx, deployment, &head)?;
     assets
         .iter()
-        .map(|asset| {
-            let report = inspect(tx, deployment, &graph, asset, true)?;
-            let evidence = report
-                .materialization
-                .as_ref()
-                .or_else(|| report.materializations.as_ref()?.get(asset))
-                .or_else(|| report.mixed_outputs.as_ref()?.materialized.get(asset))
-                .ok_or(Rejection::Conflict)?;
-            Ok((asset.clone(), evidence.id.clone(), evidence.commit.clone()))
-        })
+        .map(|asset| inspect(tx, deployment, &graph, asset, true))
         .collect()
 }
 

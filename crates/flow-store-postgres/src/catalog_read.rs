@@ -2,8 +2,8 @@
 use super::*;
 use flow_model::{native_hold::HoldReason, protected_admission::MAX_WRITE_SCOPES};
 use flow_store::native_task::{
-    CatalogAcceptedRun, CatalogAcceptedTask, MAX_CATALOG_INVOCATIONS,
-    local_preview::valid_preview_asset_key,
+    CatalogAcceptedRun, CatalogAcceptedTask, CatalogSuppliedInputSelection, CatalogSuppliedInputs,
+    MAX_CATALOG_INVOCATIONS, local_preview::valid_preview_asset_key,
 };
 
 mod checked;
@@ -77,6 +77,49 @@ impl PostgresTasks {
         let points = export_points_at(&mut tx, &result, invocations)?;
         tx.commit()?;
         Ok((result, points))
+    }
+
+    /// Capture the selected three-task scalar materialization and its
+    /// supplied-input receipts alongside the same snapshot's accepted run.
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_supplied_inputs(
+        client: &mut Client,
+        deployment: &Deployment,
+        run: &str,
+        asset: &str,
+        selection: &CatalogSuppliedInputSelection,
+    ) -> Result<(CatalogAcceptedRun, CatalogSuppliedInputs), Error> {
+        validate(
+            valid_deployment(deployment)
+                && run == preview_materialization::RUN
+                && valid_preview_asset_key(asset)
+                && selection.is_valid(),
+        )?;
+        let mut tx = read_transaction(client)?;
+        let captured_at = pin(&mut tx, deployment)?;
+        // Read only the accepted run here; the exact selector below verifies
+        // the one asset (including the named input pins) once in this cut.
+        let mut read = read_at(&mut tx, deployment, run, &[], captured_at)?;
+        let [report] = preview_materialization::catalog_materialization_reports(
+            &mut tx,
+            deployment,
+            &[asset.into()],
+        )?
+        .try_into()
+        .map_err(|_| Error::Invariant)?;
+        let supplied = CatalogSuppliedInputs::from_materialization(
+            &read,
+            run,
+            asset,
+            &selection.materialization,
+            &selection.commit,
+            report,
+        )
+        .map_err(|_| Rejection::Conflict)?;
+        read.assets
+            .push((asset.into(), selection.materialization.clone()));
+        tx.commit()?;
+        Ok((read, supplied))
     }
 }
 
@@ -303,16 +346,28 @@ fn read_at(
     }
     let mut selected = Vec::new();
     if !assets.is_empty() {
-        for (asset, id, commit) in
-            preview_materialization::catalog_materializations(tx, deployment, assets)?
+        for report in
+            preview_materialization::catalog_materialization_reports(tx, deployment, assets)?
         {
+            let evidence = report
+                .materialization
+                .as_ref()
+                .or_else(|| report.materializations.as_ref()?.get(&report.asset))
+                .or_else(|| {
+                    report
+                        .mixed_outputs
+                        .as_ref()?
+                        .materialized
+                        .get(&report.asset)
+                })
+                .ok_or(Rejection::Conflict)?;
             if !tasks.iter().any(|task| {
-                task.receipt.completion.commit == commit
+                task.receipt.completion.commit == evidence.commit
                     && task.receipt.completion.status == OutcomeStatus::Succeeded
             }) {
                 return Err(Error::Invariant);
             }
-            selected.push((asset, id));
+            selected.push((report.asset, evidence.id.clone()));
         }
     }
     Ok(CatalogAcceptedRun {

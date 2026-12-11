@@ -4,7 +4,8 @@ use super::*;
 use crate::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
-    CatalogSuppliedInputs, MAX_CATALOG_BATCHES, TransactionBehavior, outbox::load_batch, require,
+    CatalogSuppliedInputSelection, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, TransactionBehavior,
+    outbox::load_batch, require,
 };
 use flow_model::{
     identity::is_event_id,
@@ -66,14 +67,6 @@ pub struct CatalogRequest {
     pub packed_layout: Option<ObjectPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_inputs: Option<CatalogSuppliedInputSelection>,
-}
-
-/// Select the closed supplied-input projection for the request's one asset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogSuppliedInputSelection {
-    pub materialization: String,
-    pub commit: String,
 }
 
 /// One stock source, or the exact ordered pair from one stock catalog.
@@ -696,12 +689,7 @@ impl CatalogRequest {
                     && self.observation.is_none()
                     && self.checked_capture_profile.is_none()
                     && self.packed_layout.is_none()
-                    && flow_model::asset::content_ref(
-                        &selection.materialization,
-                        "materialization",
-                    )
-                    .is_ok()
-                    && valid_key(&selection.commit),
+                    && selection.is_valid(),
             )?;
         }
         Ok(())

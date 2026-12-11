@@ -14,24 +14,9 @@ from ordinary_scalar_materialization import run_installed
 
 
 ASSET = "sales:totals"
-SOURCE = """\
-import os
-from flow_sdk.local import task
-
-@task
-def raw():
-    return False
-
-@task(inputs={"record": "raw"})
-def prepare(record):
-    assert record is False
-    return 31
-
-@task(inputs={"amount": "prepare"}, assets=["sales:totals"])
-def totals(amount):
-    assert type(amount) is int and amount == 31
-    return b"total=31"
-"""
+SOURCE = (Path(__file__).resolve().parents[1] / "fixtures/store/dependent_scalar_materialization.py").read_text(
+    encoding="utf-8"
+)
 
 
 def journey(work, flow, _python, env, pg=None):

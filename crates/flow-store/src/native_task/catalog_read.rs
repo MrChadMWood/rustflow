@@ -29,7 +29,7 @@ pub use exact_consumption::{
 mod ordinary_ancestry;
 pub use ordinary_ancestry::OrdinaryAncestry;
 mod supplied_inputs;
-pub use supplied_inputs::CatalogSuppliedInputs;
+pub use supplied_inputs::{CatalogSuppliedInputSelection, CatalogSuppliedInputs};
 
 pub const MAX_CATALOG_BATCHES: usize = 8;
 pub const MAX_CATALOG_INVOCATIONS: usize = 64;

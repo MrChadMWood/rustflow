@@ -59,13 +59,13 @@ impl SidecarFormat {
 }
 
 mod catalog;
+pub use super::CatalogSuppliedInputSelection;
 pub use catalog::retention::{
     CatalogArchiveRoot, PendingExport, PublishedRoot, RetentionReport, read_retention_report,
 };
 pub use catalog::{
     CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogObservation,
     CatalogObservationSelection, CatalogPublicationError, CatalogRequest,
-    CatalogSuppliedInputSelection,
 };
 
 #[cfg(test)]
