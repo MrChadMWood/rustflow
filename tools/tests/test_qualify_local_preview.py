@@ -68,6 +68,16 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_retry"), journeys)
         self.assertIn(
+            qualify.journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),
+            journeys,
+        )
+        self.assertIn(
+            qualify.journey(
+                "ordinary_placed_upstream", "--postgres", "--retry", name="postgres-placed-retry-ancestry",
+            ),
+            journeys,
+        )
+        self.assertIn(
             qualify.journey("ordinary_placed_json_retry", "--yaml", name="yaml-sqlite-placed-json-retry"),
             journeys,
         )

@@ -303,6 +303,7 @@ JOURNEYS = (
             journey("ordinary_objects"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_placed_json_retry"),
+            journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),
             journey("ordinary_placed_json_retry", "--yaml", name="yaml-sqlite-placed-json-retry"),
             journey("ordinary_renewal"),
             journey("ordinary_renewal", "--yaml-retry-safe-loss", name="yaml-sqlite-retry-safe-loss"),
@@ -414,6 +415,9 @@ JOURNEYS = (
             ),
             postgres("ordinary_linked_json"),
             postgres("ordinary_placed_upstream"),
+            journey(
+                "ordinary_placed_upstream", "--postgres", "--retry", name="postgres-placed-retry-ancestry",
+            ),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),
             journey("ordinary_postgres_placed_json_retry", "--yaml", name="yaml-postgres-placed-json-retry"),
             *map(
@@ -989,10 +993,11 @@ class Gate:
                     self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
                     self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
                     if minor == "3.14":
-                        self.command(
-                            (browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel),
-                            log,
-                        )
+                        for flags in ((), ("--retry",)):
+                            self.command(
+                                (browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel, *flags),
+                                log,
+                            )
             finally:
                 verify_lane_hashes(wheel, archive, hashes)
 
