@@ -236,52 +236,16 @@ owner configuration. Enrollment does not adopt existing publications, migrate
 a scope or re-enroll a marked native file, archive or destination. This is
 not a global enrollment or copied-database detection service.
 
-1. Use the existing local SQLite deployment and retain its approved namespace
-   and incarnation. For a new stock capture workspace, `flow capture init
-   /srv/rustflow/capture` reports both and creates `native.sqlite`. For an
-   existing workspace, use the deployment identity from trusted provisioning.
-   Prepare three dedicated, empty directories owned by the operating UID:
-   the archive, the managed destination, and the private control directory.
-   Mode `0700` works for all three.
-2. Create `/srv/rustflow/history.json` mode `0600`, in a directory with trusted
-   ancestors, with these fields (substitute the actual identity and paths):
-
-   ```json
-   {
-     "version": 1,
-     "namespace": "workspace:r128:00000000000000000000000000000000",
-     "incarnation": "00000000000000000000000000000000",
-     "native_db": "/srv/rustflow/capture/native.sqlite",
-     "archive": "/srv/rustflow/history-archive",
-     "destination": "/srv/rustflow/history-destination",
-     "control": "/srv/rustflow/history-control"
-   }
-   ```
-
-3. Run `flow history enroll /srv/rustflow/history.json` once. The JSON
-   response has `status: "enrolled"` and a `scope` ID. Add that exact ID as
-   the `scope` property of the private profile; retain the other fields.
-4. Run `flow history export-next /srv/rustflow/history.json --limit 256`.
-   `status: "acknowledged"` returns the committed `manifest` pin; the
-   manifest points to the immutable Parquet file. `status: "no_work"` means
-   the native outbox had no reservation or unassigned work in that cycle.
-   The limit (1–256) applies only to new reservations.
+See [Export retained SQLite history](../runbooks/local-preview.md#export-retained-sqlite-history)
+for installed provisioning, commands, and lost-reply behavior.
 
 The maintained `tests/installed/incremental_capture.py` journey enrolls the
 capture workspace after an accepted batch, explicit empty and successor. It
 verifies the exact manifest and Parquet pins and checks that another export
 does not repeat the three accepted outcomes.
 
-`HISTORY_SCOPE_UNAVAILABLE` means the command could not acquire the exact
-enrolled scope (for example, contention or a stale profile). It does not
-report outbox state. `HISTORY_EXPORT_UNCONFIRMED` or a lost response does
-not tell you whether ACK committed. Run the same command against the same
-scope to continue: a pending reservation replays its exact members, even
-with a smaller limit; one already ACKed will not be exported again. The
-next successful response is for that cycle, and `no_work` is not evidence
-about the lost response. An unconfirmed enrollment can leave markers behind
-and is not a grant to enroll a different destination or delete anything.
-These commands do not publish the catalog in the destination directory.
+An unconfirmed enrollment can leave markers behind. Resolve it against the
+original locators and deployment before attempting another enrollment.
 
 The destination lock is `.rustflow-history.lock`. First-use creators open the
 existing inode on a race; managed reopen never creates it. Enrollment also

@@ -911,6 +911,46 @@ pins documented in the repository's `web/catalog/README.md`. The sealed
 generation can show a later empty poll alongside a prior confirmed load and
 a distinct held successor.
 
+### Export retained SQLite history
+
+On Linux development wheels, the deployment owner can export native task
+outcomes to Parquet, including outcomes already accepted before enrollment.
+
+1. Retain the exact namespace and incarnation. `flow capture init
+   /srv/rustflow/capture` reports both and creates `native.sqlite`; for an
+   existing store use the identity from trusted provisioning.
+   Create three separate, empty owner directories for the archive, managed
+   destination, and private control, using mode `0700`.
+2. Create `/srv/rustflow/history.json` mode `0600`, under trusted ancestors.
+   Substitute your actual identifiers and absolute paths:
+
+   ```json
+   {
+     "version": 1,
+     "namespace": "workspace:r128:00000000000000000000000000000000",
+     "incarnation": "00000000000000000000000000000000",
+     "native_db": "/srv/rustflow/capture/native.sqlite",
+     "archive": "/srv/rustflow/history-archive",
+     "destination": "/srv/rustflow/history-destination",
+     "control": "/srv/rustflow/history-control"
+   }
+   ```
+
+3. Run `flow history enroll /srv/rustflow/history.json`. Add the returned
+   `scope` to the same private profile. Enrollment does not take over a
+   previous publication or move an already enrolled store.
+4. Run `flow history export-next /srv/rustflow/history.json --limit 256`.
+   `acknowledged` returns a committed manifest pin; the manifest pins the
+   immutable Parquet file. `no_work` means this cycle found no pending
+   reservation or unassigned outcomes. The limit (1–256) applies only to new
+   reservations.
+
+After an unconfirmed export or lost reply, rerun against the same profile.
+A pending reservation resumes with the exact original members, even if the
+new limit is lower. A batch already acknowledged is never repeated; the next
+response describes that export cycle and does not settle the lost reply.
+`HISTORY_SCOPE_UNAVAILABLE` does not report outbox state.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each
