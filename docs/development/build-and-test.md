@@ -166,7 +166,11 @@ oracle also checks changed source/codec and missing/corrupt input refusals and
 read-only inspection with the engine stopped and source/CAS unavailable.
 The configured fixture replaces worker slots while the old JSON worker is
 still admitted, verifies its result and the replacement consumer's exact
-handoff, and checks unchanged registrations and receipts on refusal.
+handoff, and checks unchanged registrations and receipts on refusal. It
+restores the missing accepted JSON from an exact backup with the source and
+placement file absent and PostgreSQL read-only, verifies safe replay and
+refusal of corrupt or unsafe occupied slots, then resumes without repeating the
+producer.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 

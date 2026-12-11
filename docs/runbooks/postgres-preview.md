@@ -109,8 +109,13 @@ accepted input bytes outside SQL and rechecks the exact task cut in the
 policy transaction before registering workers. A previously admitted worker
 can still accept its result with its original fence after policy replacement.
 This uses the bounded local object runner, without the scalar route's
-renewal or lost-reply readback. It does not add retry, exact JSON byte restore,
-linked execution, or shared storage.
+renewal or lost-reply readback. If a required object is missing, use
+[`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
+with `--postgres`, the original CAS root, and an independent exact backup.
+Restore reads the accepted JSON reference and codec without the source or
+placement file. It does not change SQL history or overwrite occupied corrupt
+bytes. This configured route excludes retry, linked execution, shared storage,
+and database restore.
 
 ## Rerun named tasks in a separate database
 

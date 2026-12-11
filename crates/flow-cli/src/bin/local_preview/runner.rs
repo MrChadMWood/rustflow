@@ -1409,10 +1409,11 @@ fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> 
             restore_artifact_bytes(artifact, path, root, MAX_ARTIFACT_BYTES)?;
             serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()})
         }
+        // The native snapshots project ObjectSucceeded only for local CAS.
+        // PostgreSQL verifies the tagged provider, codec and accepted bundle
+        // in the same read-only snapshot as the installed placement revision.
         (Some(_), Some(TaskState::ObjectSucceeded { bundle, codec, .. }))
-            if matches!(backend, Backend::Sqlite(_))
-                && codec.id == CodecId::Json
-                && codec.is_valid() =>
+            if codec.id == CodecId::Json && codec.is_valid() =>
         {
             let artifact = object_reference(&bundle)?;
             restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;

@@ -241,11 +241,13 @@ print(json.dumps(local.run(sys.argv[1], postgres=True, workers=2, artifact_root=
     producer_ref = tasks["producer"]["object"]["artifact"]
     producer_blob = cas / producer_ref["workspace_id"] / f"blob-{digest(b'false')[7:]}"
     producer_blob.unlink()
-    journey.command("object restore refused",
+    restore_before = journey.snapshot(db)
+    journey.command("unconfigured JSON restore refused",
                     [journey.flow, "artifact-restore", "producer", restore,
                      "--postgres", "--artifact-root", cas],
                     env=env, code=2, error="no usable artifact restoration report")
-    require(not producer_blob.exists(), "object restore unexpectedly reinstalled bytes")
+    require(not producer_blob.exists() and journey.snapshot(db) == restore_before,
+            "unconfigured object restore changed the CAS or database")
     source.unlink()
     cas.rename(cas.with_name("cas-offline"))
     require(journey.sql(db, """

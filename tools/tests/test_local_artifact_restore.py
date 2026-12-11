@@ -102,28 +102,28 @@ class LocalArtifactRestore(unittest.TestCase):
         artifact = {**_REF, "byte_count": "4096"}
         obj = {"artifact": artifact, "codec": codec}
         report = {"version": 1, "task": _TASK, "object": obj}
-        with patch.object(local.subprocess, "run", return_value=_result(report)):
-            self.assertEqual(local.restore_artifact(_TASK, "copy", "db", artifact_root="root"), report)
-            with redirect_stdout(StringIO()) as stdout:
-                self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS]), 0)
-            self.assertEqual(json.loads(stdout.getvalue()), report)
-            with self.assertRaises(local.LocalCommandError):
-                local.restore_artifact(_TASK, "copy", postgres=True, artifact_root="root")
+        for args, backend in ((_ARGS, {"db": "db"}), (_PG_ARGS, {"postgres": True})):
+            with patch.object(local.subprocess, "run", return_value=_result(report)):
+                self.assertEqual(local.restore_artifact(_TASK, "copy", artifact_root="root", **backend), report)
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(["artifact-restore", *args]), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), report)
 
-        for invalid in (
-            {**report, "artifact": artifact},
-            {**report, "object": {**obj, "codec": {**codec, "max_bytes": 4095}}},
-            {**report, "object": {**obj, "codec": {**codec, "id": "pickle"}}},
-            {**report, "object": {**obj, "codec": {**codec, "version": 2}}},
-            {**report, "object": {**obj, "extra": True}},
-        ):
-            with (
-                self.subTest(invalid=invalid),
-                patch.object(local.subprocess, "run", return_value=_result(invalid)) as run,
-                self.assertRaises(local.LocalCommandError),
+            for invalid in (
+                {**report, "artifact": artifact},
+                {**report, "object": {**obj, "artifact": {**artifact, "backend": "s3"}}},
+                {**report, "object": {**obj, "codec": {**codec, "max_bytes": 4095}}},
+                {**report, "object": {**obj, "codec": {**codec, "id": "pickle"}}},
+                {**report, "object": {**obj, "codec": {**codec, "version": 2}}},
+                {**report, "object": {**obj, "extra": True}},
             ):
-                local.restore_artifact(_TASK, "copy", "db", artifact_root="root")
-            run.assert_called_once()
+                with (
+                    self.subTest(backend=backend, invalid=invalid),
+                    patch.object(local.subprocess, "run", return_value=_result(invalid)) as run,
+                    self.assertRaises(local.LocalCommandError),
+                ):
+                    local.restore_artifact(_TASK, "copy", artifact_root="root", **backend)
+                run.assert_called_once()
 
     def test_cli_refuses_invalid_options_and_values_before_launch(self):
         with patch.object(local.subprocess, "run") as run:

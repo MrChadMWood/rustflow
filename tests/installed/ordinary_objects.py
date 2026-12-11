@@ -158,7 +158,7 @@ try:
         report = resume(source, **backend, artifact_root=cas, placement=json.loads(Path(policy).read_bytes()))
     elif mode == "restore":
         task, backup, cas = args
-        report = restore_artifact(task, backup, db, artifact_root=cas)
+        report = restore_artifact(task, backup, **backend, artifact_root=cas)
     else:
         assert mode == "run"
         source, cas = args
@@ -445,7 +445,7 @@ def check_resume(case, codec, *, failure=None):
     return finished
 
 
-def restore_placed_json(case, blob, backup, object_result):
+def restore_placed_json(case, target, blob, backup, object_result):
     require(not case.source.exists(), "placed object restore fixture still has its source")
     exact = backup.read_bytes()
     corrupt = bytes([exact[0] ^ 1]) + exact[1:]
@@ -455,7 +455,7 @@ def restore_placed_json(case, blob, backup, object_result):
     wrong.write_bytes(corrupt)
 
     def cli(file=backup, task="producer"):
-        return [case.flow, "artifact-restore", task, file, *case.storage]
+        return [case.flow, "artifact-restore", task, file, *target, "--artifact-root", case.cas]
 
     def refuse(label, argv):
         require(
@@ -488,7 +488,7 @@ def restore_placed_json(case, blob, backup, object_result):
     expected = {"version": 1, "task": "producer", "object": object_result}
     require(case.invoke("source-free placed JSON restore", cli()) == expected, "wrong CLI restore report")
     installed = blob.stat()
-    sdk = [case.python, "-I", "-c", SDK, "restore", case.db, "producer", backup, case.cas]
+    sdk = [case.python, "-I", "-c", SDK, "restore", target[-1], "producer", backup, case.cas]
     require(case.invoke("source-free placed JSON SDK replay", sdk) == expected, "wrong SDK restore report")
     require(blob.stat().st_ino == installed.st_ino and blob.read_bytes() == exact,
             "exact restore replay changed the accepted object")
@@ -561,7 +561,7 @@ def wait_gate():
                 query("incarnation, logical_id", "worker ORDER BY incarnation"),
                 query("a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker",
                       "attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker ORDER BY a.task"),
-                query("task, commit_id, outcome", "acceptance ORDER BY task"),
+                query("task, to_jsonb(a)", "acceptance a ORDER BY task"),
             )
         with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
             history = conn.execute("SELECT revision, snapshot FROM placement_policy ORDER BY revision").fetchall()
@@ -626,14 +626,23 @@ def wait_gate():
             refuse("corrupt retained input", resume, b"verified bytes in a trusted root")
             require(native_facts() == before, "corrupt input changed native authority or history")
             blob.unlink()
-            if postgres is None:
-                case.source.unlink()
-                restore_placed_json(case, blob, saved, first["tasks"]["producer"]["object"])
+            replacement_policy = policy_file.read_bytes()
+            policy_file.unlink()
+            case.source.unlink()
+            if postgres is not None:
+                postgres.sql("postgres", f"ALTER DATABASE {database} SET default_transaction_read_only = on")
+            try:
+                if postgres is not None:
+                    require(postgres.sql(database, "SHOW transaction_read_only").strip() == "on",
+                            "restore fixture database is not read-only")
+                restore_placed_json(case, target, blob, saved, first["tasks"]["producer"]["object"])
                 require(native_facts() == before, "object restore changed authority, attempts, or receipts")
-                saved.unlink()
-                case.source.write_text(source, encoding="utf-8")
-            else:
-                saved.rename(blob)
+            finally:
+                if postgres is not None:
+                    postgres.sql("postgres", f"ALTER DATABASE {database} RESET default_transaction_read_only")
+            saved.unlink()
+            case.source.write_text(source, encoding="utf-8")
+            policy_file.write_bytes(replacement_policy)
             check_effects(case.cwd, {"producer": 1, "wait_gate": 1})
             case.input.write_text("wrong if recomputed", encoding="utf-8")
             continuation = [

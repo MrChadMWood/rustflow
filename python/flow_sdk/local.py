@@ -2909,7 +2909,7 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
     change the accepted result, or run tasks.
 
     Return a version-1 report with the exact task name and its retained local
-    ``artifact`` reference. A configured SQLite built-in JSON v1 task instead
+    ``artifact`` reference. A configured local built-in JSON v1 task instead
     returns ``object`` containing its retained ``artifact`` and ``codec``.
     The engine verifies and restores those bytes without decoding them or
     changing placement. LocalCommandError means no usable report was received,
@@ -2930,7 +2930,7 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
             raise ValueError
         if report.keys() == {"version", "task", "artifact"}:
             _check_artifact(report["artifact"])
-        elif not postgres and report.keys() == {"version", "task", "object"}:
+        elif report.keys() == {"version", "task", "object"}:
             _check_object_reference(report["object"], json_only=True)
         else:
             raise ValueError

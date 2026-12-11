@@ -20,7 +20,7 @@ use flow_model::{
 };
 use flow_store::{
     artifact_verification::{S3VersionRead, S3VersionReadError, S3VersionReader},
-    native_task::local_preview::{NAMESPACE, RUN, TaskState},
+    native_task::local_preview::{NAMESPACE, RUN, TaskState, preview_artifact},
 };
 use flow_store_postgres::{Error, PostgresTasks};
 use postgres::{Client, Config, NoTls};
@@ -585,7 +585,8 @@ fn shared_object_plan_is_atomic_and_accepts_only_exact_versioned_returns() {
     let view = call(PostgresTasks::inspect_local_preview(&mut admin));
     assert_eq!(view.object_plan.as_ref(), Some(&plan));
     assert!(view.tasks.iter().any(|task| task.name == "producer"
-        && matches!(&task.state, TaskState::Succeeded { bundle, .. } if bundle == &retained)));
+        && matches!(&task.state, TaskState::Succeeded { bundle, .. }
+            if bundle == &retained && preview_artifact(bundle).is_none())));
     assert!(
         view.tasks
             .iter()

@@ -491,7 +491,7 @@ def main(argv=None):
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
-        help="restore exact bytes for an accepted local artifact or placed SQLite JSON object",
+        help="restore exact bytes for an accepted local artifact or placed JSON object",
         allow_abbrev=False,
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")

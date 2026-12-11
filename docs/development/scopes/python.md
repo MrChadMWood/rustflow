@@ -129,14 +129,17 @@ never-dispatched work. Held or unresolved attempts are not repeated. Both CLI
 and SDK inspection read the retained codec and reference without source, worker
 processes, or CAS bytes. PostgreSQL object execution does not admit retries,
 deadlines, attempt cuts, YAML, asset or extended routes, pickle/custom
-decoding, rerun, linked resume, or restore. It does not launch a shared provider
-or authorize cross-host access.
+decoding, rerun, linked resume, or database restore. It does not launch a shared
+provider or authorize cross-host access.
 
 [Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
 uses the same tagged JSON plan and CAS with a complete placement file in place
 of `--workers`. Replacement checks required queued input bytes outside SQL and
 compares the observed task cut in the policy CAS transaction. The new worker
 registrations apply to future admissions; existing attempts retain their fences.
+[Artifact restore](../../runbooks/ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
+can reinstall exact bytes for an accepted placed JSON object from an independent
+copy, using read-only SQL and without source or a placement file.
 
 See the [source-built fixture](../../../benchmarks/ordinary-postgres-microbatch.md#source-built-strict-json-v1-successor-boundary).
 

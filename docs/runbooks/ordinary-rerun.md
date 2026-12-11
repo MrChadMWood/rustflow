@@ -278,13 +278,17 @@ tasks. The [local PostgreSQL variant](postgres-preview.md#use-bounded-local-byte
 uses the same local bytes. There is no remote artifact path.
 
 The command also restores an accepted built-in JSON v1 object in a configured
-SQLite Python run. Use the original database and CAS root. The retained codec
-limits the backup read, and the acknowledgement uses `object` containing the
-exact `artifact` and `codec` fields from `inspect`. The command does not decode
-the backup or change placement. Supply the exact original source and current
-policy revision separately to [resume the placed DAG](local-preview.md#place-a-python-json-object-graph).
-Object restoration here is Linux SQLite configured JSON only; it does not
-enable linked recomputation or any other codec.
+Python run on SQLite or dedicated Unix-socket PostgreSQL. Use the original
+database and same-host CAS root. For PostgreSQL use `--postgres` instead of
+`--db original.sqlite` (SDK: replace the database argument with
+`postgres=True`). The retained codec limits the backup read, and the
+acknowledgement uses `object` containing the exact `artifact` and `codec`
+fields from `inspect`. Restore needs no source or placement file and does
+not decode the backup or change placement. Supply the exact original source
+and current policy revision separately to
+[resume the placed DAG](local-preview.md#place-a-python-json-object-graph).
+This object restoration is limited to configured local JSON v1; it does not
+enable linked recomputation, other codecs, or shared providers.
 
 ### Recompute instead of restoring
 
