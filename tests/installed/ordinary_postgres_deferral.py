@@ -1,4 +1,4 @@
-"""Prove one stock Python checkpoint root on dedicated PostgreSQL Unix sockets."""
+"""Prove one stock authored checkpoint root on dedicated PostgreSQL Unix sockets."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -62,25 +62,62 @@ def wait_for(timestamp):
 
 
 class Case:
-    def __init__(self, pg, db, *, delay=3000, budget=14000, continuation="pass", placed=False):
+    def __init__(self, pg, db, *, delay=3000, budget=14000, continuation="pass",
+                 placed=False, yaml=False):
         self.pg, self.db = pg, db
         self.cwd = pg.root / db
         self.cwd.mkdir()
         self.source = self.cwd / "dag.py"
         self.placement = self.cwd / "placement.json" if placed else None
+        self.manifest = self.cwd / "dag.yaml" if yaml else None
         self.cutoff = None if budget is None else now_ms() + budget
-        self.source.write_text(
+        source = (
             SOURCE.replace("CUTOFF_OPTION", "" if self.cutoff is None else
                            f", deadline_at_ms={self.cutoff}")
-            .replace("DELAY_MS", str(delay)).replace("CONTINUATION", continuation),
-            encoding="utf-8",
+            .replace("DELAY_MS", str(delay)).replace("CONTINUATION", continuation)
         )
+        if self.manifest is not None:
+            source = "\n".join(line for line in source.split("\n") if not line.startswith("@task"))
+            source = source.replace("import defer, task", "import defer")
+            manifest = """schema_version: 1
+dag_id: checkpoint
+producers:
+  poll:
+    callable: tasks.poll
+    deferral: checkpoint_v1
+  dependent:
+    callable: tasks.dependent
+    inputs:
+      left: {task: poll, output: result}
+      right: {task: poll, output: result}
+    after: [z_independent]
+  z_independent:
+    callable: tasks.z_independent
+"""
+            if self.cutoff is not None:
+                manifest = manifest.replace("    deferral: checkpoint_v1\n",
+                                            f"    deferral: checkpoint_v1\n    deadline_at_ms: {self.cutoff}\n")
+            self.manifest.write_text(manifest, encoding="utf-8")
+        self.source.write_text(source, encoding="utf-8")
         pg.sql("postgres", f"CREATE DATABASE {db}")
         self.env = pg.flow_env(db)
 
     def args(self, verb):
         workers = ["--workers", "1"] if self.placement is None else ["--placement", self.placement]
-        return [self.pg.flow, verb, self.source, "--postgres", *workers]
+        yaml = [] if self.manifest is None else ["--yaml", self.manifest]
+        return [self.pg.flow, verb, self.source, "--postgres", *workers, *yaml]
+
+    def refuse_retry(self):
+        if self.manifest is None:
+            path = self.source
+            change = lambda text: text.replace('@task(deferral=', '@task(retry={"delay_ms": 1}, deferral=')
+        else:
+            path = self.manifest
+            change = lambda text: text.replace("    deferral:", "    retry: {delay_ms: 1}\n    deferral:")
+        exact = path.read_text()
+        path.write_text(change(exact))
+        self.call("resume", 2)
+        path.write_text(exact)
 
     def call(self, verb, code=0, *, env=None):
         args = (self.args(verb) if verb in ("run", "resume") else
@@ -125,8 +162,8 @@ class Case:
         return evidence, writer
 
 
-def check_reopen(pg):
-    case = Case(pg, "checkpoint_race")
+def check_reopen(pg, *, yaml=False):
+    case = Case(pg, "checkpoint_race", yaml=yaml)
     first = case.call("run", 1)
     evidence, writer = case.deferred()
     assert first["dependent"] == {"status": "pending"}
@@ -141,10 +178,14 @@ def check_reopen(pg):
     authored = case.source.read_text()
     case.source.write_text(authored.replace("return 42", "return 99"))
     case.call("resume", 2)
-    case.source.write_text(authored.replace('@task(deferral=', '@task(retry={"delay_ms": 1}, deferral='))
-    case.call("resume", 2)
-    assert pg.snapshot(case.db) == native_before
     case.source.write_text(authored)
+    case.refuse_retry()
+    if case.manifest is not None:
+        manifest = case.manifest.read_text()
+        case.manifest.write_text(manifest + "# crossed manifest\n")
+        case.call("resume", 2)
+        case.manifest.write_text(manifest)
+    assert pg.snapshot(case.db) == native_before
     wait_for(evidence[3])
     with ThreadPoolExecutor(max_workers=2) as contenders:
         reports = list(contenders.map(lambda _: case.call("resume"), range(2)))
@@ -183,8 +224,8 @@ def check_committed_reply_loss(pg):
     assert (case.cwd / "first.effect").read_bytes() == b"once\n"
 
 
-def check_loss_cutoff_and_cancel(pg):
-    case = Case(pg, "checkpoint_worker_loss", delay=500, budget=5500, continuation=LOSS)
+def check_loss_cutoff_and_cancel(pg, *, yaml=False):
+    case = Case(pg, "checkpoint_worker_loss", delay=500, budget=5500, continuation=LOSS, yaml=yaml)
     assert case.call("run", 1)["z_independent"]["value"] is False
     evidence, writer = case.deferred()
     wait_for(evidence[3])
@@ -205,7 +246,7 @@ def check_loss_cutoff_and_cancel(pg):
     assert case.checkpoint() == evidence
     assert (case.cwd / "poll.effect").read_bytes() == b"once\n"
 
-    missed = Case(pg, "checkpoint_missed_cutoff", delay=700, budget=2200)
+    missed = Case(pg, "checkpoint_missed_cutoff", delay=700, budget=2200, yaml=yaml)
     missed.call("run", 1)
     evidence, writer = missed.deferred()
     wait_for(missed.cutoff)
@@ -214,7 +255,7 @@ def check_loss_cutoff_and_cancel(pg):
     }
     assert missed.attempts() == [writer] and missed.checkpoint() == evidence
 
-    waiting = Case(pg, "checkpoint_cancel")
+    waiting = Case(pg, "checkpoint_cancel", yaml=yaml)
     waiting.call("run", 1)
     evidence, writer = waiting.deferred()
     pg.command("cancel waiting", [pg.flow, "cancel", "poll", "--postgres"],
@@ -279,8 +320,8 @@ def race_placed_resume(case):
                 lock.wait(timeout=5)
 
 
-def check_placed(pg):
-    case = Case(pg, "checkpoint_placed", delay=6000, budget=None, placed=True)
+def check_placed(pg, *, yaml=False):
+    case = Case(pg, "checkpoint_placed", delay=6000, budget=None, placed=True, yaml=yaml)
 
     def place(*slots, expected=None):
         policy = {"profiles": {name: {"capabilities": ["checkpoint"]} for name in slots},
@@ -316,9 +357,18 @@ def check_placed(pg):
     case.call("resume", 2)  # policy acknowledgement crossed by the replacement
     authored = case.source.read_text()
     place("first", "second", expected=2)
-    for unsupported in ('retry={"delay_ms": 1}, ', f"deadline_at_ms={now_ms() + 60_000}, "):
-        case.source.write_text(authored.replace("@task(deferral=", f"@task({unsupported}deferral="))
+    case.refuse_retry()
+    if case.manifest is None:
+        case.source.write_text(authored.replace("@task(deferral=",
+                              f"@task(deadline_at_ms={now_ms() + 60_000}, deferral="))
         case.call("resume", 2)
+    else:
+        manifest = case.manifest.read_text()
+        case.manifest.write_text(manifest.replace("    deferral:", "    deadline_at_ms: 1\n    deferral:"))
+        case.call("resume", 2)
+        case.manifest.write_text(manifest + "# crossed manifest\n")
+        case.call("resume", 2)
+        case.manifest.unlink()
     case.source.write_text(authored + "\n# crossed source\n")
     case.call("resume", 2)
     case.source.unlink()
@@ -335,6 +385,8 @@ def check_placed(pg):
     assert pg.snapshot(case.db) == before, "refusal or passive read changed native authority"
 
     case.source.write_text(authored)
+    if case.manifest is not None:
+        case.manifest.write_text(manifest)
     place("first", "second", expected=2)
     wait_for(evidence[3])
     finished = race_placed_resume(case)
@@ -362,6 +414,7 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     parser.add_argument("--placed", action="store_true", help="run only the configured checkpoint journey")
+    parser.add_argument("--yaml", action="store_true", help="use ordinary YAML authoring")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
@@ -372,11 +425,12 @@ def main():
         pg.install(wheel)
         with pg.server(args.image) as version:
             if args.placed:
-                check_placed(pg)
+                check_placed(pg, yaml=args.yaml)
             else:
-                check_reopen(pg)
-                check_committed_reply_loss(pg)
-                check_loss_cutoff_and_cancel(pg)
+                check_reopen(pg, yaml=args.yaml)
+                if not args.yaml:
+                    check_committed_reply_loss(pg)
+                check_loss_cutoff_and_cancel(pg, yaml=args.yaml)
     print(f"PASS PostgreSQL {version} authored checkpoint: {wheel}")
 
 

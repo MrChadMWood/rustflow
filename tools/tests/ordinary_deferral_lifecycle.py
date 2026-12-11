@@ -54,6 +54,7 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.db, self.source, self.gate = (
             root / "native.sqlite", root / "tasks.py", root / "succeed"
         )
+        self.manifest = None
 
     def author(self, *, delay=3000, budget=18000, mutate=lambda code: code):
         cutoff = now_ms() + budget
@@ -65,6 +66,31 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.source.write_text(mutate(text), encoding="utf-8")
         return cutoff
 
+    def author_yaml(self, *, placed=False, **options):
+        cutoff = self.author(**options)
+        source = self.source.read_text().replace("import RetryTask, task", "import RetryTask")
+        source = re.sub(r"^@task(?:\([\s\S]*?\))?\n", "", source, flags=re.MULTILINE)
+        self.source.write_text(source)
+        self.manifest = self.source.with_suffix(".yaml")
+        manifest = """schema_version: 1
+dag_id: checkpoint
+producers:
+  poll:
+    callable: tasks.poll
+    deferral: checkpoint_v1
+  dependent:
+    callable: tasks.dependent
+    inputs:
+      answer: {task: poll, output: result}
+  z_independent:
+    callable: tasks.z_independent
+"""
+        if not placed:
+            manifest = manifest.replace("    deferral: checkpoint_v1\n",
+                                        f"    deferral: checkpoint_v1\n    deadline_at_ms: {cutoff}\n")
+        self.manifest.write_text(manifest)
+        return cutoff
+
     def argv(self, verb, *, python=sys.executable):
         return [
             _ENGINE, verb, "--db", str(self.db),
@@ -72,7 +98,9 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         ]
 
     def plan(self):
-        return local._encode(local._execution_plan(self.source, allow_deferral=True))
+        return local._encode(local._execution_plan(
+            self.source, yaml=self.manifest, allow_deferral=True,
+        ))
 
     def cli(self, verb, code, *, frame=None, placement=None):
         if frame is None:
@@ -84,6 +112,8 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
                 args.extend(("--placement", placement))
             elif verb != "inspect":
                 args.extend(("--workers", "1"))
+            if self.manifest is not None and verb != "inspect":
+                args.extend(("--yaml", self.manifest))
         else:
             args = self.argv(verb)
         result = subprocess.run(
@@ -419,7 +449,13 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         self.assertEqual(self.read("SELECT task FROM accepted"), [("z_independent",)])
 
     def test_killed_controller_after_private_claim_is_held_not_replayed(self):
-        cutoff = self.author(
+        self.check_lost_continuation(self.author)
+
+    def test_yaml_killed_controller_after_private_claim_is_held_not_replayed(self):
+        self.check_lost_continuation(self.author_yaml)
+
+    def check_lost_continuation(self, author):
+        cutoff = author(
             delay=500, budget=4500,
             mutate=lambda text: "import time\n" + text.replace("    return 42", "    time.sleep(2)\n    return 42"),
         )
@@ -453,6 +489,102 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
                          [(1, "deferred"), (2, "held")])
         self.assertEqual(self.read("SELECT task FROM accepted"), [("z_independent",)])
         self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
+
+    def test_yaml_exact_pins_and_one_continuation_with_and_without_placement(self):
+        for placed in (False, True):
+            with self.subTest(placed=placed):
+                self.db = self.db.with_name(f"yaml-{placed}.sqlite")
+                self.author_yaml(placed=placed)
+                self.gate.touch()
+                path, policy = self.placement("initial") if placed else (None, None)
+                with self.assertRaises(local.LocalRunIncomplete) as initial:
+                    local.run(self.source, self.db, yaml=self.manifest, placement=policy)
+                first = initial.exception.report["tasks"]
+                journal = self.read("SELECT * FROM ordinary_deferral")
+                original = self.placed_attempts() if placed else self.read(
+                    "SELECT epoch,id,state FROM attempt WHERE task='poll' ORDER BY epoch")
+                wake = first["poll"]["eligible_at_ms"]
+                self.assertIs(first["z_independent"]["value"], False)
+                self.assertLess(now_ms(), wake)
+                if placed:
+                    path, _ = self.placement("early", 1)
+                self.assertEqual(self.cli("resume", 1, placement=path), first)
+                if placed:
+                    self.assertEqual(self.placed_attempts(), original)
+                    path, _ = self.placement("replacement", 2)
+                before = self.authority()
+                for pinned in (self.source, self.manifest):
+                    exact = pinned.read_bytes()
+                    pinned.write_bytes(exact + b"\n# crossed bytes\n")
+                    self.cli("resume", 2, placement=path)
+                    pinned.write_bytes(exact)
+                self.assertEqual(self.authority(), before)
+                wait_for(wake)
+                if placed:
+                    final = self.cli("resume", 0, placement=path)
+                    attempts = self.placed_attempts()
+                    self.assertEqual(attempts[:1], original)
+                    self.assertEqual([row[2:5] for row in attempts],
+                                     [("deferred", 1, "initial"), ("accepted", 3, "replacement")])
+                    path, _ = self.placement("last", 3)
+                else:
+                    with ThreadPoolExecutor(2) as peers:
+                        final, other = peers.map(lambda _: self.cli("resume", 0), range(2))
+                    self.assertEqual(final, other)
+                    self.assertEqual(self.read(
+                        "SELECT epoch,id,state FROM attempt WHERE task='poll' AND epoch=1"), original)
+                self.assertEqual(final["dependent"]["value"], 43)
+                self.assertEqual(self.cli("resume", 0, placement=path), final)
+                self.assertEqual(self.read("SELECT epoch,state FROM attempt WHERE task='poll' ORDER BY epoch"),
+                                 [(1, "deferred"), (2, "accepted")])
+                self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
+                self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
+
+    def test_yaml_checkpoint_authoring_is_passive_and_refuses_unsupported_variants(self):
+        self.author_yaml(placed=True)
+        manifest = self.manifest.read_text()
+        source = self.source.read_text()
+        effect = self.db.with_suffix(".effect")
+        self.source.write_text(source.replace("    if checkpoint is None:",
+                              f"    Path({str(effect)!r}).touch()\n    if checkpoint is None:"))
+        plan = local.plan(self.source, yaml=self.manifest)
+        self.assertIn({"name": "poll", "inputs": {}, "deferral": "checkpoint_v1"}, plan["tasks"])
+        self.assertFalse(effect.exists())
+        self.assertFalse(self.db.exists())
+        self.source.write_text(source)
+        for crossed in (
+            manifest.replace("checkpoint_v1", "true"),
+            manifest.replace("checkpoint_v1", "checkpoint_v2"),
+            manifest.replace("    deferral:", "    after: [z_independent]\n    deferral:"),
+            manifest.replace("    deferral:",
+                             "    inputs: {value: {task: z_independent, output: result}}\n    deferral:"),
+            manifest.replace("    callable: tasks.z_independent",
+                             "    callable: tasks.z_independent\n    deferral: checkpoint_v1"),
+            manifest.replace("    deferral:", "    output_codec: json\n    deferral:"),
+            manifest.replace("    deferral:", "    loss_policy: retry_safe\n    deferral:"),
+            manifest.replace("    inputs:\n      answer: {task: poll, output: result}",
+                             "    after: [poll]\n    trigger_rule: all_done"),
+        ):
+            self.manifest.write_text(crossed)
+            self.assertIn(b"YAML_INVALID_DEFERRAL", self.cli("run", 2))
+        self.manifest.write_text(manifest)
+        for crossed in ("def poll(checkpoint):", "async def poll(*, checkpoint):",
+                        "@task\ndef poll(*, checkpoint):"):
+            self.source.write_text(source.replace("def poll(*, checkpoint):", crossed))
+            self.assertIn(b"Python line", self.cli("run", 2))
+        self.source.write_text(source)
+        for options in ({"artifact_root": self.db.parent}, {"max_attempts": 1}):
+            with self.assertRaisesRegex(ValueError, "deferral requires a supported scalar"):
+                local.run(self.source, self.db, yaml=self.manifest, **options)
+        with self.assertRaisesRegex(ValueError, "deferral requires a supported scalar"):
+            local.rerun(self.source, from_db=self.db, tasks=["poll"], dry_run=True,
+                        yaml=self.manifest)
+        with self.assertRaisesRegex(ValueError, "deferral requires a supported scalar"):
+            local.resume_linked(self.source, self.db, yaml=self.manifest)
+        with self.assertRaisesRegex(ValueError, "YAML execution does not support repair"):
+            local.resume_linked(self.source, self.db, yaml=self.manifest, repair_source=self.source)
+        self.assertFalse(self.db.exists())
+        self.assertFalse(effect.exists())
 
     def test_plain_dag_shares_stock_format_and_old_versions_are_refused(self):
         self.source.write_text(

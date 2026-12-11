@@ -65,8 +65,7 @@ plan check before task dispatch, even if the displayed graph is unchanged.
 For a YAML DAG using [configured placement](ordinary-yaml.md#explain-and-configure-placement),
 add the complete replacement `--placement FILE` with the current `expected_revision`.
 For [YAML JSON](ordinary-yaml.md#pass-an-ordinary-json-result-by-name), also
-pass the original `--artifact-root`. YAML resume does not support deferral
-or linked repair.
+pass the original `--artifact-root`. YAML resume does not support linked repair.
 
 The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
 or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the
@@ -80,7 +79,7 @@ and cross-host continuation are out of scope.
 ## Resume an authored checkpoint
 
 With stock Linux SQLite or a dedicated PostgreSQL Unix-socket database, one
-scalar Python root can return a durable checkpoint and release
+scalar root can return a durable checkpoint and release
 its worker slot. Save this trusted example as `poll.py`:
 
 ```python
@@ -107,26 +106,31 @@ flow inspect --db poll.sqlite
 flow resume poll.py --db poll.sqlite
 ```
 
+To [declare the same checkpoint in YAML](ordinary-yaml.md#defer-one-ordinary-scalar-root),
+use `deferral: checkpoint_v1` with an unadorned `def poll(*, checkpoint)`
+and pass `--yaml dag.yaml` on run and resume.
+
 For PostgreSQL, use `--postgres` in place of `--db poll.sqlite` for all
 three commands, with the same [dedicated socket configuration](postgres-preview.md)
 and database. In the SDK, use `postgres=True`.
 
 The waiting report includes `status: deferred` and the absolute
 `eligible_at_ms`; it never includes checkpoint bytes. Resume uses the original
-source. A successful continuation releases the dependent with value `43`.
+source and, for YAML, the original manifest. A successful continuation in the
+Python example releases the dependent with value `43`.
 The corresponding SDK calls are `flow_sdk.local.run`, `inspect`, and `resume`.
 
 Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
 Only the first dispatch may defer. SQLite classified retries after deferral
 keep the same checkpoint and use their own eligibility times. The dedicated
-PostgreSQL checkpoint route requires a Python DAG without classified retry
+PostgreSQL checkpoint route requires a scalar DAG without classified retry
 or RetrySafe, typed configuration, or an artifact store. Cancellation can
-end a waiting continuation. Unconfigured scalar Python runs support one or
+end a waiting continuation. Unconfigured scalar runs support one or
 two local workers, and any original absolute cutoff still applies.
 
 For [configured placement](ordinary-placement.md#activate-placement),
 pass `--placement placement.json` on run and a replacement with the current
-`expected_revision` on resume. Keep the exact Python source and bound task
+`expected_revision` on resume. Keep the exact source, any YAML manifest, and bound task
 requirements. Early replacement leaves the deferred task at its original wake;
 independent eligible tasks can still run. The checkpoint's writer retains its
 original placement revision. A due continuation needs a fresh native attempt
@@ -152,6 +156,7 @@ From the matching checkout, pass the composed wheel from outside the checkout:
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_resume.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --placed
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --yaml --placed
 ```
 
 Both invocations install offline in fresh venvs and run outside the checkout.

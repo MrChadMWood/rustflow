@@ -63,6 +63,46 @@ The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
 
+### Defer one ordinary scalar root
+
+Declare `deferral: checkpoint_v1` on one producer with no `inputs` or `after`
+dependencies:
+
+```yaml
+schema_version: 1
+dag_id: checkpoint
+producers:
+  poll:
+    callable: tasks.poll
+    deferral: checkpoint_v1
+```
+
+In `tasks.py`, define an unadorned synchronous function:
+
+```python
+from flow_sdk.local import defer
+
+
+def poll(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=3000, checkpoint=b'{"cursor":7}')
+    assert checkpoint == b'{"cursor":7}'
+    return 42
+```
+
+`flow plan` and `flow list` validate this declaration without executing the
+function. `flow run tasks.py --yaml dag.yaml --db run.sqlite` can stop with
+`status: deferred` and an `eligible_at_ms`. Inspect without the source files;
+at or after eligibility, resume with both exact original files as above.
+For dedicated Unix-socket PostgreSQL, use `--postgres` instead of `--db`.
+
+This uses the [ordinary checkpoint contract](ordinary-resume.md#resume-an-authored-checkpoint),
+including configured placement replacement with the current `expected_revision`.
+It is a scalar run/resume route: the DAG cannot use `all_done`, `RetrySafe`,
+object codecs, or an artifact store. PostgreSQL also refuses classified retry;
+configured scalar placement keeps its existing deadline and retry limits.
+Checkpoint DAGs cannot use repair, linked rerun, or restore.
+
 ### Pass an ordinary JSON result by name
 
 Declare `output_codec: json` on a producer whose Python function returns a

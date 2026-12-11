@@ -29,6 +29,7 @@ pub(crate) enum Projection<'a> {
 /// `{task: upstream, output: result}`. Control dependencies wait for success
 /// by default; a control-only task may opt into `all_done`.
 /// An explicit `output_codec` may select built-in JSON v1 for `result`.
+/// One scalar root may declare `deferral: checkpoint_v1`.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
     validate(source, Projection::Ordinary(source))
@@ -244,6 +245,9 @@ pub(crate) fn project(
         }
         if let Some(codec) = producer.get("output_codec") {
             task["output_codec"] = codec.clone();
+        }
+        if let Some(deferral) = producer.get("deferral") {
+            task["deferral"] = deferral.clone();
         }
         // Omit the established default, including explicit YAML all_success.
         if producer["trigger_rule"] == "all_done" {

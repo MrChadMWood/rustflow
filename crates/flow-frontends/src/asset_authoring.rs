@@ -263,6 +263,7 @@ pub(crate) fn render(
     let mut scalar_all_done = false;
     let mut scalar_deadline = None;
     let mut scalar_loss_policy = None;
+    let mut scalar_deferral = None;
     let mut logical_keys = BTreeSet::new();
     let mut external = Vec::new();
     let mut aliases = Vec::new();
@@ -427,6 +428,7 @@ pub(crate) fn render(
                     "loss_policy",
                     "deadline_at_ms",
                     "output_codec",
+                    "deferral",
                 ]
             } else {
                 &[
@@ -731,6 +733,18 @@ pub(crate) fn render(
         if let Some(codec) = properties.get("output_codec") {
             producer["output_codec"] = crate::ordinary_yaml::output_codec(&codec.node)?;
         }
+        if let Some(deferral) = properties.get("deferral") {
+            let declaration = &deferral.node;
+            if text(declaration).ok() != Some("checkpoint_v1")
+                || scalar_deferral.is_some()
+                || !after.is_empty()
+                || !bindings.is_empty()
+            {
+                return Err(fail(declaration, "YAML_INVALID_DEFERRAL"));
+            }
+            scalar_deferral = Some(declaration);
+            producer["deferral"] = "checkpoint_v1".into();
+        }
         if let Some(branch) = properties.get("branch") {
             let Kind::Scalar(Scalar::Bool(value)) = &branch.node.kind else {
                 return Err(fail(&branch.node, "INVALID_BRANCH_CONTRACT"));
@@ -793,6 +807,15 @@ pub(crate) fn render(
     // The ordinary allowlists above checked the original clauses, including
     // empty declarations that the richer manifest may omit when normalized.
     if let Some(Projection::Ordinary(source)) = projection {
+        if let Some(declaration) = scalar_deferral
+            && (scalar_all_done
+                || scalar_loss_policy.is_some()
+                || lowered
+                    .iter()
+                    .any(|producer| producer.get("output_codec").is_some()))
+        {
+            return Err(fail(declaration, "YAML_INVALID_DEFERRAL"));
+        }
         if scalar_all_done && let Some(deadline) = scalar_deadline {
             return Err(fail(deadline, "YAML_ALL_DONE_WITH_DEADLINE"));
         }

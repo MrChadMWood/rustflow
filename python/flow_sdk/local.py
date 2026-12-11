@@ -389,7 +389,7 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
         if option == "deferral":
             if not allow_deferral:
                 raise _declaration_error(
-                    value, "deferral requires a supported scalar Python run or resume"
+                    value, "deferral requires a supported scalar run or resume"
                 )
             if (
                 option in seen or not isinstance(value, ast.Constant)
@@ -936,7 +936,7 @@ def _yaml_projection(report, raw, digest):
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
-                "output_codec",
+                "output_codec", "deferral",
             }
         ):
             raise invalid
@@ -975,6 +975,10 @@ def _yaml_projection(report, raw, digest):
             if codec["id"] != "json":
                 raise invalid
             tasks[name]["output_codec"] = codec
+        if "deferral" in entry:
+            if entry["deferral"] != "checkpoint_v1":
+                raise invalid
+            tasks[name]["deferral"] = "checkpoint_v1"
         if "trigger_rule" in entry:
             if (
                 entry["trigger_rule"] != "all_done" or inputs or not after or "retry" in entry
@@ -1077,7 +1081,7 @@ def _python_location(error, original_lines=None):
     return ValueError(f"Python: {message}")
 
 
-def _yaml_execution_plan(source, yaml):
+def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
     digest, projected, locations = _authoring_yaml(yaml)
     try:
         original = _read_source(source)
@@ -1134,6 +1138,8 @@ def _yaml_execution_plan(source, yaml):
                 arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
             if "output_codec" in options:
                 arguments.append(f"output_codec={options['output_codec']!r}")
+            if "deferral" in options:
+                arguments.append('deferral="checkpoint_v1"')
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
             generated.extend(text + eol for text in inserts)
             original_lines.extend([number] * len(inserts))
@@ -1141,7 +1147,7 @@ def _yaml_execution_plan(source, yaml):
         original_lines.append(number)
     lowered = "".join(generated)
     try:
-        _, tasks = _plan(lowered)
+        _, tasks = _plan(lowered, allow_deferral=allow_deferral)
     except ValueError as exc:
         raise _python_location(exc, original_lines) from None
     if tasks != projected:
@@ -1369,7 +1375,7 @@ def plan(source, *, yaml=None):
         _, tasks = _plan(_read_source(source), allow_deferral=True)
         entries = _task_entries(tasks)
     else:
-        entries = _yaml_execution_plan(source, yaml)["tasks"]
+        entries = _yaml_execution_plan(source, yaml, allow_deferral=True)["tasks"]
     _reject_subsettable(entries)
     return {
         "version": 1,
@@ -1434,7 +1440,7 @@ def _execution_plan(
     source, *, yaml=None, subset_parameter=None, allow_assets=True, allow_deferral=False, config=None,
 ):
     if yaml is not None:
-        return _yaml_execution_plan(source, yaml)
+        return _yaml_execution_plan(source, yaml, allow_deferral=allow_deferral)
     source = _read_source(source)
     if config is not None:
         # Host authoring only; isolated workers/verifiers load just the lowered plan.
@@ -1618,7 +1624,6 @@ def _run_request(
             command in ("run", "resume")
             and artifact_root is None
             and placement is not None
-            and yaml is None
         ),
         postgres=postgres,
         unconfigured_object_sqlite=(
@@ -3260,7 +3265,7 @@ def resume(
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
     For YAML JSON, pass the original artifact root as well. If placed, pass
     the complete replacement policy with the current expected revision.
-    YAML does not support deferral.
+    For YAML checkpoint deferral, pass the exact original manifest and source.
 
     A due deferral receives its retained checkpoint. With placement, the
     continuation uses the current cohort and the checkpoint keeps its original

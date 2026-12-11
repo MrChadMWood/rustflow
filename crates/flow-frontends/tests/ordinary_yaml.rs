@@ -63,6 +63,23 @@ fn assert_rejected(source: &str, code: &str, pointer: &str, token: &str) {
 }
 
 #[test]
+fn projects_checkpoint_only_on_an_ordinary_scalar_root() {
+    let source = format!("{HEADER}  seed: {{callable: tasks.seed, deferral: checkpoint_v1}}\n");
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([{"name":"seed","inputs":{},"deferral":"checkpoint_v1"}])
+    );
+    assert!(validate_named_yaml(&source).is_err());
+    assert_rejected(
+        &source.replace("checkpoint_v1", "true"),
+        "YAML_INVALID_DEFERRAL",
+        "/producers/seed/deferral",
+        "true",
+    );
+}
+
+#[test]
 fn projects_only_explicit_builtin_json_for_the_ordinary_result() {
     use flow_model::ordinary_object::DEFAULT_OBJECT_BYTES;
 
