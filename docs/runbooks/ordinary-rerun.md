@@ -100,12 +100,13 @@ incomplete execution can still have accepted results. The SDK raises
 If execution exits without a usable report, inspect the target; do not assume
 that no work ran or automatically submit again.
 
-For an [ordinary scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
+For an [ordinary YAML DAG](ordinary-yaml.md#select-tasks-in-a-separate-run), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to dry-run, execution and linked continuation.
 Pass the exact original manifest and Python implementation; editing either
 file is refused before the target is created or tasks are dispatched. Task
-selection and expansion work as above, but YAML cannot be combined with repair,
-asset seeds, artifacts, configured placement or deferral.
+selection and expansion work as above. YAML does not support repair, asset
+seeds, configured placement or deferral on this route. For YAML JSON, use
+an unconfigured SQLite parent and its original `--artifact-root`.
 
 ## Trace a linked target's supplied inputs
 
@@ -142,7 +143,11 @@ not submitted to the target. Their exact receipts are listed in `reused`, and
 Prior managed outputs of selected tasks appear in `recomputed` as history;
 downstream tasks use the new target receipts instead.
 
-If `B` needs a code fix, keep `dag.py` unchanged and put the body-only edit in
+This route also accepts `--yaml dag.yaml` (SDK `yaml="dag.yaml"`). Keep the
+exact original manifest and Python implementation for dry-run, execution,
+and linked resume.
+
+For a Python-authored DAG, if `B` needs a code fix, keep `dag.py` unchanged and put the body-only edit in
 `fixed.py`. Select `B` explicitly, including when selecting its descendants:
 
 ```sh
@@ -361,6 +366,7 @@ python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml
 ```
 
 The journey installs offline in a fresh private venv and runs outside the

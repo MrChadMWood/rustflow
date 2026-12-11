@@ -1514,10 +1514,8 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
-    if yaml is not None and (
-        objects != (artifact_root is not None) or (objects and command not in ("run", "resume"))
-    ):
-        raise ValueError("YAML output_codec requires ordinary run or resume with --artifact-root")
+    if yaml is not None and objects != (artifact_root is not None):
+        raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_json = placement is not None and artifact_root is not None
     if placed_json and (
         not objects or any(
@@ -3288,12 +3286,14 @@ def resume_linked(
     target, the exact repair source used to create it. The target pins the
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
-    For a scalar YAML target, pass its exact original manifest as yaml as well
-    as the exact Python implementation. YAML does not support repair or artifacts.
+    For a YAML target, pass its exact original manifest as yaml as well
+    as the exact Python implementation. Linked YAML JSON is SQLite-only and
+    YAML does not support body repair.
     If artifacts were enabled, pass the same private artifact root used for
     the rerun. Only SQLite plans with built-in JSON codecs support this
-    managed object reuse, including body-only repairs that preserve all codec
-    declarations. Required bytes are verified before continuation.
+    managed object reuse. Python-authored targets can also use body-only
+    repairs that preserve all codec declarations. Required bytes are verified
+    before continuation.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
@@ -3340,9 +3340,10 @@ def rerun(
 ):
     """Select tasks by name or asset key using an ordinary run's exact original source.
 
-    For a scalar YAML parent, pass its exact original manifest as yaml as well
+    For a YAML parent, pass its exact original manifest as yaml as well
     as the exact Python implementation, including for dry runs. Select by task
-    name only; YAML cannot be combined with asset seeds, repair or artifacts.
+    name only; YAML cannot be combined with asset seeds or repair. A YAML JSON
+    parent must be unconfigured SQLite and use the original local artifact root.
 
     With postgres=True, the native engine reads RUSTFLOW_POSTGRES_DSN for the
     parent. Pass dry_run=True or name a separate precreated, empty database on

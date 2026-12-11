@@ -57,14 +57,16 @@ For a linked target created by `flow rerun`, use
 [`flow resume-linked`](ordinary-rerun.md#continue-a-linked-target-after-runner-exit)
 instead. Ordinary `resume` deliberately refuses linked targets.
 
-For an [ordinary scalar YAML run](ordinary-yaml.md), keep the exact original
+For an [ordinary YAML run](ordinary-yaml.md), keep the exact original
 implementation **and** manifest bytes. Use
 `flow resume tasks.py --yaml dag.yaml --db run.sqlite` or add `yaml="dag.yaml"`
 to the SDK call below. A change in either file is refused by the same native
 plan check before task dispatch, even if the displayed graph is unchanged.
 For a YAML DAG using [configured placement](ordinary-yaml.md#explain-and-configure-placement),
 add the complete replacement `--placement FILE` with the current `expected_revision`.
-YAML resume does not support artifacts, deferral or linked repair.
+For [YAML JSON](ordinary-yaml.md#pass-an-ordinary-json-result-by-name), also
+pass the original `--artifact-root`. YAML resume does not support deferral
+or linked repair.
 
 The SDK equivalent is `flow_sdk.local.resume("dag.py", db="run.sqlite", workers=1)`
 or `flow_sdk.local.resume("dag.py", postgres=True, workers=1)`. It returns the

@@ -126,16 +126,18 @@ def check_scope(case):
         *case.authoring, *(["--postgres"] if case.pg else ["--from-db", case.db]),
         "--artifact-root", case.cas, "--task", "z_consumer", "--dry-run",
     ]
-    scope_error = "YAML output_codec requires ordinary run or resume with --artifact-root"
-    for verb, args, error in (
-        ("run", [*case.authoring, *case.storage], scope_error),
+    refused = [
+        ("run", [*case.authoring, *case.storage],
+         "YAML requires --artifact-root exactly when output_codec is declared"),
         ("run", [*case.execution, "--placement", placement, "--max-attempts", "1"],
          "without --max-attempts" if not case.pg else "no --max-attempts"),
-        ("resume-linked", case.execution, scope_error),
-        ("rerun", rerun, scope_error),
         ("rerun", [*rerun, "--repair-source", python, "--repair-task", "z_consumer"],
          "YAML execution does not support repair"),
-    ):
+    ]
+    if case.pg:
+        error = "linked output_codec requires SQLite built-in JSON"
+        refused.extend([("resume-linked", case.execution, error), ("rerun", rerun, error)])
+    for verb, args, error in refused:
         assert not case.cli(
             "unsupported YAML JSON composition", verb, *args, code=2, error=error,
         ).strip()
@@ -272,6 +274,22 @@ def check_failure_before_body(case, fault):
     case.check_offline(report)
 
 
+def check_placed_parent(case):
+    placement = case.cwd / "placement.json"
+    placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
+    (case.cwd / "release").touch()
+    case.report("run", *case.execution, "--placement", placement)
+    before = case.snapshot()
+    target = case.cwd / "linked.sqlite"
+    rerun = ["rerun", *case.authoring, "--from-db", case.db, "--task", "z_consumer",
+             "--artifact-root", case.cas]
+    for target_args in (["--dry-run"], ["--db", target]):
+        assert not case.cli("placed YAML parent refuses selection", *rerun, *target_args,
+                            code=2, error="configured placement is supported").strip()
+        assert case.snapshot() == before and not list(case.cwd.glob("linked.sqlite*"))
+        case.effects("a_producer", "b_held", "late_return", "z_consumer", "zz_independent")
+
+
 def check_journey(journey, *, postgres):
     case = ObjectCase(journey, "json_replace", postgres)
     check_scope(case)
@@ -280,6 +298,8 @@ def check_journey(journey, *, postgres):
     faults = ("encode",) if postgres else ("encode", "missing", "corrupt")
     for fault in faults:
         check_failure_before_body(ObjectCase(journey, f"json_{fault}", postgres), fault)
+    if not postgres:
+        check_placed_parent(ObjectCase(journey, "json_placed", postgres))
 
 
 def main():

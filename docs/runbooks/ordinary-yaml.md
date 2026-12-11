@@ -95,8 +95,8 @@ with both files and the CAS offline. A failed producer or a missing or
 corrupt required blob prevents the consumer body from running.
 
 YAML JSON is available on `run` and `resume`, with or without configured
-placement. Linked rerun/repair, named output slots, pickle, and custom codecs
-are outside this route.
+placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
+YAML does not support body repair, named output slots, pickle, or custom codecs.
 
 ### Explain and configure placement
 
@@ -275,9 +275,25 @@ does not reset failures, cancellations or holds. Use `yaml="dag.yaml"` with
 `flow_sdk.local.rerun` and `flow_sdk.local.resume_linked` as well. The same
 scalar path works on [local PostgreSQL](postgres-preview.md#rerun-named-tasks-in-a-separate-database).
 
-Each producer names a matching top-level function without decorators. The
-scalar linked route supports `result` with an ordinary `None`, Boolean, or
-signed 64-bit integer value. It does not support repair, materialization,
-artifacts, assets (including selection seeds), deferral,
-mapped inputs, or prepared projects. Existing
-Python-authored routes are unchanged.
+For an unconfigured SQLite YAML JSON parent, use the original private CAS
+on all three commands. For example, select `b` and its descendants in
+`a → b → c`:
+
+```sh
+flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task b --include-downstream \
+  --artifact-root "$CAS" --dry-run
+flow rerun tasks.py --yaml dag.yaml --from-db run.sqlite --task b --include-downstream \
+  --artifact-root "$CAS" --db selected.sqlite
+flow resume-linked tasks.py --yaml dag.yaml --db selected.sqlite --artifact-root "$CAS"
+```
+
+The dry run shows the accepted `a` receipt, its retained object reference,
+and the original codec descriptor. Only `b` and `c` run in the target; `a`
+and any independent tasks stay in the parent. After target admission the
+parent database can be offline. Keep both original authoring files and the
+same CAS. Changed authoring or codec pins, or missing or corrupt required
+bytes, refuse before target creation or continuation dispatch.
+
+Linked YAML JSON is SQLite-only; configured parents are outside this route.
+YAML linked execution does not support repair, materialization, assets,
+deferral, mapped inputs, or prepared projects.

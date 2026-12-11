@@ -43,18 +43,42 @@ def c(upstream):
     return upstream["count"]
 '''
 
+D = '''
+@task
+def d():
+    with Path("d.effect").open("a") as effect:
+        effect.write("d\\n")
+    return False
+'''
+
+MANIFEST = """\
+schema_version: 1
+dag_id: selected_json
+producers:
+  a: {callable: tasks.a, output_codec: {id: json, max_bytes: 400000}}
+  b:
+    callable: tasks.b
+    inputs: {upstream: {task: a, output: result}}
+    output_codec: json
+  c:
+    callable: tasks.c
+    inputs: {upstream: {task: b, output: result}}
+    after: [a]
+  d: {callable: tasks.d}
+"""
+
 SDK = '''
 import json, sys
 from flow_sdk import local
 
-operation, source, db, cas = sys.argv[1:]
+operation, source, db, cas, yaml = sys.argv[1:]
 if operation == "inspect":
     report = local.inspect(db)
 elif operation == "dry":
     report = local.rerun(source, db, ["b"], include_downstream=True,
-                         dry_run=True, artifact_root=cas)
+                         dry_run=True, artifact_root=cas, yaml=yaml or None)
 else:
-    report = local.resume_linked(source, db, artifact_root=cas)
+    report = local.resume_linked(source, db, artifact_root=cas, yaml=yaml or None)
 print(json.dumps(report))
 '''
 
@@ -106,9 +130,62 @@ def corrupt(path, original):
     path.chmod(0o400)
 
 
-def journey(root, flow, python, env):
+def accepted_attempt(db, task):
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        [attempt] = conn.execute(
+            "SELECT id FROM attempt JOIN accepted USING (run, revision, task, epoch) "
+            "WHERE task = ? AND succeeded", (task,),
+        ).fetchone()
+    return attempt
+
+
+def check_ancestry(invoke, flow, target, parent_facts, a_attempt):
+    identity, run, revision, parent_receipts = parent_facts
+    target_identity, target_run, target_revision, receipts = facts(target)
+    c_attempt = accepted_attempt(target, "c")
+    selector = [flow, "catalog", "ordinary-upstream", target, "c"]
+    reply = invoke("offline linked DATA ancestry", [*selector, c_attempt])
+    ancestry = reply["ancestry"]
+    require(reply["scope"] == "ORDINARY_ACCEPTED_TASK_DATA"
+            and ancestry["deployment"] == target_identity
+            and ancestry["root"] == dict(run=target_run, revision=target_revision, task="c"),
+            "ancestry lost the exact target")
+    require(ancestry["edges"] == [
+        dict(consumer="c", input="upstream", upstream="b", upstream_scope="target"),
+        dict(consumer="b", input="upstream", upstream="a", upstream_scope="retained-parent"),
+    ], "wrong named DATA edges")
+    require(ancestry["parent"] == dict(
+        deployment=identity, revision=revision,
+        nodes=[dict(invocation=dict(run=run, revision=revision, task="a"),
+                    deployment=identity, attempt=a_attempt, epoch=1, **parent_receipts["a"])],
+    ), "ancestry replaced the original A pin")
+    require([node["task"] for node in ancestry["nodes"]] == ["c", "b"]
+            and ancestry["nodes"][0]["retained_control_only"] == ["a"],
+            "ancestry traversed a control-only dependency")
+    for node in ancestry["nodes"]:
+        task = node["task"]
+        require(node["deployment"] == target_identity
+                and node["attempt"] == accepted_attempt(target, task)
+                and {key: node[key] for key in receipts[task]} == receipts[task],
+                "ancestry did not use the exact target receipt")
+    invoke("refuse crossed target attempt", [*selector, a_attempt], code=2)
+
+
+def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
     source, parent, target, cas = (root / name for name in ("dag.py", "parent.db", "target.db", "cas"))
-    source.write_text(SOURCE)
+    text = SOURCE + D
+    manifest = source.with_suffix(".yaml") if yaml else None
+    if manifest:
+        text = "".join(line for line in text.splitlines(keepends=True)
+                       if not line.startswith(("@task", "from flow_sdk.local import task")))
+        manifest.write_text(MANIFEST)
+    if failed_parent:
+        text = text.replace('    return {"key": upstream["key"], "count":',
+                            '    if Path("fail-b").exists():\n        raise RuntimeError("fixture failure")\n'
+                            '    return {"key": upstream["key"], "count":')
+        (root / "fail-b").touch()
+    source.write_text(text)
+    authoring = [source, "--yaml", manifest] if manifest else [source]
     live = root / "live"
     live.write_text("original")
     cas.mkdir(mode=0o700)
@@ -121,41 +198,71 @@ def journey(root, flow, python, env):
         return json.loads(stdout)
 
     artifact_args = ["--artifact-root", cas]
-    original = invoke("run parent", [flow, "run", source, "--db", parent, *artifact_args])
+    original = invoke("run parent", [flow, "run", *authoring, "--db", parent, *artifact_args],
+                      code=int(failed_parent))
+    require(original["tasks"]["d"]["value"] is False, "independent D did not progress")
+    if failed_parent:
+        (root / "fail-b").unlink()
+        require(original["tasks"]["b"]["status"] == "failed"
+                and original["tasks"]["c"] == {"status": "blocked"}, "parent did not retain B's failure")
     a_obj = original["tasks"]["a"]["object"]
     require(int(a_obj["artifact"]["byte_count"]) > 300_000, "A used only a small artifact")
-    identity, run, revision, parent_receipts = facts(parent)
+    parent_facts = facts(parent)
+    identity, run, revision, parent_receipts = parent_facts
+    a_attempt = accepted_attempt(parent, "a")
     parent_bytes = snapshot(parent)
     imports = (root / "source-imports").read_bytes()
     live.write_text("changed")
-    rerun = [flow, "rerun", source, "--from-db", parent, "--task", "b", "--include-downstream", *artifact_args]
+    rerun = [flow, "rerun", *authoring, "--from-db", parent, "--task", "b", "--include-downstream", *artifact_args]
     launch = [*rerun, "--db", target, "--max-attempts", "1"]
-    resume = [flow, "resume-linked", source, "--db", target, *artifact_args]
+    resume = [flow, "resume-linked", *authoring, "--db", target, *artifact_args]
     sdk = [python, "-I", "-c", SDK]
+    yaml_arg = manifest or ""
     dry = invoke("dry run", [*rerun, "--dry-run"])
-    require(invoke("SDK dry run", [*sdk, "dry", source, parent, cas]) == dry, "SDK lost metadata")
+    require(invoke("SDK dry run", [*sdk, "dry", source, parent, cas, yaml_arg]) == dry, "SDK lost metadata")
     lineage = dry["rerun"]
     require(lineage["parent"] == identity and lineage["parent_revision"] == revision, "wrong parent")
     require(lineage["selected"] == ["b", "c"], "wrong target selection")
     require(lineage["reused"] == {name: {"a": parent_receipts["a"]} for name in ("b", "c")}, "wrong receipt")
     require(lineage["retained_objects"] == {"a": a_obj["artifact"]}, "wrong inherited reference")
     require(lineage["objects"]["outputs"] == {
-        name: original["tasks"][name]["object"]["codec"] for name in ("a", "b")
+        "a": a_obj["codec"],
+        "b": {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024},
     }, "wrong codec pins")
+    previous_b = {} if failed_parent else {
+        "b": {**parent_receipts["b"], "artifact": original["tasks"]["b"]["object"]["artifact"]},
+    }
+    require(lineage.get("recomputed", {}) == previous_b, "wrong prior B history")
 
-    source.write_text(SOURCE.replace("400000", "400001"))
-    invoke("refuse changed codec declaration", launch, code=2)
-    source.write_text(SOURCE)
+    def refuse_drift(argv):
+        if manifest:
+            manifest.write_text(MANIFEST + "\n# changed exact YAML bytes\n")
+            invoke("refuse changed manifest identity", argv, code=2)
+            manifest.write_text(MANIFEST.replace("400000", "400001"))
+            invoke("refuse changed YAML codec declaration", argv, code=2)
+            manifest.write_text(MANIFEST)
+            source.write_text(text.replace("300000", "300001", 1))
+            invoke("refuse changed Python body", argv, code=2)
+        else:
+            source.write_text(text.replace("400000", "400001"))
+            invoke("refuse changed codec declaration", argv, code=2)
+        source.write_text(text)
+
+    refuse_drift(launch)
     a_blob = blob(cas, a_obj["artifact"])
     a_bytes = a_blob.read_bytes()
     corrupt(a_blob, a_bytes)
     invoke("dry run refuses corrupt inherited object", [*rerun, "--dry-run"], code=2)
     invoke("refuse same-length inherited corruption", launch, code=2)
     a_blob.unlink()
+    invoke("dry run refuses missing inherited object", [*rerun, "--dry-run"], code=2)
     invoke("refuse missing inherited object", launch, code=2)
     require(not list(root.glob(f"{target.name}*")), "refusal created a target")
     require((root / "source-imports").read_bytes() == imports, "preflight imported task code")
-    check_effects(root, dict(a=1, b=1, c=1))
+    effects = dict(a=1, b=1, d=1)
+    if not failed_parent:
+        effects["c"] = 1
+    check_effects(root, effects)
     a_blob.write_bytes(a_bytes)
     a_blob.chmod(0o400)
 
@@ -166,40 +273,61 @@ def journey(root, flow, python, env):
     require(target_identity != identity and target_run == run and target_revision == lineage["revision"], "wrong target")
     require(set(b_receipt) == {"b"}, "target manufactured a producer or lost B")
     require(snapshot(parent) == parent_bytes, "rerun changed the original database")
+    offline = root / "parent-offline"
+    offline.mkdir()
     for path in root.glob(f"{parent.name}*"):
-        path.unlink()
+        path.rename(offline / path.name)
     a_blob.unlink()  # Only C's control-only evidence for A remains relevant.
     b_blob = blob(cas, partial["tasks"]["b"]["object"]["artifact"])
     b_bytes = b_blob.read_bytes()
     before = snapshot(target)
     imports = (root / "source-imports").read_bytes()
-    source.write_text(SOURCE.replace('after=["a"]', 'after=[]'))
+    refuse_drift(resume)
+    control, original_text = (manifest, MANIFEST) if manifest else (source, text)
+    control.write_text(original_text.replace("after: [a]", "after: []") if manifest
+                       else original_text.replace('after=["a"]', 'after=[]'))
     invoke("refuse changed control declaration", resume, code=2)
-    source.write_text(SOURCE)
+    control.write_text(original_text)
     corrupt(b_blob, b_bytes)
     invoke("refuse corrupt target-local prerequisite", resume, code=2)
     b_blob.unlink()
     invoke("refuse missing target-local prerequisite", resume, code=2)
     require(snapshot(target) == before, "failed continuation modified accepted history or queued work")
     require((root / "source-imports").read_bytes() == imports, "refusal imported task code")
-    check_effects(root, dict(a=1, b=2, c=1))
+    effects["b"] += 1
+    check_effects(root, effects)
 
     source.unlink()
+    if manifest:
+        manifest.unlink()
     cas.rename(root / "cas-offline")
     expected = invoke("passive CLI metadata", [flow, "inspect", "--db", target])
     require(expected == partial, "passive metadata differs from the launch report")
-    require(invoke("passive SDK metadata", [*sdk, "inspect", source, target, cas]) == partial, "SDK metadata differs")
+    require(invoke("passive SDK metadata", [*sdk, "inspect", source, target, cas, yaml_arg]) == partial,
+            "SDK metadata differs")
     require(snapshot(target) == before, "inspection modified the target")
     (root / "cas-offline").rename(cas)
-    source.write_text(SOURCE)
+    source.write_text(text)
+    if manifest:
+        manifest.write_text(MANIFEST)
     b_blob.write_bytes(b_bytes)
     b_blob.chmod(0o400)
 
-    finished = invoke("resume C without parent or A bytes", [*sdk, "resume", source, target, cas])
+    finished = invoke("resume C without parent or A bytes", [*sdk, "resume", source, target, cas, yaml_arg])
     require(finished["rerun"] == lineage and finished["tasks"]["b"] == partial["tasks"]["b"], "B changed")
     require(finished["tasks"]["c"]["value"] == 300000 and finished["tasks"]["c"]["status"] == "succeeded", "C didn't use B")
     require(facts(target)[3]["b"] == b_receipt["b"], "continuation replaced B's receipt")
-    check_effects(root, dict(a=1, b=2, c=2))
+    effects["c"] = effects.get("c", 0) + 1
+    check_effects(root, effects)
+    require(not parent.exists() and snapshot(offline / parent.name) == parent_bytes,
+            "continuation modified or recreated the parent")
+    if manifest:
+        source.unlink()
+        manifest.unlink()
+        cas.rename(root / "cas-offline")
+        settled = snapshot(target)
+        check_ancestry(invoke, flow, target, parent_facts, a_attempt)
+        require(snapshot(target) == settled, "ancestry changed the target")
 
 
 def repaired_selection(root, flow, python, env):
@@ -547,6 +675,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, nargs="?", help="composed wheel outside this checkout")
     parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
+    parser.add_argument("--yaml", action="store_true", help="exercise YAML selected reruns without repair")
     options = parser.parse_args()
     if (options.wheel is None) == (options.source_native is None):
         parser.error("provide a wheel or a source-built executable")
@@ -559,12 +688,19 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = (install if options.wheel else stage_source)(root, package, env)
-        journey(root, flow, python, env)
-        blocked_input_does_not_stop_independent_work(root, flow, env)
-        repaired_selection(root, flow, python, env)
-        overlapping_consumers(root, flow, python, env)
-        unsupported_retained_codec(root, flow, python, env)
-    print(f"PASS {'installed' if options.wheel else 'source-built'} SQLite linked JSON rerun, repair and resume")
+        if options.yaml:
+            for name, failed in (("accepted_parent", False), ("failed_parent", True)):
+                case = root / name
+                case.mkdir()
+                journey(case, flow, python, env, yaml=True, failed_parent=failed)
+        else:
+            journey(root, flow, python, env)
+            blocked_input_does_not_stop_independent_work(root, flow, env)
+            repaired_selection(root, flow, python, env)
+            overlapping_consumers(root, flow, python, env)
+            unsupported_retained_codec(root, flow, python, env)
+    authoring = "YAML" if options.yaml else "Python"
+    print(f"PASS {'installed' if options.wheel else 'source-built'} SQLite linked {authoring} JSON rerun and resume")
 
 
 def blocked_input_does_not_stop_independent_work(root, flow, env):
