@@ -123,3 +123,8 @@ It also checks the owner-private selector with a source-staged stock
 binary, fenced producer-bound evaluation and producer inspection, refuses
 changed pins and unrelated graph rows, and checks inactive recovery with
 and without each required artifact.
+
+To run the selector test through the installed Python console, install the
+wheel in a fresh disposable virtual environment and set `RF_M402_INSTALLED_FLOW`
+to its absolute `bin/flow` path when running `approved_check_publishes_and_recovers_both_artifacts_without_repeating`.
+The fixture provisions `.check/reference.json` inside that installation.

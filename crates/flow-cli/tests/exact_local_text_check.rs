@@ -169,10 +169,31 @@ fn stage_check_operator(
     producer: &Receipt,
     check: &LocalTextCheck,
 ) -> PathBuf {
-    let bin = root.join("flow_sdk/_bin");
-    fs::create_dir_all(&bin).unwrap();
-    let engine = bin.join("flow-local");
-    fs::copy(env!("CARGO_BIN_EXE_flow-local"), &engine).unwrap();
+    let (command, bin) = match std::env::var_os("RF_M402_INSTALLED_FLOW") {
+        Some(console) => {
+            let console = PathBuf::from(console);
+            let python = console.with_file_name("python");
+            let location = Command::new(python)
+                .args([
+                    "-I",
+                    "-c",
+                    "from pathlib import Path; import flow_sdk; print(Path(flow_sdk.__file__).resolve().parent / '_bin')",
+                ])
+                .output()
+                .unwrap();
+            assert!(location.status.success(), "{location:?}");
+            let bin = PathBuf::from(String::from_utf8(location.stdout).unwrap().trim());
+            assert!(bin.join("flow-local").is_file());
+            (console, bin)
+        }
+        None => {
+            let bin = root.join("flow_sdk/_bin");
+            fs::create_dir_all(&bin).unwrap();
+            let engine = bin.join("flow-local");
+            fs::copy(env!("CARGO_BIN_EXE_flow-local"), &engine).unwrap();
+            (engine, bin)
+        }
+    };
     let config = bin.join(".check");
     fs::DirBuilder::new().mode(0o700).create(&config).unwrap();
     OpenOptions::new().create_new(true).write(true).mode(0o600)
@@ -183,7 +204,7 @@ fn stage_check_operator(
             "producer": producer, "evaluation_commit": check.evaluation_commit.as_str(),
             "subject": check.subject, "definition": check.definition, "report_output": check.report_output,
         })).unwrap()).unwrap();
-    engine
+    command
 }
 
 #[test]
