@@ -1988,7 +1988,7 @@ fn subset_batch_rolls_back_and_reserves_only_the_pair() {
         outcome: bundle.outcome_digest(),
     };
     let partial = batch_plan(&[ASSET]).bundle(refs[ASSET].clone()).unwrap();
-    let mut extra_refs = refs;
+    let mut extra_refs = refs.clone();
     extra_refs.insert(UNSELECTED.into(), extra_refs[ASSET].clone());
     let extra = batch_plan(&[ASSET, SIBLING, UNSELECTED])
         .bundle_batch(extra_refs)
@@ -2051,11 +2051,28 @@ fn subset_batch_rolls_back_and_reserves_only_the_pair() {
     )
     .unwrap();
     let evidence = plan.evidence(&completion.commit, &bundle).unwrap();
+    let catalog = peer.read_accepted_catalog_run(RUN, plan.assets()).unwrap();
+    assert_eq!(catalog.tasks[0].receipt.completion, completion);
+    assert_eq!(
+        catalog.assets,
+        evidence
+            .iter()
+            .map(|(key, record)| (key.clone(), record.id.clone()))
+            .collect::<Vec<_>>()
+    );
     for key in plan.assets() {
         assert_eq!(
             serde_json::to_value(peer.inspect_preview_materialization(key).unwrap()).unwrap(),
             json!({"version":1,"task":"producer","asset":key,"status":"succeeded",
                 "selection":plan.selection(),"materializations":evidence})
+        );
+        assert_eq!(
+            peer.preview_materialization_restore_target(key).unwrap(),
+            (
+                plan.invocation.id.task.clone(),
+                completion.commit.clone(),
+                refs[key].clone(),
+            )
         );
     }
     assert_eq!(
@@ -2063,6 +2080,10 @@ fn subset_batch_rolls_back_and_reserves_only_the_pair() {
         json!({"version":1,"task":"producer","asset":UNSELECTED,"status":"unrequested",
             "selection":plan.selection()})
     );
+    assert!(matches!(
+        peer.preview_materialization_restore_target(UNSELECTED),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
 
     // Even a canonical, digest-matching receipt for only one member is not proof.
     store
@@ -2075,6 +2096,12 @@ fn subset_batch_rolls_back_and_reserves_only_the_pair() {
     for key in [ASSET, SIBLING, UNSELECTED, "other:rows"] {
         assert!(matches!(
             peer.inspect_preview_materialization(key),
+            Err(CommandError::Format)
+        ));
+    }
+    for key in plan.assets() {
+        assert!(matches!(
+            peer.preview_materialization_restore_target(key),
             Err(CommandError::Format)
         ));
     }

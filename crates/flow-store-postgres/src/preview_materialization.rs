@@ -395,7 +395,7 @@ impl PostgresTasks {
     }
 
     /// Read the exact accepted local artifact (task, commit, reference) for one
-    /// artifact output of a standalone whole or mixed producer or the dependent scalar chain.
+    /// artifact output of a standalone whole, subset or mixed producer, or the dependent scalar chain.
     /// Uses the same read-only snapshot and retained proof as inspection, without opening the
     /// CAS or granting execution or publication authority.
     pub fn preview_materialization_restore_target(
@@ -404,11 +404,12 @@ impl PostgresTasks {
     ) -> Result<(String, String, ArtifactRef), Error> {
         inspect_snapshot(client, asset, |tx, deployment, graph, active| {
             let plan = &graph.plan;
-            let supported = graph.dag.as_ref().map_or_else(
-                || graph.full_standalone || plan.mixed_contract().is_some(),
-                |dag| dag.dependent_chain().is_some() && plan.assets().len() == 1,
-            );
-            if !supported || !plan.has_restore_artifact_slot(asset) {
+            if !plan.has_restore_artifact_slot(asset)
+                || graph
+                    .dag
+                    .as_ref()
+                    .is_some_and(|dag| dag.dependent_chain().is_none() || plan.assets().len() != 1)
+            {
                 return Err(Rejection::Conflict.into());
             }
             let accepted = read_producer(tx, deployment, graph, active)?;
@@ -604,8 +605,6 @@ struct Graph {
     plan: PreviewMaterialization,
     producer: LockedInvocation,
     ordinary: Vec<(LockedInvocation, Role)>,
-    // Only this shape has a SQL NULL plan pin, not even a degenerate DAG.
-    full_standalone: bool,
     dag: Option<InstalledMaterializationGraphPlan>,
 }
 
@@ -877,7 +876,6 @@ fn read_graph(
         plan,
         producer,
         ordinary,
-        full_standalone: retained.is_none(),
         dag,
     })
 }

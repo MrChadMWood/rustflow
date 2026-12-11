@@ -3069,13 +3069,15 @@ def restore_materialization_artifact(
     Pass the exact asset key, a file containing a copy of the accepted bytes
     (up to 2 KiB), and the original private artifact store. Select an output
     of an accepted standalone whole batch of one to four required outputs,
-    the materialized output of an accepted standalone mixed pair, or the sole
-    output of the closed dependent scalar A → B → producer chain. The original
-    receipt and the complete output contract are verified, including the
-    mixed pair's completed-empty role or the chain's original input receipts.
-    Other graphs, subset selection and completed-empty slots are outside this
-    operation. No source, task execution, database mutation, or overwrite is
-    involved.
+    the selected output of a standalone one-of-two subset or one member of
+    an accepted selected pair from three or four declared outputs,
+    the materialized output of an accepted standalone mixed pair, or the
+    sole output of the closed dependent scalar A → B → producer chain. The
+    original receipt and complete output contract are verified, including
+    every selected sibling of a subset, the mixed pair's completed-empty
+    role, or the chain's original input receipts. Unrequested and
+    completed-empty slots have no bytes to restore. No source, task
+    execution, database mutation, or overwrite is involved.
 
     Return a version-1 report with the producer task, exact asset key,
     retained commit, and local artifact reference. LocalCommandError means

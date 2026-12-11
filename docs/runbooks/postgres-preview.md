@@ -232,11 +232,14 @@ Configured placement with raw byte artifacts, distributed or S3 storage on this 
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 
-For an accepted standalone single-output materialization or the accepted
-required output of the closed dependent scalar chain, use
+For an accepted output of a standalone whole batch or subset, the
+materialized output of a mixed pair, or the sole required output of the
+closed dependent scalar chain, use
 [`artifact-restore-materialization`](local-preview.md#restore-missing-bytes-for-one-materialization)
 with `--postgres` on the same trusted local socket. This is a separate command
-from the ordinary task artifact restore above.
+from the ordinary task artifact restore above. For a one-of-two subset or a
+selected pair from three or four declared outputs, it verifies the complete
+selected receipt and repairs only the specified selected output.
 
 ## Record completed-empty coverage
 

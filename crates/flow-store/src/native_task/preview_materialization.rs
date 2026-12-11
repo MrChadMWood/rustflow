@@ -126,13 +126,21 @@ impl PreviewMaterialization {
             && self.assets.iter().any(|key| key == asset)
     }
 
-    /// Check only the declared artifact role. Repair still requires a settled
-    /// native receipt and validation of the complete accepted output contract.
+    /// Check whether this key has an artifact role in a supported repair
+    /// shape. Repair still verifies the complete accepted output contract.
     pub fn has_restore_artifact_slot(&self, asset: &str) -> bool {
-        self.requires_whole_materialization(asset)
-            || self
-                .mixed_empty_asset()
-                .is_some_and(|empty| asset != empty && self.assets.iter().any(|key| key == asset))
+        !self.is_completed_empty()
+            && self.mixed_empty_asset() != Some(asset)
+            && self.selection().is_none_or(|selection| {
+                matches!(
+                    (
+                        selection.declared_assets.len(),
+                        selection.requested_assets.len()
+                    ),
+                    (2, 1) | (3 | 4, 2)
+                )
+            })
+            && self.assets.iter().any(|key| key == asset)
     }
 
     /// Bind an exact single-output no-input invocation.
@@ -815,7 +823,7 @@ impl SqliteTaskStore {
     }
 
     /// Read the exact accepted local artifact (task, commit, reference) for one
-    /// artifact output of a standalone whole or mixed producer or the dependent scalar chain.
+    /// artifact output of a standalone whole, subset or mixed producer, or the dependent scalar chain.
     /// Checks the same native proof as inspection in one read snapshot. It never accesses the
     /// CAS, changes metadata, or grants execution or publication authority.
     pub fn preview_materialization_restore_target(

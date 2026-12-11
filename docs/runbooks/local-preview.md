@@ -507,12 +507,16 @@ evidence but does not report follower status.
 
 ### Restore missing bytes for one materialization
 
-On SQLite or dedicated local PostgreSQL 16, use this command for one accepted,
-required asset from a standalone whole batch of one to four outputs, the real
-output of a standalone mixed pair, or the sole output of the closed dependent
-scalar chain A → B → producer. A single native read verifies the producer
-receipt and every required binding in the accepted batch before selecting the
-requested key. For a mixed pair it verifies both coverage roles at the same
+On SQLite or dedicated local PostgreSQL 16, use this command for one accepted
+asset from a standalone whole batch of one to four outputs, a standalone
+one-of-two subset or selected pair from three or four declared outputs,
+the materialized output of a standalone mixed pair, or the sole output of the closed dependent scalar
+chain A → B → producer. A single native read verifies the producer receipt and
+every required binding before selecting the requested key. For a subset it
+verifies the original declaration and selection and the complete accepted
+selected batch. An unrequested key has no repairable output. Selected siblings'
+receipt evidence must be present and exact; their bytes need not be available.
+For a mixed pair it verifies both coverage roles at the same
 accepted commit. The completed-empty sibling has no repairable bytes, even
 if the backup is empty. A real zero-byte artifact is still repairable.
 For the dependent chain the read also verifies the preserved input bindings
@@ -550,7 +554,7 @@ refused. No backup means no restoration. An unusable acknowledgement does not
 prove the object was not installed; the SDK does not retry automatically.
 
 This is not database recovery or activation. It does not support other graph
-shapes, subset selection, completed-empty slots, or distributed storage. Use
+shapes, unrequested or completed-empty slots, or distributed storage. Use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 instead for a task's own accepted artifact result, not a materialized asset.
 
@@ -651,8 +655,8 @@ older formats; use a fresh database for the new preview.
 
 Materialization does not support general mixed DAGs, retry, resume, rerun,
 configured placement, partitions, checks, logical versions, shared or remote
-storage, protected execution, or historical asset satisfaction. Artifact restore
-is limited to the [single-output cases](#restore-missing-bytes-for-one-materialization)
+storage, protected execution, or historical asset satisfaction. Exact backup repair
+uses the [bounded materialization repair command](#restore-missing-bytes-for-one-materialization)
 described above. An accepted materialization is not proof of logical data change.
 
 ## Limits and verification

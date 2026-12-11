@@ -1119,9 +1119,32 @@ fn subset_controls(admin: &mut Client, plan: &PreviewMaterialization, unrequeste
     drop(scratch);
 
     let mut reader = connect(PUBLICATION);
+    let catalog = PostgresTasks::read_accepted_catalog_run(
+        &mut reader,
+        &deployment,
+        &plan.invocation.id.run,
+        selected,
+    )
+    .unwrap();
+    assert_eq!(catalog.tasks[0].receipt, receipt);
+    assert_eq!(
+        catalog.assets,
+        plan.evidence(&completion.commit, &bundle)
+            .unwrap()
+            .into_iter()
+            .map(|(key, record)| (key, record.id))
+            .collect::<Vec<_>>()
+    );
     for key in selected {
         let report = expect(&mut reader, key, "succeeded");
-        assert_no_restore_target(&mut reader, key);
+        assert_eq!(
+            PostgresTasks::preview_materialization_restore_target(&mut reader, key).unwrap(),
+            (
+                plan.invocation.id.task.clone(),
+                completion.commit.clone(),
+                refs[key].clone(),
+            )
+        );
         let evidence = report
             .materializations
             .unwrap_or_else(|| BTreeMap::from([(key.clone(), report.materialization.unwrap())]));
@@ -1137,6 +1160,7 @@ fn subset_controls(admin: &mut Client, plan: &PreviewMaterialization, unrequeste
         }
     }
     expect(&mut reader, unrequested, "unrequested");
+    assert_no_restore_target(&mut reader, unrequested);
     assert!(matches!(
         PostgresTasks::inspect_preview_materialization(&mut reader, "warehouse:other"),
         Err(Error::Rejected(Rejection::Conflict))
@@ -1152,6 +1176,12 @@ fn subset_controls(admin: &mut Client, plan: &PreviewMaterialization, unrequeste
     for key in selected.iter().map(String::as_str).chain([unrequested]) {
         assert!(matches!(
             PostgresTasks::inspect_preview_materialization(&mut reader, key),
+            Err(Error::Invariant)
+        ));
+    }
+    for key in selected {
+        assert!(matches!(
+            PostgresTasks::preview_materialization_restore_target(&mut reader, key),
             Err(Error::Invariant)
         ));
     }
