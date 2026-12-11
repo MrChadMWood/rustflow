@@ -294,6 +294,8 @@ parent database can be offline. Keep both original authoring files and the
 same CAS. Changed authoring or codec pins, or missing or corrupt required
 bytes, refuse before target creation or continuation dispatch.
 
-Linked YAML JSON is SQLite-only; configured parents are outside this route.
-YAML linked execution does not support repair, materialization, assets,
-deferral, mapped inputs, or prepared projects.
+The same YAML JSON selection works on a dedicated PostgreSQL Unix socket:
+follow the [parent and target connection steps](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
+and supply the same `--yaml` and `--artifact-root` arguments. Configured
+parents are outside this route. YAML linked execution does not support repair,
+materialization, assets, deferral, mapped inputs, or prepared projects.

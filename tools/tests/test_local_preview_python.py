@@ -782,9 +782,10 @@ class LocalCommands(unittest.TestCase):
         self.assertIn("--workers {1,2}", help_text)
         self.assertIn("(--db PATH | --postgres | --retained NAME)", help_text)
         self.assertIn(
-            "--postgres and --artifact-root support built-in JSON v1 task objects, optionally with --placement",
+            "--postgres and --artifact-root support built-in JSON v1 task objects without --max-attempts.",
             help_text,
         )
+        self.assertIn("With --placement, a task may opt in to one fixed-delay retry.", help_text)
         with (
             contextlib.redirect_stderr(io.StringIO()),
             patch("flow_sdk.local.subprocess.run") as native,
