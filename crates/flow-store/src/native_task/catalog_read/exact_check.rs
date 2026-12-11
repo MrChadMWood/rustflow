@@ -40,6 +40,7 @@ pub struct CatalogVersionCheckPoint {
 }
 
 struct SelectedCheck {
+    #[cfg(target_os = "linux")]
     producer: Receipt,
     subject: NativeMaterialization,
     evaluation: Option<(Receipt, Option<ResultBundle>)>,
@@ -99,16 +100,20 @@ impl SqliteTaskStore {
         let Some(selected) = self.read_check_selection(&tx, selection)? else {
             return Ok(None);
         };
-        let id = &selected.producer.completion.fence.invocation;
-        let producer = read_invocation(&tx, id)?.ok_or(CommandError::Format)?;
-        let stock_capture =
+        #[cfg(target_os = "linux")]
+        let stock_capture = {
+            let id = &selected.producer.completion.fence.invocation;
+            let producer = read_invocation(&tx, id)?.ok_or(CommandError::Format)?;
             if producer.invocation.definition == checkpoint::scheduled_batch_definition() {
                 let asset =
                     trigger::read_stock_batch_asset(&tx, &selected.producer, &producer.invocation)?;
                 Some((selected.producer.clone(), asset))
             } else {
                 None
-            };
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let stock_capture = None;
         let evaluation_materializations = selected
             .evaluation
             .as_ref()
@@ -136,7 +141,7 @@ impl SqliteTaskStore {
         tx: &rusqlite::Transaction<'_>,
         selection: &CatalogExactCheckSelection,
     ) -> Result<Option<SelectedCheck>> {
-        let Some((producer, Some(bundle))) =
+        let Some((receipt, Some(bundle))) =
             self.read_catalog_check_commit(tx, &selection.subject_commit)?
         else {
             return Ok(None);
@@ -149,8 +154,11 @@ impl SqliteTaskStore {
             return Ok(None);
         };
         let evaluation = self.read_catalog_check_commit(tx, &selection.evaluation_commit)?;
+        #[cfg(not(target_os = "linux"))]
+        drop(receipt);
         Ok(Some(SelectedCheck {
-            producer,
+            #[cfg(target_os = "linux")]
+            producer: receipt,
             subject: materialization,
             evaluation,
         }))
