@@ -2,8 +2,8 @@
 #[path = "commands/observation_indexed.rs"]
 mod indexed;
 
-use crate::private_operator_config::read_private_file;
-use flow_model::{Error, observation::indexed::standard_bundle_digest, profile};
+use crate::{observation_local_profile, private_operator_config::read_private_file};
+use flow_model::{Error, observation::indexed::standard_bundle_digest};
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use indexed::{Operation, registration};
 use serde_json::{Value, json};
@@ -11,7 +11,6 @@ use std::{ffi::OsString, os::unix::fs::MetadataExt, path::Path};
 
 const INVALID: Error = Error("INVALID_OBSERVATION_ARGUMENTS");
 const UNSAFE_SOURCE: Error = Error("UNSAFE_OBSERVATION_SOURCE");
-const PROFILE: &[u8] = include_bytes!("../observation-local-profile.json");
 
 fn text(value: &OsString) -> Result<&str, Error> {
     value.to_str().ok_or(INVALID)
@@ -23,9 +22,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     };
     let workspace = Path::new(workspace);
     let uid = rustix::process::geteuid().as_raw();
-    trusted_parents(workspace, uid).map_err(|_| Error("UNSAFE_WORKSPACE_PATH"))?;
-    // Only this embedded observation profile is available at the stock port.
-    let profile = profile::parse(PROFILE, true)?;
+    let profile = observation_local_profile::load(workspace)?;
     let operation = match (text(action)?, operands) {
         ("init", [intent]) => {
             let receipt = Operation::Init(text(intent)?).run(workspace, &profile)?;

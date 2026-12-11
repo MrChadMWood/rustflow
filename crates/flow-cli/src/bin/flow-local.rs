@@ -24,6 +24,9 @@ mod catalog_publication {
 #[path = "../named_operator.rs"]
 mod named_operator;
 #[cfg(target_os = "linux")]
+#[path = "../observation_local_profile.rs"]
+mod observation_local_profile;
+#[cfg(target_os = "linux")]
 #[path = "../observation_operator.rs"]
 mod observation_operator;
 #[cfg(target_os = "linux")]
@@ -60,7 +63,19 @@ fn main() -> std::process::ExitCode {
     use std::io::Write;
     let mut args = std::env::args_os().skip(1);
     let kind = args.next();
+    let limit = if kind
+        .as_deref()
+        .is_some_and(|verb| verb == "__catalog_export_sqlite")
+    {
+        // Three selectors, four assets, and the four observation operands,
+        // plus one excess operand so a longer request cannot become valid.
+        12
+    } else {
+        8
+    };
     let call = match kind.as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(not(test))]
+        Some("__catalog_export_sqlite") => catalog_publication::catalog::export_sqlite_installed,
         #[cfg(not(test))]
         Some("__catalog_export_capture") => catalog_publication::catalog::export_capture,
         #[cfg(not(test))]
@@ -78,8 +93,7 @@ fn main() -> std::process::ExitCode {
         Some("mapped") => runner::mapped::operator::execute,
         _ => return runner::main(),
     };
-    // Preserve one excess operand for validation; the longest request has seven.
-    let result = call(&args.take(8).collect::<Vec<_>>());
+    let result = call(&args.take(limit).collect::<Vec<_>>());
     match result {
         Ok(data) => {
             std::process::ExitCode::from(if writeln!(std::io::stdout().lock(), "{data}").is_ok() {

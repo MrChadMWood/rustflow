@@ -160,6 +160,18 @@ def main(argv=None):
         "catalog", help="inspect or publish exact retained catalog evidence", allow_abbrev=False
     )
     catalog_commands = catalog.add_subparsers(dest="operation", required=True)
+    export_sqlite = catalog_commands.add_parser(
+        "export-sqlite", help="publish one retained SQLite run and optional observed lineage cut",
+        allow_abbrev=False,
+    )
+    export_sqlite.add_argument("db", metavar="DB", help="owner-private native SQLite database")
+    export_sqlite.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
+    export_sqlite.add_argument("run", metavar="RUN", help="exact retained native run")
+    export_sqlite.add_argument("assets", metavar="ASSET", nargs="*", help="selected native asset keys (up to four)")
+    export_sqlite.add_argument(
+        "--observation", action="append", nargs=3, metavar=("OBS_WORKSPACE", "CATALOG_INTENT", "SOURCE_INTENT"),
+        help="include passive lineage from one source in the stock observation journal",
+    )
     export_capture = catalog_commands.add_parser(
         "export-capture", help="publish an exact retained SQLite delivery cut", allow_abbrev=False
     )
@@ -914,6 +926,17 @@ def main(argv=None):
                 options.materialization_id,
                 options.evaluation_commit,
             ], None
+        elif options.command == "catalog" and options.operation == "export-sqlite":
+            args = [
+                "__catalog_export_sqlite", os.path.abspath(options.db),
+                os.path.abspath(options.directory), options.run, *options.assets,
+            ]
+            if options.observation is not None:
+                if len(options.observation) != 1:
+                    export_sqlite.error("select one observation source")
+                [(workspace, catalog_intent, source_intent)] = options.observation
+                args.extend(("--observation", os.path.abspath(workspace), catalog_intent, source_intent))
+            request = args, None
         elif options.command == "catalog":
             request = [
                 "__catalog_export_capture",

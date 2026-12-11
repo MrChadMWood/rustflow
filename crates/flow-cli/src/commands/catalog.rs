@@ -136,6 +136,34 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--exact-capture-window") {
         return capture_window::execute(Path::new(db), Path::new(destination), run, rest);
     }
+    if verb != "export-sqlite" {
+        return Err(Error("INVALID_ARGUMENTS"));
+    }
+    export_sqlite(Path::new(db), Path::new(destination), run, rest, false)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error> {
+    let [db, destination, run, rest @ ..] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let db = Path::new(db);
+    crate::private_operator_config::validate_private_database(
+        db,
+        rustix::process::geteuid().as_raw(),
+    )
+    .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    export_sqlite(db, Path::new(destination), run, rest, true)
+}
+
+fn export_sqlite(
+    db: &Path,
+    destination: &Path,
+    run: &OsString,
+    rest: &[OsString],
+    installed: bool,
+) -> Result<Value, Error> {
     let (assets, observation) = match rest.iter().position(|a| a == "--observation") {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
@@ -156,7 +184,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
         Some(i) => (&assets[..i], Some(&assets[i + 1..])),
         None => (assets, None),
     };
-    if verb != "export-sqlite" || assets.len() > 4 {
+    if assets.len() > 4 || installed && (archive_root.is_some() || invocation_args.is_some()) {
         return Err(Error("INVALID_ARGUMENTS"));
     }
     let run = run.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
@@ -189,11 +217,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if batches.windows(2).any(|w| w[0] == w[1]) {
         return Err(Error("INVALID_ARGUMENTS"));
     }
-    let store = SqliteTaskStore::open_read_only(Path::new(db))
-        .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
     let (read, points) = store
         .read_catalog_export(run, &assets, &batches, &invocations)
         .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+    drop(store);
     let invocation_evidence = invocation_args.map(|_| {
         let points: Vec<_> = invocations
             .iter()
@@ -202,10 +230,12 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
             .collect();
         json!({"format":"rustflow.catalog-invocation-evidence/1","points":points})
     });
-    let observation = observation.map(observed::capture).transpose()?;
+    let observation = observation
+        .map(|args| observed::capture(args, installed))
+        .transpose()?;
     export_selected_with_invocations(
         NativeBackend::Sqlite,
-        Path::new(destination),
+        destination,
         run,
         read,
         archive_root,
@@ -217,7 +247,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     )
 }
 
-/// The installed binary exposes only the exact joined delivery publication.
+/// Installed entry point for the exact joined delivery publication.
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn export_capture(args: &[OsString]) -> Result<Value, Error> {

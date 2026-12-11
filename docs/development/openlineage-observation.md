@@ -387,13 +387,18 @@ input report, live image check, receipt evidence and terminal
 
 ## Passive catalog handoff
 
-Use `flow observation indexed-lineage-snapshot --json --candidate-profile
---profile PROFILE --workspace WORKSPACE --catalog CATALOG_INTENT
---source-intent REGISTRATION_INTENT`, or hold a native `Snapshot` and call
-`indexed_lineage_snapshot(catalog_intent, source_intent)`. The CLI opens a new
-snapshot each time. The native caller can hold one snapshot across calls; later
-ingestion does not become visible at its cut. Neither reads the producer or uses
-S3 credentials.
+For a stock local workspace, use `flow observation lineage-snapshot WORKSPACE
+CATALOG_INTENT SOURCE_INTENT` to read the handoff directly. Use
+[`flow catalog export-sqlite --observation`](../runbooks/local-preview.md#browse-native-metadata-and-observed-lineage-with-the-engine-stopped)
+to publish that source's lineage alongside one native run for stopped
+inspection. Both use the same fixed local profile. The development
+`indexed-lineage-snapshot` command still takes an explicit workspace/profile
+for the candidate reader fixtures.
+
+The CLI opens a new `Snapshot` each time. A native caller can hold one
+`Snapshot` across `indexed_lineage_snapshot(catalog_intent, source_intent)`
+calls; later ingestion does not become visible at its cut. Neither reads the
+producer or uses S3 credentials.
 
 The version-1 response is scoped to one **indexed observation workspace**,
 incarnation, catalog and registered source. It is not a common cut with a native

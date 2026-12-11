@@ -1056,6 +1056,31 @@ with the same intent and catalog returns the original turn without reading
 the producer directory. The route does not follow mutable tails, fetch
 schema URLs, or grant native task or publication authority.
 
+### Browse native metadata and observed lineage with the engine stopped
+
+Use an owner-private native SQLite database and a dedicated, existing
+catalog directory outside the database, artifact, and task source trees.
+Select one retained run and up to four accepted native asset keys. Add the
+optional observation selector to include one registered source from the
+[local OpenLineage journal](#replay-local-openlineage-segments):
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" "$RUN" sales:Daily \
+  --observation "$OBS_WORKSPACE" "$CATALOG_INTENT" "$SOURCE_INTENT"
+```
+
+The stock command opens the observation workspace with its installed profile
+on the same Btrfs/SQLite boundary as ingestion. It does not open producer
+files. Native and observation cuts are independent. **Observed endpoints**
+shows attributed claims and their original times; identical labels do not
+link observed endpoints to native assets. The page distinguishes the last
+applied receipt from the latest diagnostic turn. A poison turn contributes
+no edges, and a crossed selection leaves the prior generation in place.
+
+Serve the dedicated directory over static HTTP after the command exits.
+Both databases and the artifact store can be offline. Omit `--observation`
+for a native-only generation.
+
 ### Export retained SQLite history
 
 On Linux development wheels, the deployment owner can export native task

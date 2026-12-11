@@ -8,14 +8,23 @@ use std::{collections::BTreeMap, ffi::OsString, fs::File, path::Path};
 const INVALID: Error = Error("CATALOG_OBSERVATION_UNAVAILABLE");
 const LIMIT: Error = Error("CATALOG_OBSERVATION_LIMIT");
 
-pub(super) fn capture(args: &[OsString]) -> Result<Capture, Error> {
-    let [workspace, profile, catalog, source, candidate] = args else {
-        return Err(Error("INVALID_ARGUMENTS"));
+pub(super) fn capture(args: &[OsString], installed: bool) -> Result<Capture, Error> {
+    let (workspace, profile, catalog, source) = match args {
+        [workspace, catalog, source] => (
+            workspace,
+            crate::observation_local_profile::load(Path::new(workspace))?,
+            catalog,
+            source,
+        ),
+        [workspace, profile, catalog, source, candidate]
+            if !installed && candidate == "--candidate-profile" =>
+        {
+            let profile =
+                flow_inspect::profile::load(File::open(profile).map_err(|_| INVALID)?, true)?;
+            (workspace, profile, catalog, source)
+        }
+        _ => return Err(Error("INVALID_ARGUMENTS")),
     };
-    if candidate != "--candidate-profile" {
-        return Err(Error("INVALID_ARGUMENTS"));
-    }
-    let profile = flow_inspect::profile::load(File::open(profile).map_err(|_| INVALID)?, true)?;
     let snapshot = flow_store::Snapshot::open(Path::new(workspace), &profile)?;
     let value = snapshot.indexed_lineage_snapshot(
         catalog.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,

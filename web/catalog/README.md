@@ -19,15 +19,16 @@ published selection, with no live fallback.
 
 ## Export accepted native SQLite metadata
 
-The source-built Linux `flow` accepts a trusted native SQLite database and a
+The stock Linux wheel accepts an owner-private native SQLite database and a
 dedicated, existing local directory outside the database, artifact and code trees.
-For the stock wheel, see [export an exact delivery cut](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
+Use the unregistered export command below or
+[export an exact delivery cut](#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
 A materialization run
 created with the local SDK's `materialize` uses the run ID below:
 
 ```sh
 mkdir snapshot
-flow catalog export-sqlite run.sqlite snapshot local-materialization-v1 sales:Daily --json
+flow catalog export-sqlite run.sqlite snapshot local-materialization-v1 sales:Daily
 python3 -m http.server 8000 --bind 127.0.0.1 --directory snapshot
 ```
 
@@ -862,9 +863,18 @@ existing deployment.
 
 ### Opt in to passive observation lineage
 
-To include the passive lineage of one registered indexed observation source,
-append the following to `export-sqlite` (using the same observation workspace
-and profile as the existing `flow observation indexed-lineage-snapshot`):
+To include the passive lineage of one registered local observation source,
+append the following to the stock `export-sqlite` command using the journal
+from `flow observation init`:
+
+```text
+--observation OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT
+```
+
+Use the retained intents from `flow observation catalog` and
+`flow observation register`. The stock exporter uses the same fixed Btrfs/SQLite
+profile as the observation commands. The development CLI still supports the
+explicit profile form for its existing fixtures:
 
 ```text
 --observation OBS_WORKSPACE PROFILE CATALOG_INTENT SOURCE_INTENT --candidate-profile
@@ -1219,7 +1229,16 @@ M5 task.
   selectors, contradictory native evidence without root turnover, and
   GET-only Chromium reads of both generations after disconnecting the
   SQLite source.
-- After building `flow` and `flow-local` from the same cut, run
+- With the stock wheel installed and `TMPDIR` on Btrfs, run
+  `"$CATALOG_BROWSER_PYTHON" -B web/catalog/native_browser_test.py --installed "$INSTALLED_FLOW"`.
+  The same wheel supplies native acceptance, observation enrollment and
+  publication, and the SDK segment publisher. The fixture verifies an older
+  event arriving in a later segment, source-free turn replay, a later poison
+  diagnostic with unchanged applied evidence, and refusal of a crossed
+  registered source without root turnover. Chromium point reads the accepted
+  asset and observed upstream claims over GET after both stores and source
+  files are removed.
+- For explicit-profile fixture coverage, build `flow` and `flow-local` from the same cut and run
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/native_browser_test.py PATH_TO_FLOW PATH_TO_FLOW_LOCAL`
   with prepared Playwright and a non-tmpfs `TMPDIR`. Uses a private source-built
   SDK setup (not an installed-wheel qualification). Exercises a real accepted
