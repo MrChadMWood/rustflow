@@ -96,6 +96,7 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
         let pending = stop_before_ack(&f, &scope);
         let archive = HistoryArchive::open(&f.paths.archive).unwrap();
         let pending_ref = archive.read_batch_references(&pending).unwrap().unwrap();
+        drop(archive);
 
         let files = || {
             fs::read_dir(&f.paths.archive)
@@ -183,7 +184,8 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
         assert_pin(&f.paths.archive, &pending_ref.manifest);
         assert_pin(&f.paths.archive, &pending_ref.parquet);
 
-        let detached = Scratch::in_dir(f.root.path(), "stock-detached");
+        let offline = Scratch::new("stock-pack-offline");
+        let detached = Scratch::in_dir(offline.path(), "stock-detached");
         for pin in [layout, parquet] {
             fs::write(
                 detached.path().join(&pin.path),
@@ -206,6 +208,58 @@ fn exercise_stock_pack_restart(installed: Option<&Path>) {
             groups.iter().map(|group| group.events.len()).sum::<usize>(),
             count + 1
         );
+        if let Some(flow) = installed {
+            let expected: Vec<_> = groups
+                .into_iter()
+                .map(|group| {
+                    json!({
+                        "batch_id": group.manifest.batch_id,
+                        "namespace": group.manifest.namespace,
+                        "reserved_incarnation": group.manifest.reserved_incarnation,
+                        "batch_member_count": group.manifest.member_ids.len(),
+                        "events": group.events.into_iter()
+                            .filter(|event| event.invocation.run == "run")
+                            .collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            assert_eq!(
+                expected
+                    .iter()
+                    .filter(|group| group["events"] == json!([]))
+                    .count(),
+                count - 1,
+            );
+            let profile_root = f.root.path().to_path_buf();
+            drop(native);
+            drop(f);
+            assert!(!profile_root.exists());
+            let layout_pin = offline.path().join("layout-pin.json");
+            let ack_pins = offline.path().join("ack-pins.json");
+            write_private_json(&layout_pin, json!(layout));
+            write_private_json(&ack_pins, json!({"manifests": acks}));
+            let output = Command::new(flow)
+                .args(["history", "inspect-pack"])
+                .arg(detached.path())
+                .arg(layout_pin)
+                .arg(ack_pins)
+                .args(["--run", "run"])
+                .env_remove("PYTHONPATH")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success() && output.stderr.is_empty(),
+                "{output:?}"
+            );
+            let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                actual,
+                json!({
+                    "format": "rustflow.history-pack-inspection/1",
+                    "status": "verified", "layout": layout, "run": "run", "groups": expected,
+                })
+            );
+        }
     }
 }
 

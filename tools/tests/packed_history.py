@@ -48,31 +48,19 @@ def journey(flow, root):
 
     source = work / "tasks.py"
     source.write_text("from flow_sdk.local import task\n" + "".join(
-        f"@task\ndef task_{index}():\n    return {index}\n" for index in range(5)
+        f"@task\ndef task_{index}():\n    return {index}\n" for index in range(8)
     ), encoding="utf-8")
     native = work / "native.sqlite"
     invoke("run", source, "--db", native)
 
-    def accepted():
-        with closing(sqlite3.connect(native.as_uri() + "?mode=ro", uri=True)) as db:
-            return db.execute(
-                "SELECT commit_id, run, revision, task, epoch, succeeded, digest"
-                " FROM accepted ORDER BY commit_id"
-            ).fetchall()
-
     with closing(sqlite3.connect(native.as_uri() + "?mode=ro", uri=True)) as db:
         namespace, incarnation = db.execute("SELECT namespace, incarnation FROM deployment").fetchone()
-    old_rows = accepted()
-    assert len(old_rows) == 5
-    [run] = {row[1] for row in old_rows}
-    other = work / "other.py"
-    other.write_text("from flow_sdk.local import task\n" + "".join(
-        f"@task\ndef other_{index}():\n    return {index}\n" for index in range(3)
-    ), encoding="utf-8")
-    invoke("run", other, "--db", native)
-    rows = accepted()
+        rows = db.execute(
+            "SELECT commit_id, run, revision, task, epoch, succeeded, digest"
+            " FROM accepted ORDER BY commit_id"
+        ).fetchall()
     assert len(rows) == 8
-    [other_run] = {row[1] for row in rows} - {run}
+    [run] = {row[1] for row in rows}
     events = {
         event: dict(event_id=event, invocation=dict(run=run, revision=rev, task=task),
                     epoch=epoch, succeeded=bool(succeeded), outcome_digest=outcome)
@@ -85,8 +73,8 @@ def journey(flow, root):
     owner["scope"] = invoke("history", "enroll", profile)["scope"]
     private_json(profile, owner)
 
-    def export(limit, selected_run=run):
-        reply = invoke("history", "export-next", profile, "--limit", limit, "--run", selected_run)
+    def export(limit):
+        reply = invoke("history", "export-next", profile, "--limit", limit, "--run", run)
         assert reply["status"] == "acknowledged"
         pin = reply["manifest"]
         manifest = json.loads(pin_bytes(archive, pin))
@@ -94,20 +82,19 @@ def journey(flow, root):
         return pin, manifest
 
     first, second = export("2"), export("2")
-    third, fourth = export("1", other_run), export("2", other_run)
+    third, fourth = export("1"), export("2")
     selected = sorted([first, second, third, fourth], key=lambda pair: pair[1]["batch_id"])
-    assert first[1]["member_ids"] + second[1]["member_ids"] == [row[0] for row in old_rows[:4]]
-    assert third[1]["member_ids"] + fourth[1]["member_ids"] == [
-        row[0] for row in rows if row[1] == other_run
-    ]
+    assert [event for _, manifest in [first, second, third, fourth]
+            for event in manifest["member_ids"]] == list(events)[:7]
     pair_acks = root / "pair-pins.json"
     private_json(pair_acks, dict(manifests=[first[0], second[0]]))
     acks = root / "ack-pins.json"
     pins = [pin for pin, _ in selected]
     private_json(acks, dict(manifests=pins))
     request = work / "old-generation.json"
+    request_batch_ids = sorted([first[1]["batch_id"], second[1]["batch_id"]])
     private_json(request, dict(generation="old-reader", expected=None, run=run, assets=[],
-                               batches=sorted([first[1]["batch_id"], second[1]["batch_id"]])))
+                               batches=request_batch_ids))
     published = invoke("catalog", "publish-managed", profile, request)
     old = (catalog / "catalog-v1.json").read_bytes()
     assert old == pin_bytes(catalog, published["root"])
@@ -164,7 +151,7 @@ def journey(flow, root):
         path.write_bytes(original)
     assert snapshot(archive) == after
     remaining, remainder = export("256")
-    assert remainder["member_ids"] == [old_rows[-1][0]]
+    assert remainder["member_ids"] == list(events)[7:]
     assert snapshot(catalog) == old_reader
 
     layout_pin = root / "layout-pin.json"
@@ -191,15 +178,15 @@ def journey(flow, root):
         format="rustflow.history-pack-inspection/1", status="verified", layout=packed["layout"], run=run,
         groups=[dict(batch_id=manifest["batch_id"], namespace=namespace, reserved_incarnation=incarnation,
                       batch_member_count=len(manifest["member_ids"]),
-                      events=[events[commit] for commit in manifest["member_ids"]
-                              if events[commit]["invocation"]["run"] == run])
+                      events=[events[commit] for commit in manifest["member_ids"]])
                 for _, manifest in selected],
     )
     assert inspect() == expected
     pair_layout = root / "pair-layout-pin.json"
     private_json(pair_layout, pair["layout"])
     assert inspect(pins=pair_acks, layout=pair_layout, directory=detached_pair) == dict(
-        expected, layout=pair["layout"], groups=[group for group in expected["groups"] if group["events"]]
+        expected, layout=pair["layout"], groups=[group for group in expected["groups"]
+                                                 if group["batch_id"] in request_batch_ids]
     )
     assert inspect(selected_run="missing") == dict(
         expected, status="no_match", run="missing",

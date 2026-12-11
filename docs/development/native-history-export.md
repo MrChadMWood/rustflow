@@ -503,13 +503,14 @@ RF_M503_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --offline --locked \
   -p flow-store --lib wheel_installed_stock_pack_resumes_after_link_loss -- --ignored
 ```
 
-The installed journey reads an old run from a detached four-batch pack,
-with another run in the same pack and the workspace removed. It also
-checks the two-batch commands agree and rejects crossed, missing and
-damaged input. The restart fixture kills a subprocess immediately before
-or after the layout link and retries two- and four-batch packs with the
-installed CLI. It checks original links, the prior catalog head, and a
-pending export across both boundaries.
+The installed journey reads an old run from a detached four-batch pack
+after removing the workspace. It also checks the two-batch commands agree
+and rejects crossed, missing and damaged input. The restart fixture kills
+a subprocess immediately before or after the layout link and retries
+two- and four-batch packs with the installed CLI. It checks original
+links, the prior catalog head, and a pending export across both boundaries.
+After removing the workspace it reads just the selected run from packs
+that also contain independently ACKed batches for other runs.
 
 #### Private two-batch compaction and guarded generation switch (R32-H, R32-P19)
 
