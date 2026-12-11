@@ -68,13 +68,17 @@ pub(in crate::native_task) fn validate_settled_history(
         require(cursor.cut <= checkpoint::read_checkpoint(conn, &cursor.source)?.revision)?;
         let raw = consumption::read_gated_recipe(conn, &id)?.ok_or(CommandError::Format)?;
         let recipe = Recipe::parse(&raw)?;
-        require(recipe.after_empty.is_none())?;
+        require(recipe.after_empty.is_none() && recipe.pass.is_none())?;
         let exact =
             ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| CommandError::Format)?;
         let (intent, _) =
             consumption::read_intent_pins(conn, &id, namespace)?.ok_or(CommandError::Format)?;
         let scope = intent.scope();
         let active = binding(conn, scope)?.ok_or(CommandError::Format)?;
+        // The existing passive restore only authenticates the ungated request
+        // and does not restore the owner's PASS-scoped target association.
+        let checked = capture::read_bound_check(conn, deployment)?;
+        require(scope_pass(conn, scope, checked.as_ref())?.is_none())?;
         let writes = hold::read_writes(conn, &id, namespace, 1)?;
         require(matches!(writes.scopes(), [WriteScope::Resource(_)]))?;
         let (boundary, first) = match (&prior, &recipe.edge) {
@@ -109,6 +113,7 @@ pub(in crate::native_task) fn validate_settled_history(
                 boundary,
                 writes: &writes,
             },
+            None,
         )?;
         require(prepared.raw == raw && check(conn, namespace, &active, &intent, &exact, &recipe)?)?;
         let evaluation = Evaluation::new(
@@ -118,6 +123,7 @@ pub(in crate::native_task) fn validate_settled_history(
                 expected_revision: count - 1,
                 source_cut: cursor.cut,
                 daily: None,
+                required_pass: None,
             },
             &exact,
             &prepared,

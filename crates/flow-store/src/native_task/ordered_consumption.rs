@@ -10,6 +10,7 @@ use flow_model::{
     native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
     native_selection::ExactCaptureRequest,
     protected_admission::{ProtectedAdmission, WriteSet},
+    result_bundle::CheckSlot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,32 @@ pub use sensor::{
     OrderedCaptureWake, OrderedSensorDecision, OrderedSensorRequest, ordered_sensor_run_id,
 };
 pub(super) use sensor::{SENSOR_TRIGGER_PREFIX, is_sensor_trigger};
+
+/// A separately approved exact check slot and acceptance commit for an ordered sensor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderedCapturePass {
+    pub slot: CheckSlot,
+    pub evaluation_commit: String,
+}
+
+impl OrderedCapturePass {
+    pub fn is_valid(&self) -> bool {
+        super::materialization::version_check_gate::valid_slot(&self.slot)
+            && valid_key(&self.evaluation_commit)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn from_check(check: &PreviewLocalTextCheckBinding) -> Result<Self> {
+        let [slot] = check.contract.check_slots() else {
+            return Err(CommandError::Format);
+        };
+        Ok(Self {
+            slot: slot.clone(),
+            evaluation_commit: check.evaluation_commit.as_str().into(),
+        })
+    }
+}
 
 /// Owner-pinned ordered load declaration, reused by ordinary and sensor admission.
 pub struct OrderedCaptureLoad<'a> {
@@ -71,12 +98,14 @@ fn prepare(
     conn: &Connection,
     namespace: &str,
     load: OrderedCaptureLoad<'_>,
+    pass: Option<String>,
 ) -> Result<OrderedSubmission> {
     let selection = checkpoint::plan_capture_inputs(conn, namespace, &load.exact.as_request())?;
     let intent = derive_intent(&selection, load.scope, load.exact)?;
     let admission = protected_admission(&selection, intent.operation(), load.writes.clone())
         .map_err(CommandError::Selection)?;
-    let recipe = Recipe::new(load.exact, load.boundary);
+    let mut recipe = Recipe::new(load.exact, load.boundary);
+    recipe.pass = pass;
     let raw = recipe.encode()?;
     require(raw.len() <= ExactCaptureRequest::MAX_BYTES)?;
     let invocation = Invocation {
@@ -121,6 +150,8 @@ struct Recipe {
     edge: Option<(Pin, Pin)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after_empty: Option<(CompletedEmptyOrder, Pin)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pass: Option<String>,
 }
 
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
@@ -156,6 +187,7 @@ impl Recipe {
                 }
                 _ => None,
             },
+            pass: None,
         }
     }
 
@@ -171,6 +203,10 @@ impl Recipe {
             serde_json::from_str(raw).map_err(|_| CommandError::Format)?;
         if format != FORMAT
             || recipe.edge.is_some() && recipe.after_empty.is_some()
+            || recipe
+                .pass
+                .as_deref()
+                .is_some_and(|pin| !valid_digest(pin) || recipe.after_empty.is_some())
             || recipe.encode()? != raw
         {
             return Err(CommandError::Format);
@@ -276,11 +312,47 @@ pub(super) fn validate_capture_check_pin(
     let (expected_commit, expected_pin) = capture::accepted_pin(check)?;
     if rows.next()?.is_some()
         || commit.as_deref() != Some(expected_commit)
-        || pin.as_deref() != Some(expected_pin.as_str())
+        || !matches!(pin.as_deref(), Some(pin) if pin == expected_pin || pin == pass_commitment(&expected_pin))
     {
         return Err(CommandError::Format);
     }
     require_checked_source(conn, &source, check)
+}
+
+// Separate domain from the evidence-only scope. The inner pin already commits
+// to the retained evaluator, check contract and exact accepted receipt.
+#[cfg(target_os = "linux")]
+fn pass_commitment(accepted_pin: &str) -> String {
+    flow_model::identity::blob_digest(
+        format!("rustflow/ordered-scope-requires-pass/v1\0{accepted_pin}").as_bytes(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn scope_pass(
+    tx: &Connection,
+    scope: &ConsumptionScope,
+    check: Option<&PreviewLocalTextCheckBinding>,
+) -> Result<Option<(String, OrderedCapturePass)>> {
+    let Some(check) = check else {
+        return Ok(None);
+    };
+    let stored = tx
+        .query_row(
+            "SELECT check_pin FROM ordered_capture_scope WHERE scope = ?1",
+            [scope.digest()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let (_, accepted_pin) = capture::accepted_pin(check)?;
+    let required_pin = pass_commitment(&accepted_pin);
+    (stored == required_pin)
+        .then(|| Ok((required_pin, OrderedCapturePass::from_check(check)?)))
+        .transpose()
 }
 
 fn binding(conn: &Connection, scope: &ConsumptionScope) -> Result<Option<ScopeBinding>> {
@@ -323,7 +395,30 @@ impl SqliteTaskStore {
         policy: &str,
         initial: InitialBoundary<'_>,
     ) -> Result<()> {
-        self.bind_ordered_scope(authority, scope, source, policy, initial, None)
+        self.bind_ordered_scope(authority, scope, source, policy, initial, (None, None))
+    }
+
+    /// Bind the stock ordered sensor scope to one separately approved check.
+    /// An accepted FAIL can pin the policy but cannot authorize a wake.
+    #[cfg(target_os = "linux")]
+    pub fn bind_ordered_capture_scope_with_pass(
+        &mut self,
+        authority: &Deployment,
+        scope: &ConsumptionScope,
+        source: &str,
+        policy: &str,
+        initial: InitialBoundary<'_>,
+        pass: &OrderedCapturePass,
+    ) -> Result<()> {
+        require(pass.is_valid() && authority.namespace != local_preview::NAMESPACE)?;
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            policy,
+            initial,
+            (None, Some(pass)),
+        )
     }
 
     /// Bind an exact source-window policy to a verified empty origin. This
@@ -337,7 +432,14 @@ impl SqliteTaskStore {
         order: &CompletedEmptyOrder,
     ) -> Result<()> {
         let policy = order.policy_digest().ok_or(Rejection::Invalid)?;
-        self.bind_ordered_scope(authority, scope, source, &policy, prior, Some(order))
+        self.bind_ordered_scope(
+            authority,
+            scope,
+            source,
+            &policy,
+            prior,
+            (Some(order), None),
+        )
     }
 
     fn bind_ordered_scope(
@@ -347,7 +449,7 @@ impl SqliteTaskStore {
         source: &str,
         policy: &str,
         initial: InitialBoundary<'_>,
-        empty: Option<&CompletedEmptyOrder>,
+        (empty, pass): (Option<&CompletedEmptyOrder>, Option<&OrderedCapturePass>),
     ) -> Result<()> {
         require(
             valid_key(source)
@@ -358,6 +460,8 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             if deployment != authority { return Err(Rejection::Stale.into()); }
+            #[cfg(not(target_os = "linux"))]
+            require(pass.is_none())?;
             #[cfg(target_os = "linux")]
             let check = if deployment.namespace == local_preview::NAMESPACE {
                 None
@@ -365,19 +469,28 @@ impl SqliteTaskStore {
                 capture::read_bound_check(tx, deployment)?
             };
             #[cfg(target_os = "linux")]
-            let checked_pin = check.as_ref().map(|check| {
+            let checked_pin = check.as_ref().map(|check| -> Result<_> {
                 if empty.is_some() {
                     return Err(Rejection::Conflict.into());
                 }
                 require_checked_source(tx, source, check)?;
-                capture::accepted_pin(check)
+                let (commit, pin) = capture::accepted_pin(check)?;
+                if let Some(pass) = pass {
+                    require(*pass == OrderedCapturePass::from_check(check)?)?;
+                    return Ok((commit, pass_commitment(&pin)));
+                }
+                Ok((commit, pin))
             }).transpose()?;
+            #[cfg(target_os = "linux")]
+            require(pass.is_none() || checked_pin.is_some())?;
             if let Some(empty) = empty
                 && capture_order::completed_empty(tx, &deployment.namespace, source, initial, &empty.prior_window)?.is_none()
             {
                 return Err(Rejection::Conflict.into());
             }
             if let Some(current) = binding(tx, scope)? {
+                #[cfg(target_os = "linux")]
+                require(scope_pass(tx, scope, check.as_ref())?.as_ref().map(|(_, pass)| pass) == pass)?;
                 return if current.source == source && current.policy == policy && current.initial.borrowed() == initial {
                     Ok(())
                 } else { Err(Rejection::Conflict.into()) };
@@ -446,6 +559,7 @@ impl SqliteTaskStore {
                 boundary,
                 writes,
             },
+            None,
         )?;
         let submit = Self::prepare_bound_submission(
             &prepared.invocation,
@@ -457,6 +571,11 @@ impl SqliteTaskStore {
         )?;
         self.write(|tx, deployment| {
             let active = self::binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+            #[cfg(target_os = "linux")]
+            {
+                let checked = capture::read_bound_check(tx, deployment)?;
+                require(scope_pass(tx, scope, checked.as_ref())?.is_none())?;
+            }
             check(
                 tx,
                 &deployment.namespace,
@@ -496,15 +615,23 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        let expected = Recipe::new(exact, boundary).encode()?;
-        require(expected.len() <= ExactCaptureRequest::MAX_BYTES)?;
+        let expected = Recipe::new(exact, boundary);
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, deployment)?;
         let Some(stored) = read_invocation(&tx, id)? else {
             return Ok(false);
         };
         let raw = consumption::read_gated_recipe(&tx, id)?.ok_or(Rejection::Conflict)?;
-        if raw != expected
+        let recipe = Recipe::parse(&raw)?;
+        #[cfg(target_os = "linux")]
+        let expected = {
+            let checked = capture::read_bound_check(&tx, deployment)?;
+            Recipe {
+                pass: scope_pass(&tx, scope, checked.as_ref())?.map(|(digest, _)| digest),
+                ..expected
+            }
+        };
+        if raw != expected.encode()?
             || stored.invocation.definition != definition
             || stored.invocation.loss_policy != LossPolicy::Hold
             || !protected::gated_route(&tx, id)?
@@ -513,7 +640,6 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        let recipe = Recipe::parse(&raw)?;
         let active = binding(&tx, scope)?.ok_or(Rejection::Conflict)?;
         let selection =
             checkpoint::plan_capture_inputs(&tx, &deployment.namespace, &exact.as_request())?;
@@ -566,7 +692,11 @@ pub(super) fn allowed(
     let exact =
         ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| CommandError::Format)?;
     #[cfg(target_os = "linux")]
-    capture::read_bound_check(conn, deployment)?;
+    if !verify_recipe_pass(conn, deployment, intent, &recipe)? {
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    require(recipe.pass.is_none())?;
     check(
         conn,
         &deployment.namespace,
@@ -582,21 +712,51 @@ pub(super) fn verify_dispatch_binding(
     conn: &Connection,
     deployment: &Deployment,
     id: &InvocationId,
-) -> Result<()> {
-    if consumption::read_gated_recipe(conn, id)?
-        .as_deref()
-        .is_some_and(is_ordered_recipe)
+) -> Result<bool> {
+    if let Some(raw) = consumption::read_gated_recipe(conn, id)?
+        && is_ordered_recipe(&raw)
     {
         let (intent, _) = consumption::read_intent_pins(conn, id, &deployment.namespace)?
             .ok_or(CommandError::Format)?;
         if binding(conn, intent.scope())?.is_none() {
             return Err(CommandError::Format);
         }
-        capture::read_bound_check(conn, deployment)?;
+        let recipe = Recipe::parse(&raw)?;
+        require(verify_recipe_pass(conn, deployment, &intent, &recipe)?)?;
+        return Ok(recipe.pass.is_some());
     }
-    Ok(())
+    Ok(false)
 }
 
+#[cfg(target_os = "linux")]
+fn verify_recipe_pass(
+    tx: &Connection,
+    deployment: &Deployment,
+    intent: &ProtectedConsumptionIntent,
+    recipe: &Recipe,
+) -> Result<bool> {
+    let checked = capture::read_bound_check(tx, deployment)?;
+    let required = scope_pass(tx, intent.scope(), checked.as_ref())?;
+    require(recipe.pass.as_deref() == required.as_ref().map(|(digest, _)| digest.as_str()))?;
+    let Some((_, pass)) = required else {
+        return Ok(true);
+    };
+    let exact =
+        ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| CommandError::Format)?;
+    let selection =
+        checkpoint::plan_capture_inputs(tx, &deployment.namespace, &exact.as_request())?;
+    let [selected] = selection.batches() else {
+        return Err(CommandError::Format);
+    };
+    require(&derive_intent(&selection, intent.scope(), &exact)? == intent)?;
+    super::materialization::version_check_gate::capture_passes(
+        tx,
+        deployment,
+        &selected.batch,
+        &pass.slot,
+        &pass.evaluation_commit,
+    )
+}
 fn check(
     conn: &Connection,
     namespace: &str,

@@ -7,16 +7,18 @@ pub(super) struct CheckedLanding {
     config: Value,
     receipt: Receipt,
     report: ArtifactRef,
+    verdict: &'static str,
 }
 
 impl CheckedLanding {
-    const EVALUATION: &str = "scheduled-landing-quality";
+    pub(super) const EVALUATION: &str = "scheduled-landing-quality";
 
     pub(super) fn accept(
         engine: &Path,
         native: &Path,
         cas: &Path,
         subject: &flow_model::result_bundle::NativeMaterialization,
+        expected: Option<&str>,
     ) -> Self {
         let workspace = native.parent().unwrap();
         let install = workspace.join("checked-operator");
@@ -42,7 +44,7 @@ impl CheckedLanding {
                 "kind":flow_model::check::CONTRACT_KIND, "revision":"local-artifact-utf8-v1",
                 "subjects":["payload"], "predicate":{
                     "kind":"VALUE_EQUALS", "subject":"payload",
-                    "expected":{"tag":"text", "value":"deliberately different from the accepted order"}
+                    "expected":{"tag":"text", "value":expected.unwrap_or("deliberately different from the accepted order")}
                 }
             },
             "report_output":{
@@ -68,6 +70,7 @@ impl CheckedLanding {
             config,
             receipt,
             report,
+            verdict: if expected.is_some() { "PASS" } else { "FAIL" },
         };
         checked.inspect(native, true);
         checked
@@ -94,7 +97,7 @@ impl CheckedLanding {
         );
         assert_eq!(point["outcome_digest"], self.receipt.completion.outcome);
         assert_eq!(point["report_digest"], self.report.blob_digest());
-        assert_eq!(point["verdict"], "FAIL");
+        assert_eq!(point["verdict"], self.verdict);
     }
 
     pub(super) fn verify_after_ordered_binding(&self, native: &Path) {
@@ -134,7 +137,7 @@ impl CheckedLanding {
         }
         let detail = json_reply(output);
         assert_eq!(detail["capture_evaluation_state"], "ACCEPTED");
-        assert_eq!(detail["checks"][0]["verdict"], "FAIL");
+        assert_eq!(detail["checks"][0]["verdict"], self.verdict);
         assert_eq!(
             detail["evaluation_attempt"]["id"],
             self.receipt.completion.fence.attempt
@@ -166,7 +169,7 @@ impl Restore<'_> {
         cmd
     }
 
-    pub(super) fn reject_unsettled(&self) {
+    pub(super) fn reject_deactivation(&self) {
         refused(
             self.pinned("recovery-deactivate", self.native)
                 .output()

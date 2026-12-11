@@ -28,8 +28,8 @@ pub mod capture_order;
 mod ordered_consumption;
 pub use ordered_consumption::{
     DailyDecision, DailyDisposition, DailyPredecessorPolicy, DailySchedulePoint,
-    OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCaptureWake, OrderedSensorDecision,
-    OrderedSensorRequest, ordered_sensor_run_id,
+    OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCapturePass, OrderedCaptureWake,
+    OrderedSensorDecision, OrderedSensorRequest, ordered_sensor_run_id,
 };
 #[cfg(target_os = "linux")]
 mod catalog_read;

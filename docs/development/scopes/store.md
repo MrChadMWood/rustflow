@@ -832,10 +832,10 @@ verifies its diagnostic artifact alongside every retained landing. Missing
 or mismatched check evidence invalidates the copy. Pending or unresolved
 checks cannot join a new ordered scope; an already bound scope cannot add
 a check. Fresh wake, reservation and dispatch authorization verify the
-retained scope commitment. The verdict has no effect on readiness, and an
-inconsistent commitment does not erase or settle existing dispatch history.
-Stock Linux SQLite format 80 owns the additional binding fields; private
-fixture formats and the non-Linux SQLite schema retain their original scope.
+retained scope commitment. On the regular route the verdict has no effect on
+readiness. An inconsistent commitment does not erase or settle existing
+dispatch history. Private fixture formats and the non-Linux SQLite schema
+retain their original scope.
 
 Run the source-built proof using the same artifacts as
 [the ordered keep-held proof](#source-built-keep-held-proof-for-an-ordered-sensor),
@@ -851,6 +851,41 @@ isolated Linux namespaces with `"$fixture" "$merge_sidecar"
 `FAIL` on the original landing before separately provisioning the ordered
 pair. It reconciles a lost acknowledgement, confirms the successor, and
 checks the settled inactive copy with and without the exact report bytes.
+
+### Owner-required PASS on the exact ordered input
+
+On stock Linux SQLite, the deployment owner may set `required_pass` on
+`orders_merge_operator provision-pair`. This optional object contains
+`evaluation_commit` and `slot` (the exact `contract`, `subject_commit`, and
+`subject` with `materialization_id` and `result_id`). It is part of the
+owner-published target manifest and is never set by `sensor-wake`. `bind-order`
+compares it to the workspace's one retained owner-approved evaluation and
+pins a PASS-required scope. Changing or dropping that policy on an existing
+scope is refused. A missing or unaccepted evaluation cannot bind the policy.
+
+For a fresh wake, native SQLite checks the exact pending batch and the accepted
+check bundle in the same transaction as request and invocation admission.
+An accepted `FAIL` or a PASS on another version leaves the trigger cursor,
+requests and destination unchanged. Identical CAS bytes do not identify the
+same materialization. The admitted recipe and request commit to the scope's
+check proof; reservation, dispatch authorization and original held-receipt
+reconciliation revalidate it. Resolve and exact replay retain the original
+request and attempt. Existing ungated scopes remain evidence-only.
+
+This bounded route supports the stock singleton evaluator. A different
+successor cannot progress under an earlier evaluation; advancing this scope
+requires native support and an owner-authorized binding for checks of later versions.
+Daily predecessor policies and the joined two-delivery catalog publication
+are outside this route. Passive restore refuses PASS-gated history until it can
+authenticate the PASS-scoped request and restore the owner target association;
+fresh ordered activation still requires a separate deployment handoff.
+
+Use `orders_merge_split_roles` with `"$fixture" "$merge_sidecar"
+--exact-pass-sensor "$installed_flow_local"` in the same mapped namespaces.
+The fixture uses the installed evaluator, tests exact PASS with lost-reply
+reconciliation, and verifies missing, failed, crossed and downgraded evidence.
+The ungated `--checked-ordered-sensor` fixture still confirms delivery after
+an accepted `FAIL` and proves passive restore.
 
 ### Write-once enforcement boundary
 

@@ -45,6 +45,32 @@ pub struct OrderedCaptureWake<'a> {
     pub expected_revision: i64,
     pub source_cut: i64,
     pub daily: Option<&'a DailyPredecessorPolicy>,
+    /// Pinned by the deployment owner and compared with the native scope.
+    pub required_pass: Option<&'a OrderedCapturePass>,
+}
+
+fn approved_pass(
+    tx: &Connection,
+    deployment: &Deployment,
+    scope: &ConsumptionScope,
+    wake: &OrderedCaptureWake<'_>,
+) -> Result<(Option<String>, bool)> {
+    #[cfg(target_os = "linux")]
+    {
+        let check = capture::read_bound_check(tx, deployment)?;
+        let required = scope_pass(tx, scope, check.as_ref())?;
+        require(
+            required.as_ref().map(|(_, pin)| pin) == wake.required_pass
+                && (required.is_none() || wake.daily.is_none()),
+        )?;
+        Ok((required.map(|(digest, _)| digest), check.is_some()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (tx, deployment, scope);
+        require(wake.required_pass.is_none())?;
+        Ok((None, false))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -287,6 +313,8 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
             && active.initial.borrowed() == origin
             && recipe.after_empty.is_none(),
     )?;
+    // This catalog join describes the ungated two-delivery history.
+    require(recipe.pass.is_none())?;
     let boundary = match (&recipe.edge, initial) {
         (None, true) => OrderedCaptureBoundary::Initial,
         (Some((prior, first)), false) if prior.borrowed() == origin => {
@@ -315,6 +343,7 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
             boundary,
             writes: &writes,
         },
+        None,
     )?;
     require(prepared.raw == raw)?;
     let mut query = tx.prepare(
@@ -345,6 +374,7 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
             expected_revision: retained.expected_revision,
             source_cut: cursor.cut,
             daily: None,
+            required_pass: None,
         },
         exact,
         &prepared,
@@ -368,23 +398,21 @@ impl SqliteTaskStore {
         wake: &OrderedCaptureWake<'_>,
         load: OrderedCaptureLoad<'_>,
     ) -> Result<Option<OrderedSensorDecision>> {
-        let (exact, writes) = (load.exact, load.writes);
-        let prepared = prepare(&self.conn, &self.deployment.namespace, load)?;
-        let evaluation = Evaluation::new(&self.deployment, wake, exact, &prepared)?;
-        let submit =
-            Self::prepare_ordered_sensor_submission(&prepared.invocation, writes, prepared.pin())?;
         self.write(|tx, deployment| {
+            let (exact, writes, scope) = (load.exact, load.writes, load.scope);
+            let (pass, checked) = approved_pass(tx, deployment, scope, wake)?;
+            let prepared = prepare(tx, &deployment.namespace, load, pass)?;
+            let evaluation = Evaluation::new(deployment, wake, exact, &prepared)?;
             if let Some(retained) = evaluation.resolve(tx, &deployment.namespace, &prepared)? {
+                #[cfg(target_os = "linux")]
+                if prepared.recipe.pass.is_some() {
+                    require(verify_recipe_pass(tx, deployment, &prepared.intent, &prepared.recipe)?)?;
+                }
                 return Ok(Some(retained));
             }
             evaluation.check_cursor(tx)?;
-            let scope = prepared.intent.scope();
             let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-            // Recheck the retained scope evidence before making a fresh
-            // decision, including when both scope pin fields were cleared.
-            // The verdict never enters readiness.
-            #[cfg(target_os = "linux")]
-            if capture::read_bound_check(tx, deployment)?.is_some() && (wake.daily.is_some() || tx.query_row(
+            if checked && (wake.daily.is_some() || tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM trigger_evaluation
                  WHERE substr(trigger_key, 1, length(?1)) = ?1 AND trigger_key <> ?2)",
                 params![SENSOR_TRIGGER_PREFIX, wake.trigger],
@@ -405,9 +433,18 @@ impl SqliteTaskStore {
                 },
                 true,
             )?;
-            if !page.gaps.is_empty() || !page.selection.batches().first().is_some_and(|batch| {
-                matches!(batch.batch.materializations.as_slice(), [input] if prepared.intent.inputs() == [input.id.clone()])
-            }) {
+            let Some(first) = page.selection.batches().first() else {
+                return Ok(None);
+            };
+            if !page.gaps.is_empty() || !matches!(first.batch.materializations.as_slice(), [input] if prepared.intent.inputs() == [input.id.clone()]) {
+                return Ok(None);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(pass) = wake.required_pass
+                && !super::super::materialization::version_check_gate::capture_passes(
+                    tx, deployment, &first.batch, &pass.slot, &pass.evaluation_commit,
+                )?
+            {
                 return Ok(None);
             }
             let mut record = evaluation.record.clone();
@@ -438,7 +475,9 @@ impl SqliteTaskStore {
                 }
                 daily => {
                     insert_run(tx, &request.invocation.run, wake.trigger, &request.request)?;
-                    submit(tx, deployment)?;
+                    Self::prepare_ordered_sensor_submission(
+                        &prepared.invocation, writes, prepared.pin(),
+                    )?(tx, deployment)?;
                     OrderedSensorDecision::Admit(request, daily)
                 }
             };
@@ -456,12 +495,22 @@ impl SqliteTaskStore {
         wake: &OrderedCaptureWake<'_>,
         load: OrderedCaptureLoad<'_>,
     ) -> Result<Option<OrderedSensorDecision>> {
-        let exact = load.exact;
-        let prepared = prepare(&self.conn, &self.deployment.namespace, load)?;
-        let evaluation = Evaluation::new(&self.deployment, wake, exact, &prepared)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        let exact = load.exact;
+        let (pass, _) = approved_pass(&tx, &self.deployment, load.scope, wake)?;
+        let prepared = prepare(&tx, &self.deployment.namespace, load, pass)?;
+        let evaluation = Evaluation::new(&self.deployment, wake, exact, &prepared)?;
         let retained = evaluation.resolve(&tx, &self.deployment.namespace, &prepared)?;
+        #[cfg(target_os = "linux")]
+        if retained.is_some() && prepared.recipe.pass.is_some() {
+            require(verify_recipe_pass(
+                &tx,
+                &self.deployment,
+                &prepared.intent,
+                &prepared.recipe,
+            )?)?;
+        }
         tx.commit()?;
         Ok(retained)
     }

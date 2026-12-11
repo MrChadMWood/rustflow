@@ -132,6 +132,13 @@ fn match_request(conn: &Connection, request: &ReconcileConsumption) -> Result<Ca
     let hold = &request.held.hold.summary;
     let namespace = &request.authority.namespace;
     let id = &hold.invocation;
+    #[cfg(target_os = "linux")]
+    if ordered_consumption::verify_dispatch_binding(conn, &request.authority, id)? {
+        require(
+            dispatch_gate::gate(conn, &hold.attempt)?
+                == Some(flow_model::native_dispatch_gate::DispatchGate::Authorized),
+        )?;
+    }
     let mut stmt = conn.prepare(&format!("{AUDIT} WHERE q.hold_generation = ?1"))?;
     if let Some(row) = stmt.query([hold.generation])?.next()? {
         if row.get::<_, Option<String>>(11)?.is_some() {

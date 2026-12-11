@@ -46,6 +46,8 @@ pub(super) struct Sensor {
     pub daily_predecessor: Option<flow_store::native_task::DailyPredecessorPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_declaration_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_pass: Option<flow_store::native_task::OrderedCapturePass>,
 }
 
 pub(super) fn validate_pair(original: &Binding, successor: &Binding) -> Result<(), Error> {

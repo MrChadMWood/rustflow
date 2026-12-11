@@ -17,7 +17,9 @@ use flow_model::{
     native_task::{Deployment, InvocationId, TaskCommands},
 };
 use flow_runtime::operator_recovery::unix_inbox::{endpoint_mode, trusted_parents};
-use flow_store::native_task::{DailyPredecessorPolicy, SqliteTaskStore, ordered_sensor_run_id};
+use flow_store::native_task::{
+    DailyPredecessorPolicy, OrderedCapturePass, SqliteTaskStore, ordered_sensor_run_id,
+};
 use rustix::fs::{CWD, Gid, Mode, RenameFlags, Uid, fchmod, fchown, renameat_with};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,6 +57,8 @@ pub(super) struct Config {
     initial_declaration_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     daily_predecessor: Option<DailyPredecessorPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_pass: Option<OrderedCapturePass>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -188,6 +192,17 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     }
 
     let [first, next] = &cfg.operations;
+    if let Some(pass) = &cfg.required_pass
+        && (!pass.is_valid()
+            || cfg.sensor_trigger.is_none()
+            || cfg.daily_predecessor.is_some()
+            || !cfg.operations.iter().any(|op| {
+                op.commit == pass.slot.subject_commit
+                    && op.materialization == pass.slot.subject.materialization_id
+            }))
+    {
+        return Err(CONFIG);
+    }
     if next.revision != cfg.selection.cut {
         return Err(CONFIG);
     }
@@ -262,6 +277,11 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
         {
             return Err(CONFIG);
         }
+        if cfg.required_pass.as_ref().is_some_and(|pass| {
+            pass.slot.subject_commit == batch.commit && pass.slot.subject != input.check_subject()
+        }) {
+            return Err(CONFIG);
+        }
         match (&unit.requirement, unit.decision, predecessor) {
             (Requirement::DeclaredSourceOrigin(pin), Decision::PredecessorSatisfied, None)
                 if *pin == first.boundary() => {}
@@ -316,6 +336,7 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             artifact_root: cfg.artifact_root,
             daily_predecessor: cfg.daily_predecessor,
             initial_declaration_digest: cfg.initial_declaration_digest,
+            required_pass: cfg.required_pass,
         }),
     )?;
     Ok(report)

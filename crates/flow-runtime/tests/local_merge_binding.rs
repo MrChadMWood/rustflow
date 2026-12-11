@@ -254,6 +254,15 @@ fn installed_checked_capture_and_ordered_sensor_restore() {
 }
 
 #[test]
+#[ignore = "run with the split-role launcher --exact-pass-sensor"]
+fn installed_ordered_sensor_requires_the_owner_exact_pass() {
+    require_split_roles();
+    let engine = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE").unwrap());
+    assert!(engine.is_absolute() && fs::symlink_metadata(&engine).unwrap().is_file());
+    sparse_sequence::check_exact_pass_sensor(&engine);
+}
+
+#[test]
 #[ignore = "run with the split-role launcher --ordered-sensor-race"]
 fn installed_ordered_sensor_and_daily_root_races() {
     require_split_roles();

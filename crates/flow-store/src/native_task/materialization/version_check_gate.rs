@@ -89,24 +89,35 @@ pub(in crate::native_task) fn require_capture_pass(
     slot: &CheckSlot,
     evaluation_commit: &str,
 ) -> Result<()> {
-    require(valid_slot(slot) && valid_key(evaluation_commit))?;
     let [selected] = selection.batches() else {
         return Err(Rejection::Conflict.into());
     };
-    let [materialization] = selected.batch.materializations.as_slice() else {
-        return Err(Rejection::Conflict.into());
-    };
-    if slot.subject_commit != selected.batch.commit
-        || slot.subject != materialization.check_subject()
-    {
-        return Err(Rejection::Conflict.into());
-    }
-    let receipt =
-        lookup(tx, &deployment.namespace, evaluation_commit)?.ok_or(Rejection::Conflict)?;
-    if !passes(tx, &deployment.namespace, slot, &receipt)? {
+    if !capture_passes(tx, deployment, &selected.batch, slot, evaluation_commit)? {
         return Err(Rejection::Conflict.into());
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::native_task) fn capture_passes(
+    tx: &Connection,
+    deployment: &Deployment,
+    batch: &flow_model::native_task::AcceptedCaptureBatch,
+    slot: &CheckSlot,
+    evaluation_commit: &str,
+) -> Result<bool> {
+    require(valid_slot(slot) && valid_key(evaluation_commit))?;
+    let [materialization] = batch.materializations.as_slice() else {
+        return Ok(false);
+    };
+    if slot.subject_commit != batch.commit || slot.subject != materialization.check_subject() {
+        return Ok(false);
+    }
+    let Some(receipt) = lookup(tx, &deployment.namespace, evaluation_commit)? else {
+        return Ok(false);
+    };
+    Ok(receipt.completion.fence.deployment == *deployment
+        && passes(tx, &deployment.namespace, slot, &receipt)?)
 }
 
 /// The shared evidence predicate, not a submission or dispatch policy.
@@ -139,6 +150,16 @@ pub(in crate::native_task) fn passes(
     // Match the complete declared slot as well, not a caller-supplied pair
     // combined with an unrelated subject commit.
     let evaluator = &receipt.completion.fence.invocation;
+    #[cfg(target_os = "linux")]
+    if evaluator.run == super::local_text_check::PREVIEW_CHECK_RUN {
+        let binding = coverage::retained_preview_check(tx, namespace, evaluator)?;
+        return Ok(binding.contract.check_slots().contains(required)
+            && matches!(
+                binding.state,
+                PreviewTextCheckState::Accepted { receipt: retained, verdict: Verdict::Pass, .. }
+                    if retained.as_ref() == receipt
+            ));
+    }
     let pin = coverage::read_contract(tx, evaluator)?.ok_or(CommandError::Format)?;
     let contract = CheckedOutputContract::parse(&pin).map_err(|_| CommandError::Format)?;
     Ok(contract.check_slots().contains(required))

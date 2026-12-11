@@ -283,15 +283,28 @@ fn run(cfg: DispatchConfig, uid: u32, mode: &str, sensor_launch: bool) -> Result
                 if pair.predecessor(&binding).is_some() {
                     return Err(CONFIG);
                 }
-                store
-                    .bind_ordered_capture_scope(
+                if let Some(pass) = pair
+                    .sensor()
+                    .and_then(|sensor| sensor.required_pass.as_ref())
+                {
+                    store.bind_ordered_capture_scope_with_pass(
+                        &binding.deployment,
+                        binding.intent.scope(),
+                        request.source,
+                        request.policy,
+                        order.first(),
+                        pass,
+                    )
+                } else {
+                    store.bind_ordered_capture_scope(
                         &binding.deployment,
                         binding.intent.scope(),
                         request.source,
                         request.policy,
                         order.first(),
                     )
-                    .map_err(|_| CONFIG)?;
+                }
+                .map_err(|_| CONFIG)?;
                 return Ok(json!({"version":1,"status":"bound"}));
             }
             if pair.sensor().is_some() {

@@ -248,6 +248,7 @@ fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
                 expected_revision: 0,
                 source_cut: 1,
                 daily: None,
+                required_pass: None,
             },
             OrderedCaptureLoad {
                 id: &id,

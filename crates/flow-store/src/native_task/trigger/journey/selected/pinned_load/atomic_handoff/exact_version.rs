@@ -109,6 +109,10 @@ pub(in crate::native_task::trigger) fn prepare(
         ExactPass::verify(&read, store.deployment(), &corrected, &corrected_slot, PASS),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
+    assert!(matches!(
+        ExactPass::verify(&read, store.deployment(), &corrected, original_slot, PASS),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     read.commit().unwrap();
     // Omitting the whole check policy cannot admit the checked request.
     assert!(matches!(

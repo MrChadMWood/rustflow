@@ -4,6 +4,7 @@ use flow_core::capture_order::{
     AcceptancePolicy, ApplicationEvidence, AuthorizedOrder, Decision, InitialBoundary, Requirement,
     UnsatisfiedAction,
 };
+use flow_model::result_bundle::CheckSlot;
 use flow_model::{
     Limits,
     artifact_ref::ArtifactRef,
@@ -19,7 +20,9 @@ use flow_runtime::{
     orders_snapshot::{self, STREAM, V1, V2, cursor, schema, window},
     protected_consumption::{DestinationLookup, Dispatch, DispatchResult, ProtectedDestination},
 };
-use flow_store::native_task::{DailyPredecessorPolicy, DailySchedulePoint, ordered_sensor_run_id};
+use flow_store::native_task::{
+    DailyPredecessorPolicy, DailySchedulePoint, OrderedCapturePass, ordered_sensor_run_id,
+};
 use std::os::unix::fs::MetadataExt;
 
 const TARGET: &str = "warehouse";
@@ -508,7 +511,34 @@ pub(super) fn check_checked_ordered_sensor(engine: &Path) {
 }
 
 pub(super) fn check_sensor_race(engine: &Path) {
-    check_pair_with_policy(true, Some(engine), true, false, true, None, true);
+    check_pair_with_policy(true, Some(engine), true, false, true, SensorControl::Race);
+}
+
+pub(super) fn check_exact_pass_sensor(engine: &Path) {
+    for case in [PassCase::Missing, PassCase::Fail, PassCase::Pass] {
+        check_pair_with_policy(
+            true,
+            Some(engine),
+            case == PassCase::Pass,
+            false,
+            true,
+            SensorControl::Pass(case),
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PassCase {
+    Missing,
+    Fail,
+    Pass,
+}
+
+enum SensorControl {
+    Normal,
+    Race,
+    Daily(DailyCase),
+    Pass(PassCase),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -699,7 +729,14 @@ pub(super) fn check_daily_policy(engine: &Path) {
         DailyCase::Failed,
         DailyCase::Repaired,
     ] {
-        check_pair_with_policy(true, Some(engine), false, false, true, Some(case), false);
+        check_pair_with_policy(
+            true,
+            Some(engine),
+            false,
+            false,
+            true,
+            SensorControl::Daily(case),
+        );
     }
 }
 
@@ -716,8 +753,7 @@ fn check_pair(
         lose_ack,
         cross_run,
         sensor,
-        None,
-        false,
+        SensorControl::Normal,
     );
 }
 
@@ -727,9 +763,19 @@ fn check_pair_with_policy(
     lose_ack: bool,
     cross_run: bool,
     sensor: bool,
-    daily_case: Option<DailyCase>,
-    race: bool,
+    control: SensorControl,
 ) {
+    let daily_case = if let SensorControl::Daily(case) = control {
+        Some(case)
+    } else {
+        None
+    };
+    let pass_case = if let SensorControl::Pass(case) = control {
+        Some(case)
+    } else {
+        None
+    };
+    let race = matches!(control, SensorControl::Race);
     let merge = PathBuf::from(std::env::var_os("RUSTFLOW_TEST_INSTALLED_MERGE_ENGINE").unwrap());
     assert!(merge.is_absolute() && fs::symlink_metadata(&merge).unwrap().is_file());
     let audit_flow = std::env::var_os("RUSTFLOW_TEST_ORDERED_HOLD_AUDIT").map(PathBuf::from);
@@ -923,10 +969,33 @@ fn check_pair_with_policy(
         );
     }
     let [input1, input3] = [p1, p3].map(|selected| &selected.batch.materializations[0]);
-    let checked = std::env::var_os("RUSTFLOW_TEST_CHECKED_ORDERED").map(|_| {
-        assert!(sensor && daily_case.is_none() && lose_ack != cross_run);
+    let checked = (std::env::var_os("RUSTFLOW_TEST_CHECKED_ORDERED").is_some()
+        || matches!(pass_case, Some(PassCase::Pass | PassCase::Fail)))
+    .then(|| {
+        assert!(sensor && daily_case.is_none() && (pass_case.is_some() || lose_ack != cross_run));
         let subject = if cross_run { input3 } else { input1 };
-        ordered_restore::CheckedLanding::accept(capture_engine.unwrap(), &native, &cas, subject)
+        ordered_restore::CheckedLanding::accept(
+            capture_engine.unwrap(),
+            &native,
+            &cas,
+            subject,
+            (pass_case == Some(PassCase::Pass)).then_some(first_body),
+        )
+    });
+    let required_pass = pass_case.map(|_| {
+        let evaluation = store.read_scheduled_capture_local_text_check().unwrap();
+        let slot = match evaluation {
+            Some(evaluation) => evaluation.contract.check_slots()[0].clone(),
+            None => CheckSlot {
+                contract: format!("contract:{}", blob_digest(b"absent owner evaluation")),
+                subject_commit: input1.commit.clone(),
+                subject: input1.check_subject(),
+            },
+        };
+        OrderedCapturePass {
+            slot,
+            evaluation_commit: ordered_restore::CheckedLanding::EVALUATION.into(),
+        }
     });
     assert_ne!(input1.id, input3.id);
     assert_eq!(
@@ -1040,6 +1109,9 @@ fn check_pair_with_policy(
         if let Some(daily) = &daily {
             cfg["daily_predecessor"] = json!(daily.policy);
         }
+        if let Some(pass) = &required_pass {
+            cfg["required_pass"] = json!(pass);
+        }
         let mut wrong = cfg.clone();
         wrong["operations"][0]["commit"] = json!(empty_pin.commit);
         refused(provision(&wrong, 0), "MERGE_BINDING_REFUSED");
@@ -1060,6 +1132,11 @@ fn check_pair_with_policy(
             changed["initial_declaration_digest"] = json!(blob_digest(b"another owner pin"));
             refused(resolve(&changed), "MERGE_BINDING_REFUSED");
             refused(provision(&changed, 0), "MERGE_BINDING_REFUSED");
+        }
+        if required_pass.is_some() {
+            let mut downgraded = cfg.clone();
+            downgraded.as_object_mut().unwrap().remove("required_pass");
+            refused(resolve(&downgraded), "MERGE_BINDING_REFUSED");
         }
         refused(
             owner_command("resolve-pair", &cfg, OPERATOR)
@@ -1160,6 +1237,46 @@ fn check_pair_with_policy(
             invoke("bind-order", &next_dispatch),
             "MERGE_BINDING_REFUSED",
         );
+        if let Some(case @ (PassCase::Missing | PassCase::Fail)) = pass_case {
+            if case == PassCase::Missing {
+                refused(invoke("bind-order", &dispatch), "MERGE_BINDING_REFUSED");
+                refused(launch(&dispatch, 0), "MERGE_BINDING_REFUSED");
+            } else {
+                assert_eq!(
+                    json_reply(invoke("bind-order", &dispatch))["status"],
+                    "bound"
+                );
+                assert_eq!(json_reply(launch(&dispatch, 0))["status"], "waiting");
+                assert_eq!(
+                    json_reply(invoke("sensor-resolve", &wake_profile(&dispatch, 0)))["status"],
+                    "unadmitted"
+                );
+            }
+            let reader = SqliteTaskStore::open_read_only(&native).unwrap();
+            assert_eq!(reader.trigger_cursor(SENSOR).unwrap().revision, 0);
+            assert!(
+                reader
+                    .read_catalog_invocation(&original.id)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                reader
+                    .lookup_trigger_run(SENSOR, original.intent.operation())
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                reader
+                    .read_consumed_input_confirmation(&scope, &input1.id)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(reader.checkpoint(source).unwrap(), source_checkpoint);
+            assert_eq!(fs::read(&dest).unwrap(), before);
+            eprintln!("exact_pass_sensor {case:?}: no request, invocation, or delivery");
+            return;
+        }
         assert_eq!(
             json_reply(invoke("bind-order", &dispatch))["status"],
             "bound"
@@ -1358,7 +1475,7 @@ fn check_pair_with_policy(
                 cas: &cas,
                 deployment: &deployment,
             }
-            .reject_unsettled();
+            .reject_deactivation();
         }
         assert_eq!(held.intent, original.intent);
         assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
@@ -1463,6 +1580,64 @@ fn check_pair_with_policy(
         b3,
         Some(confirmation.receipt_digest()),
     );
+    if pass_case == Some(PassCase::Pass) {
+        let initial = wake_profile(&dispatch, 0);
+        let resolved = json_reply(invoke("sensor-resolve", &initial));
+        assert_eq!(resolved["receipt"], json!(receipt));
+        let mut downgraded = pair.clone();
+        downgraded["publication"]["sensor"]
+            .as_object_mut()
+            .unwrap()
+            .remove("required_pass");
+        let other_manifest = root.0.join("downgraded-pair.json");
+        write_pair(&other_manifest, &downgraded, 0);
+        let mut alternate = dispatch.clone();
+        alternate["target_manifest"] = json!(other_manifest);
+        refused(invoke("bind-order", &alternate), "MERGE_BINDING_REFUSED");
+        refused(launch(&alternate, 0), "MERGE_BINDING_REFUSED");
+        refused(
+            invoke("sensor-resolve", &wake_profile(&alternate, 0)),
+            "MERGE_BINDING_REFUSED",
+        );
+        assert_eq!(json_reply(launch(&next_dispatch, 1))["status"], "waiting");
+        assert_eq!(
+            json_reply(invoke("sensor-resolve", &wake_profile(&next_dispatch, 1)))["status"],
+            "unadmitted"
+        );
+        assert_eq!(json_reply(invoke("sensor-resolve", &initial)), resolved);
+        assert_eq!(store.trigger_cursor(SENSOR).unwrap().revision, 1);
+        assert!(
+            store
+                .read_catalog_invocation(&successor.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .lookup_trigger_run(SENSOR, successor.intent.operation())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .read_consumed_input_confirmation(&scope, &input3.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
+        assert_eq!(fs::read(&dest).unwrap(), before);
+        ordered_restore::Restore {
+            engine: capture_engine.unwrap(),
+            native: &native,
+            cas: &cas,
+            deployment: &deployment,
+        }
+        .reject_deactivation();
+        eprintln!(
+            "exact_pass_sensor PASS: original request and hold reconciled; crossed successor and downgrade refused"
+        );
+        return;
+    }
     if associated {
         let unchanged_pair = fs::read(&pair_path).unwrap();
         let fake = root.0.join("not-owner.json");
@@ -1798,7 +1973,7 @@ fn check_pair_with_policy(
             assert_eq!(fs::read(&dest).unwrap(), target_bytes);
             assert!(!socket.exists());
             if let Some(restore) = &restore {
-                restore.reject_unsettled();
+                restore.reject_deactivation();
             }
             let audit = audit_flow.as_deref().map(|flow| {
                 let retained_pair = json_reply(

@@ -119,6 +119,7 @@ fn admission(
         daily: pair
             .predecessor(&binding)
             .and(approved.daily_predecessor.as_ref()),
+        required_pass: approved.required_pass.as_ref(),
     };
     if !wake {
         let retained = store

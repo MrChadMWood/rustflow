@@ -347,7 +347,7 @@ pub(super) fn validate_retained_checked(
 }
 
 #[cfg(target_os = "linux")]
-fn retained_preview_check(
+pub(super) fn retained_preview_check(
     conn: &Connection,
     namespace: &str,
     id: &InvocationId,
