@@ -287,8 +287,9 @@ def check_retained_placement(case, final, *, slot="replacement"):
 
     def inspect(worker, *, task="c_capped", epoch=None, **kwargs):
         attempt = [] if epoch is None else ["--attempt-epoch", str(epoch)]
+        selection = "current policy" if epoch is None else f"attempt {epoch}"
         return case.run(
-            "inspect retained placement",
+            f"inspect {selection} for {task}",
             [case.journey.flow, "inspect-placement", run, revision, task, worker, *case.storage, *attempt],
             **kwargs,
         )

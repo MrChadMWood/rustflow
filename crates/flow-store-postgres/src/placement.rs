@@ -70,18 +70,13 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             let placement_revision = if let Some(epoch) = epoch {
+                // PostgreSQL retains the deployment on the worker row already
+                // validated above. Attempts refer to that immutable worker.
                 let Some(row) = tx.query_opt(
                     "SELECT placement_revision FROM flow_native_v1.attempt
-                     WHERE (run, revision, task, epoch, worker, deployment) = ($1,$2,$3,$4,$5,$6)
+                     WHERE (run, revision, task, epoch, worker) = ($1,$2,$3,$4,$5)
                        AND placement_revision IS NOT NULL",
-                    &[
-                        &id.run,
-                        &id.revision,
-                        &id.task,
-                        &epoch,
-                        &worker_incarnation,
-                        &self.deployment.incarnation,
-                    ],
+                    &[&id.run, &id.revision, &id.task, &epoch, &worker_incarnation],
                 )?
                 else {
                     return Ok(None);
