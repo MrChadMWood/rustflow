@@ -575,6 +575,12 @@ completeness. The publisher will not replace different reader bytes.
 
 #### Browse supplied execution inputs for one materialization
 
+The owner-managed form selects the same exact scalar chain with ACKed outcomes,
+using [`publish-managed`](../../docs/runbooks/local-preview.md#publish-the-same-selection-with-acknowledged-history).
+Run the installed `dependent_materialization_browser_test.py "$INSTALLED_FLOW"
+--managed` to verify retained replay, a browser pinned across HEAD turnover,
+and manifest-backed stopped GET-only inspection.
+
 The stock `catalog export-sqlite` command accepts
 `--supplied-inputs ASSET MATERIALIZATION_ID COMMIT` for one accepted SQLite
 scalar-chain materialization. It seals two receipt-backed named inputs in the

@@ -15,7 +15,7 @@ pub(crate) fn publish(
     if request.packed_layout.is_some() {
         return guard.publish_packed_catalog(request, FRONTEND);
     }
-    guard.publish_catalog(request, |read, manifests| {
+    let render = |read, supplied_inputs, manifests: &[Vec<u8>]| {
         // The scope calls the formatter only for a fresh capture, never for
         // a registered intent (including one whose response was lost).
         let observation = request
@@ -24,17 +24,28 @@ pub(crate) fn publish(
             .map(observed::capture_managed)
             .transpose()
             .map_err(|_| CommandError::Format)?;
-        let projection = project(
+        let projection = project_with_invocations(
             NativeBackend::Sqlite,
             &request.generation,
             &request.run,
             &read,
             manifests.to_vec(),
             observation,
+            Details {
+                supplied_inputs,
+                ..Details::default()
+            },
         )
         .map_err(|_| CommandError::Format)?;
         candidate(&request.generation, projection)
-    })
+    };
+    if request.supplied_inputs.is_some() {
+        guard.publish_supplied_inputs_catalog(request, |read, inputs, manifests| {
+            render(read, Some(inputs), manifests)
+        })
+    } else {
+        guard.publish_catalog(request, |read, manifests| render(read, None, manifests))
+    }
 }
 
 pub(super) fn candidate(
@@ -147,6 +158,7 @@ fn private_managed_catalog_formats_and_preserves_exact_same_run_generations() {
         observation: None,
         checked_capture_profile: None,
         packed_layout: None,
+        supplied_inputs: None,
     };
     assert!(
         publish(

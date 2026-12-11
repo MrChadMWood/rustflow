@@ -1159,6 +1159,32 @@ and commit pins. These rows describe supplied execution inputs. They do
 not prove that user code read them or establish asset-to-asset links or
 scheduling authority.
 
+#### Publish the same selection with acknowledged history
+
+Enroll this materialization's SQLite database with the
+[ordinary history profile](#export-retained-sqlite-history). Export its run with
+`flow history export-next PROFILE --limit 64 --run local-materialization-v1`.
+Retain the acknowledged batch IDs. In a mode-`0600` request for
+`flow catalog publish-managed PROFILE REQUEST`, use the ordinary `generation`
+and `expected` fields, set `run` to `local-materialization-v1`, and list the
+single asset under `assets`. Add the exact accepted materialization and commit:
+
+```json
+"supplied_inputs": {"materialization": "MATERIALIZATION_ID", "commit": "COMMIT"}
+```
+
+Set `batches` to a sorted list of 1–8 acknowledged same-run batch IDs
+containing that commit. The managed publisher checks the exact supplied edges,
+materialization, and ACKed outcomes in one native read snapshot. Omit
+`observation`, `packed_layout`, and `--capture-pins` for this selection.
+
+Retain the original request for exact replay against the enrolled database and
+archive, even after a successor is served. `flow history inspect-retention`
+verifies the two consecutive roots, their pages, and archive references. For
+stopped browsing, serve the sealed catalog tree: the browser verifies its
+generation-local manifest copies before showing supplied inputs, without the
+source, CAS, SQLite workspace, or original archive.
+
 ### Trace supplied inputs of an accepted ordinary task
 
 After the run, select the exact accepted attempt ID for the task. The run

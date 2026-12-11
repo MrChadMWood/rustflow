@@ -24,6 +24,7 @@ fn request(generation: &str, batch: &str, expected: Option<ObjectPin>) -> Catalo
         observation: None,
         checked_capture_profile: None,
         packed_layout: None,
+        supplied_inputs: None,
     }
 }
 

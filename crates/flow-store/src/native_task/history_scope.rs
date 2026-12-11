@@ -65,6 +65,7 @@ pub use catalog::retention::{
 pub use catalog::{
     CatalogCandidate, CatalogCapturePublication, CatalogFrontend, CatalogObservation,
     CatalogObservationSelection, CatalogPublicationError, CatalogRequest,
+    CatalogSuppliedInputSelection,
 };
 
 #[cfg(test)]

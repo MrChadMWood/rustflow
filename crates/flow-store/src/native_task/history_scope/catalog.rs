@@ -4,7 +4,7 @@ use super::*;
 use crate::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
-    MAX_CATALOG_BATCHES, TransactionBehavior, outbox::load_batch, require,
+    CatalogSuppliedInputs, MAX_CATALOG_BATCHES, TransactionBehavior, outbox::load_batch, require,
 };
 use flow_model::{
     identity::is_event_id,
@@ -64,6 +64,16 @@ pub struct CatalogRequest {
     pub checked_capture_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packed_layout: Option<ObjectPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied_inputs: Option<CatalogSuppliedInputSelection>,
+}
+
+/// Select the closed supplied-input projection for the request's one asset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSuppliedInputSelection {
+    pub materialization: String,
+    pub commit: String,
 }
 
 /// One stock source, or the exact ordered pair from one stock catalog.
@@ -297,7 +307,7 @@ impl ScopeGuard {
         render: impl FnOnce(CatalogAcceptedRun, &[Vec<u8>]) -> Result<CatalogCandidate>,
         boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
-        require(request.checked_capture_profile.is_none())?;
+        require(request.checked_capture_profile.is_none() && request.supplied_inputs.is_none())?;
         self.catalog_with(
             request,
             |reader| {
@@ -310,6 +320,41 @@ impl ScopeGuard {
             },
             |read, (), manifests| render(read, manifests),
             boundary,
+        )
+    }
+
+    /// Seal the exact materialization, its supplied-input evidence and its
+    /// acknowledged same-run batches from one native snapshot.
+    pub fn publish_supplied_inputs_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        render: impl FnOnce(
+            CatalogAcceptedRun,
+            CatalogSuppliedInputs,
+            &[Vec<u8>],
+        ) -> Result<CatalogCandidate>,
+    ) -> Publication {
+        require(self.opened.format == SidecarFormat::Managed)?;
+        let selection = request
+            .supplied_inputs
+            .as_ref()
+            .ok_or(CommandError::Format)?;
+        let [asset] = request.assets.as_slice() else {
+            return Err(CommandError::Format.into());
+        };
+        self.catalog_with(
+            request,
+            |reader| {
+                reader.read_catalog_export_with_supplied_inputs(
+                    &request.run,
+                    asset,
+                    &selection.materialization,
+                    &selection.commit,
+                    &request.batches,
+                )
+            },
+            render,
+            |_| Ok(()),
         )
     }
 
@@ -644,6 +689,21 @@ impl CatalogRequest {
                     && crate::native_history::compaction::valid_layout_pin(layout),
             )?;
         }
+        if let Some(selection) = &self.supplied_inputs {
+            require(
+                self.run == crate::native_task::preview_materialization::RUN
+                    && self.assets.len() == 1
+                    && self.observation.is_none()
+                    && self.checked_capture_profile.is_none()
+                    && self.packed_layout.is_none()
+                    && flow_model::asset::content_ref(
+                        &selection.materialization,
+                        "materialization",
+                    )
+                    .is_ok()
+                    && valid_key(&selection.commit),
+            )?;
+        }
         Ok(())
     }
 }
@@ -802,6 +862,7 @@ impl ScopeGuard {
                     && request.generation == id
                     && request.expected == predecessor
                     && request.checked_capture_profile.is_none()
+                    && request.supplied_inputs.is_none()
                     && request.observation.is_none()
                     && request.packed_layout.is_none()
                     && capture.packed_layout.is_none()

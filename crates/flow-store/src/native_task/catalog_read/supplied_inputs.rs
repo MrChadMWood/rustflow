@@ -17,12 +17,15 @@ pub struct CatalogSuppliedInputs {
 impl SqliteTaskStore {
     /// Select the one closed SQLite materialization chain, with its exact
     /// supplied inputs and accepted run, in the same read-only transaction.
+    /// When archives are selected, their ACKed membership must include the
+    /// selected materialization commit.
     pub fn read_catalog_export_with_supplied_inputs(
         &self,
         run: &str,
         asset: &str,
         materialization: &str,
         commit: &str,
+        batches: &[String],
     ) -> Result<(CatalogAcceptedRun, CatalogSuppliedInputs)> {
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
@@ -32,10 +35,17 @@ impl SqliteTaskStore {
                 && valid_key(commit),
         )?;
         let (mut read, _, supplied) =
-            self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
+            self.read_catalog_run_selection(run, &[], batches, &[], |tx, read| {
                 let report = preview_materialization::inspect(tx, &read.deployment, asset)?;
                 let selected = report.materialization.ok_or(Rejection::Conflict)?;
                 require(selected.id == materialization && selected.commit == commit)?;
+                require(
+                    batches.is_empty()
+                        || read
+                            .archives
+                            .iter()
+                            .any(|batch| batch.events.iter().any(|event| event.event_id == commit)),
+                )?;
                 let edges = report
                     .supplied_inputs
                     .ok_or(Rejection::Conflict)?

@@ -153,7 +153,10 @@ pub(crate) fn publish_catalog(args: &[OsString]) -> Result<Value, Error> {
     let uid = rustix::process::geteuid().as_raw();
     let request: CatalogRequest =
         read_private_config(Path::new(request), uid, 8 * 1024).map_err(|_| REQUEST)?;
-    if capture_pins.is_some() && (request.observation.is_some() || request.packed_layout.is_some())
+    if capture_pins.is_some()
+        && (request.observation.is_some()
+            || request.packed_layout.is_some()
+            || request.supplied_inputs.is_some())
     {
         return Err(REQUEST);
     }

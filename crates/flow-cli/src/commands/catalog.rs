@@ -177,7 +177,7 @@ fn export_sqlite(
         let store =
             SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
         let (read, supplied_inputs) = store
-            .read_catalog_export_with_supplied_inputs(run, asset, materialization, commit)
+            .read_catalog_export_with_supplied_inputs(run, asset, materialization, commit, &[])
             .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
         drop(store);
         return export_selected_with_invocations(
@@ -389,26 +389,6 @@ struct Projection {
     pages: Pages,
     manifests: Vec<(Vec<u8>, Value)>,
     root: Value,
-}
-
-#[cfg(target_os = "linux")]
-fn project(
-    backend: NativeBackend,
-    generation: &str,
-    run: &str,
-    read: &CatalogAcceptedRun,
-    manifest_bytes: Vec<Vec<u8>>,
-    observation: Option<observed::Capture>,
-) -> Result<Projection, Error> {
-    project_with_invocations(
-        backend,
-        generation,
-        run,
-        read,
-        manifest_bytes,
-        observation,
-        Details::default(),
-    )
 }
 
 fn project_with_invocations(

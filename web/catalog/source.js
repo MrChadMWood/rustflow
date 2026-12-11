@@ -75,7 +75,19 @@ async function readJson(url, ref = null) {
     return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
 }
 
-function suppliedInputs(asset, root) {
+async function verifyArchiveManifest(root, base, ref) {
+    check(reference(ref, root.generation, "manifests", LIMIT));
+    const manifest = await readJson(new URL(ref.path, base), ref);
+    check(shape(manifest, "format", "batch_id", "namespace", "reserved_incarnation", "member_ids", "parquet")
+        && manifest.format === "rustflow.native-outcome-batch.v1" && digest(manifest.batch_id)
+        && manifest.namespace === root.native.workspace && nativeKey(manifest.reserved_incarnation)
+        && archivePin(manifest.parquet, "outcomes-", ".parquet", 1024 * 1024)
+        && list(manifest.member_ids, 256, nativeKey) && manifest.member_ids.length > 0
+        && manifest.member_ids.every((id, index, ids) => index === 0 || ids[index - 1] < id));
+    return manifest;
+}
+
+async function suppliedInputs(asset, root, base) {
     const v = asset.supplied_inputs;
     const edge = e => shape(e, "consumer", "consumer_attempt", "consumer_commit", "input",
         "upstream", "upstream_attempt", "upstream_commit", "upstream_outcome")
@@ -83,22 +95,41 @@ function suppliedInputs(asset, root) {
         && nativeKey(e.input) && nativeKey(e.upstream) && nativeKey(e.upstream_attempt)
         && nativeKey(e.upstream_commit) && digest(e.upstream_outcome);
     if (!(root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
-        && !root.packed_layout && root.archives.length === 0 && root.observation === null
+        && !root.packed_layout && root.observation === null
+        && (root.archives.length === 0 || (root.coverage.archive === "partial"
+            && root.coverage.archive_watermark === null
+            && list(root.archives, 8, ref => reference(ref, root.generation, "manifests", LIMIT))))
         && shape(v, "run", "revision", "materialization", "commit", "edges")
         && v.run === "local-materialization-v1" && digest(v.revision)
         && root.indexes.run.length === 1 && root.indexes.run[0].first === v.run
         && root.indexes.run[0].last === v.run
+        && root.indexes.asset.length === 1 && root.indexes.asset[0].first === asset.id
+        && root.indexes.asset[0].last === asset.id
         && contentRef(v.materialization, "materialization") && nativeKey(v.commit)
         && list(v.edges, 2, edge) && v.edges.length === 2
         && asset.source_url === null && asset.lineage === null && asset.partitions?.length === 1
         && asset.partitions[0].key === "unpartitioned" && asset.partitions[0].version === v.materialization
         && asset.partitions[0].schema === null && asset.partitions[0].checks === null)) return false;
     const [first, second] = v.edges;
-    return first.consumer === second.upstream && first.consumer_attempt === second.upstream_attempt
+    if (!(first.consumer === second.upstream && first.consumer_attempt === second.upstream_attempt
         && first.consumer_commit === second.upstream_commit && second.consumer_commit === v.commit
         && new Set([first.upstream, first.consumer, second.consumer]).size === 3
         && new Set([first.upstream_attempt, first.consumer_attempt, second.consumer_attempt]).size === 3
-        && new Set([first.upstream_commit, first.consumer_commit, second.consumer_commit]).size === 3;
+        && new Set([first.upstream_commit, first.consumer_commit, second.consumer_commit]).size === 3)) return false;
+    if (!root.archives.length) return true;
+    const members = new Set();
+    let previous = "";
+    for (const ref of root.archives) {
+        const manifest = await verifyArchiveManifest(root, base, ref);
+        if (manifest.batch_id <= previous) return false;
+        previous = manifest.batch_id;
+        for (const id of manifest.member_ids) {
+            if (members.has(id)) return false;
+            members.add(id);
+        }
+        if (members.size > 64) return false;
+    }
+    return members.has(v.commit);
 }
 
 function rootSchema(v) {
@@ -177,12 +208,8 @@ async function verifyPackedHistory(groups, run, root, base) {
     const acks = [];
     for (const [i, group] of groups.entries()) {
         const ref = root.archives[i];
-        const manifest = await readJson(new URL(ref.path, base), ref);
-        check(shape(manifest, "format", "batch_id", "namespace", "reserved_incarnation", "member_ids", "parquet")
-            && manifest.format === "rustflow.native-outcome-batch.v1" && manifest.batch_id === group.batch_id
-            && manifest.namespace === root.native.workspace && nativeKey(manifest.reserved_incarnation)
-            && archivePin(manifest.parquet, "outcomes-", ".parquet", 1024 * 1024)
-            && Array.isArray(manifest.member_ids) && manifest.member_ids.length === group.outcomes.length
+        const manifest = await verifyArchiveManifest(root, base, ref);
+        check(manifest.batch_id === group.batch_id && manifest.member_ids.length === group.outcomes.length
             && manifest.member_ids.every((id, index) => id === group.outcomes[index].event_id));
         acks.push([group.batch_id, {
             path: `batch-${group.batch_id.slice(7)}.json`, sha256: `sha256:${ref.sha256}`, size: ref.size,
@@ -584,7 +611,7 @@ export async function openCatalog() {
                 check(id === `ol:sha256:${await sha256(new TextEncoder().encode(canonical(identity)))}`);
             }
             check(hasPackedHistory === Boolean(root.packed_layout));
-            if (hasSuppliedInputs) check(suppliedInputs(v, root), "Invalid supplied input detail");
+            if (hasSuppliedInputs) check(await suppliedInputs(v, root, base), "Invalid supplied input detail");
             if (hasPackedHistory) {
                 check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id
                     && v.attempts === null && v.lineage === null && v.source_url === null);
