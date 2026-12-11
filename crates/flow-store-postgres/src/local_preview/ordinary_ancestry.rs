@@ -83,10 +83,11 @@ fn accepted(
          JOIN flow_native_v1.invocation i USING (run,revision,task)
          JOIN flow_native_v1.attempt a ON (a.run,a.revision,a.task,a.id) = (c.run,c.revision,c.task,c.attempt)
          WHERE (c.run,c.revision,c.task) = ($1,$2,$3)
-           AND i.epoch = 1 AND i.state = 'complete' AND a.epoch = 1 AND a.state = 'complete'
+            AND i.state = 'complete' AND a.epoch = i.epoch AND a.state = 'complete'
+            AND (a.epoch = 1 OR $4)
            AND c.succeeded AND c.bundled AND NOT c.named_bundle AND NOT c.captured
            AND NOT c.reconciled AND c.consumption IS NULL AND c.cutoff_accepted_at_ms IS NULL",
-        &params(id),
+         &[&id.run, &id.revision, &id.task, &head.is_some()],
     )?.ok_or(Rejection::Conflict)?.try_get(0)?;
     let completion = lookup_receipt(tx, &commit, &deployment.namespace)?
         .ok_or(Error::Invariant)?
@@ -95,24 +96,61 @@ fn accepted(
         return Err(Rejection::Conflict.into());
     }
     if let Some(head) = head {
-        let row = tx.query_opt(
-            "SELECT p.snapshot, i.placement, i.definition, w.logical_id
-             FROM flow_native_v1.attempt t JOIN flow_native_v1.invocation i USING (run, revision, task)
-             JOIN flow_native_v1.placement_policy p ON p.revision = t.placement_revision
-             JOIN flow_native_v1.worker w ON w.incarnation = t.worker
-             WHERE t.id = $1 AND w.deployment = $2 AND p.revision <= $3 AND $4 = 'local:' || t.id",
-            &[&completion.fence.attempt, &deployment.incarnation, &head, &commit],
-        )?.ok_or(Rejection::Conflict)?;
-        validate(
-            check_accepted(
-                row.try_get(0)?,
-                row.try_get(1)?,
-                row.try_get(2)?,
-                &completion.fence.worker_incarnation,
-                row.try_get(3)?,
-            )
-            .is_ok(),
-        )?;
+        verify_admissions(tx, deployment, &completion, head)?;
     }
     Ok(completion)
+}
+
+fn verify_admissions(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    completion: &Completion,
+    head: i64,
+) -> Result<(), Error> {
+    let fence = &completion.fence;
+    let id = &fence.invocation;
+    validate(completion.commit == format!("local:{}", fence.attempt))?;
+    // The closed preview reader verified local JSON, sealed input pins and
+    // exact fixed backoff. Verify that each historical admission belongs to
+    // this invocation and deployment, including the failed predecessor.
+    let rows = tx.query(
+        "SELECT t.epoch, t.placement_revision, p.snapshot, i.placement, i.definition,
+                t.worker, w.logical_id, t.deadline_ms, t.retry_eligible_ms,
+                w.deployment = $4 AND CASE WHEN t.epoch = i.epoch
+                    THEN t.state = 'complete' AND t.retry_recorded_ms IS NULL AND t.retry_eligible_ms IS NULL
+                    ELSE t.state = 'retry_scheduled' AND t.retry_recorded_ms < t.deadline_ms END
+         FROM flow_native_v1.attempt t JOIN flow_native_v1.invocation i USING (run, revision, task)
+         JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+         JOIN flow_native_v1.placement_policy p ON p.revision = t.placement_revision
+         WHERE (t.run, t.revision, t.task) = ($1, $2, $3) ORDER BY t.epoch LIMIT $5",
+        &[&id.run, &id.revision, &id.task, &deployment.incarnation, &(fence.epoch + 1)],
+    )?;
+    let (mut epoch, mut revision, mut eligible) = (0, 0, 0);
+    for row in rows {
+        let next_epoch: i64 = row.try_get(0)?;
+        let next_revision: i64 = row.try_get(1)?;
+        validate(
+            row.try_get::<_, bool>(9)?
+                && next_epoch == epoch + 1
+                && next_epoch <= fence.epoch
+                && next_revision > 0
+                && next_revision >= revision
+                && next_revision <= head
+                && row.try_get::<_, i64>(7)? > eligible
+                && check_accepted(
+                    row.try_get(2)?,
+                    row.try_get(3)?,
+                    row.try_get(4)?,
+                    row.try_get(5)?,
+                    row.try_get(6)?,
+                )
+                .is_ok(),
+        )?;
+        (epoch, revision, eligible) = (
+            next_epoch,
+            next_revision,
+            row.try_get::<_, Option<i64>>(8)?.unwrap_or(0),
+        );
+    }
+    validate(epoch == fence.epoch)
 }

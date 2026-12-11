@@ -13,6 +13,7 @@ from time import monotonic, sleep
 
 from ordinary_recovery import copy_postgres
 from ordinary_resume import wait_for
+from ordinary_retry import wait_until_eligible
 from postgres_preview import DSN, Journey
 from preview_matrix import POSTGRES_IMAGE
 
@@ -47,11 +48,21 @@ UNAVAILABLE = "ORDINARY_ANCESTRY_UNAVAILABLE"
 DATABASE = "placed_ancestry"
 
 
-def check_ancestry(journey, *, postgres):
+def check_ancestry(journey, *, postgres, retry=False):
     work = journey.root / "project"
     work.mkdir(mode=0o700)
     source, profile, cas, db = (work / name for name in ("dag.py", "placement.json", "cas", "native.sqlite"))
-    source.write_text(SOURCE, encoding="utf-8")
+    code = SOURCE
+    if retry:
+        code = code.replace("import task", "import RetryTask, task")
+        code = code.replace('after=["gate"])', 'after=["gate"], retry={"delay_ms": 500})')
+        code = code.replace('    return {"quantity": record', '''
+    marker = Path("classified")
+    if not marker.exists():
+        marker.touch()
+        raise RetryTask()
+    return {"quantity": record''')
+    source.write_text(code, encoding="utf-8")
     cas.mkdir(mode=0o700)
     target = ["--postgres"] if postgres else ["--db", db]
     env = journey.flow_env(DATABASE) if postgres else journey.env
@@ -118,17 +129,45 @@ def check_ancestry(journey, *, postgres):
                 finally:
                     release.touch()
                 stdout, stderr = replacement.communicate(timeout=20)
-                assert replacement.returncode == 0 and not stderr, (stdout, stderr)
-                assert json.loads(stdout)["tasks"]["totals"]["value"] == 42
+                assert replacement.returncode in ((0, 1) if retry else (0,)) and not stderr, (stdout, stderr)
+                if not retry:
+                    assert json.loads(stdout)["tasks"]["totals"]["value"] == 42
         finally:
             release.touch()
         _, stderr = original.communicate(timeout=20)
         assert original.returncode in (0, 1) and not stderr, stderr
 
+    failed_attempt = None
+    accepted_policy = 2
+    if retry:
+        status = call("inspect", *target)["tasks"]["clean"]
+        assert status["status"] == "retry_waiting", status
+        if postgres:
+            failed_attempt = journey.sql(DATABASE, """
+                SELECT id FROM flow_native_v1.attempt
+                WHERE task = 'clean' AND epoch = 1 AND placement_revision = 2
+                  AND state = 'retry_scheduled'
+            """).strip()
+        else:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+                [failed_attempt] = reader.execute("""
+                    SELECT id FROM attempt WHERE task = 'clean' AND epoch = 1
+                        AND placement_revision = 2 AND state = 'retry_failed'
+                """).fetchone()
+        assert failed_attempt
+        wait_until_eligible(status["eligible_at_ms"], max_delay_ms=500)
+        place("retry_writer", "retry_reader", expected=2)
+        assert call("resume", *args)["tasks"]["totals"]["value"] == 42
+        accepted_policy = 3
+        # Inspect against a head that no longer includes either retry worker.
+        place("last_writer", "last_reader", expected=3)
+        assert call("resume", *args)["placement_revision"] == 4
+
     receipts = {row[0]: row[1:] for row in facts()}
     assert receipts["raw"] == raw[1:]
-    for name in ("clean", "totals"):
-        assert tuple(receipts[name][-3:]) == (1, 2, "next_reader")
+    reader_slot = "retry_reader" if retry else "next_reader"
+    assert tuple(receipts["clean"][-3:]) == (2 if retry else 1, accepted_policy, reader_slot)
+    assert tuple(receipts["totals"][-3:]) == (1, accepted_policy, reader_slot)
     assert tuple(receipts["gate"][-3:]) == (1, 1, "writer")
     attempt = receipts["totals"][0]
 
@@ -167,6 +206,10 @@ def check_ancestry(journey, *, postgres):
         assert root["root"]["revision"] == revision and root["deployment"]["incarnation"] == deployment
     call(*read, *read_target, "totals", receipts["clean"][0], env=read_env, error=UNAVAILABLE)
     call(*read, *read_target, "totals", "missing-attempt", env=read_env, error=UNAVAILABLE)
+    if retry:
+        call(*read, *read_target, "clean", failed_attempt, env=read_env, error=UNAVAILABLE)
+        clean = call(*read, *read_target, "clean", receipts["clean"][0], env=read_env)["ancestry"]
+        assert clean["nodes"] == root["nodes"][1:] and clean["edges"] == root["edges"][1:]
     assert call(*read, *read_target, "totals", attempt, env=read_env) == graph
     assert snapshot() == before
 
@@ -180,10 +223,29 @@ def check_ancestry(journey, *, postgres):
         attempt_table = "attempt"
         missing = """DROP TRIGGER ordinary_input_bindings_immutable;
                      UPDATE deployment SET ordinary_inputs_sealed=0, ordinary_input_bindings=NULL;"""
-    for name, sql in {
+    copies = {
         "crossed_policy": f"UPDATE {attempt_table} SET placement_revision=2 WHERE task='raw'",
         "missing_seal": missing,
-    }.items():
+    }
+    if retry:
+        audit = ("UPDATE flow_native_v1.attempt SET retry_eligible_ms=retry_eligible_ms+1 "
+                 "WHERE task='clean' AND epoch=1" if postgres else
+                 "UPDATE preview_retry_failure SET eligible_at_ms=eligible_at_ms+1 WHERE task='clean'")
+        wrong_object_pin = f"UPDATE preview_object_plan SET digest='sha256:{'0' * 64}'"
+        if postgres:
+            plan = "flow_native_v1.preview_object_plan"
+            wrong_object_pin = (f"ALTER TABLE {plan} DISABLE TRIGGER protect_object_plan;"
+                                f"{wrong_object_pin.replace('preview_object_plan', plan)};"
+                                f"ALTER TABLE {plan} ENABLE TRIGGER protect_object_plan")
+        else:
+            wrong_object_pin = f"DROP TRIGGER preview_object_plan_no_update; {wrong_object_pin};"
+        copies.update(
+            crossed_retry_policy=f"UPDATE {attempt_table} SET placement_revision=3 WHERE task='clean' AND epoch=1",
+            crossed_accepted_policy=f"UPDATE {attempt_table} SET placement_revision=4 WHERE task='clean' AND epoch=2",
+            wrong_retry_timing=audit,
+            wrong_object_pin=wrong_object_pin,
+        )
+    for name, sql in copies.items():
         if postgres:
             journey.sql("postgres", f"CREATE DATABASE {name}")
             copy_postgres(journey, DATABASE, name)
@@ -194,9 +256,11 @@ def check_ancestry(journey, *, postgres):
             with (closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader,
                   closing(sqlite3.connect(copy)) as damaged):
                 reader.backup(damaged)
-                if name == "missing_seal":
+                if name in ("missing_seal", "wrong_object_pin"):
+                    trigger = ("ordinary_input_bindings_immutable" if name == "missing_seal"
+                               else "preview_object_plan_no_update")
                     [ddl] = damaged.execute(
-                        "SELECT sql FROM sqlite_schema WHERE name='ordinary_input_bindings_immutable'"
+                        "SELECT sql FROM sqlite_schema WHERE name=?", (trigger,)
                     ).fetchone()
                     sql += ddl
                 damaged.executescript(sql)
@@ -209,6 +273,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--postgres", action="store_true")
+    parser.add_argument("--retry", action="store_true")
     parser.add_argument("--image", default=POSTGRES_IMAGE)
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
@@ -218,8 +283,8 @@ if __name__ == "__main__":
         if args.postgres:
             with journey.server(args.image) as version:
                 journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
-                check_ancestry(journey, postgres=True)
+                check_ancestry(journey, postgres=True, retry=args.retry)
             print(f"PostgreSQL {version}: placed JSON offline DATA ancestry and refusals passed")
         else:
-            check_ancestry(journey, postgres=False)
+            check_ancestry(journey, postgres=False, retry=args.retry)
             print("SQLite: placed JSON offline DATA ancestry and refusals passed")

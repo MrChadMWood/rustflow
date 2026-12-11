@@ -327,6 +327,24 @@ def check_replacement(case):
     case.cas.rename(case.cwd / "offline-cas")
     require(case.report("inspect") == final and case.native() == settled,
             "source-free inspection changed settled evidence")
+    read = [case.flow, "catalog", "ordinary-upstream", case.db]
+    accepted = {task: (commit, digest) for task, _, commit, digest, _ in settled["accepted"]}
+    [consumer] = [attempt for task, _, _, attempt, _, _ in settled["attempts"] if task == "consumer"]
+    ancestry = json.loads(command(
+        "offline retry ancestry", [*read, "consumer", consumer], case.cwd, case.env,
+    ))["ancestry"]
+    require(
+        [(node["task"], node["commit"], node["outcome"]) for node in ancestry["nodes"]]
+        == [(task, *accepted[task]) for task in ("consumer", "recover", "producer")],
+        "ancestry did not follow the successful third attempt",
+    )
+    for task, _, state, attempt, _, _ in settled["attempts"]:
+        if task == "recover" and state == "retry_failed":
+            refused = subprocess.run([*read, task, attempt], cwd=case.cwd, env=case.env,
+                                     capture_output=True, timeout=12)
+            require(refused.returncode == 2 and not refused.stdout
+                    and b"ORDINARY_ANCESTRY_UNAVAILABLE" in refused.stderr,
+                    "classified failure selected the later accepted result")
     print("placed JSON retry: retained retry timing and original input across revisions 1–5")
 
 

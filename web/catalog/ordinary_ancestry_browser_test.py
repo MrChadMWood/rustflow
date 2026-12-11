@@ -28,7 +28,7 @@ HEAD = "catalog-v1.json"
 UNAVAILABLE = "CATALOG_SELECTION_UNAVAILABLE"
 
 
-def publish(journey, ancestry, destination):
+def publish(journey, ancestry, destination, *, retry=False):
     # Journey starts a disposable Unix-only server. Make its existing
     # socket and directory private to the fixture operator, as the stock
     # profile requires (the socket inode was created by container postgres).
@@ -39,7 +39,10 @@ def publish(journey, ancestry, destination):
         f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
     ])
     journey.sql("postgres", f"CREATE ROLE {READER} LOGIN")
-    for db in (DATABASE, "crossed_policy", "missing_seal"):
+    damaged = ["crossed_policy", "missing_seal"]
+    if retry:
+        damaged.extend(("crossed_retry_policy", "crossed_accepted_policy", "wrong_retry_timing", "wrong_object_pin"))
+    for db in (DATABASE, *damaged):
         journey.sql(db, f"""
             REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC;
             GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
@@ -92,8 +95,15 @@ def publish(journey, ancestry, destination):
         refuse(dict(profile, ordinary_ancestry=pin))
     refuse(dict(profile, ordinary_ancestry=ancestry["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
     refuse(dict(profile, ordinary_ancestry=None), "INVALID_CATALOG_POSTGRES_PROFILE")
-    for db in ("crossed_policy", "missing_seal"):
+    for db in damaged:
         refuse(dict(profile, database=db))
+    if retry:
+        clean = ancestry["nodes"][1]
+        superseded = journey.sql(DATABASE, """
+            SELECT id FROM flow_native_v1.attempt WHERE task='clean' AND epoch=1
+        """).strip()
+        refuse(dict(profile, ordinary_ancestry=dict(anchor, task="clean", attempt=superseded)))
+        assert clean["attempt"] != superseded
     journey.sql(DATABASE, f"GRANT UPDATE ON flow_native_v1.invocation TO {READER}")
     refuse(profile, "CATALOG_SOURCE_FAILED")
     journey.sql(DATABASE, f"REVOKE UPDATE ON flow_native_v1.invocation FROM {READER}")
@@ -144,6 +154,7 @@ def browse(directory, ancestry, root, pages):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
+    parser.add_argument("--retry", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rf-stopped-ancestry-") as scratch:
         journey = Journey(Path(scratch), Path(shutil.which("docker") or "docker"))
@@ -152,8 +163,8 @@ def main():
         destination.mkdir(mode=0o700)
         with journey.server(POSTGRES_IMAGE) as version:
             journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
-            ancestry = check_ancestry(journey, postgres=True)
-            root, *pages = publish(journey, ancestry, destination)
+            ancestry = check_ancestry(journey, postgres=True, retry=args.retry)
+            root, *pages = publish(journey, ancestry, destination, retry=args.retry)
         journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
         detached = journey.root / "detached"
         shutil.copytree(destination, detached / "catalog", ignore=shutil.ignore_patterns(".*"))

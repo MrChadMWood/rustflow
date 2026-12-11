@@ -89,8 +89,11 @@ Installed configured JSON on both local stores seals the same map in the
 fresh graph transaction. A replacement leaves it unchanged. The ancestry
 adapter verifies each DATA node's accepted attempt against its retained
 worker registration, bound invocation and admission policy revision; the
-current worker cohort is irrelevant to that proof. A configured graph
-without a sealed map remains unavailable to this reader.
+current worker cohort is irrelevant to that proof. For a successful retry,
+the ordinary preview projection checks the existing classified failure and
+backoff evidence; ancestry additionally checks the contiguous attempt prefix
+against each original worker and policy. Only the successful receipt supplies
+DATA edges. A configured graph without a sealed map remains unavailable.
 
 For selected SQLite linked reruns and dedicated PostgreSQL linked JSON, the
 planner takes the verified source input maps and omitted DATA producers'
@@ -110,8 +113,8 @@ cannot supply ancestry.
 
 Control-only names are computed from the retained required predecessors
 minus verified DATA producers. This cannot distinguish a redundant `after`
-declaration on a task that also supplied DATA. Non-JSON placement, loss/retry
-epochs after the first attempt, explicit deadlines, deferral, named returns and
+declaration on a task that also supplied DATA. Non-JSON placement, loss recovery
+and unconfigured or linked retries, explicit deadlines, deferral, named returns and
 `all_done` fall outside this bounded reader. The owner-private database must retain its
 native history; the query is not an integrity proof against a database owner
 rewriting that history outside the native store.

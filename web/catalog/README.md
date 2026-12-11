@@ -897,11 +897,11 @@ Use the [owner profile](../../docs/runbooks/local-preview.md#publish-one-exact-c
 with one `ordinary_ancestry` object naming the exact run, revision, task and
 attempt. The accepted run and the shared ordinary DATA verifier run in the
 same read-only repeatable-read transaction. Each DATA receipt must match
-that exact run snapshot. Only the configured local JSON, unlinked,
-first-attempt path with sealed inputs and at least one supplied input at the
-root is eligible. Historical placement evidence uses the policy under
-which each attempt was accepted. No archive, assets or other exact points
-are included.
+that exact run snapshot. Only the configured, unlinked local JSON path with
+sealed inputs and at least one supplied input at the root is eligible.
+Successful classified retries use the same verifier, including the original
+audit and placement policy for every epoch in the prefix. No archive, assets
+or other exact points are included.
 
 Grant `SELECT` on `flow_native_v1` relations `deployment`, `invocation`,
 `attempt`, `acceptance`, `worker`, `local_preview_v1`, `preview_object_plan`,
@@ -920,6 +920,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL"
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
 ```
 
 #### Attach acknowledged native history batches

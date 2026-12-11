@@ -72,9 +72,9 @@ impl SqliteTaskStore {
         let link = preview_rerun_target::read_validated_link(&tx)?;
         // A placed graph can only have a verified input map if it has the
         // retained built-in JSON plan (checked by ordinary_inputs::read).
-        let placed = preview_placement::mode(&tx)?.is_some();
+        let head = preview_placement::mode(&tx)?.map(|(_, head)| head);
         require(
-            (link.is_some() || placed || preview_retry::unconfigured_route(&tx)?)
+            (link.is_some() || head.is_some() || preview_retry::unconfigured_route(&tx)?)
                 && !predecessors::control_graph(&tx)?
                 && !predecessors::deadline_graph(&tx)?
                 && !local_preview::loss_recovery_graph(&tx)?
@@ -92,7 +92,7 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     link,
-                    |id| accepted(&tx, &self.deployment, id, false),
+                    |id| accepted(&tx, &self.deployment, id, None),
                 )?
             }
             None => {
@@ -107,7 +107,7 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     read.inputs.as_ref().ok_or(Rejection::Conflict)?,
-                    |id| accepted(&tx, &self.deployment, id, placed),
+                    |id| accepted(&tx, &self.deployment, id, head),
                 )?
             }
         };
@@ -119,6 +119,8 @@ impl SqliteTaskStore {
 impl OrdinaryAncestry {
     /// Traverse already verified graph pins. The adapter resolves each DATA
     /// node's precise accepted receipt in the same read-only store snapshot.
+    /// Adapters only allow a later epoch with a verified configured JSON
+    /// retry prefix; linked and unconfigured graphs require epoch one.
     #[doc(hidden)]
     pub fn project<E: From<Rejection>>(
         deployment: &Deployment,
@@ -196,7 +198,7 @@ impl OrdinaryAncestry {
             if completion.fence.deployment.namespace != deployment.namespace
                 || (link.is_none() && completion.fence.deployment != *deployment)
                 || completion.fence.invocation != id
-                || completion.fence.epoch != 1
+                || (link.is_some() && completion.fence.epoch != 1)
                 || completion.status != OutcomeStatus::Succeeded
                 || (name == task && completion.fence.attempt != attempt)
             {
@@ -294,7 +296,7 @@ fn accepted(
     tx: &Connection,
     deployment: &Deployment,
     id: &InvocationId,
-    placed: bool,
+    head: Option<i64>,
 ) -> Result<Completion> {
     let commit: String = tx
         .query_row(
@@ -304,12 +306,12 @@ fn accepted(
              JOIN attempt t USING (run, revision, task, epoch)
              WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
                AND i.state = 'accepted' AND t.state = 'accepted'
-               AND a.epoch = 1 AND a.succeeded = 1 AND a.bundled = 1
+                AND (a.epoch = 1 OR ?4) AND a.succeeded = 1 AND a.bundled = 1
                AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
                AND a.named_input IS NULL AND a.named_bundle = 0
                AND a.cutoff_accepted_at_ms IS NULL
                AND i.origin_required = 0 AND i.executable_origin IS NULL",
-            params![id.run, id.revision, id.task],
+            params![id.run, id.revision, id.task, head.is_some()],
             |r| r.get(0),
         )
         .optional()?
@@ -317,29 +319,73 @@ fn accepted(
     let completion = lookup(tx, &deployment.namespace, &commit)?
         .ok_or(CommandError::Format)?
         .completion;
-    if placed {
-        let (snapshot, binding, definition, slot): (Vec<u8>, Vec<u8>, String, String) = tx
-            .query_row(
-                "SELECT p.snapshot, i.placement, i.definition, w.logical_id
-                 FROM attempt t JOIN invocation i USING (run, revision, task)
-                 JOIN placement_policy p ON p.revision = t.placement_revision
-                 JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
-                 WHERE t.id = ?1 AND t.deployment = ?2 AND ?3 = 'local:' || t.id",
-                params![completion.fence.attempt, deployment.incarnation, commit],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?
-            .ok_or(Rejection::Conflict)?;
-        require(
-            check_accepted(
-                &snapshot,
-                Some(&binding),
-                &definition,
-                &completion.fence.worker_incarnation,
-                &slot,
-            )
-            .is_ok(),
-        )?;
+    if let Some(head) = head {
+        verify_admissions(tx, deployment, &completion, head)?;
     }
     Ok(completion)
+}
+
+fn verify_admissions(
+    tx: &Connection,
+    deployment: &Deployment,
+    completion: &Completion,
+    head: i64,
+) -> Result<()> {
+    let fence = &completion.fence;
+    let id = &fence.invocation;
+    require(completion.commit == format!("local:{}", fence.attempt))?;
+    // The closed preview reader has already verified the JSON object plan,
+    // sealed inputs, and retry policy, budget and recorded backoff. Bind the
+    // complete prefix to the workers and policy revisions that admitted it.
+    let mut stmt = tx.prepare(
+        "SELECT t.epoch, t.id, t.worker, w.logical_id, t.placement_revision, p.snapshot,
+                i.placement, i.definition, t.deadline, f.eligible_at_ms,
+                t.deployment = ?4 AND w.deployment = t.deployment AND t.dispatch_gate IS NULL
+                AND t.named_input IS NULL AND CASE WHEN t.epoch = i.epoch
+                    THEN t.state = 'accepted' AND f.epoch IS NULL
+                    ELSE t.state = 'retry_failed' AND f.epoch IS NOT NULL END
+         FROM attempt t JOIN invocation i USING (run, revision, task)
+         LEFT JOIN worker w ON w.incarnation = t.worker
+         LEFT JOIN placement_policy p ON p.revision = t.placement_revision
+         LEFT JOIN preview_retry_failure f ON (f.run, f.revision, f.task, f.epoch) =
+                                             (t.run, t.revision, t.task, t.epoch)
+         WHERE (t.run, t.revision, t.task) = (?1, ?2, ?3) ORDER BY t.epoch LIMIT ?5",
+    )?;
+    let mut rows = stmt.query(params![
+        id.run,
+        id.revision,
+        id.task,
+        deployment.incarnation,
+        fence.epoch + 1
+    ])?;
+    let (mut epoch, mut revision, mut eligible) = (0, 0, 0);
+    while let Some(row) = rows.next()? {
+        let next_epoch: i64 = row.get(0)?;
+        let next_revision: i64 = row.get(4)?;
+        let attempt: String = row.get(1)?;
+        require(
+            row.get::<_, bool>(10)?
+                && valid_key(&attempt)
+                && next_epoch == epoch + 1
+                && next_epoch <= fence.epoch
+                && next_revision > 0
+                && next_revision >= revision
+                && next_revision <= head
+                && row.get::<_, i64>(8)? > eligible
+                && check_accepted(
+                    &row.get::<_, Vec<u8>>(5)?,
+                    Some(&row.get::<_, Vec<u8>>(6)?),
+                    &row.get::<_, String>(7)?,
+                    &row.get::<_, String>(2)?,
+                    &row.get::<_, String>(3)?,
+                )
+                .is_ok(),
+        )?;
+        (epoch, revision, eligible) = (
+            next_epoch,
+            next_revision,
+            row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+        );
+    }
+    require(epoch == fence.epoch)
 }

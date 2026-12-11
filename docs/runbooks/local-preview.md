@@ -1382,8 +1382,8 @@ by `flow catalog ordinary-upstream`, pin its root and attempt:
 Use the ancestry SELECT grants listed in the repository's
 `web/catalog/README.md` and publish with
 `flow catalog export-postgres "$OWNER_PROFILE" "$SNAPSHOT"`.
-The selected run, original first-attempt receipts, historical worker policy
-and sealed inputs are verified in the same SQL snapshot. A compatible
+The selected run, accepted receipts, historical worker policies, any
+classified retry prefix, and sealed inputs are verified in the same SQL snapshot. A compatible
 worker replacement does not replace a previously accepted producer receipt.
 Wrong pins, an absent proof, or inadequate or writable grants leave the
 serving head unchanged.
@@ -1393,7 +1393,8 @@ their upstream receipts and separate control-only predecessors. It does
 not prove code read an argument. The browser needs only the sealed static
 files; neither project source nor CAS access is required even at export.
 This selection covers one configured local JSON root with supplied inputs,
-with no retry ancestry, linked reruns, archive join or general lineage.
+including a successful accepted retry. Linked reruns, archive joins and
+general lineage are outside this selection.
 
 #### Attach acknowledged batches to a PostgreSQL run catalog
 
@@ -1535,12 +1536,16 @@ to the same upstream task.
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
 and managed JSON results. It also covers unlinked built-in JSON with configured
-placement on both stores. For a compatible worker replacement, each DATA node
-is checked against the placement policy that admitted its accepted attempt.
+placement on both stores, including a successful accepted classified retry as
+the selected attempt or an upstream receipt. The reader verifies the retained
+retry prefix and checks each attempt against its own historical placement
+policy, including across compatible worker replacement. A failed or
+superseded attempt cannot select the accepted result.
 The current placement profile and worker processes are unnecessary. A run
 that predates input-map sealing for its route cannot supply ancestry; replacing
-its workers does not reconstruct that evidence. Retry epochs are outside this
-reader, even if a retry has an accepted output.
+its workers does not reconstruct that evidence. Unconfigured retries and
+loss-recovery epochs are outside this reader. Supplied DATA ancestry confers
+no retry authority and establishes no external finality.
 
 The command also supports
 [selected SQLite linked reruns and dedicated PostgreSQL linked JSON with sealed input proof](ordinary-rerun.md#trace-a-linked-targets-supplied-inputs).

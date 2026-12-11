@@ -200,6 +200,137 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
 }
 
 #[test]
+fn configured_json_ancestry_requires_the_retry_admission_history() {
+    use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectPlan};
+
+    let scratch = Scratch::new("preview-placed-json-ancestry");
+    let path = scratch.path().join("tasks.db");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let objects = ObjectPlan {
+        outputs: BTreeMap::from([(
+            "retry".into(),
+            ObjectCodec {
+                id: CodecId::Json,
+                version: 1,
+                max_bytes: 1024,
+                module: None,
+            },
+        )]),
+    };
+    let (mut root, mut retry) = (task("root"), task("retry"));
+    let inputs = OrdinaryInputBindings::from([
+        ("root".into(), BTreeMap::new()),
+        (
+            "retry".into(),
+            BTreeMap::from([("value".into(), "root".into())]),
+        ),
+    ]);
+    for invocation in [&mut root, &mut retry] {
+        invocation.output_contract = objects.digest();
+        invocation.inputs = input_bindings_digest(&inputs[&invocation.id.task]).unwrap();
+    }
+    let tasks = [
+        submission(&root),
+        PreviewSubmission {
+            invocation: &retry,
+            predecessors: &["root".into()],
+            retry: Some(RetryPolicy::fixed(10)),
+        },
+    ];
+    let (bindings, policy) = policy(&tasks);
+    let (v1, workers) = store
+        .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects, Some(&inputs))
+        .unwrap();
+    let first = store
+        .claim(&root.id, &workers["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    let (mut receipt, bundle) = success(first.fence);
+    receipt.commit = format!("local:{}", receipt.fence.attempt);
+    store.complete_bundle(&receipt, &bundle).unwrap();
+    let failed = store
+        .claim(&retry.id, &workers["runner"], 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(store.record_preview_retry(&failed.fence).unwrap());
+    let current = store
+        .verify_local_json_placement(&tasks, &bindings, v1, &objects)
+        .unwrap();
+    let (v2, workers) = store
+        .configure_local_json_placement(
+            &tasks,
+            &bindings,
+            Some((v1, &current)),
+            &policy,
+            &objects,
+            Some(&inputs),
+        )
+        .unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert!(
+        reader
+            .read_ordinary_ancestry("retry", &failed.fence.attempt)
+            .is_err()
+    );
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let accepted = loop {
+        if let Some(claim) = store.claim(&retry.id, &workers["runner"], 60_000).unwrap() {
+            break claim.fence;
+        }
+        assert!(std::time::Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(accepted.epoch, 2);
+    let cas =
+        crate::native_artifacts::LocalArtifacts::initialize(scratch.path(), NAMESPACE).unwrap();
+    let reference = cas.install(&b"null"[..], 4, until).unwrap();
+    let bundle = ResultBundle::new(
+        NAMESPACE,
+        ProposedOutcome::Succeeded {
+            returned: Some(ReturnValue::Artifact(reference)),
+            outputs: vec![],
+            checks: vec![],
+        },
+    )
+    .unwrap();
+    let completion = Completion {
+        commit: format!("local:{}", accepted.attempt),
+        fence: accepted,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    store
+        .complete_local_bundle(&completion, &bundle, &cas, 4, until)
+        .unwrap();
+    let graph = serde_json::to_value(
+        reader
+            .read_ordinary_ancestry("retry", &completion.fence.attempt)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(graph["nodes"][0]["commit"], completion.commit);
+    assert_eq!(graph["nodes"][1]["commit"], receipt.commit);
+    assert_eq!(graph["edges"][0]["input"], "value");
+    assert!(
+        reader
+            .read_ordinary_ancestry("retry", &failed.fence.attempt)
+            .is_err()
+    );
+    store
+        .conn
+        .execute(
+            "UPDATE attempt SET placement_revision = ?1 WHERE id = ?2",
+            params![v2, failed.fence.attempt],
+        )
+        .unwrap();
+    assert!(
+        reader
+            .read_ordinary_ancestry("retry", &completion.fence.attempt)
+            .is_err()
+    );
+}
+
+#[test]
 fn configured_preview_rolls_back_invalid_publication_and_requires_exact_cas_pins() {
     let scratch = Scratch::new("preview-configure-rollback");
     let mut store =
