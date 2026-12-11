@@ -342,6 +342,16 @@ fn wheel_installed_ordinary_weekly_retains_only_its_weekday_and_drains_in_order(
 #[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with stock weekly civil evidence"]
 fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
+    assert_cadence_gap_fold_and_cutoff("weekly", |_| json!({"kind":"weekly","weekday":"sunday"}));
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock monthly civil evidence"]
+fn wheel_installed_ordinary_monthly_proves_gap_fold_and_cutoff() {
+    assert_cadence_gap_fold_and_cutoff("monthly", |day| json!({"kind":"monthly","day":day}));
+}
+
+fn assert_cadence_gap_fold_and_cutoff(cadence_name: &str, cadence: impl Fn(u8) -> Value) {
     const HAVANA: &[u8] =
         include_bytes!("../../../../tests/fixtures/calendar/monthly/America_Havana.tzif");
     const GAP_SETTLED: i64 = 1_710_048_600;
@@ -353,16 +363,17 @@ fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
     owner.base["horizon_end_utc"] = json!(1_735_689_600);
     owner.base["second_of_day"] = json!(1800);
     owner.base["max_lateness_seconds"] = json!(3600);
-    owner.base["cadence"] = json!({"kind":"weekly","weekday":"sunday"});
-    for (trigger, day, observed, kind) in [
-        ("weekly-spring", 19_792, GAP_SETTLED, "civil_gap"),
-        ("weekly-fall", 20_030, LATE_FOLD, "occurrence"),
-        ("weekly-missed", 20_030, LATE_FOLD + 1, "missed_deadline"),
+    for (name, day_of_month, epoch_day, observed, kind) in [
+        ("spring", 10, 19_792, GAP_SETTLED, "civil_gap"),
+        ("fall", 3, 20_030, LATE_FOLD, "occurrence"),
+        ("missed", 3, 20_030, LATE_FOLD + 1, "missed_deadline"),
     ] {
+        let trigger = format!("{cadence_name}-{name}");
         owner.base["trigger"] = json!(trigger);
-        owner.base["first_day"] = json!(day);
-        owner.base["last_day"] = json!(day);
-        let provision = owner.profile(trigger, owner.base.clone());
+        owner.base["first_day"] = json!(epoch_day);
+        owner.base["last_day"] = json!(epoch_day);
+        owner.base["cadence"] = cadence(day_of_month);
+        let provision = owner.profile(&trigger, owner.base.clone());
         let cut = owner.provision(&provision);
         let mut profile = owner.base.clone();
         profile["wake"] = json!({
@@ -371,9 +382,9 @@ fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
         let profile = owner.pinned_profile(&format!("{trigger}-eval"), profile, &cut);
         let wake = owner.call("wake-once", &profile, &["--evaluate-only"]);
         let evaluation = wake["evaluation"]["id"].as_str().unwrap();
-        let decision = owner.inspect(&profile, evaluation, &day.to_string());
+        let decision = owner.inspect(&profile, evaluation, &epoch_day.to_string());
         assert_eq!(decision["kind"], kind);
-        let selector = format!("{evaluation}:{day}");
+        let selector = format!("{evaluation}:{epoch_day}");
         if kind == "occurrence" {
             assert_eq!(decision["due_utc"], EARLY_FOLD);
             assert_eq!(decision["request_key"], "schedule-tick-v1:1730593800");
@@ -382,7 +393,7 @@ fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
             let args = [
                 file.to_str().unwrap(),
                 sealed["pin"].as_str().unwrap(),
-                &day.to_string(),
+                &epoch_day.to_string(),
             ];
             assert_eq!(
                 owner.call("backfill-launch", &profile, &args)["returned"],
@@ -390,7 +401,7 @@ fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
             );
             let retained = owner
                 .read()
-                .lookup_trigger_evaluation(trigger, evaluation)
+                .lookup_trigger_evaluation(&trigger, evaluation)
                 .unwrap()
                 .unwrap();
             assert_eq!(retained.requests.len(), 1);
@@ -417,6 +428,171 @@ fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock monthly ordinary schedules"]
+fn wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_dispositions() {
+    let mut owner = Operator::new();
+    owner.base["horizon_end_utc"] = json!(20_000 * DAY);
+    owner.base["tzif"] = json!(utc_tzif_until(20_000 * DAY));
+    owner.base["max_lateness_seconds"] = json!(DAY);
+    // Cover real month boundaries without exceeding the ordinary 16-day
+    // registration limit; each case owns its own trigger and exact target.
+    for (trigger, day, first, last, scheduled) in [
+        ("nonleap-february", 29, 19_416, 19_417, None), // 2023-02-28 to 03-01
+        ("leap-february", 29, 19_781, 19_783, Some(19_782)), // 2024-02-29
+        ("short-month", 31, 19_843, 19_844, None),      // 2024-04-30 to 05-01
+        ("long-month", 31, 19_873, 19_875, Some(19_874)), // 2024-05-31
+    ] {
+        let mut profile = owner.base.clone();
+        profile["trigger"] = json!(trigger);
+        profile["first_day"] = json!(first);
+        profile["last_day"] = json!(last);
+        profile["cadence"] = json!({"kind":"monthly","day":day});
+        profile["wake"] = json!({
+            "observed_utc":last * DAY, "page_days":3, "after_revision":0, "evaluation_limit":3
+        });
+        let provision = owner.profile(trigger, profile.clone());
+        let cut = owner.provision(&provision);
+        let bound = owner.pinned_profile(&format!("{trigger}-wake"), profile.clone(), &cut);
+        let offline = ["plan.json", "inputs.json"].map(|name| {
+            let path = owner.scratch.0.join(name);
+            let away = path.with_extension("offline");
+            fs::rename(&path, &away).unwrap();
+            (path, away)
+        });
+        owner.discard_reply("wake-once", &bound, &["--evaluate-only"]);
+        let resolved = owner.call("resolve", &bound, &[]);
+        assert_eq!(resolved["acceptance"]["status"], "retained");
+        assert_eq!(resolved["admission"]["status"], "inconclusive");
+        let evaluation = resolved["acceptance"]["result"]["id"].as_str().unwrap();
+        let recovered = owner
+            .read()
+            .lookup_trigger_evaluation(trigger, evaluation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.requests.len(), usize::from(scheduled.is_some()));
+        for date in (first..=last).filter(|date| Some(*date) != scheduled) {
+            assert_eq!(
+                run(
+                    &owner.flow,
+                    "schedule",
+                    "backfill-select",
+                    &bound,
+                    &[&format!("{evaluation}:{date}")],
+                    false
+                ),
+                "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+            );
+        }
+        let pending = owner.call("pending", &bound, &[]);
+        if let Some(date) = scheduled {
+            let key = format!("schedule-tick-v1:{}", date * DAY);
+            assert_eq!(
+                pending["occurrences"],
+                json!([
+                    {"evaluation_id":evaluation,"day":date,"request_key":key}
+                ])
+            );
+            let (file, selection) = owner.select(&bound, &[&format!("{evaluation}:{date}")]);
+            let file = file.to_str().unwrap();
+            let pin = selection["pin"].as_str().unwrap();
+            let date_text = date.to_string();
+            let launch = [file, pin, &date_text];
+            profile["cadence"]["day"] = json!(day - 1);
+            let crossed = owner.pinned_profile(&format!("{trigger}-changed"), profile, &cut);
+            run(&owner.flow, "schedule", "pending", &crossed, &[], false);
+            run(
+                &owner.flow,
+                "schedule",
+                "backfill-launch",
+                &crossed,
+                &launch,
+                false,
+            );
+            assert!(
+                owner
+                    .read()
+                    .lookup_trigger_run(trigger, &key)
+                    .unwrap()
+                    .is_none()
+            );
+            let reason = "Owner skipped the May 31 occurrence";
+            let skip = [file, pin, &date_text, "--reason", reason];
+            let execution = if day == 29 {
+                for (path, away) in &offline {
+                    fs::rename(away, path).unwrap();
+                }
+                owner.launch_with_competitor(&bound, &launch);
+                for (path, away) in &offline {
+                    fs::rename(path, away).unwrap();
+                }
+                run(
+                    &owner.flow,
+                    "schedule",
+                    "backfill-skip",
+                    &bound,
+                    &skip,
+                    false,
+                );
+                let replay = owner.call("backfill-launch", &bound, &launch);
+                assert_eq!(replay["status"], "accepted");
+                assert_eq!(replay["returned"], false);
+                assert_eq!(
+                    replay["receipt"]["completion"]["fence"]["invocation"]["run"],
+                    owner
+                        .read()
+                        .lookup_trigger_run(trigger, &key)
+                        .unwrap()
+                        .unwrap()
+                        .id
+                );
+                replay
+            } else {
+                owner.discard_reply("backfill-skip", &bound, &skip);
+                let replay = owner.call("backfill-skip", &bound, &skip);
+                assert_eq!(replay["request_key"], key);
+                assert_eq!(replay["reason"], reason);
+                assert!(
+                    owner
+                        .read()
+                        .lookup_trigger_run(trigger, &key)
+                        .unwrap()
+                        .is_none()
+                );
+                json!({"status":"skipped","invocation":null,"reason":reason})
+            };
+            let progress = owner.call("backfill-inspect", &bound, &[file, pin]);
+            assert_eq!(progress["selection"], selection["selection"]);
+            assert_eq!(progress["progress"][0]["execution"], execution);
+            assert_eq!(owner.call("backfill-launch", &bound, &launch), execution);
+        } else {
+            assert_eq!(pending["occurrences"], json!([]));
+        }
+        for (path, away) in &offline {
+            fs::rename(away, path).unwrap();
+        }
+        for date in first..=last {
+            let decision = owner.inspect(&bound, evaluation, &date.to_string());
+            if Some(date) == scheduled {
+                let kind = if day == 29 { "occurrence" } else { "skipped" };
+                assert_eq!(decision["kind"], kind);
+                assert_eq!(decision["due_utc"], date * DAY);
+            } else {
+                assert_eq!(
+                    decision,
+                    json!({"kind":"not_scheduled","settled_utc":date * DAY})
+                );
+            }
+        }
+        assert_eq!(owner.call("pending", &bound, &[])["occurrences"], json!([]));
+        assert_eq!(owner.read().trigger_cursor(trigger).unwrap().revision, 1);
+    }
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n"
+    );
 }
 
 #[test]

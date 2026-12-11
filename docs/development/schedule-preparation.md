@@ -25,16 +25,26 @@ readback. The profile calendar uses the bounded TZif compiler with support
 for POSIX footer rules; v1 and empty-footer calendars retain their exact
 explicit-transition identity.
 
+The installed [monthly cadence](../runbooks/local-preview.md#schedule-one-calendar-day-per-month-for-an-ordinary-sqlite-task)
+uses the same bounded evaluation and selection path. With `INSTALLED_FLOW`
+from a fresh install of the exact wheel (see below), run the leap and short
+month, original receipt/skip, competing claim, gap, fold and cutoff checks:
+
+```sh
+RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
+  -p flow-cli --test schedule_operator wheel_installed_ordinary_monthly -- --ignored
+```
+
 `flow_core::schedule::DailyCivilSchedule` prepares native trigger evidence for
-one immutable daily civil schedule and one exact target cut. The internal
+one immutable civil schedule and one exact target cut. The internal
 caller supplies the trigger key, full finite local date range, local second of
-day, `PinnedCalendar`, `CatalogTaskCut`, observed UTC cut, and inherited work
+day, cadence, `PinnedCalendar`, `CatalogTaskCut`, observed UTC cut, and inherited work
 meter. It must authenticate these inputs and supply the **live** native trigger
 cursor; preparation does not discover definitions, verify clocks or authorize
 activation. The whole range must fit in the pinned calendar's proven local
 horizon. There is no host timezone lookup or extrapolation by the planner.
 
-- **Occurrence:** one local clock label per day. Native identity is deployment
+- **Occurrence:** one local clock label per matching civil day. Native identity is deployment
   namespace, trigger key, and `schedule-tick-v1:<local epoch second>`. Neither a
   wake nor a cursor revision is part of that identity. When the pinned calendar
   reports multiple UTC candidates, take the earliest and ignore all later

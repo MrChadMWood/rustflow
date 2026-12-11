@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::json;
 
 pub(crate) mod civil;
+pub use civil::day_of_month;
 pub mod posix;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

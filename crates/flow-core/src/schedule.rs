@@ -3,7 +3,7 @@
 
 use flow_model::{
     Error, Limits,
-    calendar::PinnedCalendar,
+    calendar::{PinnedCalendar, day_of_month},
     identity::{blob_digest, sha256_bytes},
     native_task::valid_key,
     native_trigger::{
@@ -60,13 +60,17 @@ pub enum CivilCadence {
     Weekly {
         weekday: WeekStart,
     },
+    Monthly {
+        day: u8,
+    },
 }
 
 impl CivilCadence {
-    fn schedules(self, day: i64) -> bool {
+    fn schedules(self, epoch_day: i64) -> bool {
         match self {
             Self::Daily => true,
-            Self::Weekly { weekday } => day.rem_euclid(7) == weekday.epoch_day_offset(),
+            Self::Weekly { weekday } => epoch_day.rem_euclid(7) == weekday.epoch_day_offset(),
+            Self::Monthly { day } => day_of_month(epoch_day) == day,
         }
     }
 }
@@ -206,6 +210,9 @@ impl<'a> DailyCivilSchedule<'a> {
         if !valid_key(trigger) || i64::from(spec.second_of_day) >= DAY {
             return Err(Error("INVALID_DAILY_SCHEDULE"));
         }
+        if matches!(cadence, CivilCadence::Monthly { day } if !(1..=31).contains(&day)) {
+            return Err(Error("INVALID_MONTHLY_SCHEDULE_DAY"));
+        }
         let preceding = spec
             .last_day
             .checked_sub(spec.first_day)
@@ -233,14 +240,15 @@ impl<'a> DailyCivilSchedule<'a> {
         // The IDs/keys have bounded ASCII grammars without NULs.
         charge(1024)?;
         let target_digest = target.digest().ok_or(Error("INVALID_SCHEDULE_TARGET"))?;
-        // Preserve the exact daily v1 descriptor. Weekly pins a different
-        // domain and a weekday, even for a range containing just one date.
+        // Preserve the exact daily and weekly descriptors. Each non-daily
+        // cadence pins its domain and selector even for a one-date range.
         let domain = match cadence {
             CivilCadence::Daily => "rustflow/daily-civil-schedule/v1".into(),
             CivilCadence::Weekly { weekday } => format!(
                 "rustflow/weekly-civil-schedule/v1\0{}",
                 weekday.epoch_day_offset()
             ),
+            CivilCadence::Monthly { day } => format!("rustflow/monthly-civil-schedule/v1\0{day}"),
         };
         let descriptor = format!(
             "{domain}\0{trigger}\0{}\0{target_digest}\0{}\0{}\0{}\0{}",

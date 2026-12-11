@@ -111,42 +111,63 @@ fn weekly_cadence_binds_the_existing_request_and_cursor_frames_without_changing_
     )
     .unwrap();
     let target_digest = target.digest().unwrap();
-    let legacy = format!(
-        "rustflow/daily-civil-schedule/v1\0same\0{}\0{target_digest}\0{}\0{}\0{}\0{}",
+    let descriptor_tail = format!(
+        "same\0{}\0{target_digest}\0{}\0{}\0{}\0{}",
         calendar.contract_id(),
         spec.first_day,
         spec.last_day,
         spec.second_of_day,
         spec.max_lateness_seconds,
     );
-    assert_eq!(*daily.pin(), sha256_bytes(legacy.as_bytes()));
     let due = 3 * DAY;
-    let daily_page = page(
-        daily
-            .prepare(&TriggerCursor::default(), due, 1, &mut |_| Ok(()))
-            .unwrap(),
-    );
-    let mut raw = b"rustflow/daily-civil-cursor/v1\0".to_vec();
-    raw.extend_from_slice(daily.pin());
-    raw.extend_from_slice(&due.to_be_bytes());
-    raw.extend_from_slice(&3i64.to_be_bytes());
-    raw.push(2);
-    raw.extend_from_slice(&due.to_be_bytes());
-    assert_eq!(daily_page.evaluation.next_cursor, raw);
-    let weekly_page = page(
-        weekly
-            .prepare(&TriggerCursor::default(), due, 1, &mut |_| Ok(()))
-            .unwrap(),
-    );
+    let prepare = |schedule: &DailyCivilSchedule<'_>| {
+        page(
+            schedule
+                .prepare(&TriggerCursor::default(), due, 1, &mut |_| Ok(()))
+                .unwrap(),
+        )
+    };
+    let daily_page = prepare(&daily);
+    let weekly_page = prepare(&weekly);
+    for (schedule, prepared, domain) in [
+        (&daily, &daily_page, "rustflow/daily-civil-schedule/v1"),
+        (
+            &weekly,
+            &weekly_page,
+            concat!("rustflow/weekly-civil-schedule/v1\0", "3"),
+        ),
+    ] {
+        let descriptor = format!("{domain}\0{descriptor_tail}");
+        assert_eq!(*schedule.pin(), sha256_bytes(descriptor.as_bytes()));
+        let mut raw = b"rustflow/daily-civil-cursor/v1\0".to_vec();
+        raw.extend_from_slice(schedule.pin());
+        raw.extend_from_slice(&due.to_be_bytes());
+        raw.extend_from_slice(&3i64.to_be_bytes());
+        raw.push(2);
+        raw.extend_from_slice(&due.to_be_bytes());
+        let mut id_material = 0i64.to_be_bytes().to_vec();
+        id_material.extend_from_slice(&raw);
+        assert_eq!(
+            prepared.evaluation.id,
+            format!("schedule-eval-v1:{}", blob_digest(&id_material))
+        );
+        assert_eq!(prepared.evaluation.next_cursor, raw);
+        let mut payload = b"rustflow/daily-civil-request/v1\0".to_vec();
+        payload.extend_from_slice(schedule.pin());
+        payload.extend_from_slice(&due.to_be_bytes());
+        payload.extend_from_slice(&due.to_be_bytes());
+        payload.extend_from_slice(target_digest.as_bytes());
+        assert_eq!(
+            prepared.evaluation.requests,
+            [TriggerRequest {
+                key: format!("schedule-tick-v1:{due}"),
+                payload,
+            }]
+        );
+    }
     let daily_request = &daily_page.evaluation.requests[0];
     let weekly_request = &weekly_page.evaluation.requests[0];
     assert_eq!(daily_request.key, weekly_request.key);
-    let mut payload = SCHEDULE_REQUEST_PREFIX.to_vec();
-    payload.extend_from_slice(daily.pin());
-    payload.extend_from_slice(&due.to_be_bytes());
-    payload.extend_from_slice(&due.to_be_bytes());
-    payload.extend_from_slice(target_digest.as_bytes());
-    assert_eq!(daily_request.payload, payload);
     assert_ne!(daily_request.payload, weekly_request.payload);
     assert_ne!(daily_page.evaluation.id, weekly_page.evaluation.id);
     assert!(
@@ -164,6 +185,163 @@ fn weekly_cadence_binds_the_existing_request_and_cursor_frames_without_changing_
             .is_err()
     );
     assert!(weekly.day_request_key(4).is_err());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn monthly_cadence_matches_actual_civil_dates_and_binds_its_day() {
+    // February 1972 and 2000 have day 29; February 1900 and 1970 do not.
+    use flow_model::calendar::day_of_month;
+    for (epoch_day, day) in [
+        (-25_509, 28), // 1900-02-28
+        (-25_508, 1),  // 1900-03-01
+        (-1, 31),      // 1969-12-31
+        (0, 1),        // 1970-01-01
+        (58, 28),      // 1970-02-28
+        (59, 1),       // 1970-03-01
+        (119, 30),     // 1970-04-30
+        (120, 1),      // 1970-05-01
+        (789, 29),     // 1972-02-29
+        (11_016, 29),  // 2000-02-29
+    ] {
+        assert_eq!(day_of_month(epoch_day), day);
+    }
+
+    let calendar = calendar(0);
+    let mut target = target(b"monthly");
+    target.output_contract = flow_store::native_task::local_preview::output_contract();
+    let spec = DailyCivilSpec {
+        first_day: 119,
+        last_day: 150,
+        second_of_day: 0,
+        max_lateness_seconds: 0,
+    };
+    let build = |day| {
+        DailyCivilSchedule::with_cadence(
+            "monthly",
+            spec,
+            CivilCadence::Monthly { day },
+            &calendar,
+            &target,
+            LIMITS,
+            &mut |_| Ok(()),
+        )
+    };
+    for invalid in [0, 32] {
+        assert_eq!(
+            build(invalid).err(),
+            Some(Error("INVALID_MONTHLY_SCHEDULE_DAY"))
+        );
+    }
+    let monthly = build(31).unwrap();
+    let scratch = join_scratch();
+    let path = scratch.0.join("native.sqlite");
+    let mut store = SqliteTaskStore::initialize(&path, "monthly-occurrences").unwrap();
+    store.provision_daily_ordinary_schedule(&monthly).unwrap();
+    let descriptor = format!(
+        "rustflow/monthly-civil-schedule/v1\0{}\0monthly\0{}\0{}\0{}\0{}\0{}\0{}",
+        31,
+        calendar.contract_id(),
+        target.digest().unwrap(),
+        119,
+        150,
+        0,
+        0
+    );
+    assert_eq!(*monthly.pin(), sha256_bytes(descriptor.as_bytes()));
+    let first = page(
+        monthly
+            .prepare(&TriggerCursor::default(), 120 * DAY, 2, &mut |_| Ok(()))
+            .unwrap(),
+    );
+    assert!(first.evaluation.requests.is_empty());
+    for (index, decision) in first.decisions.iter().enumerate() {
+        let day = 119 + index as i64;
+        assert_eq!(
+            *decision,
+            TickDecision::NotScheduled {
+                settled_utc: day * DAY
+            }
+        );
+        assert!(
+            monthly
+                .occurrence_request(&format!("schedule-tick-v1:{}", day * DAY), &mut |_| Ok(()))
+                .is_err()
+        );
+    }
+    let cursor = store.accept_trigger_evaluation(&first.evaluation).unwrap();
+    let changed = build(30).unwrap();
+    assert_eq!(
+        changed.prepare(&cursor, 150 * DAY, 32, &mut |_| Ok(())),
+        Err(Error("SCHEDULE_PIN_MISMATCH"))
+    );
+    let last = page(
+        monthly
+            .prepare(&cursor, 150 * DAY, 32, &mut |_| Ok(()))
+            .unwrap(),
+    );
+    assert_eq!(last.evaluation.requests.len(), 1);
+    let request = &last.evaluation.requests[0];
+    assert_eq!(monthly.occurrence_day(&request.key).unwrap(), 150);
+    assert_eq!(
+        monthly
+            .occurrence_request(&request.key, &mut |_| Ok(()))
+            .unwrap(),
+        *request
+    );
+    let retained = store.accept_trigger_evaluation(&last.evaluation).unwrap();
+    assert_eq!(
+        monthly.prepare(&retained, 150 * DAY, 1, &mut |_| Ok(())),
+        Ok(ScheduleWake::Exhausted)
+    );
+    let admit = |store: &mut SqliteTaskStore| {
+        store.admit_daily_schedule_occurrence(
+            &monthly,
+            &last.evaluation.id,
+            &request.key,
+            &mut |_| Ok(()),
+        )
+    };
+    let skip = |store: &mut SqliteTaskStore| {
+        store.skip_daily_schedule_occurrence(
+            &monthly,
+            &last.evaluation.id,
+            &request.key,
+            "Owner skip",
+            &mut |_| Ok(()),
+        )
+    };
+    let barrier = Barrier::new(2);
+    let (admission, disposition) = thread::scope(|scope| {
+        let skipper = scope.spawn(|| {
+            let mut contender = SqliteTaskStore::open(&path).unwrap();
+            barrier.wait();
+            skip(&mut contender)
+        });
+        barrier.wait();
+        (admit(&mut store).unwrap(), skipper.join().unwrap())
+    });
+    let run = store.lookup_trigger_run("monthly", &request.key).unwrap();
+    match &admission {
+        ScheduleAdmission::Admitted(id) => {
+            assert_eq!(run.unwrap().id, id.run);
+            assert!(matches!(
+                disposition,
+                Err(CommandError::Rejected(Rejection::Conflict))
+            ));
+        }
+        ScheduleAdmission::Skipped => {
+            assert!(run.is_none());
+            disposition.unwrap();
+            skip(&mut store).unwrap();
+        }
+        other => panic!("unexpected admission: {other:?}"),
+    }
+    assert_eq!(admit(&mut store).unwrap(), admission);
+    assert_eq!(
+        store.accept_trigger_evaluation(&last.evaluation).unwrap(),
+        retained
+    );
 }
 
 #[test]

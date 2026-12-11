@@ -1061,8 +1061,34 @@ instant. A late wake outside the earlier instant's deadline produces a
 `missed_deadline` instead. Pending weeks drain oldest first through the
 ordinary native claim. Inspecting or reopening evidence never wakes work.
 
-This mode is for stock ordinary scalar SQLite tasks. Typed capture and
-PostgreSQL schedules remain daily on their existing routes.
+#### Schedule one calendar day per month for an ordinary SQLite task
+
+Before `flow schedule provision-task "$profile"`, set the `cadence` field
+of the ordinary scalar `ordinary_root` profile:
+
+```json
+"cadence": {"kind":"monthly", "day":31}
+```
+
+Choose a day of the month from `1` through `31`. A month without the
+selected day has no occurrence: February 29 runs only in leap years; day
+31 never rolls back to the last day or forward to the next month. The chosen
+day is part of the registration and selection pin. Changing it, or switching
+to daily or weekly, requires a separate registration.
+
+The same owner commands apply: `wake-once --evaluate-only`, `resolve`,
+`pending`, `inspect-day`, and `backfill-select`, `backfill-inspect`,
+`backfill-launch` and `backfill-skip`. The inclusive registration range
+still covers at most 16 **civil days**, so it can contain at most one monthly
+occurrence. It does not automatically extend to future months. Evaluations
+retain other dates as `not_scheduled` without a request; they count toward
+`page_days`. On the selected date, the pinned TZif gap, earlier-fold and
+inclusive cutoff rules apply. Only a retained request can be selected. Keep
+the exact profile, target pins and selection pin to recover its original
+receipt or skip.
+
+Weekly and monthly modes are for stock ordinary scalar SQLite tasks. Typed
+capture and PostgreSQL schedules remain daily on their existing routes.
 
 #### Backfill one exact stock orders capture
 

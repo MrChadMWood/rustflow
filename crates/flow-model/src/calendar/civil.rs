@@ -10,7 +10,17 @@ pub(crate) fn days(year: i128, month: u8, day: u8) -> i128 {
 }
 
 pub(crate) fn year_month(seconds: i64) -> (i128, u8) {
-    let z = i128::from(seconds).div_euclid(86400) + 719468;
+    let (year, month, _) = civil_date(seconds.div_euclid(86400));
+    (year, month)
+}
+
+/// Gregorian day of month (1–31) for a civil day counted from 1970-01-01.
+pub fn day_of_month(epoch_day: i64) -> u8 {
+    civil_date(epoch_day).2
+}
+
+fn civil_date(epoch_day: i64) -> (i128, u8, u8) {
+    let z = i128::from(epoch_day) + 719468;
     let era = z.div_euclid(146097);
     let day = z - era * 146097;
     let y = (day - day / 1460 + day / 36524 - day / 146096) / 365;
@@ -19,6 +29,7 @@ pub(crate) fn year_month(seconds: i64) -> (i128, u8) {
     (
         era * 400 + y + i128::from(month >= 10),
         (month + if month < 10 { 3 } else { -9 }) as u8,
+        (ordinal - (153 * month + 2) / 5 + 1) as u8,
     )
 }
 
