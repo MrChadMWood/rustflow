@@ -28,9 +28,9 @@ pub(super) fn validate_settled(
     }
     ordinary_inputs::verify(tx, deployment, None, None)?;
     let tasks = read_tasks_at(tx, deployment, None, None, captured_at_ms)?;
-    // Native history and the projection jointly prove epoch zero, no
-    // dispatch/receipt and a reached cutoff for DeadlineExpired. A held
-    // or blocked task does not become settled just because time passed.
+    // Native history and the projection prove no dispatch or receipt for
+    // epoch-zero cancellation and pre-dispatch expiry. A held or blocked task
+    // does not become settled just because time passed.
     validate(
         !tasks.is_empty()
             && tasks.iter().all(|task| {
@@ -38,6 +38,7 @@ pub(super) fn validate_settled(
                     task.state,
                     TaskState::Succeeded { .. }
                         | TaskState::Failed { .. }
+                        | TaskState::Cancelled
                         | TaskState::DeadlineExpired { .. }
                 )
             }),

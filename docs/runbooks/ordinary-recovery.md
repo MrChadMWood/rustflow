@@ -123,10 +123,10 @@ below.
 
 An unconfigured, unlinked scalar PostgreSQL graph with an absolute task cutoff
 can be deactivated, dumped and loaded for passive validation. Each task must
-have a terminal accepted receipt or be past its retained cutoff with no prior
-dispatch or receipt. Status, deactivation and validation refuse live, held,
-queued or otherwise unresolved work. A dispatched task does not become
-settled just because its cutoff passed.
+have a terminal accepted receipt, a cancellation before dispatch, or an
+elapsed retained cutoff with no prior dispatch or receipt. Status,
+deactivation and validation refuse live, held, queued or otherwise unresolved
+work. A dispatched task does not become settled just because its cutoff passed.
 
 On the source, run `flow recovery-status --postgres`, then
 `flow recovery-deactivate --postgres --expect-incarnation "$old"` with the

@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 
 from control_dag import PATH_SENTINEL, SOURCE_SENTINEL, install_import_probe, native_probe, with_import_probe
-from local_preview import ROOT, require
+from local_preview import NO_VALUE, ROOT, require
+from ordinary_cancel import check_ack
 from ordinary_deadline import BLOCKED, HELD, LIVE_MS, PREAMBLE, ROOT_TASK, expired, report
 from ordinary_recovery import copy_postgres
 from ordinary_renewal import wait_for
@@ -195,18 +196,49 @@ def check_settled_recovery(pg):
 @task(deadline_at_ms={cutoff})
 def timely():
     record("timely")
+    while not Path("timely.release").is_file():
+        assert time_ns() // 1_000_000 < {cutoff}
+        sleep(0.02)
     return False
+
+@task(after=["timely"], deadline_at_ms={cutoff})
+def cancelled():
+    record("cancelled")
 """
     case = Case(pg, "settled_cutoff", body)
-    success = {"timely": ("succeeded", False)}
+    expected = {"timely": ("succeeded", False), "cancelled": ("cancelled", NO_VALUE)}
     timed = {"work": expired(1)}
-    observed = report(case.command("run", *case.arguments, code=1), success, timed=timed)
+    with subprocess.Popen(
+        [pg.flow, "run", *case.arguments], cwd=case.cwd, env=pg.flow_env(case.db),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as runner:
+        try:
+            wait_for((case.cwd / "timely.effect").is_file, runner, "timely prerequisite", 8)
+            assert now_ms() < cutoff
+            check_ack(
+                case.command("cancel", "cancelled", "--postgres"),
+                "cancelled", "cancelled_before_dispatch",
+            )
+            (case.cwd / "timely.release").touch()
+            stdout, stderr = runner.communicate(timeout=15)
+            assert runner.returncode == 1 and not stderr, stderr
+        finally:
+            if runner.poll() is None:
+                runner.kill()
+                runner.communicate(timeout=5)
+    observed = report(stdout, expected, timed=timed)
     retained = case.history()
     assert set(retained["attempts"]) == set(retained["receipts"]) == {"timely"}
     assert retained["invocations"]["timely"]["deadline_at_ms"] == cutoff
     assert retained["invocations"]["work"]["epoch"] == 0
     assert retained["invocations"]["work"]["deadline_at_ms"] == 1
+    cancelled = retained["invocations"]["cancelled"]
+    assert cancelled["epoch"] == 0 and cancelled["state"] == "cancelled"
+    assert cancelled["deadline_at_ms"] == cutoff
     assert 0 < retained["receipts"]["timely"]["cutoff_accepted_at_ms"] < cutoff
+    before_resume = case.snapshot()
+    assert report(case.command("resume", *case.arguments, code=1), expected, timed=timed) == observed
+    assert case.snapshot() == before_resume
     original = recovery_identity(pg, case.db)
     old = original["incarnation"]
     inactive = {**original, "active": False}
@@ -230,7 +262,7 @@ def timely():
     recover(pg, target, "validate", "wrong-incarnation", code=2)
     recover(pg, target, "activate", old, code=2)
     inspected = pg.command("offline cutoff inspect", [pg.flow, "inspect", "--postgres"], env=env)
-    assert report(inspected, success, timed=timed) == observed
+    assert report(inspected, expected, timed=timed) == observed
     assert case.history(target) == retained
     assert pg.snapshot(target) == before and case.snapshot() == source_snapshot
     check_effects(case.cwd, {"timely": 1})
