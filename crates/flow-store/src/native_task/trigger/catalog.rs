@@ -326,11 +326,13 @@ impl SqliteTaskStore {
             if !binding.pending {
                 return Err(CommandError::Format);
             }
-            if matches!(root, OccurrenceRoot::Ordinary(_)) {
+            if matches!(root, OccurrenceRoot::Ordinary(_))
+                && schedule.target().output_contract == super::super::local_preview::output_contract()
+            {
                 let revision = evaluation.validated_next_revision().ok_or(CommandError::Format)?;
                 let ordinal = i64::try_from(request_ordinal).map_err(|_| CommandError::Format)?;
-                // The discovery seek is advisory. It cannot grant a later
-                // request permission to pass an earlier pending occurrence.
+                // For stock scalar catch-up the discovery seek is advisory.
+                // Even direct admission cannot skip an earlier pending tick.
                 let earlier_pending: bool = tx.query_row(
                     "SELECT EXISTS (
                         SELECT 1 FROM trigger_evaluation e
