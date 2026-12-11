@@ -130,6 +130,11 @@ admitted attempts keep their existing fences, and accepted outcomes and holds
 are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
 
+Configured scalar Python on SQLite supports
+[one checkpoint-deferring root](ordinary-resume.md#resume-an-authored-sqlite-checkpoint).
+Replacement keeps the writer's placement revision, the exact checkpoint and
+its wake. A due continuation claims under the current policy.
+
 For placed JSON, replacement also verifies the retained codec map and
 required queued input bytes, including inputs to tasks waiting to retry.
 It checks that the observed task cut is still current before changing policy.

@@ -87,7 +87,7 @@ def journey(cwd, python, env):
     for mode, values, diagnostic in (
         ("run", dict(VALUES, count=True), b"configuration field count requires int"),
         ("raw", VALUES, b"config requires a checked ConfigSnapshot"),
-        ("deferral", VALUES, b"deferral requires unconfigured scalar Python"),
+        ("deferral", VALUES, b"deferral requires scalar Python"),
     ):
         refuse(mode, values, diagnostic)
         require(set(cwd.iterdir()) == original_paths and not list(cas.iterdir()),

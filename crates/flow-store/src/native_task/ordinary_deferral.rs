@@ -29,6 +29,23 @@ pub(super) fn enabled(tx: &Connection) -> Result<bool> {
     Ok(version == ORDINARY_FORMAT_VERSION)
 }
 
+pub(super) fn placed_root(tx: &Connection) -> Result<Option<InvocationId>> {
+    if !enabled(tx)? {
+        return Ok(None);
+    }
+    let root = tx
+        .query_row(
+            "SELECT run, revision, task FROM placed_deferral_root",
+            [],
+            read_id,
+        )
+        .optional()?;
+    if root.as_ref().is_some_and(|id| !id.is_valid()) {
+        return Err(CommandError::Format);
+    }
+    Ok(root)
+}
+
 /// Enumerate at most two distinct witnesses, including a marker with no row
 /// or an orphaned row. The authored route admits at most one exact binding.
 pub(super) fn single_binding(
@@ -212,7 +229,6 @@ fn plain_route(
         || invocation.definition != id.revision
         || invocation.output_contract != preview::output_contract()
         || invocation.loss_policy != LossPolicy::Hold
-        || stored.placement.is_some()
         || stored.all_done
         || predecessors::object_graph(tx)?
         || super::named_returns::local_graph(tx)?
@@ -222,16 +238,29 @@ fn plain_route(
     {
         return Ok(false);
     }
-    Ok(tx.query_row(
-        "SELECT NOT (
-            EXISTS (SELECT 1 FROM placement_policy)
-            OR EXISTS (SELECT 1 FROM preview_placement)
-            OR EXISTS (SELECT 1 FROM declared_write WHERE (run,revision,task) = (?1,?2,?3))
+    let eligible = if stored.placement.is_some() {
+        stored.predecessors == "[]"
+            && placed_root(tx)?.as_ref() == Some(id)
+            && super::preview_placement::mode(tx)?
+                .is_some_and(|(installed, _)| installed.graph_revision == id.revision)
+            && !predecessors::control_graph(tx)?
+            && !predecessors::deadline_graph(tx)?
+            && !preview::loss_recovery_graph(tx)?
+            && stored.retry.is_none_or(|policy| !policy.is_extended())
+    } else {
+        placement::head(tx)?.is_none()
+            && super::preview_placement::installed(tx)?.is_none()
+            && placed_root(tx)?.is_none()
+    };
+    Ok(eligible
+        && tx.query_row(
+            "SELECT NOT (
+             EXISTS (SELECT 1 FROM declared_write WHERE (run,revision,task) = (?1,?2,?3))
             OR EXISTS (SELECT 1 FROM write_reservation WHERE (run,revision,task) = (?1,?2,?3))
         )",
-        params![id.run, id.revision, id.task],
-        |r| r.get(0),
-    )?)
+            params![id.run, id.revision, id.task],
+            |r| r.get(0),
+        )?)
 }
 
 pub(super) fn bound(tx: &Connection, id: &InvocationId) -> Result<bool> {
@@ -253,7 +282,8 @@ pub(super) fn refuse_present(tx: &Connection) -> Result<()> {
     }
     let present: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM ordinary_deferral)
-                OR EXISTS (SELECT 1 FROM attempt WHERE state = 'deferred')",
+                OR EXISTS (SELECT 1 FROM attempt WHERE state = 'deferred')
+                OR EXISTS (SELECT 1 FROM placed_deferral_root)",
         [],
         |r| r.get(0),
     )?;
@@ -276,7 +306,7 @@ pub(super) fn read(
         "SELECT a.id,a.worker,a.deployment,a.deadline,d.deferred_at_ms,d.delay_ms,d.eligible_at_ms,
                 CASE WHEN length(d.checkpoint) BETWEEN 2 AND ?4 THEN d.checkpoint END,
                 d.checkpoint_digest,
-                a.state = 'deferred' AND a.placement_revision IS NULL AND a.dispatch_gate IS NULL
+                 a.state = 'deferred' AND a.dispatch_gate IS NULL
                 AND a.deployment = w.deployment AND h.incarnation IS NOT NULL
          FROM ordinary_deferral d LEFT JOIN attempt a USING (run,revision,task,epoch)
          LEFT JOIN worker w ON w.incarnation = a.worker
@@ -329,14 +359,16 @@ pub(super) fn read(
             "SELECT EXISTS (SELECT 1 FROM attempt a JOIN worker w ON w.incarnation = a.worker
                 WHERE (a.run,a.revision,a.task,a.epoch) = (?1,?2,?3,?4)
                   AND a.state = ?5 AND a.deployment = ?6 AND w.deployment = a.deployment
-                  AND a.dispatch_gate IS NULL AND a.placement_revision IS NULL)",
+                   AND a.dispatch_gate IS NULL
+                   AND (a.placement_revision IS NOT NULL) = ?7)",
             params![
                 id.run,
                 id.revision,
                 id.task,
                 stored.epoch,
                 expected_head,
-                deployment.incarnation
+                deployment.incarnation,
+                stored.placement.is_some()
             ],
             |r| r.get(0),
         )?;
@@ -350,6 +382,7 @@ pub(super) fn read(
         stored.epoch - i64::from(expected_head.is_some()),
         true,
     )?;
+    validate_attempt_placement(tx, deployment, stored)?;
     let next_wake = if stored.state == "ready" {
         Some(if stored.epoch == 1 {
             eligible_at_ms
@@ -368,6 +401,67 @@ pub(super) fn read(
         checkpoint,
         next_wake,
     }))
+}
+
+/// Replay eligibility against each attempt's admitted policy, including the
+/// checkpoint writer, even after those worker incarnations leave the cohort.
+fn validate_attempt_placement(
+    tx: &Connection,
+    deployment: &Deployment,
+    stored: &StoredInvocation,
+) -> Result<()> {
+    let id = &stored.invocation.id;
+    if let Some(binding) = &stored.placement {
+        let mut stmt = tx.prepare(
+            "SELECT a.placement_revision, a.worker, w.logical_id, p.snapshot
+             FROM attempt a JOIN worker w ON w.incarnation = a.worker
+             JOIN placement_policy p ON p.revision = a.placement_revision
+             WHERE (a.run,a.revision,a.task) = (?1,?2,?3)
+               AND a.deployment = ?4 AND w.deployment = a.deployment AND a.dispatch_gate IS NULL
+             ORDER BY a.epoch LIMIT 4",
+        )?;
+        let mut rows = stmt.query(params![
+            id.run,
+            id.revision,
+            id.task,
+            deployment.incarnation
+        ])?;
+        let mut previous = 0;
+        for _ in 0..stored.epoch {
+            let row = rows.next()?.ok_or(CommandError::Format)?;
+            let revision: i64 = row.get(0)?;
+            let worker: String = row.get(1)?;
+            let slot: String = row.get(2)?;
+            let snapshot: Vec<u8> = row.get(3)?;
+            if revision < previous
+                || flow_core::worker_policy::prebound::check_accepted(
+                    &snapshot,
+                    Some(binding),
+                    &stored.invocation.definition,
+                    &worker,
+                    &slot,
+                )
+                .is_err()
+            {
+                return Err(CommandError::Format);
+            }
+            previous = revision;
+        }
+        if rows.next()?.is_some() {
+            return Err(CommandError::Format);
+        }
+    } else {
+        let placed_attempt: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM attempt WHERE (run,revision,task) = (?1,?2,?3)
+                            AND placement_revision IS NOT NULL)",
+            params![id.run, id.revision, id.task],
+            |row| row.get(0),
+        )?;
+        if placed_attempt {
+            return Err(CommandError::Format);
+        }
+    }
+    Ok(())
 }
 
 /// Revalidate every ended predecessor epoch, including the lack of a terminal

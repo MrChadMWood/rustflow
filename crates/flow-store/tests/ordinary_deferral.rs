@@ -1,6 +1,7 @@
 //! Stock native claim, deferral and continuation on one disposable SQLite WAL.
 #![cfg(target_os = "linux")]
 
+use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
 use flow_model::{
     identity::blob_digest,
     native_task::{
@@ -12,12 +13,12 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::{
-    CommandError, PolicySnapshot, SqliteTaskStore,
+    CommandError, PlacementDenial, PolicySnapshot, SqliteTaskStore, TaskPlacement,
     local_preview::{NAMESPACE, RUN, output_contract},
 };
 use rusqlite::{Connection, params};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -123,6 +124,120 @@ fn counts(raw: &Connection, task: &str) -> (i64, i64, i64, i64) {
 }
 
 #[test]
+fn placed_deferral_keeps_the_admitted_writer_and_checks_current_continuation_authority() {
+    let scratch = Scratch::new("placed");
+    let db = scratch.db();
+    let source = task("source");
+    let tasks = [PreviewSubmission {
+        invocation: &source,
+        predecessors: &[],
+        retry: None,
+    }];
+    let capabilities = BTreeSet::from(["poll".to_owned()]);
+    let bindings = BTreeMap::from([(
+        source.id.task.clone(),
+        TaskPlacement {
+            task: source.id.task.clone(),
+            capabilities: capabilities.clone(),
+        },
+    )]);
+    let policy = |slot: &str| PolicySnapshot {
+        tasks: [source.id.task.clone()].into(),
+        workers: BTreeMap::from([
+            (
+                slot.to_owned(),
+                WorkerFacts {
+                    slot: slot.to_owned(),
+                    supported: [DefinitionRevision {
+                        task: source.id.task.clone(),
+                        revision: source.definition.clone(),
+                    }]
+                    .into(),
+                    capabilities: capabilities.clone(),
+                    ..WorkerFacts::default()
+                },
+            ),
+            (
+                "decoy".into(),
+                WorkerFacts {
+                    slot: "decoy".into(),
+                    ..WorkerFacts::default()
+                },
+            ),
+        ]),
+        ..PolicySnapshot::default()
+    };
+    let mut store = SqliteTaskStore::initialize(&db, NAMESPACE).unwrap();
+    let (revision, workers) = store
+        .configure_local_preview_deferral(&tasks, &bindings, None, &policy("first"), &source.id)
+        .unwrap();
+    let first = store
+        .claim(&source.id, &workers["first"], MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let (replacement, enrolled) = store
+        .configure_local_preview_deferral(
+            &tasks,
+            &bindings,
+            Some(revision),
+            &policy("replacement"),
+            &source.id,
+        )
+        .unwrap();
+    assert_eq!((revision, replacement), (1, 2));
+    let ack = store
+        .defer_ordinary_preview(&first.fence, 1_000, CHECKPOINT)
+        .unwrap();
+    assert_eq!(ack.writer, first.fence);
+    assert!(
+        store
+            .claim_deferred_ordinary_preview(&source.id, &enrolled["replacement"], MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let raw = Connection::open(&db).unwrap();
+    assert_eq!(counts(&raw, "source"), (1, 0, 0, 0));
+    wait_until(&raw, ack.eligible_at_ms);
+    assert!(matches!(
+        store.claim_deferred_ordinary_preview(&source.id, &workers["first"], MAX_LEASE_MS),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    assert!(matches!(
+        store.claim_deferred_ordinary_preview(&source.id, &enrolled["decoy"], MAX_LEASE_MS),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::Incompatible(_)
+        ))
+    ));
+    assert!(
+        store
+            .claim(&source.id, &enrolled["replacement"], MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let (next, bytes) = store
+        .claim_deferred_ordinary_preview(&source.id, &enrolled["replacement"], MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.fence.epoch, 2);
+    assert_ne!(next.fence.attempt, first.fence.attempt);
+    assert_eq!(bytes, CHECKPOINT);
+    let pins = raw
+        .prepare("SELECT placement_revision FROM attempt ORDER BY epoch")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(pins, [1, 2]);
+    assert_eq!(
+        store.lookup_ordinary_deferral(&source.id).unwrap(),
+        Some(ack)
+    );
+}
+
+#[test]
 fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     let scratch = Scratch::new("ordinary");
     let db = scratch.db();
@@ -152,7 +267,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 82);
+    assert_eq!(version, 83);
     let first = first_store
         .claim(&source.id, &worker, MAX_LEASE_MS)
         .unwrap()

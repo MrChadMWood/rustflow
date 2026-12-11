@@ -385,7 +385,7 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
         if option == "deferral":
             if not allow_deferral:
                 raise _declaration_error(
-                    value, "deferral requires unconfigured scalar Python execution on SQLite"
+                    value, "deferral requires scalar Python execution on SQLite"
                 )
             if (
                 option in seen or not isinstance(value, ast.Constant)
@@ -787,7 +787,7 @@ def _plan(
             for options in tasks.values()
         )
     ):
-        raise ValueError("deferral requires one deferring task in an unconfigured scalar DAG")
+        raise ValueError("deferral requires one deferring task in a scalar DAG")
     if _has_objects(tasks.values()) and (
         has_asset_declaration
         or any(
@@ -1454,6 +1454,7 @@ def _execution_request(
     artifact_root=None,
     placement=None,
     unconfigured_scalar_sqlite=False,
+    placed_scalar_sqlite=False,
     unconfigured_object_sqlite=False,
     object_postgres=False,
     linked_object_sqlite=False,
@@ -1483,7 +1484,8 @@ def _execution_request(
         artifact_args.extend(("--artifact-root", root))
     plan = _execution_plan(
         source, yaml=yaml, config=config,
-        allow_deferral=unconfigured_scalar_sqlite and max_attempts is None,
+        allow_deferral=(unconfigured_scalar_sqlite or placed_scalar_sqlite)
+        and max_attempts is None,
     )
     if yaml is not None and command not in ("run", "resume"):
         _reject_all_done(plan["tasks"])
@@ -1571,6 +1573,13 @@ def _run_request(
             and not postgres
             and artifact_root is None
             and placement is None
+        ),
+        placed_scalar_sqlite=(
+            command in ("run", "resume")
+            and not postgres
+            and artifact_root is None
+            and placement is not None
+            and yaml is None
         ),
         unconfigured_object_sqlite=(
             command in ("run", "resume")
@@ -2246,8 +2255,8 @@ def run(
     SQLite or local Unix-socket PostgreSQL, without retries or max_attempts.
     A configured report includes the active
     placement_revision.
-    In an unconfigured scalar Python SQLite DAG, one root can declare
-    ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
+    In a scalar Python SQLite DAG, with or without placement, one root can
+    declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """
@@ -3146,8 +3155,10 @@ def resume(
     YAML continuation supports configured placement for scalar/control plans.
     It does not support artifacts or deferral.
 
-    A due deferral receives its retained checkpoint; the original absolute
-    cutoff still applies, and future wakes return incomplete.
+    A due deferral receives its retained checkpoint. With placement, the
+    continuation uses the current cohort and the checkpoint keeps its original
+    writer's placement revision. Without placement, any original absolute
+    cutoff still applies. A future wake returns incomplete.
     Like run, return a report on success or raise LocalRunIncomplete with
     .report on incomplete work. This command does not wait for retry delays.
     """

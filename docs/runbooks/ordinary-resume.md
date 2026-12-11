@@ -110,11 +110,23 @@ source. A successful continuation releases the dependent with value `43`.
 The corresponding SDK calls are `flow_sdk.local.run`, `inspect`, and `resume`.
 
 Use one canonical JSON object in at most 2,048 bytes and a delay of 1–60,000 ms.
-Only the first dispatch may defer, and the original absolute cutoff still
-applies. A classified retry after deferral keeps the same checkpoint and uses
-its own retry eligibility time. Cancellation can end a waiting continuation;
-copy/restore refuses retained deferral history. This route is for unconfigured
-scalar Python tasks with one or two local workers and no artifact store.
+Only the first dispatch may defer. A classified retry after deferral keeps the
+same checkpoint and uses its own retry eligibility time. Cancellation can end
+a waiting continuation. Unconfigured scalar Python runs support one or two
+local workers, and any original absolute cutoff still applies.
+
+For [configured SQLite placement](ordinary-placement.md#activate-placement),
+pass `--placement placement.json` on run and a replacement with the current
+`expected_revision` on resume. Keep the exact Python source and bound task
+requirements. Early replacement leaves the deferred task at its original wake;
+independent eligible tasks can still run. The checkpoint's writer retains its
+original placement revision. A due continuation needs a fresh native attempt
+under the currently accepted placement policy. Uncertain loss holds the
+continuation, and deferral does not charge the one fixed retry available on the
+configured route. Absolute `deadline_at_ms` and extended retry remain
+unconfigured-only for scalar tasks. Deferral has no artifact-store or PostgreSQL
+route. Copy and restore refuse retained deferral history and configured
+deferral plans.
 
 ## Verify the exact wheel
 

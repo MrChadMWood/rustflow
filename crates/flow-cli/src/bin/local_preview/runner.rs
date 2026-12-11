@@ -1743,6 +1743,16 @@ where
                     &placement.snapshot,
                     objects,
                 )?
+            } else if let Some(root) = graph.deferral_root() {
+                store
+                    .deferral_store_mut()?
+                    .configure_local_preview_deferral(
+                        &tasks,
+                        &placement.bindings,
+                        placement.expected,
+                        &placement.snapshot,
+                        root,
+                    )?
             } else {
                 store.configure_local_preview(
                     &tasks,
@@ -1912,7 +1922,7 @@ where
                 .deferral_store()?
                 .local_preview_deferral_snapshot(id)?,
             None,
-            None,
+            store.local_preview_placement_revision()?,
         )?));
     }
     let all_succeeded = report_run(store, link)?;

@@ -42,7 +42,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     for (schema, marker) in [
         (NativeSchema::FreshnessFixture, 76),
         (NativeSchema::SensorFixture, 77),
-        (NativeSchema::Configured, 82),
+        (NativeSchema::Configured, 83),
     ] {
         let path = scratch.path().join(format!("{marker}.sqlite"));
         drop(SqliteTaskStore::initialize_schema(&path, "deployment", schema).unwrap());
@@ -56,7 +56,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         assert_eq!(actual, marker);
         let scope = ddl(&reopened.conn, "ordered_capture_scope");
         let intent = ddl(&reopened.conn, "trigger_request_intent");
-        if marker == 82 {
+        if marker == 83 {
             assert!(scope.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
             assert!(scope.contains("check_pin TEXT"));
             assert!(intent.contains("skip_evaluation_id TEXT"));
@@ -81,7 +81,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
     assert_eq!(ddl(&conn, "trigger_request_intent"), BASE_INTENT);
-    for marker in [80, 82] {
+    for marker in [80, 83] {
         // Even relabelling an old Linux schema as the stock format cannot make it open.
         conn.pragma_update(None, "user_version", marker).unwrap();
         assert!(matches!(
@@ -106,7 +106,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     conn.execute_batch(&schema).unwrap();
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
-    for marker in [81, 82] {
+    for marker in [81, 82, 83] {
         conn.pragma_update(None, "user_version", marker).unwrap();
         assert!(matches!(
             SqliteTaskStore::open(&previous),

@@ -1,3 +1,28 @@
+CREATE TABLE placed_deferral_root (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
+        REFERENCES preview_placement (singleton),
+    run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
+    revision TEXT NOT NULL,
+    task TEXT NOT NULL,
+    FOREIGN KEY (run, revision, task) REFERENCES invocation (run, revision, task)
+) STRICT;
+
+CREATE TRIGGER placed_deferral_root_no_update BEFORE UPDATE ON placed_deferral_root
+BEGIN
+    SELECT RAISE(ABORT, 'placed deferral root is immutable');
+END;
+
+CREATE TRIGGER placed_deferral_root_no_delete BEFORE DELETE ON placed_deferral_root
+BEGIN
+    SELECT RAISE(ABORT, 'placed deferral root is immutable');
+END;
+
+CREATE TRIGGER placed_deferral_root_no_replace BEFORE INSERT ON placed_deferral_root
+WHEN EXISTS (SELECT 1 FROM placed_deferral_root)
+BEGIN
+    SELECT RAISE(ABORT, 'placed deferral root is immutable');
+END;
+
 CREATE TABLE ordinary_deferral (
     run TEXT NOT NULL CHECK (run = 'local-preview-v1'),
     revision TEXT NOT NULL,
@@ -56,6 +81,9 @@ WHEN NEW.state = 'deferred'
   AND (OLD.state != 'dispatch' OR NOT EXISTS (
       SELECT 1 FROM ordinary_deferral
       WHERE (run,revision,task,epoch) = (OLD.run,OLD.revision,OLD.task,OLD.epoch)
+  ) OR (NEW.placement_revision IS NOT NULL) != EXISTS (
+      SELECT 1 FROM placed_deferral_root
+      WHERE (run,revision,task) = (OLD.run,OLD.revision,OLD.task)
   ))
 BEGIN
     SELECT RAISE(ABORT, 'deferred writer requires its checkpoint record');

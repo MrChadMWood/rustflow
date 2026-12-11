@@ -22,7 +22,7 @@ from flow_sdk import local
 _WHEEL = os.environ.get("RF_DEFERRAL_WHEEL")
 _SITE = Path(local.__file__).absolute().parents[1]
 _ENGINE = _SITE / "flow_sdk/_bin/flow-local"
-_FORMAT = 82
+_FORMAT = 83
 _CHECKPOINT = b'{"cursor":7,"poll":"pending"}'
 _FIXTURE = (
     Path(__file__).resolve().parents[2]
@@ -74,12 +74,16 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
     def plan(self):
         return local._encode(local._execution_plan(self.source, allow_deferral=True))
 
-    def cli(self, verb, code, *, frame=None):
+    def cli(self, verb, code, *, frame=None, placement=None):
         if frame is None:
             args = [
-                *console(), verb, *([] if verb == "inspect" else [self.source, "--workers", "1"]),
+                *console(), verb, *([] if verb == "inspect" else [self.source]),
                 "--db", self.db,
             ]
+            if placement is not None:
+                args.extend(("--placement", placement))
+            elif verb != "inspect":
+                args.extend(("--workers", "1"))
         else:
             args = self.argv(verb)
         result = subprocess.run(
@@ -124,6 +128,153 @@ class OrdinaryDeferralLifecycle(unittest.TestCase):
         with self.assertRaises(local.LocalRunIncomplete) as caught:
             call(*args)
         return caught.exception.report["tasks"]
+
+    def placed_source(self, *, loss=False):
+        def scalar(code):
+            text = re.sub(r"^    deadline_at_ms=\d+,\n", "", code, flags=re.MULTILINE)
+            text = re.sub(r"^@task\(deadline_at_ms=\d+\)$", "@task", text, flags=re.MULTILINE)
+            text = text.replace('{"delay_ms": 1200, "max_retries": 1, "backoff": "exponential"}',
+                                '{"delay_ms": 3000}')
+            if loss:
+                text = text.replace("        raise RetryTask()", "        __import__('os')._exit(11)")
+                text = text.replace(
+                    "@task\ndef z_independent():\n    return False",
+                    '@task(retry={"delay_ms": 6500})\ndef z_independent():\n'
+                    f"    if not Path({str(self.gate)!r}).exists():\n"
+                    "        raise RetryTask()\n    return False",
+                )
+            return text
+
+        self.author(mutate=scalar)
+        return self.source.read_text(encoding="utf-8")
+
+    def placement(self, slot, expected=None):
+        config = {
+            "profiles": {slot: {"capabilities": ["scalar"]}, "decoy": {}},
+            "requires": {task: ["scalar"] for task in ("poll", "dependent", "z_independent")},
+        }
+        if expected is not None:
+            config["expected_revision"] = expected
+        path = self.db.with_suffix(".placement.json")
+        path.write_text(json.dumps(config), encoding="utf-8")
+        return path, config
+
+    def placed_attempts(self):
+        return self.read(
+            "SELECT a.epoch,a.id,a.state,a.placement_revision,w.logical_id,a.worker "
+            "FROM attempt a JOIN worker w ON w.incarnation=a.worker WHERE a.task='poll' ORDER BY a.epoch"
+        )
+
+    def test_placed_deferral_survives_early_replacement_and_one_fixed_retry(self):
+        self.author()
+        path, _ = self.placement("initial")
+        self.assertIn(b"deadline_at_ms requires unconfigured scalar SQLite",
+                      self.cli("run", 2, placement=path))
+        self.assertFalse(self.db.exists())
+        exact = self.placed_source()
+        path, _ = self.placement("initial")
+        first = self.cli("run", 1, placement=path)
+        [(at, wake, checkpoint)] = self.read(
+            "SELECT deferred_at_ms, eligible_at_ms, checkpoint FROM ordinary_deferral"
+        )
+        self.assertEqual((wake - at, checkpoint), (3000, _CHECKPOINT))
+        journal = self.read("SELECT * FROM ordinary_deferral")
+        self.assertEqual(first["poll"], {"status": "deferred", "eligible_at_ms": wake})
+        self.assertIs(first["z_independent"]["value"], False)
+        original = self.placed_attempts()
+        self.assertEqual(original[0][2:5], ("deferred", 1, "initial"))
+        self.assertEqual(self.read("SELECT * FROM preview_retry_failure"), [])
+
+        path, replacement = self.placement("early", 1)
+        self.assertLess(now_ms(), wake)
+        with self.assertRaises(local.LocalRunIncomplete) as early:
+            local.resume(self.source, self.db, placement=replacement)
+        self.assertEqual(early.exception.report["tasks"], first)
+        self.assertEqual(early.exception.report["placement_revision"], 2)
+        self.assertEqual(self.read("SELECT max(revision) FROM placement_policy"), [(2,)])
+        self.assertEqual(self.placed_attempts(), original)
+        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
+        self.assertEqual(self.cli("inspect", 0), first)
+
+        before = self.authority()
+        policies = self.read("SELECT * FROM placement_policy ORDER BY revision")
+        self.cli("resume", 2)  # Missing the placement CAS.
+        self.cli("resume", 2, placement=path)  # Stale CAS.
+        path, changed = self.placement("replacement", 2)
+        changed["requires"]["poll"] = []
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        self.cli("resume", 2, placement=path)  # Drift in the bound requirements.
+        path, _ = self.placement("replacement", 2)
+        self.source.write_text(exact.replace("return 42", "return 91"), encoding="utf-8")
+        self.cli("resume", 2, placement=path)
+        self.source.write_text(exact, encoding="utf-8")
+        self.assertEqual(self.authority(), before)
+        self.assertEqual(self.read("SELECT * FROM placement_policy ORDER BY revision"), policies)
+
+        wait_for(wake)
+        waiting = self.cli("resume", 1, placement=path)
+        [(epoch, failed_at, retry_wake)] = self.read(
+            "SELECT epoch,failed_at_ms,eligible_at_ms FROM preview_retry_failure"
+        )
+        self.assertEqual((epoch, retry_wake - failed_at), (2, 3000))
+        self.assertEqual(waiting["poll"], {"status": "retry_waiting", "eligible_at_ms": retry_wake})
+        self.assertEqual(waiting["dependent"], {"status": "pending"})
+        path, _ = self.placement("retry", 3)
+        wait_for(retry_wake)
+        self.gate.touch()
+        final = self.cli("resume", 0, placement=path)
+        self.assertEqual((final["poll"]["value"], final["dependent"]["value"]), (42, 43))
+        attempts = self.placed_attempts()
+        self.assertEqual(attempts[:1], original)
+        self.assertEqual([(row[0], *row[2:5]) for row in attempts],
+                         [(1, "deferred", 1, "initial"), (2, "retry_failed", 3, "replacement"),
+                          (3, "accepted", 4, "retry")])
+        self.assertEqual(len({row[1] for row in attempts}), 3)
+        self.assertEqual(len({row[5] for row in attempts}), 3)
+        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
+
+    def test_placed_unknown_continuation_is_held_while_independent_retry_progresses(self):
+        self.placed_source(loss=True)
+        path, _ = self.placement("initial")
+        first = self.cli("run", 1, placement=path)
+        self.assertEqual(first["z_independent"]["status"], "retry_waiting")
+        journal = self.read("SELECT * FROM ordinary_deferral")
+        path, _ = self.placement("lost", 1)
+        wait_for(first["poll"]["eligible_at_ms"])
+        self.cli("resume", 2, placement=path)
+        before = self.placed_attempts()
+        self.assertEqual([(row[0], *row[2:5]) for row in before],
+                         [(1, "deferred", 1, "initial"), (2, "dispatch", 2, "lost")])
+        [(lease,)] = self.read("SELECT deadline FROM attempt WHERE task='poll' AND epoch=2")
+
+        wait_for(first["z_independent"]["eligible_at_ms"])
+        self.gate.touch()
+        path, _ = self.placement("peer", 2)
+        with subprocess.Popen(
+            [*console(), "resume", self.source, "--db", self.db, "--placement", path],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as runner:
+            try:
+                limit = time.monotonic() + 8
+                while not self.read("SELECT 1 FROM accepted WHERE task='z_independent' AND epoch=2"):
+                    self.assertIsNone(runner.poll())
+                    self.assertLess(time.monotonic(), limit)
+                    time.sleep(0.01)
+                self.assertLess(now_ms(), lease)
+                stdout, stderr = runner.communicate(timeout=40)
+                self.assertEqual(runner.returncode, 1, (stdout, stderr))
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+        tasks = json.loads(stdout)["tasks"]
+        self.assertIs(tasks["z_independent"]["value"], False)
+        self.assertEqual(tasks["poll"], {"status": "held"})
+        self.assertEqual(tasks["dependent"], {"status": "blocked"})
+        self.assertEqual(self.placed_attempts(),
+                         [before[0], (*before[1][:2], "held", *before[1][3:])])
+        self.assertEqual(self.read("SELECT task,epoch FROM preview_retry_failure"),
+                         [("z_independent", 1)])
+        self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
 
     def test_cli_sdk_reopen_independence_exact_pin_and_classified_retry(self):
         cutoff = self.author()

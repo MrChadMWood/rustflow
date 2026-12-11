@@ -457,7 +457,6 @@ impl Plan {
             || self.has_all_done()
             || self.has_objects()
             || self.artifacts
-            || self.placement.is_some()
             || self.repair_source.is_some()
             || self
                 .tasks

@@ -264,7 +264,11 @@ impl SqliteTaskStore {
                 return Err(Rejection::Conflict.into());
             }
             if installed {
-                Self::read_local_preview(tx)?;
+                if let Some(root) = super::ordinary_deferral::placed_root(tx)? {
+                    Self::read_preview(tx, Some((deployment, Some(&root))), now(tx)?)?;
+                } else {
+                    Self::read_local_preview(tx)?;
+                }
             }
             let ordinal = {
                 let deferred = super::ordinary_deferral::read(tx, deployment, &stored)?.is_some();

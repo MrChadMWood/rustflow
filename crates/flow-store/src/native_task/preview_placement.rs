@@ -29,6 +29,24 @@ impl SqliteTaskStore {
         self.configure_preview(tasks, bindings, expected, snapshot, None, None)
     }
 
+    /// Bind or replace the cohort for an exact authored scalar deferral root.
+    #[doc(hidden)]
+    pub fn configure_local_preview_deferral(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        root: &InvocationId,
+    ) -> Result<(i64, BTreeMap<String, String>)> {
+        require(
+            tasks
+                .iter()
+                .any(|task| &task.invocation.id == root && task.predecessors.is_empty()),
+        )?;
+        self.configure_preview(tasks, bindings, expected, snapshot, None, Some(root))
+    }
+
     /// Read the exact retained object graph and task cut for CAS byte preflight.
     /// The runner verifies that cut's required objects outside the transaction.
     pub fn verify_local_json_placement(
@@ -42,7 +60,7 @@ impl SqliteTaskStore {
         let placements = encode_bindings(tasks, bindings)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let cut = verify_replacement(&tx, tasks, &placements, expected, Some(&pins))?;
+        let cut = verify_replacement(&tx, tasks, &placements, expected, Some(&pins), None)?;
         tx.commit()?;
         Ok(cut)
     }
@@ -63,8 +81,8 @@ impl SqliteTaskStore {
             bindings,
             expected.map(|(revision, _)| revision),
             snapshot,
-            Some(&pins),
-            expected.map(|(_, cut)| cut),
+            Some((&pins, expected.map(|(_, cut)| cut))),
+            None,
         )
     }
 
@@ -74,8 +92,8 @@ impl SqliteTaskStore {
         bindings: &BTreeMap<String, TaskPlacement>,
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
-        objects: Option<&ObjectPins>,
-        checked_cut: Option<&[TaskSnapshot]>,
+        objects: Option<(&ObjectPins, Option<&[TaskSnapshot]>)>,
+        root: Option<&InvocationId>,
     ) -> Result<(i64, BTreeMap<String, String>)> {
         validate_preview_plan(tasks)?;
         require(
@@ -101,8 +119,15 @@ impl SqliteTaskStore {
 
         self.write(|tx, deployment| {
             if let Some(expected) = expected {
-                let current = verify_replacement(tx, tasks, &placements, expected, objects)?;
-                if objects.is_some() && checked_cut != Some(current.as_slice()) {
+                let current = verify_replacement(
+                    tx,
+                    tasks,
+                    &placements,
+                    expected,
+                    objects.map(|(pins, _)| pins),
+                    root.map(|root| (deployment, root)),
+                )?;
+                if objects.is_some_and(|(_, cut)| cut != Some(current.as_slice())) {
                     return Err(Rejection::Conflict.into());
                 }
             } else {
@@ -117,7 +142,7 @@ impl SqliteTaskStore {
                         Some(placement::CompletionPin::FreshPreview(task.retry)),
                     )?(tx, deployment)?;
                 }
-                if let Some((digest, bytes)) = objects {
+                if let Some(((digest, bytes), _)) = objects {
                     ordinary_object::insert(tx, graph_revision, digest, bytes)?;
                 }
             }
@@ -136,6 +161,16 @@ impl SqliteTaskStore {
                     "INSERT INTO preview_placement VALUES (1, ?1, ?2, ?3)",
                     params![revision, graph_revision, tasks.len() as u32],
                 )?;
+                if let Some(root) = root {
+                    if !super::ordinary_deferral::enabled(tx)? {
+                        return Err(CommandError::Format);
+                    }
+                    tx.execute(
+                        "INSERT INTO placed_deferral_root VALUES (1, ?1, ?2, ?3)",
+                        params![root.run, root.revision, root.task],
+                    )?;
+                    Self::read_preview(tx, Some((deployment, Some(root))), now(tx)?)?;
+                }
             }
             Ok((revision, incarnations))
         })
@@ -186,6 +221,7 @@ fn verify_replacement(
     placements: &[Vec<u8>],
     expected: i64,
     objects: Option<&ObjectPins>,
+    deferral: Option<(&Deployment, &InvocationId)>,
 ) -> Result<Vec<TaskSnapshot>> {
     let (installed, head) = mode(tx)?.ok_or(Rejection::Conflict)?;
     let revision = &tasks[0].invocation.id.revision;
@@ -211,7 +247,14 @@ fn verify_replacement(
             Some(placement),
         )?;
     }
-    let (_, cut) = SqliteTaskStore::read_local_preview(tx)?;
+    let cut = if let Some((deployment, root)) = deferral {
+        if super::ordinary_deferral::placed_root(tx)?.as_ref() != Some(root) {
+            return Err(Rejection::Conflict.into());
+        }
+        SqliteTaskStore::read_preview(tx, Some((deployment, Some(root))), now(tx)?)?.1
+    } else {
+        SqliteTaskStore::read_local_preview(tx)?.1
+    };
     if cut.len() != tasks.len() {
         return Err(Rejection::Conflict.into());
     }

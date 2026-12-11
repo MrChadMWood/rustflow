@@ -279,6 +279,14 @@ impl SqliteTaskStore {
                 )
             }
         };
+        let placed_root = super::ordinary_deferral::placed_root(tx)?;
+        if placed_root.as_ref().is_some_and(|root| {
+            expected.is_some_and(|expected| expected != root)
+                || binding.as_ref().is_some_and(|(id, _)| id != root)
+        }) {
+            return Err(CommandError::Format);
+        }
+        let expected = expected.or(placed_root.as_ref());
         let authored_deferral = expected.is_some() || binding.is_some();
         let contract = output_contract();
         let artifact_contract = artifact_output_contract();
@@ -300,13 +308,10 @@ impl SqliteTaskStore {
         }
         if authored_deferral
             && (control
-                || configured.is_some()
+                || configured.is_some() != placed_root.is_some()
                 || objects.is_some()
                 || named_graph
-                || super::preview_rerun_target::read_link(tx)?.is_some()
-                || tx.query_row("SELECT EXISTS (SELECT 1 FROM placement_policy)", [], |r| {
-                    r.get::<_, bool>(0)
-                })?)
+                || super::preview_rerun_target::read_link(tx)?.is_some())
         {
             return Err(CommandError::Format);
         }
