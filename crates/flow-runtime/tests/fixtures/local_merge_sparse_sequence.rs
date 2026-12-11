@@ -500,6 +500,11 @@ pub(super) fn check_sensor(engine: &Path) {
     check_pair(true, Some(engine), true, false, true);
 }
 
+pub(super) fn check_checked_ordered_sensor(engine: &Path) {
+    assert!(std::env::var_os("RUSTFLOW_TEST_CHECKED_ORDERED").is_some());
+    check_pair(true, Some(engine), true, false, true);
+}
+
 pub(super) fn check_sensor_race(engine: &Path) {
     check_pair_with_policy(true, Some(engine), true, false, true, None, true);
 }
@@ -815,7 +820,7 @@ fn check_pair_with_policy(
             receipt.completion.outcome,
             capture.outcome_digest().unwrap()
         );
-        Some(capture)
+        Some((capture, receipt))
     } else {
         None
     };
@@ -851,7 +856,7 @@ fn check_pair_with_policy(
     });
     let namespace = deployment.namespace.as_str();
     let source_checkpoint = store.checkpoint(source).unwrap();
-    let latest = sensor_cut.as_ref().unwrap_or(&third);
+    let latest = sensor_cut.as_ref().map_or(&third, |(capture, _)| capture);
     assert_eq!(Some(source_checkpoint.revision), latest.revision());
     assert_eq!(
         source_checkpoint.cursor.as_deref(),
@@ -916,6 +921,10 @@ fn check_pair_with_policy(
         );
     }
     let [input1, input3] = [p1, p3].map(|selected| &selected.batch.materializations[0]);
+    let checked = std::env::var_os("RUSTFLOW_TEST_CHECKED_ORDERED").map(|_| {
+        assert!(sensor && !cross_run && lose_ack && daily_case.is_none());
+        ordered_restore::CheckedLanding::accept(capture_engine.unwrap(), &native, &cas, input1)
+    });
     assert_ne!(input1.id, input3.id);
     assert_eq!(
         input1.coordinate == input3.coordinate,
@@ -1338,6 +1347,16 @@ fn check_pair_with_policy(
             .inspect_held_consumption(&original.id)
             .unwrap()
             .unwrap();
+        if let Some(checked) = &checked {
+            checked.inspect(&native, true);
+            ordered_restore::Restore {
+                engine: capture_engine.unwrap(),
+                native: &native,
+                cas: &cas,
+                deployment: &deployment,
+            }
+            .reject_unsettled();
+        }
         assert_eq!(held.intent, original.intent);
         assert_eq!(store.checkpoint(source).unwrap(), source_checkpoint);
         assert_eq!(
@@ -2279,6 +2298,7 @@ fn check_pair_with_policy(
                             result["commit"].as_str().unwrap(),
                         ],
                         [&original, &successor],
+                        None,
                     );
                     refused(launch(&next_dispatch, 1), "MERGE_BINDING_REFUSED");
                     let mut old_profile = next_dispatch.clone();
@@ -2370,7 +2390,7 @@ fn check_pair_with_policy(
             store
                 .read_completed_empty_capture(source, empty_pin, &empty.window)
                 .unwrap(),
-            Some(empty_receipt)
+            Some(empty_receipt.clone())
         );
         let (anchor, preserved, applied, actual, count): (String, String, u32, Vec<u8>, u32) = db
             .query_row(
@@ -2454,6 +2474,31 @@ fn check_pair_with_policy(
             "not_admitted"
         );
         assert_eq!(fs::read(&dest).unwrap(), final_db);
+        if let Some(checked) = &checked {
+            checked.verify_after_ordered_binding(&native);
+            let (_, later) = sensor_cut.as_ref().unwrap();
+            let target = ordered_restore::Restore {
+                engine: capture_engine.unwrap(),
+                native: &native,
+                cas: &cas,
+                deployment: &deployment,
+            }
+            .prove(
+                (source, source_checkpoint.revision),
+                &[
+                    &first_commit,
+                    &empty_receipt.completion.commit,
+                    &third_commit,
+                    &later.completion.commit,
+                    commit,
+                    commit3,
+                ],
+                [&original, &successor],
+                Some(checked),
+            );
+            checked.inspect(&target, true);
+            assert_eq!(fs::read(&dest).unwrap(), final_db);
+        }
         eprintln!(
             "sparse_owner_pair installed_capture={} lost_ack={lose_ack} cut=3 empty_revision=2 p1_capture={first_commit} p1={} p1_native_commit={commit} p1_changed={} p3_capture={third_commit} p3={} p3_native_commit={commit3} p3_changed=1 receipts=2 apply_calls=2",
             capture_engine.is_some(),

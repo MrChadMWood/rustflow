@@ -881,6 +881,11 @@ A source-only workspace with one landing check approved through the owner-privat
 original evaluation receipt and verifies its diagnostic artifact if accepted.
 If execution was unresolved, deactivation fences the attempt and the copy
 retains its hold without a verdict. The checked copy stays inactive.
+After accepting a check, an owner may separately bind the supported
+strict ordered sensor on the same source. For that combined workspace,
+both the check and the ordered loads must be settled before inactive
+recovery. Inspect the verdict with `flow catalog check-sqlite` and use
+`recovery-status` to verify the retained histories without opening the CAS.
 
 For a workspace that also contains confirmed loads from the supported
 owner-pinned ordered sensor, use the same commands **through

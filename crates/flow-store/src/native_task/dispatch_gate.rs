@@ -59,6 +59,8 @@ impl SqliteTaskStore {
             else {
                 return Ok(false);
             };
+            #[cfg(target_os = "linux")]
+            ordered_consumption::verify_dispatch_binding(tx, deployment, &fence.invocation)?;
             advance(tx, &fence.attempt, next)?;
             Ok(true)
         })

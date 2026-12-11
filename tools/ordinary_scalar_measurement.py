@@ -70,7 +70,7 @@ def sqlite_evidence(db, report):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         marker, = connection.execute("PRAGMA user_version").fetchone()
         page_size, = connection.execute("PRAGMA page_size").fetchone()
-    require(marker == 79, "unexpected native SQLite format")
+    require(marker == 80, "unexpected native SQLite format")
     return {
         **summary, "user_version": marker, "page_size": page_size,
         "assignments": trace_assignments(db, report, receipts, workers=1),

@@ -1,6 +1,11 @@
 //! Scheduled-capture producer proof for the reserved local text evaluator.
 use super::*;
 
+pub(in crate::native_task) fn enabled(tx: &Connection) -> Result<bool> {
+    let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    Ok(version == ORDINARY_FORMAT_VERSION)
+}
+
 pub(in crate::native_task) fn present(tx: &Connection, namespace: &str) -> Result<bool> {
     if namespace == local_preview::NAMESPACE {
         return Ok(false);
@@ -18,9 +23,6 @@ pub(super) fn read_subject(
     commit: &str,
 ) -> Result<(Receipt, NativeMaterialization, String)> {
     require(valid_key(commit) && deployment.namespace != local_preview::NAMESPACE)?;
-    if ordered_consumption::present(tx)? {
-        return Err(Rejection::Conflict.into());
-    }
     let receipt = lookup(tx, &deployment.namespace, commit)?.ok_or(Rejection::Conflict)?;
     let fence = &receipt.completion.fence;
     if fence.deployment != *deployment {
@@ -37,6 +39,18 @@ pub(super) fn read_subject(
 }
 
 pub(in crate::native_task) fn read_bound_check(
+    tx: &Connection,
+    deployment: &Deployment,
+) -> Result<Option<PreviewLocalTextCheckBinding>> {
+    if !enabled(tx)? {
+        return Ok(None);
+    }
+    let check = read_check(tx, deployment)?;
+    ordered_consumption::validate_capture_check_pin(tx, check.as_ref())?;
+    Ok(check)
+}
+
+fn read_check(
     tx: &Connection,
     deployment: &Deployment,
 ) -> Result<Option<PreviewLocalTextCheckBinding>> {
@@ -67,6 +81,23 @@ pub(in crate::native_task) fn read_bound_check(
         tx, deployment, &binding, epoch, &state, None,
     )?;
     Ok(Some(binding))
+}
+
+/// The scope retains this commitment independently of the evaluator row.
+/// The evaluation receipt's outcome binds the exact accepted report bytes.
+pub(in crate::native_task) fn accepted_pin(
+    check: &PreviewLocalTextCheckBinding,
+) -> Result<(&str, String)> {
+    let PreviewTextCheckState::Accepted { receipt, .. } = &check.state else {
+        return Err(Rejection::Conflict.into());
+    };
+    let bytes = serde_json::to_vec(&(
+        "rustflow/ordered-scope-capture-check/v1",
+        check.retained_pin()?,
+        receipt,
+    ))
+    .map_err(|_| CommandError::Format)?;
+    Ok((check.evaluation_commit.as_str(), blob_digest(&bytes)))
 }
 
 impl SqliteTaskStore {

@@ -150,20 +150,25 @@ and evaluation, `capture_evaluation_state` distinguishes `PENDING`,
 or accepted report. The report reference for an accepted check appears under
 `evaluation_materializations`.
 
-Check admission and enabling an ordered capture scope exclude one another
-in their SQLite write transactions. Ordered sensor claims and passive
-recovery retain their existing rules. The optional source-only check does
-not affect capture or sensor eligibility. Use exact point inspection for
-this check; the static capture-window check export uses a different,
-same-run input-selection contract.
+After acceptance, an owner can separately authorize one strict ordered scope
+on the same source. Its SQLite binding retains the check's original receipt
+and approval commitment as independent recovery evidence. A pending,
+claimed, held or cancelled check cannot join an ordered scope, and the
+check selector can only replay that same accepted evaluation after binding.
+The verdict does not authorize or block sensor work. Use exact point
+inspection for this check; the static capture-window check export uses a
+different, same-run input-selection contract.
 
 `recovery-deactivate` fences an in-flight check and records the unresolved
 hold. `recovery-copy` and `recovery-validate` verify every retained landing
 and, for an accepted evaluation, its exact diagnostic artifact. A pending
 or held evaluation has no report to verify. An inactive copy preserves the
-approval, attempt, reservation and any receipt. Checked capture workspaces
-use the passive preview recovery commands; generic restore and fresh
-activation refuse them.
+approval, attempt, reservation and any receipt. For combined history the
+sensor ledger must also be settled: an unresolved destination hold still
+refuses recovery. `recovery-status` validates the two retained histories
+without the CAS, and copy and validation verify both sets of references.
+Checked capture workspaces use the passive preview recovery commands;
+generic restore and fresh activation refuse them.
 
 ## Verification
 

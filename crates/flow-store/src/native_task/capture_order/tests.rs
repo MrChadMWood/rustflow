@@ -125,12 +125,23 @@ fn seed(
 
 #[test]
 fn ordered_claim_waits_then_reserves_after_exact_scoped_confirmation() {
+    prove_ordered_claims(NativeSchema::Configured);
+}
+
+#[test]
+fn ordered_claims_and_dispatch_use_legacy_scope_schema_in_private_fixtures() {
+    for schema in [NativeSchema::FreshnessFixture, NativeSchema::SensorFixture] {
+        prove_ordered_claims(schema);
+    }
+}
+
+fn prove_ordered_claims(native_schema: NativeSchema) {
     use crate::destination_inbox::Inbox;
     use flow_model::native_consumption::{ProtectedConsumptionIntent, protected_admission};
 
     let scratch = Scratch::new("ordered-reservation");
     let path = scratch.path().join("coord");
-    let mut store = SqliteTaskStore::initialize(&path, WS).unwrap();
+    let mut store = SqliteTaskStore::initialize_schema(&path, WS, native_schema).unwrap();
     let authority = store.deployment().clone();
     let worker = store.register_worker("worker").unwrap();
     let artifacts = LocalArtifacts::initialize(scratch.path(), WS).unwrap();
@@ -235,7 +246,11 @@ fn ordered_claim_waits_then_reserves_after_exact_scoped_confirmation() {
         consumption::read_gated_recipe(&store.conn, &later_id).unwrap(),
         Some(v1_after)
     );
-    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let reader = SqliteTaskStore::load_existing_schema(
+        connect_with_access(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap(),
+        native_schema,
+    )
+    .unwrap();
     let match_recipe =
         |id: &InvocationId, definition: &str, exact: &ExactCaptureRequest, writes: &WriteSet| {
             reader.matches_ordered_gated_consumption(
@@ -249,7 +264,8 @@ fn ordered_claim_waits_then_reserves_after_exact_scoped_confirmation() {
                 writes,
             )
         };
-    let mut peer = SqliteTaskStore::open(&path).unwrap();
+    let mut peer =
+        SqliteTaskStore::load_existing_schema(connect(&path).unwrap(), native_schema).unwrap();
     let writer = peer
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)

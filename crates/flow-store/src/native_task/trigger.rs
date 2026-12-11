@@ -166,7 +166,8 @@ fn accept_in_transaction(
         return Err(Rejection::Conflict.into());
     }
     #[cfg(target_os = "linux")]
-    if !matches!(&kind, EvaluationKind::Schedule((schedule, _))
+    if !matches!(&kind, EvaluationKind::OrderedCapture)
+        && !matches!(&kind, EvaluationKind::Schedule((schedule, _))
         if catalog::stock_capture_cut(schedule.target()))
         && super::materialization::local_text_check::capture::present(tx, &deployment.namespace)?
     {

@@ -286,6 +286,18 @@ impl SqliteTaskStore {
             evaluation.check_cursor(tx)?;
             let scope = prepared.intent.scope();
             let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+            // Recheck the retained scope evidence before making a fresh
+            // decision, including when both scope pin fields were cleared.
+            // The verdict never enters readiness.
+            #[cfg(target_os = "linux")]
+            if capture::read_bound_check(tx, deployment)?.is_some() && (wake.daily.is_some() || tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM trigger_evaluation
+                 WHERE substr(trigger_key, 1, length(?1)) = ?1 AND trigger_key <> ?2)",
+                params![SENSOR_TRIGGER_PREFIX, wake.trigger],
+                |row| row.get::<_, bool>(0),
+            )?) {
+                return Err(Rejection::Conflict.into());
+            }
             if !check(tx, &deployment.namespace, &active, &prepared.intent, exact, &prepared.recipe)? {
                 return Ok(None);
             }

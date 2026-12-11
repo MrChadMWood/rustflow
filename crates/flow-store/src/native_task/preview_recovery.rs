@@ -235,9 +235,8 @@ fn validate_capture_preview(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<Vec<ArtifactRef>> {
-    // The installed boundary is a source-only workspace: exactly one accepted
-    // capture invocation per registration, plus either an independently
-    // proven check or the separate exact settled sensor ledger.
+    // Exactly one accepted capture per registration, plus the optional
+    // independently proven check and the separate settled sensor ledger.
     let ordered = super::ordered_consumption::present(conn)?;
     let check = capture::read_bound_check(conn, deployment)?;
     let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
@@ -262,10 +261,10 @@ fn validate_capture_preview(
         |row| row.get(0),
     )?;
     require(approved_routes)?;
-    if let Some(id) = check_id {
+    if ordered {
+        restore::validate_ordered_preview_history(conn, deployment, check_id)?;
+    } else if let Some(id) = check_id {
         restore::validate_checked_capture_preview_history(conn, id)?;
-    } else if ordered {
-        restore::validate_ordered_preview_history(conn, deployment)?;
     } else {
         restore::validate_history(conn)?;
     }
@@ -299,15 +298,14 @@ fn validate_capture_preview(
     Ok(references)
 }
 
-/// Eligible to add the optional check only from the already supported,
-/// settled source-only graph. Called inside the approval write transaction.
+/// Prove the settled source graph before adding the check or upgrading an
+/// accepted checked graph to include an ordered scope, in the same write.
 pub(super) fn require_settled_capture_source(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<()> {
     require(check_authority(conn, deployment, &deployment.incarnation)?)?;
-    if super::ordered_consumption::present(conn)? || capture::present(conn, &deployment.namespace)?
-    {
+    if super::ordered_consumption::present(conn)? {
         return Err(Rejection::Conflict.into());
     }
     validate_preview(conn, deployment).map(|_| ())

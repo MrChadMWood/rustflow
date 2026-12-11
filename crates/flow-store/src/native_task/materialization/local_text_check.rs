@@ -769,6 +769,9 @@ fn prepare_preview_check_at(
         preview_materialization::read_single_materialized_producer(tx, deployment, asset)?
     } else {
         let retained = capture::read_bound_check(tx, deployment)?;
+        if retained.is_none() && ordered_consumption::present(tx)? {
+            return Err(Rejection::Conflict.into());
+        }
         let (producer, subject, declared_asset) =
             capture::read_subject(tx, deployment, check.subject_commit.as_str())?;
         if declared_asset != asset {

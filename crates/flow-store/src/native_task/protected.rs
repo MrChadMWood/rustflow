@@ -388,7 +388,7 @@ impl SqliteTaskStore {
             if super::ordered_consumption::present(tx)? {
                 match consumption::read_intent_pins(tx, id, &deployment.namespace)? {
                     Some((intent, _)) => {
-                        if !super::ordered_consumption::allowed(tx, &deployment.namespace, id, &intent, matches!(route, ClaimRoute::OrderedGated))? {
+                        if !super::ordered_consumption::allowed(tx, deployment, id, &intent, matches!(route, ClaimRoute::OrderedGated))? {
                             return Ok(None);
                         }
                     }

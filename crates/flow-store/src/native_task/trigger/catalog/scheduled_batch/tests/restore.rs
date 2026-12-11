@@ -157,6 +157,158 @@ fn check_request(subject: &NativeMaterialization) -> LocalTextCheck {
 }
 
 #[test]
+fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
+    use crate::native_task::{
+        OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCaptureWake, OrderedSensorDecision,
+        ordered_sensor_run_id,
+    };
+    use flow_core::capture_order::InitialBoundary;
+    use flow_model::{
+        native_consumption::{ProtectedConsumptionIntent, protected_admission},
+        native_selection::ExactCaptureRequest,
+        native_task::InvocationId,
+        protected_admission::{WriteScope, WriteSet},
+    };
+
+    let scratch = Scratch::new("checked-ordered-pin-authority");
+    let cas = LocalArtifacts::initialize(scratch.path(), NS).unwrap();
+    let mut store = SqliteTaskStore::initialize(&scratch.path().join("source.sqlite"), NS).unwrap();
+    let producer = accept_stock_batch(&mut store, &cas, 1, "original");
+    let subject = store.materializations("original").unwrap().remove(0);
+    let check = check_request(&subject);
+    let asset = slot().asset;
+    store
+        .admit_preview_local_text_check(&producer, &asset, &check)
+        .unwrap();
+    let accepted = store
+        .evaluate_preview_local_text_check(
+            &producer,
+            &asset,
+            &check,
+            &cas,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap()
+        .unwrap();
+
+    let policy = blob_digest(b"strict");
+    let scope = ConsumptionScope::new(NS, "load", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+    let origin = InitialBoundary {
+        revision: 1,
+        commit: "original",
+    };
+    store
+        .bind_ordered_capture_scope(
+            &producer.completion.fence.deployment,
+            &scope,
+            SOURCE,
+            &policy,
+            origin,
+        )
+        .unwrap();
+    let capture = checkpoint::lookup_capture(&store.conn, "original")
+        .unwrap()
+        .unwrap();
+    let readers = BTreeMap::from([(capture.schema, blob_digest(b"reader"))]);
+    let inputs = [subject.id];
+    let request = CaptureSelectionRequest {
+        consumer: "load",
+        target: "warehouse",
+        target_incarnation: "v1",
+        generation: NonZeroU64::MIN,
+        policy: &policy,
+        source: SOURCE,
+        cut: 1,
+        after: 0,
+        limit: 1,
+        readers: &readers,
+        exact_inputs: Some(&inputs),
+    };
+    let exact = ExactCaptureRequest::from_request(&request).unwrap();
+    let selection = store.plan_capture_inputs(&request).unwrap();
+    let operation = scope.application_digest(&inputs[0]).unwrap();
+    let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation).unwrap();
+    let writes = WriteSet::new(
+        StableKey::new(NS).unwrap(),
+        &[WriteScope::Resource(StableKey::new("warehouse").unwrap())],
+    )
+    .unwrap();
+    let admission = protected_admission(&selection, &operation, writes.clone()).unwrap();
+    let trigger = "ordered-capture-sensor:checked";
+    let id = InvocationId {
+        run: ordered_sensor_run_id(NS, trigger, &scope, &inputs[0]).unwrap(),
+        revision: "v1".into(),
+        task: "load".into(),
+    };
+    let definition = blob_digest(b"load");
+    let wake = |store: &mut SqliteTaskStore| {
+        store.wake_ordered_capture_sensor(
+            &OrderedCaptureWake {
+                trigger,
+                expected_revision: 0,
+                source_cut: 1,
+                daily: None,
+            },
+            OrderedCaptureLoad {
+                id: &id,
+                definition: &definition,
+                scope: &scope,
+                exact: &exact,
+                boundary: OrderedCaptureBoundary::Initial,
+                writes: &writes,
+            },
+        )
+    };
+    let commit = accepted.completion.commit.as_str();
+    let pin: String = store
+        .conn
+        .query_row("SELECT check_pin FROM ordered_capture_scope", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let set_pin = |store: &SqliteTaskStore, commit: Option<&str>, pin: Option<&str>| {
+        store
+            .conn
+            .execute(
+                "UPDATE ordered_capture_scope SET check_commit = ?1, check_pin = ?2",
+                params![commit, pin],
+            )
+            .unwrap();
+    };
+    set_pin(&store, None, None);
+    assert!(matches!(wake(&mut store), Err(CommandError::Format)));
+    let crossed = blob_digest(b"crossed check pin");
+    set_pin(&store, Some(commit), Some(&crossed));
+    assert!(matches!(wake(&mut store), Err(CommandError::Format)));
+    assert_eq!(
+        store.trigger_cursor(trigger).unwrap(),
+        TriggerCursor::default()
+    );
+    set_pin(&store, Some(commit), Some(&pin));
+    assert!(matches!(
+        wake(&mut store).unwrap(),
+        Some(OrderedSensorDecision::Admit(_, None))
+    ));
+
+    let worker = store.register_worker("load-worker").unwrap();
+    let reserve = |store: &mut SqliteTaskStore| {
+        store.reserve_ordered_gated_consumption(&id, &worker, 60_000, &admission, &intent)
+    };
+    set_pin(&store, None, None);
+    assert!(matches!(reserve(&mut store), Err(CommandError::Format)));
+    set_pin(&store, Some(commit), Some(&pin));
+    let fence = reserve(&mut store).unwrap().unwrap();
+    assert_eq!(fence.epoch, 1);
+    set_pin(&store, Some(commit), Some(&crossed));
+    assert!(matches!(
+        store.authorize_gated_dispatch(&fence),
+        Err(CommandError::Format)
+    ));
+    set_pin(&store, Some(commit), Some(&pin));
+    assert!(store.authorize_gated_dispatch(&fence).unwrap());
+}
+
+#[test]
 fn scheduled_capture_check_replays_exact_approval_and_copies_both_artifacts() {
     let scratch = Scratch::new("scheduled-capture-checked-copy");
     let db = scratch.path().join("source.sqlite");
@@ -306,6 +458,21 @@ fn scheduled_capture_check_loss_stays_held_through_inactive_copy() {
         let binding = store
             .admit_preview_local_text_check(&original, &asset, &check)
             .unwrap();
+        let ordered = |store: &mut SqliteTaskStore| {
+            let scope =
+                ConsumptionScope::new(NS, "load", "warehouse", "v1", NonZeroU64::MIN).unwrap();
+            store.bind_ordered_capture_scope(
+                &original.completion.fence.deployment,
+                &scope,
+                SOURCE,
+                &blob_digest(b"strict"),
+                flow_core::capture_order::InitialBoundary {
+                    revision: 1,
+                    commit: "original",
+                },
+            )
+        };
+        assert!(is_conflict(ordered(&mut store)));
         let id = &binding.evaluation.id;
         let worker = store.register_worker("generic-worker").unwrap();
         assert!(store.submit(&binding.evaluation).is_err());
@@ -339,6 +506,7 @@ fn scheduled_capture_check_loss_stays_held_through_inactive_copy() {
                 .state,
             PreviewTextCheckState::InFlight
         );
+        assert!(is_conflict(ordered(&mut store)));
         fs::remove_file(&report_path).unwrap();
         assert_eq!(
             cas.install(bytes.as_slice(), 4096, deadline()).unwrap(),
@@ -399,6 +567,7 @@ fn scheduled_capture_check_loss_stays_held_through_inactive_copy() {
                 )
                 .unwrap();
             assert_eq!(store.recover_expired(id).unwrap(), Recovery::Held);
+            assert!(is_conflict(ordered(&mut store)));
             assert!(
                 store
                     .evaluate_preview_local_text_check_with_cas(

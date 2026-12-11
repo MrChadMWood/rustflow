@@ -1,6 +1,134 @@
 //! Source-built, passive restore of the exact settled ordered fixture.
 use super::*;
 
+pub(super) struct CheckedLanding {
+    engine: PathBuf,
+    profile: PathBuf,
+    config: Value,
+    receipt: Receipt,
+    report: ArtifactRef,
+}
+
+impl CheckedLanding {
+    const EVALUATION: &str = "scheduled-landing-quality";
+
+    pub(super) fn accept(
+        engine: &Path,
+        native: &Path,
+        cas: &Path,
+        subject: &flow_model::result_bundle::NativeMaterialization,
+    ) -> Self {
+        let workspace = native.parent().unwrap();
+        let install = workspace.join("checked-operator");
+        let bin = install.join("flow_sdk/_bin");
+        fs::create_dir_all(bin.join(".check")).unwrap();
+        let named = bin.join("flow-local");
+        fs::copy(engine, &named).unwrap();
+        let profile = bin.join(".check/reference.json");
+        let detail = json_reply(
+            command_as(engine, workspace, Some(OPERATOR))
+                .arg("__catalog_check_sqlite")
+                .arg(native)
+                .args([&subject.commit, &subject.id, Self::EVALUATION])
+                .output()
+                .unwrap(),
+        );
+        let config = json!({
+            "version":1, "name":"quality", "owner_uid":OPERATOR,
+            "native_db":native, "artifact_root":cas,
+            "asset":detail["stock_capture"]["asset"], "producer":detail["stock_capture"]["producer"],
+            "subject":detail["subject"], "evaluation_commit":Self::EVALUATION,
+            "definition":{
+                "kind":flow_model::check::CONTRACT_KIND, "revision":"local-artifact-utf8-v1",
+                "subjects":["payload"], "predicate":{
+                    "kind":"VALUE_EQUALS", "subject":"payload",
+                    "expected":{"tag":"text", "value":"deliberately different from the accepted order"}
+                }
+            },
+            "report_output":{
+                "asset":"ordered-quality-report",
+                "binding":format!("asset_binding:{}", blob_digest(b"ordered-quality-report")),
+                "coordinate":format!("asset_coordinate:{}", blob_digest(b"ordered-quality-report"))
+            }
+        });
+        write_config(&profile, &config);
+        fs::set_permissions(bin.join(".check"), fs::Permissions::from_mode(0o700)).unwrap();
+        assign_tree(&install, OPERATOR);
+        let reply = json_reply(Self::evaluate(&named, workspace));
+        let receipt: Receipt = serde_json::from_value(reply["receipt"].clone()).unwrap();
+        let report = SqliteTaskStore::open_read_only(native)
+            .unwrap()
+            .materializations(Self::EVALUATION)
+            .unwrap()
+            .remove(0)
+            .artifact;
+        let checked = Self {
+            engine: named,
+            profile,
+            config,
+            receipt,
+            report,
+        };
+        checked.inspect(native, true);
+        checked
+    }
+
+    fn evaluate(engine: &Path, workspace: &Path) -> Output {
+        command_as(engine, workspace, Some(OPERATOR))
+            .args(["check", "evaluate", "quality"])
+            .output()
+            .unwrap()
+    }
+
+    pub(super) fn verify_after_ordered_binding(&self, native: &Path) {
+        let workspace = native.parent().unwrap();
+        let mut another = self.config.clone();
+        another["evaluation_commit"] = json!("new-evaluation");
+        write_config(&self.profile, &another);
+        refused(
+            Self::evaluate(&self.engine, workspace),
+            "CHECK_OPERATOR_UNCONFIRMED",
+        );
+        write_config(&self.profile, &self.config);
+        assert_eq!(
+            json_reply(Self::evaluate(&self.engine, workspace))["receipt"],
+            json!(self.receipt)
+        );
+    }
+
+    pub(super) fn inspect(&self, db: &Path, ok: bool) {
+        let output = command_as(&self.engine, db.parent().unwrap(), Some(OPERATOR))
+            .arg("__catalog_check_sqlite")
+            .arg(db)
+            .args([
+                self.config["producer"]["completion"]["commit"]
+                    .as_str()
+                    .unwrap(),
+                self.config["subject"]["materialization_id"]
+                    .as_str()
+                    .unwrap(),
+                Self::EVALUATION,
+            ])
+            .output()
+            .unwrap();
+        if !ok {
+            refused(output, "CATALOG_SOURCE_FAILED");
+            return;
+        }
+        let detail = json_reply(output);
+        assert_eq!(detail["capture_evaluation_state"], "ACCEPTED");
+        assert_eq!(detail["checks"][0]["verdict"], "FAIL");
+        assert_eq!(
+            detail["evaluation_attempt"]["id"],
+            self.receipt.completion.fence.attempt
+        );
+        assert_eq!(
+            detail["evaluation_materializations"][0]["artifact"],
+            self.report.to_value()
+        );
+    }
+}
+
 pub(super) struct Restore<'a> {
     pub engine: &'a Path,
     pub native: &'a Path,
@@ -35,6 +163,7 @@ impl Restore<'_> {
         (source, cut): (&str, i64),
         commits: &[&str],
         members: [&Singleton; 2],
+        checked: Option<&CheckedLanding>,
     ) -> PathBuf {
         let verify = |action, db: &Path| {
             self.pinned(action, db)
@@ -71,6 +200,20 @@ impl Restore<'_> {
                 "incarnation":self.deployment.incarnation, "active":false,
             })
         );
+        if let Some(checked) = checked {
+            checked.inspect(self.native, true);
+            let report_path = self
+                .cas
+                .join(checked.report.workspace_id())
+                .join(checked.report.local_blob_name().unwrap());
+            let offline = self.native.with_file_name("offline-check-report");
+            fs::rename(&report_path, &offline).unwrap();
+            reject(copy());
+            assert!(!target.exists());
+            checked.inspect(self.native, true); // Metadata inspection needs no CAS.
+            checked.verify_after_ordered_binding(self.native);
+            fs::rename(&offline, &report_path).unwrap();
+        }
         let original = SqliteTaskStore::open_read_only(self.native).unwrap();
         let capture = original.capture_batches(source, cut, 0, 8).unwrap();
         assert_eq!(capture.batches.len(), 2);
@@ -110,6 +253,69 @@ impl Restore<'_> {
         );
         assert_eq!(status(&target), inactive);
         assert_eq!(status(self.native), inactive);
+        if let Some(checked) = checked {
+            checked.inspect(&target, true);
+            let report_path = self
+                .cas
+                .join(checked.report.workspace_id())
+                .join(checked.report.local_blob_name().unwrap());
+            let offline = target.with_extension("offline-report");
+            let mode = fs::metadata(&report_path).unwrap().permissions();
+            fs::rename(&report_path, &offline).unwrap();
+            fs::write(
+                &report_path,
+                vec![b'x'; checked.report.byte_count() as usize],
+            )
+            .unwrap();
+            assign_role(&report_path, OPERATOR);
+            fs::set_permissions(&report_path, mode).unwrap();
+            reject(verify("recovery-validate", &target));
+            fs::rename(&offline, &report_path).unwrap();
+            assert_eq!(json_reply(verify("recovery-validate", &target)), inactive);
+            let crossed = target.with_extension("crossed-check");
+            self.alter_copy(&target, &crossed, |db| {
+                assert_eq!(
+                    db.execute(
+                        "UPDATE ordered_capture_scope SET check_pin = ?1",
+                        [blob_digest(b"crossed approval")],
+                    )
+                    .unwrap(),
+                    1
+                );
+            });
+            reject(verify("recovery-validate", &crossed));
+            checked.inspect(&crossed, false);
+            let missing = target.with_extension("missing-check");
+            self.alter_copy(&target, &missing, |db| {
+                assert_eq!(
+                    db.execute(
+                        "DELETE FROM outcome_outbox WHERE commit_id = ?1",
+                        [CheckedLanding::EVALUATION],
+                    )
+                    .unwrap(),
+                    1
+                );
+                db.pragma_update(None, "foreign_keys", true).unwrap();
+                assert!(
+                    db.execute(
+                        "DELETE FROM accepted WHERE commit_id = ?1",
+                        [CheckedLanding::EVALUATION]
+                    )
+                    .is_err()
+                );
+                db.pragma_update(None, "foreign_keys", false).unwrap();
+                assert_eq!(
+                    db.execute(
+                        "DELETE FROM accepted WHERE commit_id = ?1",
+                        [CheckedLanding::EVALUATION]
+                    )
+                    .unwrap(),
+                    1
+                );
+            });
+            reject(verify("recovery-validate", &missing));
+            checked.inspect(&missing, false);
+        }
 
         let restored = SqliteTaskStore::open_read_only(&target).unwrap();
         assert_eq!(

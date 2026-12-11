@@ -285,8 +285,9 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
 pub(super) fn validate_ordered_preview_history(
     conn: &Connection,
     deployment: &Deployment,
+    check: Option<&InvocationId>,
 ) -> Result<()> {
-    validate_history_at(conn, Some(deployment), None)
+    validate_history_at(conn, Some(deployment), check)
 }
 
 pub(super) fn validate_checked_capture_preview_history(
@@ -342,14 +343,16 @@ fn validate_history_at(
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
-    if let Some(id) = check {
+    if ordered.is_none()
+        && let Some(id) = check
+    {
         trigger::validate_schedule_history_with_capture_check(conn, &namespace, Some(id))?;
     } else {
         trigger::validate_schedule_history(conn, &namespace)?;
     }
     if let Some(deployment) = ordered {
         require(deployment.namespace == namespace)?;
-        super::ordered_consumption::validate_settled_history(conn, deployment)?;
+        super::ordered_consumption::validate_settled_history(conn, deployment, check)?;
     }
     if predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {

@@ -1,4 +1,6 @@
 //! SQLite-only, immutable deployment scope and strict gated consumption.
+#[cfg(target_os = "linux")]
+use super::materialization::local_text_check::capture;
 use super::*;
 use capture_order::{CompletedEmptyOrder, EmptyPredecessorCondition};
 use flow_core::capture_order::{
@@ -203,12 +205,80 @@ struct ScopeBinding {
     initial: Pin,
 }
 
+/// Compose the stock format-80 scope without changing the shared fixture DDL.
+#[cfg(target_os = "linux")]
+pub(super) fn checked_scope_schema(schema: String) -> Result<String> {
+    const ORIGIN: &str = "initial_commit TEXT NOT NULL REFERENCES source_capture (commit_id)\n";
+    if schema.matches(ORIGIN).count() != 1 {
+        return Err(CommandError::Format);
+    }
+    Ok(schema.replacen(
+        ORIGIN,
+        "initial_commit TEXT NOT NULL REFERENCES source_capture (commit_id),
+    check_commit TEXT REFERENCES accepted (commit_id),
+    check_pin TEXT,
+    CHECK ((check_commit IS NULL AND check_pin IS NULL)
+        OR (check_commit IS NOT NULL AND check_pin IS NOT NULL AND length(check_pin) = 71))
+",
+        1,
+    ))
+}
+
 pub(super) fn present(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM ordered_capture_scope)",
         [],
         |r| r.get(0),
     )?)
+}
+
+#[cfg(target_os = "linux")]
+fn require_checked_source(
+    conn: &Connection,
+    source: &str,
+    check: &PreviewLocalTextCheckBinding,
+) -> Result<()> {
+    let capture =
+        checkpoint::lookup_capture(conn, &check.subject.commit)?.ok_or(CommandError::Format)?;
+    if capture.source != source {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn validate_capture_check_pin(
+    conn: &Connection,
+    check: Option<&PreviewLocalTextCheckBinding>,
+) -> Result<()> {
+    let Some(check) = check else {
+        if conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM ordered_capture_scope
+             WHERE check_commit IS NOT NULL OR check_pin IS NOT NULL)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(CommandError::Format);
+        }
+        return Ok(());
+    };
+    let mut query =
+        conn.prepare("SELECT source, check_commit, check_pin FROM ordered_capture_scope LIMIT 2")?;
+    let mut rows = query.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(());
+    };
+    let source: String = row.get(0)?;
+    let commit: Option<String> = row.get(1)?;
+    let pin: Option<String> = row.get(2)?;
+    let (expected_commit, expected_pin) = capture::accepted_pin(check)?;
+    if rows.next()?.is_some()
+        || commit.as_deref() != Some(expected_commit)
+        || pin.as_deref() != Some(expected_pin.as_str())
+    {
+        return Err(CommandError::Format);
+    }
+    require_checked_source(conn, &source, check)
 }
 
 fn binding(conn: &Connection, scope: &ConsumptionScope) -> Result<Option<ScopeBinding>> {
@@ -287,9 +357,19 @@ impl SqliteTaskStore {
         self.write(|tx, deployment| {
             if deployment != authority { return Err(Rejection::Stale.into()); }
             #[cfg(target_os = "linux")]
-            if super::materialization::local_text_check::capture::present(tx, &deployment.namespace)? {
-                return Err(Rejection::Conflict.into());
-            }
+            let check = if deployment.namespace == local_preview::NAMESPACE {
+                None
+            } else {
+                capture::read_bound_check(tx, deployment)?
+            };
+            #[cfg(target_os = "linux")]
+            let checked_pin = check.as_ref().map(|check| {
+                if empty.is_some() {
+                    return Err(Rejection::Conflict.into());
+                }
+                require_checked_source(tx, source, check)?;
+                capture::accepted_pin(check)
+            }).transpose()?;
             if let Some(empty) = empty
                 && capture_order::completed_empty(tx, &deployment.namespace, source, initial, &empty.prior_window)?.is_none()
             {
@@ -299,6 +379,10 @@ impl SqliteTaskStore {
                 return if current.source == source && current.policy == policy && current.initial.borrowed() == initial {
                     Ok(())
                 } else { Err(Rejection::Conflict.into()) };
+            }
+            #[cfg(target_os = "linux")]
+            if checked_pin.is_some() {
+                super::preview_recovery::require_settled_capture_source(tx, deployment)?;
             }
             // Older confirmation-only declarations have no scope pin. Refuse
             // any live or historical consumption instead of guessing coverage.
@@ -319,7 +403,21 @@ impl SqliteTaskStore {
                 cut: initial.revision, initial: Some(initial), acceptance: AcceptancePolicy::StrictPerBatch,
                 on_unsatisfied: UnsatisfiedAction::WaitForRepair };
             capture_order::read_window(tx, &order, None, 0)?;
-            tx.execute("INSERT INTO ordered_capture_scope VALUES (?1,?2,?3,?4,?5)", params![scope.digest(), source, policy, initial.revision, initial.commit])?;
+            #[cfg(target_os = "linux")]
+            if let Some((check_commit, check_pin)) = checked_pin {
+                tx.execute(
+                    "INSERT INTO ordered_capture_scope
+                     (scope, source, policy, initial_revision, initial_commit, check_commit, check_pin)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    params![scope.digest(), source, policy, initial.revision, initial.commit, check_commit, check_pin],
+                )?;
+                return Ok(());
+            }
+            tx.execute(
+                "INSERT INTO ordered_capture_scope (scope, source, policy, initial_revision, initial_commit)
+                 VALUES (?1,?2,?3,?4,?5)",
+                params![scope.digest(), source, policy, initial.revision, initial.commit],
+            )?;
             Ok(())
         })
     }
@@ -445,7 +543,7 @@ impl SqliteTaskStore {
 
 pub(super) fn allowed(
     conn: &Connection,
-    namespace: &str,
+    deployment: &Deployment,
     id: &InvocationId,
     intent: &ProtectedConsumptionIntent,
     ordered_route: bool,
@@ -465,7 +563,36 @@ pub(super) fn allowed(
     let recipe = Recipe::parse(&raw)?;
     let exact =
         ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| CommandError::Format)?;
-    check(conn, namespace, &active, intent, &exact, &recipe)
+    #[cfg(target_os = "linux")]
+    capture::read_bound_check(conn, deployment)?;
+    check(
+        conn,
+        &deployment.namespace,
+        &active,
+        intent,
+        &exact,
+        &recipe,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn verify_dispatch_binding(
+    conn: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<()> {
+    if consumption::read_gated_recipe(conn, id)?
+        .as_deref()
+        .is_some_and(is_ordered_recipe)
+    {
+        let (intent, _) = consumption::read_intent_pins(conn, id, &deployment.namespace)?
+            .ok_or(CommandError::Format)?;
+        if binding(conn, intent.scope())?.is_none() {
+            return Err(CommandError::Format);
+        }
+        capture::read_bound_check(conn, deployment)?;
+    }
+    Ok(())
 }
 
 fn check(

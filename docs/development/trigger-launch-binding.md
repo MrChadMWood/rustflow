@@ -748,7 +748,7 @@ linked regular `0600` file in an effective-owner `0700` directory; untrusted
 ancestors, unsafe SQLite sidecars and nonempty WAL/journal are refused. This is
 for a stopped, private local fixture (the owner must not race changes).
 SQLite may use empty WAL/shared-memory coordination files. Stock reads
-still refuse format 77; this entry refuses stock format 79. The distinct
+still refuse format 77; this entry refuses the stock SQLite format. The distinct
 `sqlite-sensor-held-reader-fixture` still verifies a live hold, not settled
 inspection.
 

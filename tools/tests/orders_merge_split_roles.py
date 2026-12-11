@@ -181,8 +181,10 @@ def run(detached):
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
     daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
+    checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
     ordered_sensor = (
-        daily_policy or sensor_race or (len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor")
+        daily_policy or sensor_race or checked_ordered
+        or (len(sys.argv) == 5 and sys.argv[3] == "--ordered-sensor")
     )
     sparse = installed_capture or cross_run or ordered_sensor or (
         len(sys.argv) == 4 and sys.argv[3] in ("--sparse", "--sparse-associated")
@@ -191,7 +193,7 @@ def run(detached):
         len(sys.argv) == 3 or sparse or runtime or fresh,
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
-        "| --ordered-sensor FLOW_LOCAL "
+        "| [--ordered-sensor | --checked-ordered-sensor] FLOW_LOCAL "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static] FLOW_LOCAL FRESH_OUTPUT_DIR], "
@@ -306,6 +308,8 @@ def run(detached):
             test = "installed_ordered_sensor_and_daily_root_races"
         elif daily_policy:
             test = "installed_ordered_wake_checks_daily_predecessor_policy"
+        elif checked_ordered:
+            test = "installed_checked_capture_and_ordered_sensor_restore"
         elif ordered_sensor:
             test = "installed_scheduled_capture_wakes_ordered_sensor"
         elif cross_run_sensor:
@@ -334,6 +338,8 @@ def run(detached):
         }
         if installed_capture or cross_run or ordered_sensor:
             env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"] = "/flow-local"
+        if checked_ordered:
+            env["RUSTFLOW_TEST_CHECKED_ORDERED"] = "1"
         if daily_policy or sensor_race:
             env["RUSTFLOW_TEST_DAILY_PYTHON"] = "/daily-venv/bin/python"
         if runtime:

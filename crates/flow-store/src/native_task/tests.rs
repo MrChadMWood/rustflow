@@ -9,6 +9,54 @@ mod placement;
 
 #[cfg(target_os = "linux")]
 #[test]
+fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
+    const FORMER_SCOPE: &str = "CREATE TABLE ordered_capture_scope (
+    scope TEXT PRIMARY KEY CHECK (length(scope) = 71),
+    source TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 128),
+    policy TEXT NOT NULL CHECK (length(policy) = 71),
+    initial_revision INTEGER NOT NULL CHECK (initial_revision > 0),
+    initial_commit TEXT NOT NULL REFERENCES source_capture (commit_id)
+) STRICT, WITHOUT ROWID";
+    let scope_ddl = |conn: &Connection| -> String {
+        conn.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'ordered_capture_scope'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let base = Connection::open_in_memory().unwrap();
+    base.execute_batch(SCHEMA).unwrap(); // Also the non-Linux format-70 installer.
+    assert_eq!(scope_ddl(&base), FORMER_SCOPE);
+
+    let scratch = Scratch::new("checked-scope-storage-format");
+    for (schema, marker) in [
+        (NativeSchema::FreshnessFixture, 76),
+        (NativeSchema::SensorFixture, 77),
+        (NativeSchema::Configured, 80),
+    ] {
+        let path = scratch.path().join(format!("{marker}.sqlite"));
+        drop(SqliteTaskStore::initialize_schema(&path, "deployment", schema).unwrap());
+        // Reopening runs the exact owned sqlite_schema comparison.
+        let reopened =
+            SqliteTaskStore::load_existing_schema(connect(&path).unwrap(), schema).unwrap();
+        let actual: i32 = reopened
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, marker);
+        let ddl = scope_ddl(&reopened.conn);
+        if marker == 80 {
+            assert!(ddl.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
+            assert!(ddl.contains("check_pin TEXT"));
+        } else {
+            assert_eq!(ddl, FORMER_SCOPE);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn private_sensor_schema_remains_exact_beside_stock_deferral() {
     if !SqliteTaskStore::SUPPORTS_ORDINARY_DEFERRAL {
         return;

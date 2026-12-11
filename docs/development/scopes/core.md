@@ -655,7 +655,7 @@ digest-only `invocation.inputs` cannot replace the exact bytes or the guard.
 The format-70 probe distinguishes the queued-scope gap from the storage failure:
 the existing claim exclusion check sees an overlapping active reservation and
 the same writer's recovery hold, but does not see its queued declaration.
-The [stock format-79 binding](../mapped-claim-contract.md) checks queued
+The [stock SQLite binding](../mapped-claim-contract.md) checks queued
 declarations alongside common reservation exclusion, and records the operation
 and guarded invocation atomically. This loader remains a fixture that produces
 independently checked handoff bytes for the bounded native projection.

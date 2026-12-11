@@ -5,21 +5,32 @@ use flow_model::protected_admission::WriteScope;
 pub(in crate::native_task) fn validate_settled_history(
     conn: &Connection,
     deployment: &Deployment,
+    evaluator: Option<&InvocationId>,
 ) -> Result<()> {
     // The other invocations are approved scheduled captures, checked by
     // preview recovery and schedule history. Refuse orphaned or unrelated
     // trigger rows as well as every unsettled or differently routed writer.
+    let triggered_invocations: i64 = conn.query_row(
+        "SELECT count(*) FROM invocation WHERE ?1 IS NULL
+           OR (run,revision,task) <> (?1,?2,?3)",
+        params![
+            evaluator.map(|id| &id.run),
+            evaluator.map(|id| &id.revision),
+            evaluator.map(|id| &id.task)
+        ],
+        |r| r.get(0),
+    )?;
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM ordered_capture_scope) = 1
-            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_logical_run)
-            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_evaluation)
-            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_evaluation_request)
-            AND (SELECT count(*) FROM invocation) = (SELECT count(*) FROM trigger_request_intent)
+            AND ?2 = (SELECT count(*) FROM trigger_logical_run)
+            AND ?2 = (SELECT count(*) FROM trigger_evaluation)
+            AND ?2 = (SELECT count(*) FROM trigger_evaluation_request)
+            AND ?2 = (SELECT count(*) FROM trigger_request_intent)
             AND NOT EXISTS (SELECT 1 FROM attempt WHERE deployment != ?1)
             AND NOT EXISTS (SELECT 1 FROM retention_gap)
             AND NOT EXISTS (SELECT 1 FROM catalog_task_cut c WHERE NOT EXISTS (
                 SELECT 1 FROM daily_schedule_registration s WHERE s.target_digest = c.digest))",
-        [&deployment.incarnation],
+        params![deployment.incarnation, triggered_invocations],
         |r| r.get::<_, bool>(0),
     )?)?;
     let namespace = &deployment.namespace;

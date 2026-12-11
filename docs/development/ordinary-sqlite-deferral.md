@@ -36,7 +36,7 @@ runner exit is ordinary resume, not restore or authority activation.
 
 ## Native boundary
 
-Stock Linux SQLite format 79 composes the shared native base DDL with ordinary
+Stock Linux SQLite composes the shared native base DDL with ordinary
 deferral and [mapped admission, claim and result](mapped-claim-contract.md).
 Creation and exact schema validation use the same composition. Stock rejects
 historical schemas without migration. Private freshness 76 and sensor 77

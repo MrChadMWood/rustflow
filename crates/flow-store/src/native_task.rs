@@ -158,7 +158,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 79;
+const ORDINARY_FORMAT_VERSION: i32 = 80;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -236,9 +236,9 @@ impl NativeSchema {
 
 fn install_schema(conn: &Connection) -> Result<()> {
     #[cfg(target_os = "linux")]
-    conn.execute_batch(&mapped_admission::schema(ordinary_deferral::schema(
-        SCHEMA.to_owned(),
-    )?)?)?;
+    conn.execute_batch(&ordered_consumption::checked_scope_schema(
+        mapped_admission::schema(ordinary_deferral::schema(SCHEMA.to_owned())?)?,
+    )?)?;
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
     Ok(())

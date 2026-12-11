@@ -1,6 +1,6 @@
 # Stock SQLite mapped admission, hold and fixed result
 
-Fresh stock Linux SQLite format 79 includes the bounded S11/S15 native mapped
+Fresh stock Linux SQLite includes the bounded S11/S15 native mapped
 lifecycle and [ordinary cooperative deferral](ordinary-sqlite-deferral.md).
 Both writable and read-only attachment check the exact format and catalog.
 Formats 73–75 and 78 are historical and refused without migration. Private
@@ -39,7 +39,7 @@ deployment owner (real and effective UIDs must match). Ordinary `flow run`,
 
 Before the first command, the owner independently reviews the
 [bounded S11/S15 construction and retained planner cut](scopes/core.md#private-mapped-loader-and-sqlite-storage-check-s11s15-handoff)
-and provisions a separate existing private format-79 SQLite deployment using
+and provisions a separate existing private stock SQLite deployment using
 `SqliteTaskStore::initialize` with the local preview namespace. This slice
 uses the `builder-linux-dx008` workspace profile. Keep the cut and native
 deployment separate; this route requires the exact cut to remain
@@ -146,7 +146,7 @@ The historical format tests can consume retained 73, 74 and 75 databases via
 
 For the stock console regression, set `RF_MAPPED_OPERATOR_DATABASE` to a
 fresh path in the private scratch directory before running the sparse export
-test above. It also provisions the disposable empty format-79 database.
+test above. It also provisions the disposable empty stock SQLite database.
 Use a fresh virtual environment installed from the exact wheel and run
 `"$INSTALLED_PYTHON" -IB tools/tests/installed_mapped_projection.py`. For a
 source check, stage `flow-local` and the SDK together using the

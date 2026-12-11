@@ -325,6 +325,11 @@ impl SqliteTaskStore {
                 None
             };
         let named_consumer = matches!(&pin, Some(CompletionPin::NamedConsumer));
+        #[cfg(target_os = "linux")]
+        let ordered_sensor = sensor_root
+            && matches!(&pin, Some(CompletionPin::ProtectedConsumption {
+            gated_dispatch: true, gated_recipe: Some(recipe), ..
+        }) if super::ordered_consumption::is_ordered_recipe(recipe));
         let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
         let combined_plan = match &pin {
             Some(CompletionPin::Combined { plan, .. }) => Some(*plan),
@@ -390,11 +395,12 @@ impl SqliteTaskStore {
         };
         Ok(move |tx: &Connection, deployment: &Deployment| {
             #[cfg(target_os = "linux")]
-            if super::materialization::local_text_check::capture::present(
-                tx,
-                &deployment.namespace,
-            )? && invocation.id.run
-                != super::materialization::local_text_check::PREVIEW_CHECK_RUN
+            if !ordered_sensor
+                && super::materialization::local_text_check::capture::present(
+                    tx,
+                    &deployment.namespace,
+                )?
+                && invocation.id.run != super::materialization::local_text_check::PREVIEW_CHECK_RUN
             {
                 return Err(Rejection::Conflict.into());
             }

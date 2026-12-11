@@ -107,11 +107,11 @@ RF_EXACT_UPSTREAM_DEFAULT_FLOW="$CARGO_TARGET_DIR/flow-default" \
 ```
 
 [SQLite ordinary cooperative deferral](../ordinary-sqlite-deferral.md) uses the
-stock format 79 with a fenced producer and continuation on the existing claim
+stock SQLite with a fenced producer and continuation on the existing claim
 path. Explicit classified retry and RetrySafe replacement checkpoints retain
 their separate contracts.
 
-### Stock SQLite mapped lifecycle (format 79)
+### Stock SQLite mapped lifecycle
 
 The [bounded native mapped lifecycle](../mapped-claim-contract.md) binds an
 owner-approved checked handoff to one operation, one native attempt and its
@@ -798,7 +798,8 @@ The source-only workspace can also retain one [owner-approved scheduled
 landing check](../local-exact-text-check.md#scheduled-capture-evaluation-boundary).
 Its preview copy and validation include the accepted diagnostic artifact,
 or retain the unresolved check attempt and reservation without a verdict.
-This shape allows passive recovery only and is exclusive with an ordered scope.
+This shape allows passive recovery only. A strict ordered scope can be bound
+on that source after the check is accepted; see the combined boundary below.
 
 #### Passive copy of settled ordered sensor history
 
@@ -823,6 +824,19 @@ sidecar authority, establishes the same destination for the new incarnation,
 and issues new dispatch bindings without replaying the original operations.
 Retained confirmations do not establish that handoff or external finality.
 
+One accepted scheduled landing check may coexist with this strict sensor
+history. The ordered binding commits to the full accepted check proof in
+the same SQLite transaction that creates the scope. Validation accounts for
+that one exact evaluator separately from the trigger cardinalities and
+verifies its diagnostic artifact alongside every retained landing. Missing
+or mismatched check evidence invalidates the copy. Pending or unresolved
+checks cannot join a new ordered scope; an already bound scope cannot add
+a check. Fresh wake, reservation and dispatch authorization verify the
+retained scope commitment. The verdict has no effect on readiness, and an
+inconsistent commitment does not erase or settle existing dispatch history.
+Stock Linux SQLite format 80 owns the additional binding fields; private
+fixture formats and the non-Linux SQLite schema retain their original scope.
+
 Run the source-built proof using the same artifacts as
 [the ordered keep-held proof](#source-built-keep-held-proof-for-an-ordered-sensor),
 adding `--restore` before `"$fixture"`. It verifies an inactive cut across
@@ -830,6 +844,13 @@ six distinct runs, both landing objects, and the original receipt and audit
 history. It refuses unresolved state, missing and changed bytes, a crossed
 schedule cut, a substituted sensor cursor, a different format, activation,
 and old worker and sensor profiles.
+
+For the combined fixture, use `orders_merge_split_roles` in the same
+isolated Linux namespaces with `"$fixture" "$merge_sidecar"
+--checked-ordered-sensor "$installed_flow_local"`. It accepts an explicit
+`FAIL` on the original landing before separately provisioning the ordered
+pair. It reconciles a lost acknowledgement, confirms the successor, and
+checks the settled inactive copy with and without the exact report bytes.
 
 ### Write-once enforcement boundary
 
@@ -1886,7 +1907,7 @@ proposal, not authorization to dispatch or to select arbitrary catalog cuts.
 The stock fixture separately calls existing trigger acceptance.
 
 Linux unit tests also exercise the same checked input and consumer in **fresh
-SQLite format 77**. The stock format 79 and the other native formats cannot
+SQLite format 77**. The stock SQLite format and the other native formats cannot
 attach format 77; restore/activation of the fixture is refused.
 The test writer verifies durable CAS content and decodes an
 independently verified read outside SQL. The prepared result is tied to the
