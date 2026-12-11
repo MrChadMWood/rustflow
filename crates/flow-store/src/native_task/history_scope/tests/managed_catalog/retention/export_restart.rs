@@ -170,6 +170,54 @@ fn exercise_restart(installed: Option<&Path>, scoped: bool) {
             )
             .unwrap();
             drop(file);
+            let observed = f.root.path().join("previous-root-pin.json");
+            let pin_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&observed)
+                .unwrap();
+            serde_json::to_writer(pin_file, &s.old).unwrap();
+            let inspect = || {
+                let output = Command::new(flow)
+                    .args(["history", "inspect-retention"])
+                    .arg(&profile)
+                    .arg(&observed)
+                    .env_remove("PYTHONPATH")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success() && output.stderr.is_empty(),
+                    "{output:?}"
+                );
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["previous"]["root"], serde_json::json!(s.old));
+                assert_eq!(report["head"]["root"], serde_json::json!(s.head));
+                assert!(
+                    !String::from_utf8_lossy(&output.stdout)
+                        .contains(f.root.path().to_str().unwrap())
+                );
+                report["pending_export"].clone()
+            };
+            let indeterminate = serde_json::json!({
+                "status":"indeterminate", "batch_id":reserved.batch_id,
+            });
+            if let Some(pins) = &published {
+                assert_eq!(
+                    inspect(),
+                    serde_json::json!({
+                        "status":"pinned", "batch_id":reserved.batch_id,
+                        "archive":{"manifest":pins.manifest, "parquet":pins.parquet},
+                    })
+                );
+            } else {
+                assert_eq!(inspect(), indeterminate);
+            }
+            assert_eq!(
+                native.history_batch(&reserved.batch_id).unwrap(),
+                Some(reserved.clone())
+            );
+            assert_eq!(entries(&f.paths.archive), after_loss);
             let export = |scoped: bool| {
                 let mut command = Command::new(flow);
                 command
@@ -201,7 +249,10 @@ fn exercise_restart(installed: Option<&Path>, scoped: bool) {
                 // be acknowledged or reported as no work.
                 let saved = f.root.path().join("temporarily-unavailable.parquet");
                 fs::rename(parquet, &saved).unwrap();
+                assert_eq!(inspect(), indeterminate);
                 let unconfirmed = export(scoped);
+                fs::write(parquet, b"damaged parquet").unwrap();
+                assert_eq!(inspect(), indeterminate);
                 fs::rename(saved, parquet).unwrap();
                 assert!(!unconfirmed.status.success() && unconfirmed.stdout.is_empty());
                 assert!(

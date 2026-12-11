@@ -400,6 +400,13 @@ The installed detached fixture accepts the wheel's `bin/flow`:
 
 #### Offline retention evidence after a managed switch
 
+The installed [`flow history inspect-retention` command](../runbooks/local-preview.md#inspect-retained-history-after-a-catalog-switch)
+reuses the enrolled history profile and an owner-private file containing
+the previous root pin. Its bounded `rustflow.history-retention-report/1`
+projection includes only relative object pins, selected batch IDs, and
+pending evidence status. It omits native event rows, enrollment locators
+and raw diagnostics.
+
 `flow_store::native_task::history_scope::read_retention_report` takes the
 trusted enrollment locators, scope and active deployment of a stopped engine
 and the exact generation-local root pin from a previously observed head.
@@ -443,11 +450,11 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   native_task::history_scope::tests::
 ```
 
-This is one private Linux SQLite evidence slice for R32-P19, not a
+This is one Linux SQLite evidence slice for R32-P19, not a
 compaction implementation or a complete reachability scan. It does not cover
 other reader generations, other catalog intents or captures, or other
-retention domains. There is no reader registration, lease, retirement or
-installed reporting route. No report state permits deletion: production
+retention domains. There is no reader registration, lease or retirement
+API. No report state permits deletion: production
 retention remains append-only, and restore/rebind and shared backends are
 outside this check.
 

@@ -989,6 +989,35 @@ means the pending batch contains an outcome outside the selected run. Rerun
 without `--run` against the same profile to finish that original batch, then
 retry the scoped export. Already acknowledged batches are not repartitioned.
 
+### Inspect retained history after a catalog switch
+
+After [publishing a managed SQLite catalog](../../web/catalog/README.md#publish-a-managed-sqlite-catalog)
+and its successor, stop the workers, exporter and publisher. Keep the same
+enrolled profile and the `root` object from the **immediately previous**
+publication acknowledgement. Save just that object (`path`, `sha256`, `size`)
+as an owner-private JSON file (mode `0600`).
+
+```sh
+flow history inspect-retention /srv/rustflow/history.json /srv/rustflow/previous-root.json
+```
+
+The report verifies the previous root, the current completed serving head,
+and both generations' pages, manifest copies and selected archive objects.
+Paths in pins are relative: `root`, `pages` and `catalog_copy` are in the
+catalog destination; `archive.manifest` and `archive.parquet` are in the
+enrolled archive. The report reads the enrolled SQLite files and objects, so
+they must still be available.
+
+`pending_export.status` is `absent` when the SQL snapshot shows no pending
+reservation, `pinned` when the reservation's manifest and Parquet match, or
+`indeterminate` when the proof is incomplete or damaged. `absent` says
+nothing about files or unassigned outcomes, and `pinned` is still
+unacknowledged. `indeterminate` includes the batch ID only if the native
+reservation could be verified.
+`HISTORY_RETENTION_UNAVAILABLE` means the scope or two-generation proof
+could not be verified. The command does not recover or acknowledge exports,
+inventory files, or grant permission to delete anything.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

@@ -15,6 +15,9 @@ use std::{
 
 const CONFIG: Error = Error("INVALID_HISTORY_PROFILE");
 
+#[path = "history_operator/retention.rs"]
+mod retention;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
@@ -65,6 +68,11 @@ fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<Scop
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    if let [mode, profile, previous] = args
+        && mode == "inspect-retention"
+    {
+        return retention::inspect(Path::new(profile), Path::new(previous));
+    }
     let (profile, selection) = match args {
         [mode, profile] if mode == "enroll" => (profile, None),
         [mode, profile, flag, limit, rest @ ..] if mode == "export-next" && flag == "--limit" => {

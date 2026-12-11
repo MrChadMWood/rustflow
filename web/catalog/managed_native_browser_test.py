@@ -41,6 +41,7 @@ def publish_journey(flow, state, destination):
         )
         if error:
             assert result.returncode and not result.stdout and error.encode() in result.stderr, result
+            return result.stderr
         else:
             assert result.returncode == 0, result
             return result.stdout
@@ -144,7 +145,99 @@ def publish_journey(flow, state, destination):
     assert second_pin["sha256"] == "sha256:" + digest(second_root)
     assert publish(selection) == first_pin and head.read_bytes() == second_root
     assert publish(successor) == second_pin and head.read_bytes() == second_root
+    source.unlink()
+    verify_retention(invoke, state, destination, (first_pin, [first]), (second_pin, [first, second]))
+    third_pin = publish(dict(successor, generation="third", expected=second_pin))
+    observed = state / "previous-root.json"
+    error = "HISTORY_RETENTION_UNAVAILABLE"
+    assert invoke("history", "inspect-retention", profile, observed, error=error) == (
+        f"flow-local: {error}\n".encode()
+    )
+    private_json(observed, second_pin)
+    report = json.loads(invoke("history", "inspect-retention", profile, observed))
+    assert report["previous"]["root"] == second_pin and report["head"]["root"] == third_pin
     return [(first_root, [first]), (second_root, [first, second])], manifests
+
+
+def verify_retention(invoke, state, destination, previous, head):
+    """Inspect with task code removed and all writers stopped."""
+    profile = state / "history.json"
+    observed = state / "previous-root.json"
+    archive = state / "archive"
+    private_json(observed, previous[0])
+
+    def inspect(error=None):
+        output = invoke("history", "inspect-retention", profile, observed, error=error)
+        if error is None:
+            assert str(state.parent).encode() not in output
+            return json.loads(output)
+        assert output == f"flow-local: {error}\n".encode()
+
+    def verify_pin(directory, pin):
+        assert not Path(pin["path"]).is_absolute()
+        data = (directory / pin["path"]).read_bytes()
+        assert pin["sha256"] == "sha256:" + digest(data) and pin["size"] == len(data)
+        return data
+
+    def check_root(point, expected):
+        pin, batches = expected
+        assert set(point) == {"root", "pages", "archives"}
+        assert point["root"] == pin
+        root = json.loads(verify_pin(destination, pin))
+        [row_index] = root["indexes"]["run"]
+        [row] = json.loads((destination / row_index["ref"]["path"]).read_bytes())["data"]
+        assert {p["path"] for p in point["pages"]} == {row_index["ref"]["path"], row["detail"]["path"]}
+        for page in point["pages"]:
+            verify_pin(destination, page)
+        assert [entry["batch_id"] for entry in point["archives"]] == batches
+        for entry, ref in zip(point["archives"], root["archives"], strict=True):
+            assert set(entry) == {"batch_id", "catalog_copy", "archive"}
+            assert entry["catalog_copy"] == dict(ref, sha256="sha256:" + ref["sha256"])
+            data = verify_pin(destination, entry["catalog_copy"])
+            assert data == verify_pin(archive, entry["archive"]["manifest"])
+            proof = json.loads(data)
+            assert proof["batch_id"] == entry["batch_id"] and proof["parquet"] == entry["archive"]["parquet"]
+            verify_pin(archive, entry["archive"]["parquet"])
+
+    # Check managed contents (including the database and sidecar), ignoring
+    # SQLite's ordinary transient WAL coordination files.
+    def snapshot():
+        files = [state / "native.sqlite"]
+        files += [p for directory in (archive, state / "control", destination)
+                  for p in directory.rglob("*") if p.is_file()]
+        return {p: (p.stat().st_ino, digest(p.read_bytes())) for p in files}
+
+    before = snapshot()
+    report = inspect()
+    assert set(report) == {"format", "previous", "head", "pending_export"}
+    assert report["format"] == "rustflow.history-retention-report/1"
+    assert report["pending_export"] == {"status": "absent"}
+    check_root(report["previous"], previous)
+    check_root(report["head"], head)
+    assert snapshot() == before
+
+    for wrong in (head[0], dict(previous[0], sha256="sha256:" + "0" * 64)):
+        private_json(observed, wrong)
+        inspect("HISTORY_RETENTION_UNAVAILABLE")
+    private_json(observed, previous[0])
+    observed.chmod(0o644)
+    inspect("INVALID_HISTORY_ROOT_PIN")
+    observed.chmod(0o600)
+
+    [old] = report["previous"]["archives"]
+    parquet = archive / old["archive"]["parquet"]["path"]
+    saved = state / "temporarily-unavailable.parquet"
+    parquet.rename(saved)
+    inspect("HISTORY_RETENTION_UNAVAILABLE")
+    assert not parquet.exists()
+    saved.rename(parquet)
+    copy = destination / old["catalog_copy"]["path"]
+    original = copy.read_bytes()
+    copy.write_bytes(b"damaged manifest copy")
+    inspect("HISTORY_RETENTION_UNAVAILABLE")
+    assert copy.read_bytes() == b"damaged manifest copy"
+    copy.write_bytes(original)
+    assert inspect() == report and snapshot() == before
 
 
 def detach(destination, output, raw, selected, manifests):
@@ -243,7 +336,7 @@ def main():
                     browse(browser, url, root, pages)
             finally:
                 browser.close()
-    print("Installed managed catalog: expected head, exact retry, evidence refusals and detached GET-only browser passed.")
+    print("Installed managed catalog: expected head, exact retry, read-only retention and detached GET-only browser passed.")
 
 
 if __name__ == "__main__":

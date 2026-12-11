@@ -562,12 +562,13 @@ def main(argv=None):
     evaluate_check = check_commands.add_parser("evaluate", allow_abbrev=False)
     evaluate_check.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
     history = commands.add_parser(
-        "history", help="enroll or export local SQLite outcome history", allow_abbrev=False
+        "history", help="enroll, export, or inspect local SQLite outcome history", allow_abbrev=False
     )
     history_commands = history.add_subparsers(dest="operation", required=True)
     for verb, help_text in (
         ("enroll", "enroll a fresh history destination for an exact active deployment"),
         ("export-next", "resume or export one durable Parquet batch"),
+        ("inspect-retention", "verify the immediately previous and current managed roots"),
     ):
         operation = history_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
@@ -577,6 +578,10 @@ def main(argv=None):
             operation.add_argument("--limit", required=True, metavar="ROWS", help="1–256 new rows")
             operation.add_argument(
                 "--run", metavar="RUN", help="reserve outcomes for one exact accepted run"
+            )
+        elif verb == "inspect-retention":
+            operation.add_argument(
+                "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
             )
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
@@ -760,6 +765,8 @@ def main(argv=None):
                 args.extend(("--limit", options.limit))
                 if options.run is not None:
                     args.extend(("--run", options.run))
+            elif options.operation == "inspect-retention":
+                args.append(options.previous_root_pin)
             request = args, None
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
