@@ -200,7 +200,10 @@ impl From<Ineligible> for CompatibilityReason {
     }
 }
 
-pub(super) fn retained_report(report: RetainedPlacementExplanation) -> impl Serialize {
+pub(super) fn retained_report(
+    report: RetainedPlacementExplanation,
+    epoch: Option<i64>,
+) -> impl Serialize {
     let policy = match report.policy {
         RetainedPlacementStatus::Unconfigured => serde_json::json!({"status": "unconfigured"}),
         RetainedPlacementStatus::Compatible => serde_json::json!({"status": "compatible"}),
@@ -220,7 +223,7 @@ pub(super) fn retained_report(report: RetainedPlacementExplanation) -> impl Seri
     let runtime = match report.runtime {
         RuntimeCompatibility::Unknown => "unknown",
     };
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "version": 1,
         "deployment": report.deployment,
         "invocation": report.invocation,
@@ -230,7 +233,11 @@ pub(super) fn retained_report(report: RetainedPlacementExplanation) -> impl Seri
         "placement_revision": report.placement_revision,
         "policy": policy,
         "runtime": runtime,
-    })
+    });
+    if let Some(epoch) = epoch {
+        value["attempt_epoch"] = serde_json::json!(epoch);
+    }
+    value
 }
 
 struct Compiled {

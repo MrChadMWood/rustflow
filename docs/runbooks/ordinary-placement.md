@@ -112,10 +112,26 @@ for an incompatible pair, the hard-policy reasons. A worker registered in the
 deployment but removed by replacement reports `worker_not_accepted`. A missing
 registration or invocation fails without returning a compatibility report.
 
-This read-only snapshot needs no task source, placement JSON, or running worker.
-It reports current policy. It cannot describe the policy of an earlier claim,
-prove runtime compatibility (`runtime` is `unknown`), or establish worker
-liveness, readiness, artifact access, or dispatch authority.
+### Inspect an earlier attempt after replacement
+
+Give the same exact identifiers and the attempt's epoch. Use the worker
+incarnation retained by that attempt, even if the current policy excludes it:
+
+```sh
+flow inspect-placement local-preview-v1 "$REVISION" load "$ORIGINAL_WORKER" \
+  --attempt-epoch 1 --db run.sqlite
+```
+
+The historical response includes `attempt_epoch` and the placement revision
+recorded on that attempt. A different worker, an absent epoch, or an attempt
+admitted without configured placement returns no report. To find the epoch and
+worker together, an owner can read `run`, `revision`, `task`, `epoch`,
+`worker`, and `placement_revision` from `attempt` (`flow_native_v1.attempt`
+on PostgreSQL).
+
+Both read-only queries need no task source, placement JSON, artifacts, or
+running worker. They report recorded policy, with `runtime` still `unknown`.
+They grant no dispatch authority.
 
 ### Activate placement
 

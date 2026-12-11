@@ -376,6 +376,7 @@ impl Backend {
         &self,
         invocation: &InvocationId,
         worker: &str,
+        epoch: Option<i64>,
     ) -> Result<RetainedPlacementExplanation> {
         let report = match self {
             Self::Sqlite(db) => {
@@ -383,26 +384,34 @@ impl Backend {
                 if store.deployment().namespace != NAMESPACE {
                     return Err(Error::Native);
                 }
-                store
-                    .explain_retained_placement(invocation, worker)
-                    .map_err(|error| match error {
-                        CommandError::Rejected(Rejection::Stale) => {
-                            Error::PlacementRegistrationStale
-                        }
-                        other => other.into(),
-                    })?
+                let report = match epoch {
+                    Some(epoch) => store.explain_admitted_placement(invocation, worker, epoch),
+                    None => store.explain_retained_placement(invocation, worker),
+                };
+                report.map_err(|error| match error {
+                    CommandError::Rejected(Rejection::Stale) => Error::PlacementRegistrationStale,
+                    other => other.into(),
+                })?
             }
-            Self::Postgres => SocketEndpoint::from_env()?
-                .open_read_only()?
-                .explain_retained_placement(invocation, worker)
-                .map_err(|error| match error {
+            Self::Postgres => {
+                let store = SocketEndpoint::from_env()?.open_read_only()?;
+                let report = match epoch {
+                    Some(epoch) => store.explain_admitted_placement(invocation, worker, epoch),
+                    None => store.explain_retained_placement(invocation, worker),
+                };
+                report.map_err(|error| match error {
                     flow_store_postgres::Error::Rejected(Rejection::Stale) => {
                         Error::PlacementRegistrationStale
                     }
                     other => other.into(),
-                })?,
+                })?
+            }
         };
-        report.ok_or(Error::PlacementInvocationMissing)
+        report.ok_or(if epoch.is_some() {
+            Error::PlacementAttemptMissing
+        } else {
+            Error::PlacementInvocationMissing
+        })
     }
 
     pub(super) fn snapshot(&self) -> Result<PreviewInspection> {

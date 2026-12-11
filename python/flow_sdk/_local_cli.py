@@ -487,7 +487,7 @@ def main(argv=None):
         help="read one owner-provisioned retained named execution (Linux SQLite)",
     )
     inspect_placement = commands.add_parser(
-        "inspect-placement", help="read current policy for an exact retained pair",
+        "inspect-placement", help="read current or originally admitted policy for an exact retained pair",
         allow_abbrev=False,
     )
     inspect_placement.add_argument("run", metavar="RUN", help="exact retained run ID")
@@ -495,6 +495,9 @@ def main(argv=None):
     inspect_placement.add_argument("task", metavar="TASK", help="exact retained task key")
     inspect_placement.add_argument(
         "worker_incarnation", metavar="WORKER_INCARNATION", help="exact registered incarnation",
+    )
+    inspect_placement.add_argument(
+        "--attempt-epoch", type=int, help="explain the policy recorded on this exact configured attempt",
     )
     _add_backend(inspect_placement, db_help="existing SQLite database")
     cancel = commands.add_parser(
@@ -895,10 +898,15 @@ def main(argv=None):
             else:
                 inspect.error("specify exactly one retained name")
         elif options.command == "inspect-placement":
-            request = [
+            arguments = [
                 "inspect-placement", options.run, options.revision, options.task,
                 options.worker_incarnation, *local._backend_args(options.db, options.postgres),
-            ], None
+            ]
+            if options.attempt_epoch is not None:
+                if not 0 < options.attempt_epoch <= 2**63 - 1:
+                    inspect_placement.error("--attempt-epoch must be a positive signed 64-bit integer")
+                arguments.extend(("--attempt-epoch", str(options.attempt_epoch)))
+            request = arguments, None
         elif options.command == "observation":
             request = [
                 "observation", options.operation, options.workspace,

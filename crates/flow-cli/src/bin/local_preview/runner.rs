@@ -120,6 +120,7 @@ pub(crate) enum Error {
     PlacementDenied(PlacementDenial),
     PlacementUnsupported,
     PlacementInvocationMissing,
+    PlacementAttemptMissing,
     PlacementRegistrationStale,
     Recovery,
     InboxConfig,
@@ -174,6 +175,7 @@ impl Error {
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is supported for ordinary scalar/control or built-in JSON run and resume on local SQLite or dedicated-socket PostgreSQL with local artifacts",
             Self::PlacementInvocationMissing => "no matching retained invocation",
+            Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
             Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",
             Self::Recovery => "local recovery could not be confirmed; check recovery-status, the expected incarnation, and any retained artifact bytes before retrying",
             Self::InboxConfig => "invalid or mismatched private inbox delivery configuration",
@@ -251,6 +253,7 @@ enum Args {
         backend: Backend,
         invocation: InvocationId,
         worker: String,
+        epoch: Option<i64>,
     },
     InspectRetained {
         name: String,
@@ -283,6 +286,7 @@ impl Args {
     fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut args = args.peekable();
         let mut placement = None;
+        let mut placement_epoch = None;
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => {
                 if args.peek().is_some_and(|flag| flag == "--retained") {
@@ -402,6 +406,15 @@ impl Args {
                 Some("--postgres") if backend.is_none() => {
                     backend = Some(Backend::Postgres);
                 }
+                Some("--attempt-epoch") if placement.is_some() && placement_epoch.is_none() => {
+                    placement_epoch = Some(
+                        value()?
+                            .to_str()
+                            .and_then(|epoch| epoch.parse::<i64>().ok())
+                            .filter(|epoch| *epoch > 0)
+                            .ok_or(Error::Usage)?,
+                    );
+                }
                 Some("--python") if mode.is_some() && python.is_none() => {
                     let path = PathBuf::from(value()?);
                     if !path.is_absolute() || !path.is_file() {
@@ -439,6 +452,7 @@ impl Args {
                 backend,
                 invocation,
                 worker,
+                epoch: placement_epoch,
             })
         } else {
             Ok(Self::Inspect { backend })
@@ -977,9 +991,10 @@ fn command() -> Result<u8> {
             backend,
             invocation,
             worker,
+            epoch,
         } => {
-            let report = backend.explain_retained_placement(&invocation, &worker)?;
-            write_response(&placement::retained_report(report))?;
+            let report = backend.explain_retained_placement(&invocation, &worker, epoch)?;
+            write_response(&placement::retained_report(report, epoch))?;
             Ok(0)
         }
         Args::InspectRetained { name } => {

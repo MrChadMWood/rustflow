@@ -80,18 +80,66 @@ impl SqliteTaskStore {
         id: &InvocationId,
         worker_incarnation: &str,
     ) -> Result<Option<RetainedPlacementExplanation>> {
+        self.explain_placement(id, worker_incarnation, None)
+    }
+
+    /// Explain a configured attempt against its own retained policy.
+    pub fn explain_admitted_placement(
+        &self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        epoch: i64,
+    ) -> Result<Option<RetainedPlacementExplanation>> {
+        require(epoch > 0)?;
+        self.explain_placement(id, worker_incarnation, Some(epoch))
+    }
+
+    fn explain_placement(
+        &self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        epoch: Option<i64>,
+    ) -> Result<Option<RetainedPlacementExplanation>> {
         require(id.is_valid() && valid_key(worker_incarnation))?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let worker_slot = registered_slot(&tx, &self.deployment, worker_incarnation)?;
         let report = if let Some(stored) = read_invocation(&tx, id)? {
-            let (placement_revision, policy) = inspect_policy(
-                &tx,
+            let admitted = if let Some(epoch) = epoch {
+                let row = tx
+                    .query_row(
+                        "SELECT p.revision, p.snapshot FROM attempt a
+                     JOIN placement_policy p ON p.revision = a.placement_revision
+                     WHERE (a.run, a.revision, a.task, a.epoch, a.worker, a.deployment)
+                         = (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            id.run,
+                            id.revision,
+                            id.task,
+                            epoch,
+                            worker_incarnation,
+                            self.deployment.incarnation
+                        ],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                Some(row)
+            } else {
+                current_policy(&tx)?
+            };
+            let (placement_revision, policy) = evaluate_policy(
+                admitted,
                 &stored.invocation,
                 stored.placement.as_deref(),
                 worker_incarnation,
                 &worker_slot,
             )?;
+            if epoch.is_some() && policy != RetainedPlacementStatus::Compatible {
+                return Err(CommandError::Format);
+            }
             Some(RetainedPlacementExplanation {
                 deployment: self.deployment.clone(),
                 invocation: stored.invocation.id,
@@ -565,13 +613,32 @@ fn inspect_policy(
     incarnation: &str,
     slot: &str,
 ) -> Result<(Option<i64>, RetainedPlacementStatus)> {
-    let current: Option<(i64, Vec<u8>)> = tx
+    evaluate_policy(
+        current_policy(tx)?,
+        invocation,
+        placement,
+        incarnation,
+        slot,
+    )
+}
+
+fn current_policy(tx: &Connection) -> Result<Option<(i64, Vec<u8>)>> {
+    Ok(tx
         .query_row(
             "SELECT revision, snapshot FROM placement_policy ORDER BY revision DESC LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?;
+        .optional()?)
+}
+
+fn evaluate_policy(
+    current: Option<(i64, Vec<u8>)>,
+    invocation: &Invocation,
+    placement: Option<&[u8]>,
+    incarnation: &str,
+    slot: &str,
+) -> Result<(Option<i64>, RetainedPlacementStatus)> {
     let Some((revision, bytes)) = current else {
         return Ok((None, RetainedPlacementStatus::Unconfigured));
     };

@@ -285,10 +285,11 @@ def check_retained_placement(case, final, *, slot="replacement"):
         f"SELECT run, revision, definition FROM {case.schema}invocation WHERE task = 'c_capped'"
     )
 
-    def inspect(worker, *, task="c_capped", **kwargs):
+    def inspect(worker, *, task="c_capped", epoch=None, **kwargs):
+        attempt = [] if epoch is None else ["--attempt-epoch", str(epoch)]
         return case.run(
             "inspect retained placement",
-            [case.journey.flow, "inspect-placement", run, revision, task, worker, *case.storage],
+            [case.journey.flow, "inspect-placement", run, revision, task, worker, *case.storage, *attempt],
             **kwargs,
         )
 
@@ -313,10 +314,29 @@ def check_retained_placement(case, final, *, slot="replacement"):
         },
         "current wrong-capability worker did not report its denial",
     )
+    original = final["a_held"]
+    old_worker = original[2]
+    current = json.loads(inspect(old_worker, task="a_held"))
     require(
-        json.loads(inspect(final["a_held"][2]))["policy"]
-        == {"status": "denied", "code": "worker_not_accepted"},
+        current["policy"] == {"status": "denied", "code": "worker_not_accepted"},
         "original incarnation was mistaken for a current worker",
+    )
+    admitted = json.loads(inspect(old_worker, task="a_held", epoch=1))
+    require(
+        admitted == {
+            **current, "worker_slot": original[3], "placement_revision": 1,
+            "attempt_epoch": 1, "policy": {"status": "compatible"},
+        },
+        f"historical attempt lost its original policy: {admitted}",
+    )
+    require(
+        json.loads(inspect(selected, epoch=1)) == {**report, "attempt_epoch": 1},
+        "replacement attempt did not identify its own policy",
+    )
+    require(
+        not inspect(current_peer, task="a_held", epoch=1, codes=(2,), error="no matching configured attempt")
+        and not inspect(old_worker, task="a_held", epoch=2, codes=(2,), error="no matching configured attempt"),
+        "crossed worker or missing epoch returned a historical report",
     )
     require(
         not inspect(selected, task="absent", codes=(2,), error="no matching retained invocation"),

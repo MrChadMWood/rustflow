@@ -38,6 +38,26 @@ impl PostgresTasks {
         id: &InvocationId,
         worker_incarnation: &str,
     ) -> Result<Option<RetainedPlacementExplanation>, Error> {
+        self.explain_placement(id, worker_incarnation, None)
+    }
+
+    /// Explain a configured attempt against its own retained policy.
+    pub fn explain_admitted_placement(
+        &self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        epoch: i64,
+    ) -> Result<Option<RetainedPlacementExplanation>, Error> {
+        validate(epoch > 0)?;
+        self.explain_placement(id, worker_incarnation, Some(epoch))
+    }
+
+    fn explain_placement(
+        &self,
+        id: &InvocationId,
+        worker_incarnation: &str,
+        epoch: Option<i64>,
+    ) -> Result<Option<RetainedPlacementExplanation>, Error> {
         validate(id.is_valid() && valid_key(worker_incarnation))?;
         self.inspect(|tx| {
             require_active_snapshot(tx)?;
@@ -49,11 +69,34 @@ impl PostgresTasks {
             if !stored.invocation.is_valid() {
                 return Err(Error::Invariant);
             }
-            let placement_revision = read_head(tx)?;
+            let placement_revision = if let Some(epoch) = epoch {
+                let Some(row) = tx.query_opt(
+                    "SELECT placement_revision FROM flow_native_v1.attempt
+                     WHERE (run, revision, task, epoch, worker, deployment) = ($1,$2,$3,$4,$5,$6)
+                       AND placement_revision IS NOT NULL",
+                    &[
+                        &id.run,
+                        &id.revision,
+                        &id.task,
+                        &epoch,
+                        &worker_incarnation,
+                        &self.deployment.incarnation,
+                    ],
+                )?
+                else {
+                    return Ok(None);
+                };
+                Some(row.try_get(0)?)
+            } else {
+                read_head(tx)?
+            };
             let policy = if let Some(revision) = placement_revision {
                 match check_claim(tx, revision, &stored, worker_incarnation, &worker_slot) {
                     Ok(()) => RetainedPlacementStatus::Compatible,
-                    Err(Error::PlacementDenied(denial)) => RetainedPlacementStatus::Denied(denial),
+                    Err(Error::PlacementDenied(denial)) if epoch.is_none() => {
+                        RetainedPlacementStatus::Denied(denial)
+                    }
+                    Err(Error::PlacementDenied(_)) => return Err(Error::Invariant),
                     Err(error) => return Err(error),
                 }
             } else {
