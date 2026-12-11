@@ -58,6 +58,51 @@ mod scheduled_batch;
 pub(super) mod scheduled_capture;
 
 impl SqliteTaskStore {
+    /// Resolve one exact member of a stock ordinary daily selection. Missed
+    /// deadlines and civil gaps have no request and cannot enter a selection.
+    pub fn inspect_ordinary_daily_backfill_member(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        day: i64,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<(PendingScheduleOccurrence, i64)> {
+        use flow_core::schedule::TickDecision;
+
+        require(valid_key(evaluation_id) && disposition::ordinary_scalar(schedule.target()))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        require_registration(&tx, schedule)?;
+        let trigger = schedule.trigger();
+        let evaluation = read_evaluation(&tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
+        let TickDecision::Request { due_utc } = schedule
+            .verify_day(&evaluation, day, charge)
+            .map_err(CommandError::Schedule)?
+        else {
+            return Err(Rejection::Conflict.into());
+        };
+        let key = schedule
+            .day_request_key(day)
+            .map_err(CommandError::Schedule)?;
+        let request = evaluation
+            .requests
+            .into_iter()
+            .find(|request| request.key == key)
+            .ok_or(CommandError::Format)?;
+        let intent = read_binding(&tx, trigger, &key)?.ok_or(CommandError::Format)?;
+        if intent.payload != request.payload {
+            return Err(CommandError::Format);
+        }
+        tx.commit()?;
+        Ok((
+            PendingScheduleOccurrence {
+                evaluation_id: evaluation_id.into(),
+                request,
+            },
+            due_utc,
+        ))
+    }
+
     /// Inspect the stock ordinary queue without selecting or admitting a run.
     pub fn inspect_pending_ordinary_daily_schedule(
         &self,

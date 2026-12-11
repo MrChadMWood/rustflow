@@ -1,4 +1,6 @@
 //! Owner-private ordinary roots on the existing schedule and native launch ports.
+#[path = "schedule_backfill.rs"]
+mod backfill;
 use crate::{
     private_operator_config::read_private_file,
     runner::trigger_launch::{MAX_RETAINED_BYTES, PreparedRoot, Scalar},
@@ -11,7 +13,7 @@ use flow_model::{
     native_task::{InvocationId, OutcomeStatus, Receipt, TaskCommands, valid_key},
 };
 use flow_store::{
-    native_task::{CatalogRecoveryHold, SqliteTaskStore},
+    native_task::{CatalogInvocationEvidence, CatalogRecoveryHold, SqliteTaskStore},
     schedule_wake::{OccurrenceCommand, RetainedWakeAdmission},
 };
 use serde_json::{Value, json};
@@ -24,6 +26,14 @@ const NOT_CLAIMABLE: Error = Error("DAILY_TASK_NOT_CLAIMABLE");
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [mode, rest @ ..]
+            if matches!(
+                mode.to_str(),
+                Some("backfill-select" | "backfill-inspect" | "backfill-launch")
+            ) =>
+        {
+            backfill::execute(mode, rest)
+        }
         [mode, profile, flag, python] if mode == "provision-task" && flag == "--python" => {
             let config = read_profile(Path::new(profile))?;
             let root = read_root(&config)?.ok_or(CONFIG)?;
@@ -121,19 +131,9 @@ fn run(
         .resolve(read, deployment, schedule, &occurrence, id)
         .map_err(|_| BINDING)?
         .ok_or(BINDING)?;
-    let evidence = read
-        .read_catalog_invocation(id)
-        .map_err(|_| NATIVE)?
-        .ok_or(NATIVE)?;
+    let evidence = read_evidence(read, id)?;
     let Some(python) = python else {
-        return match (evidence.accepted, evidence.recovery_hold) {
-            (Some(receipt), None) => accepted(read, id, receipt),
-            (None, None) => Ok(json!({"status":"inconclusive","invocation":id})),
-            (None, Some(CatalogRecoveryHold::Unscoped { attempt, epoch, .. })) => Ok(
-                json!({"status":"held","invocation":id,"hold":{"attempt":attempt,"epoch":epoch}}),
-            ),
-            _ => Err(NATIVE),
-        };
+        return read_result(read, evidence);
     };
     if evidence.accepted.is_some() || evidence.recovery_hold.is_some() {
         return Err(NOT_CLAIMABLE);
@@ -153,6 +153,31 @@ fn run(
         .ok_or(NOT_CLAIMABLE)?;
     let receipt = envelope.accept(&mut writer).map_err(|_| NATIVE)?;
     accepted(&writer, id, receipt)
+}
+
+fn read_evidence(
+    store: &SqliteTaskStore,
+    id: &InvocationId,
+) -> Result<CatalogInvocationEvidence, Error> {
+    store
+        .read_catalog_invocation(id)
+        .map_err(|_| NATIVE)?
+        .ok_or(NATIVE)
+}
+
+fn read_result(
+    store: &SqliteTaskStore,
+    evidence: CatalogInvocationEvidence,
+) -> Result<Value, Error> {
+    let id = &evidence.invocation;
+    match (evidence.accepted, evidence.recovery_hold) {
+        (Some(receipt), None) => accepted(store, id, receipt),
+        (None, None) => Ok(json!({"status":"inconclusive","invocation":id})),
+        (None, Some(CatalogRecoveryHold::Unscoped { attempt, epoch, .. })) => {
+            Ok(json!({"status":"held","invocation":id,"hold":{"attempt":attempt,"epoch":epoch}}))
+        }
+        _ => Err(NATIVE),
+    }
 }
 
 fn accepted(store: &SqliteTaskStore, id: &InvocationId, receipt: Receipt) -> Result<Value, Error> {

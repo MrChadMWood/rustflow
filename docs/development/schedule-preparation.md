@@ -1,5 +1,18 @@
 # Bounded daily civil occurrence preparation
 
+The installed [sparse ordinary daily backfill](../runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
+seals up to four exact request members in an owner-retained selection file.
+It uses the existing schedule registration, evaluation and intent records;
+admission and execution reuse the ordinary native queue and worker claim.
+The installed regression exercises original membership after the cursor
+advances, oldest-first waiting, loss of the launch reply, competing claims and
+inspection with the plan offline:
+
+```sh
+RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
+  -p flow-cli --test schedule_operator wheel_installed_ordinary_daily_sparse_backfill -- --ignored
+```
+
 `flow_core::schedule::DailyCivilSchedule` prepares native trigger evidence for
 one immutable daily civil schedule and one exact target cut. The internal
 caller supplies the trigger key, full finite local date range, local second of

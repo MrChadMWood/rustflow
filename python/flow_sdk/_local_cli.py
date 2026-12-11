@@ -691,6 +691,9 @@ def main(argv=None):
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
         ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
+        ("backfill-select", "seal one to four exact retained ordinary daily occurrences"),
+        ("backfill-inspect", "read a sealed daily selection and its original occurrence results"),
+        ("backfill-launch", "admit and launch one selected ordinary daily occurrence"),
     ):
         operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
@@ -705,6 +708,13 @@ def main(argv=None):
         elif verb == "pending":
             operation.add_argument("--after", default="", help="next cursor from the same schedule")
             operation.add_argument("--limit", type=int, default=16, help="evaluation revisions (1–16)")
+        elif verb == "backfill-select":
+            operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY", nargs="+")
+        elif verb in ("backfill-inspect", "backfill-launch"):
+            operation.add_argument("selection", metavar="SELECTION", type=os.path.abspath)
+            operation.add_argument("pin", metavar="SELECTION_PIN")
+            if verb == "backfill-launch":
+                operation.add_argument("day", metavar="EPOCH_DAY", type=int)
         if verb == "skip-task":
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
@@ -954,7 +964,13 @@ def main(argv=None):
                 args.extend((options.evaluation_id, str(options.day)))
             elif options.operation == "pending":
                 args.extend((options.after, str(options.limit)))
-            if options.operation in ("provision-task", "launch-task"):
+            elif options.operation == "backfill-select":
+                args.extend(options.members)
+            elif options.operation in ("backfill-inspect", "backfill-launch"):
+                args.extend((options.selection, options.pin))
+                if options.operation == "backfill-launch":
+                    args.append(str(options.day))
+            if options.operation in ("provision-task", "launch-task", "backfill-launch"):
                 args.extend(local._python_args())
             if options.operation == "skip-task":
                 args.extend(("--reason", options.reason))

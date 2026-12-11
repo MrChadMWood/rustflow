@@ -23,7 +23,7 @@ const LIMITS: Limits = Limits {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     version: u8,
-    pub(super) native_db: PathBuf,
+    pub(crate) native_db: PathBuf,
     pub(super) commands_dir: PathBuf,
     namespace: String,
     incarnation: String,
@@ -108,7 +108,7 @@ impl Wake {
 }
 
 impl Config {
-    pub(super) fn has_target_pins(&self) -> bool {
+    pub(crate) fn has_target_pins(&self) -> bool {
         !self.definition.is_empty() && self.inputs.is_some() && self.output_contract.is_some()
     }
 
@@ -166,7 +166,7 @@ impl Config {
         self.empty_orders.as_ref().or(self.batch_orders.as_ref())
     }
 
-    pub(super) fn validate_database(&self, uid: u32) -> Result<(), Error> {
+    pub(crate) fn validate_database(&self, uid: u32) -> Result<(), Error> {
         validate_private_database(&self.native_db, uid).map_err(|_| INVALID)
     }
 
@@ -177,7 +177,7 @@ impl Config {
         }
     }
 
-    pub(super) fn calendar(
+    pub(crate) fn calendar(
         &self,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<PinnedCalendar, Error> {
@@ -190,7 +190,7 @@ impl Config {
         )
     }
 
-    pub(super) fn schedule<'a>(
+    pub(crate) fn schedule<'a>(
         &'a self,
         calendar: &'a PinnedCalendar,
         derived: Option<CatalogTaskCut>,

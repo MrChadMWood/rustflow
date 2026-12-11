@@ -945,6 +945,44 @@ oldest-first. An unresolved earlier root blocks later launches
 for that schedule. If a wake reply is lost, resolve its original profile
 before starting a fresh wake.
 
+#### Backfill exact retained daily occurrences
+
+On the stock Linux SQLite ordinary daily route, select one to four explicit
+`EVALUATION_ID:EPOCH_DAY` pairs. Use evaluations from the retained schedule
+history (`pending`, `inspect-day`, or the original wake). Each day must have
+produced a request in that evaluation. Missed days, civil gaps, duplicates, and
+days with no retained request are refused. Use the owner-private schedule
+profile with `ordinary_root` and the exact `definition`, `inputs`, and
+`output_contract` values returned under `target` by `provision-task`.
+
+```sh
+umask 077
+flow schedule backfill-select "$profile" "$evaluation_a:$day_a" "$evaluation_b:$day_b" > "$selection"
+# Save the top-level `pin` independently as SELECTION_PIN.
+flow schedule backfill-inspect "$profile" "$selection" "$SELECTION_PIN"
+flow schedule backfill-launch "$profile" "$selection" "$SELECTION_PIN" "$day_a"
+```
+
+Keep the selection file and its original pin. RustFlow validates the pin, the
+deployment, and each member's exact retained request on reopening, even if new
+evaluations have since entered the queue. Selection and inspection are read-only
+and work with the Python plan and retained inputs offline. Inspection shows the
+fixed membership and per-member native observations: an original accepted
+receipt, a hold, a skip with its reason, or no observed admission or outcome.
+These are task execution records; selection and ordinary success establish no
+asset materialization or check coverage.
+
+Each launch names one selected day and uses the previous schedule's ordinary
+root and native claim. Earlier unsettled runs or earlier queued requests
+(including unselected days) can make it return `waiting`. To settle an
+unselected queued occurrence without running it, use the ordinary owner
+`skip-task` command if appropriate. A backfill does not cancel work, clear a
+hold, regenerate schedule evaluations, or rerun a completed day. After a lost
+reply, inspect first: a settled receipt is the original receipt, and only a
+native claim can start an admitted task. New launches need the pinned plan and
+inputs. This selection is scoped to the active incarnation; it is not a
+cross-restore campaign, a date-range expansion, or an asset backfill.
+
 #### Restore a settled scheduled capture workspace
 
 The same `flow recovery-*` commands used for ordinary SQLite workflows also

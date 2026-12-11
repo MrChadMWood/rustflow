@@ -138,6 +138,182 @@ def work():
 }
 
 #[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with the stock sparse daily backfill"]
+fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
+    let owner = Operator::new();
+    let first = owner.step("backfill-first", OBSERVED, Some(0));
+    let cut = owner.provision(&first);
+    let first_wake = owner.call("wake-once", &first, &[]);
+    let first_eval = first_wake["evaluation"]["id"].as_str().unwrap();
+    let second = owner.step("backfill-second", OBSERVED, Some(1));
+    let second_wake = owner.call("wake-once", &second, &[]);
+    let second_eval = second_wake["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(second_wake["status"], "waiting");
+
+    let mut pinned = owner.base.clone();
+    pinned["definition"] = json!(cut.definition);
+    pinned["inputs"] = json!(cut.inputs);
+    pinned["output_contract"] = json!(cut.output_contract);
+    let profile = owner.profile("backfill", pinned);
+    let two = format!("{first_eval}:2");
+    let four = format!("{second_eval}:4");
+    let sealed = owner.call("backfill-select", &profile, &[&four, &two]);
+    let pin = sealed["pin"].as_str().unwrap();
+    let members = &sealed["selection"]["members"];
+    assert_eq!(members[0]["request_key"], DAY_TWO);
+    assert_eq!(members[1]["request_key"], DAY_FOUR);
+    assert_eq!(members.as_array().unwrap().len(), 2);
+    let missed = format!("{first_eval}:1");
+    for selectors in [&[two.as_str(), two.as_str()][..], &[missed.as_str()]] {
+        assert_eq!(
+            run(
+                &owner.flow,
+                "schedule",
+                "backfill-select",
+                &profile,
+                selectors,
+                false
+            ),
+            "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+        );
+    }
+    let file = owner.scratch.0.join("selection.json");
+    write_private(&file, &serde_json::to_vec(&sealed).unwrap());
+    let file = file.to_str().unwrap();
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-launch",
+            &profile,
+            &[file, pin, "3"],
+            false
+        ),
+        "flow-local: DAILY_BACKFILL_DAY_NOT_SELECTED"
+    );
+    assert_eq!(
+        owner.call("backfill-launch", &profile, &[file, pin, "4"])["status"],
+        "waiting"
+    );
+    let third = owner.step("backfill-later", FINAL_CUT, Some(2));
+    assert_eq!(owner.call("wake-once", &third, &[])["status"], "waiting");
+    let head = owner.read().trigger_cursor(TRIGGER).unwrap();
+    assert_eq!(head.revision, 3);
+    owner.discard_reply("backfill-launch", &profile, &[file, pin, "2"]);
+    let inspected = owner.call("backfill-inspect", &profile, &[file, pin]);
+    let first_receipt = &inspected["progress"][0]["execution"];
+    assert_eq!(first_receipt["returned"], false);
+    assert_eq!(
+        first_receipt["receipt"]["completion"]["fence"]["invocation"],
+        first_wake["selected"]["invocation"]
+    );
+    assert_eq!(
+        owner.call("backfill-launch", &profile, &[file, pin, "2"]),
+        *first_receipt
+    );
+    // The unsettled slot is open, but day four cannot leap the earlier
+    // unselected day. Settle it independently through the owner's skip port.
+    assert_eq!(
+        owner.call("backfill-launch", &profile, &[file, pin, "4"])["status"],
+        "waiting"
+    );
+    owner.call(
+        "skip-task",
+        &second,
+        &[
+            second_eval,
+            DAY_THREE,
+            "--reason",
+            "Do not process this occurrence",
+        ],
+    );
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run(TRIGGER, DAY_FOUR)
+            .unwrap()
+            .is_none()
+    );
+    // No wake admitted day four. The first launcher admits it and the
+    // second cannot claim the same invocation while its body is running.
+    let block = owner.scratch.0.join("block");
+    fs::write(&block, []).unwrap();
+    let mut launcher = owner
+        .command("backfill-launch", &profile, &[file, pin, "4"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !owner.scratch.0.join("blocked").exists() {
+        assert!(launcher.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-launch",
+            &profile,
+            &[file, pin, "4"],
+            false
+        ),
+        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+    );
+    fs::write(owner.scratch.0.join("release"), []).unwrap();
+    let output = launcher.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    fs::rename(
+        owner.scratch.0.join("plan.json"),
+        owner.scratch.0.join("plan.offline"),
+    )
+    .unwrap();
+    let stopped = owner.call("backfill-inspect", &profile, &[file, pin]);
+    assert_eq!(stopped["selection"], sealed["selection"]);
+    assert_eq!(stopped["progress"][0]["execution"], *first_receipt);
+    assert_eq!(stopped["progress"][1]["execution"]["returned"], false);
+    assert_eq!(
+        owner.call("backfill-launch", &profile, &[file, pin, "4"]),
+        stopped["progress"][1]["execution"]
+    );
+    let mut changed = sealed.clone();
+    changed["selection"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let edited = owner.scratch.0.join("edited.json");
+    write_private(&edited, &serde_json::to_vec(&changed).unwrap());
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-inspect",
+            &profile,
+            &[edited.to_str().unwrap(), pin],
+            false
+        ),
+        "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+    );
+    let read = owner.read();
+    assert_eq!(read.trigger_cursor(TRIGGER).unwrap(), head);
+    assert!(
+        read.lookup_trigger_run(TRIGGER, DAY_THREE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        read.lookup_trigger_run(TRIGGER, DAY_FIVE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(2)
+    );
+}
+
+#[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with the stock ordinary catch-up profile"]
 fn wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds() {
     let owner = Operator::new();
