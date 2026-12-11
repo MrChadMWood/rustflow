@@ -96,7 +96,7 @@ _PG_OBJECT_SCOPE_ERROR = (
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
     "linked output_codec requires built-in JSON with --artifact-root, without retries or assets; "
-    "object body repair requires SQLite"
+    "PostgreSQL linked JSON supports at most one repair task"
 )
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
@@ -1646,7 +1646,7 @@ def _resume_linked_request(
         yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
-        linked_json=artifact_root is not None and (not postgres or repair_source is None),
+        linked_json=artifact_root is not None,
     )
 
 
@@ -1780,7 +1780,7 @@ def _rerun_request(
         yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
-        linked_json=artifact_root is not None and not keys and (not postgres or repair_source is None),
+        linked_json=artifact_root is not None and not keys and (not postgres or len(repairs) <= 1),
         max_attempts=max_attempts,
     )
 
@@ -1986,7 +1986,7 @@ def _check_asset_selection(selection, selected):
         raise ValueError
 
 
-def _check_rerun(lineage, *, allow_recomputed, allow_objects, allow_object_repair):
+def _check_rerun(lineage, *, allow_recomputed, allow_objects, single_object_repair):
     required_fields = {
         "parent",
         "parent_revision",
@@ -2024,7 +2024,6 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects, allow_object_repai
             type(objects) is not dict or objects.keys() != {"outputs"}
             or type(objects["outputs"]) is not dict or not _task_selection(objects["outputs"])
             or "asset_selection" in lineage
-            or ("repair" in lineage and not allow_object_repair)
         ):
             raise ValueError
         codecs = {
@@ -2035,6 +2034,8 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects, allow_object_repai
             raise ValueError
     if "repair" in lineage:
         _check_repair(lineage["repair"], selected)
+        if codecs and single_object_repair and "tasks" in lineage["repair"]:
+            raise ValueError
     if "asset_selection" in lineage:
         _check_asset_selection(lineage["asset_selection"], selected)
     reused = lineage["reused"]
@@ -2150,7 +2151,7 @@ def _report(
                 raise ValueError
             _check_rerun(
                 report["rerun"], allow_recomputed=allow_artifacts, allow_objects=allow_objects,
-                allow_object_repair=not json_objects_only,
+                single_object_repair=json_objects_only,
             )
             return report
         fields = {"version", "tasks"}
@@ -2173,7 +2174,7 @@ def _report(
         if "rerun" in fields:
             linked_codecs = _check_rerun(
                 report["rerun"], allow_recomputed=allow_artifacts,
-                allow_objects=allow_objects, allow_object_repair=not json_objects_only,
+                allow_objects=allow_objects, single_object_repair=json_objects_only,
             )
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
@@ -3299,9 +3300,9 @@ def resume_linked(
     If artifacts were enabled, pass the same private artifact root used for
     the rerun. Unconfigured SQLite and dedicated PostgreSQL plans with
     built-in JSON codecs support this managed object reuse. Python-authored
-    SQLite targets can also use body-only
-    repairs that preserve all codec declarations. Required bytes are verified
-    before continuation.
+    targets can use body-only repairs that preserve all codec declarations;
+    PostgreSQL linked JSON supports one repaired task. Required bytes are
+    verified before continuation.
 
     Return the execution report with linked lineage, or raise
     LocalRunIncomplete with .report if any selected task has not succeeded.
@@ -3352,7 +3353,7 @@ def rerun(
     For a YAML parent, pass its exact original manifest as yaml as well
     as the exact Python implementation, including for dry runs. Select by task
     name only; YAML cannot be combined with asset seeds or repair. A YAML JSON
-    parent must be unconfigured SQLite and use the original local artifact root.
+    parent must be unconfigured and use the original local artifact root.
 
     With postgres=True, the native engine reads RUSTFLOW_POSTGRES_DSN for the
     parent. Pass dry_run=True or name a separate precreated, empty database on
@@ -3376,6 +3377,7 @@ def rerun(
     not producers selected only by assets or tasks added by expansion. Still
     pass the exact original file as source.
     The native engine verifies the edits are confined to the named task bodies.
+    PostgreSQL linked JSON allows only one named repair task.
     The repair lineage object has source_digest and either task for one name
     or tasks for two or more names, sorted by ASCII task name.
 

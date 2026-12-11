@@ -20,7 +20,7 @@ impl PostgresTasks {
         let accepted = |id: &InvocationId| accepted(&mut tx, &deployment, id);
         let graph = match link {
             Some(link) => {
-                validate(inputs.is_none() && link.objects.is_some() && link.repair.is_none())?;
+                validate(inputs.is_none() && link.objects.is_some())?;
                 OrdinaryAncestry::project_linked(
                     &deployment,
                     task,

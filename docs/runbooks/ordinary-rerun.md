@@ -119,7 +119,8 @@ flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
 ```
 
 For an unconfigured built-in JSON linked target on dedicated PostgreSQL,
-point the usual Unix-socket `RUSTFLOW_POSTGRES_DSN` at the target:
+including a Python body repair, point the usual Unix-socket
+`RUSTFLOW_POSTGRES_DSN` at the target:
 
 ```sh
 flow catalog ordinary-upstream --postgres "$TASK" "$ATTEMPT"
@@ -127,7 +128,7 @@ flow catalog ordinary-upstream --postgres "$TASK" "$ATTEMPT"
 
 PostgreSQL requires the active target incarnation and its sealed input map
 and parent receipts. This route does not cover PostgreSQL scalar or local-byte
-links, body repair, or restored targets.
+links or restored targets.
 
 The query opens only the target database, read-only. The parent database,
 the plan, the original and repaired source files, and CAS can all be offline.
@@ -161,23 +162,26 @@ socket database for planning and rerun. Use `--postgres --target-database
 RERUN_DB` to execute in a precreated empty database at the same endpoint.
 For `resume-linked --postgres`, point the DSN at that target. The retained
 link supplies the original codec plan and parent receipts without opening
-the parent. PostgreSQL linked JSON does not support source body repair or
-deployment restore.
+the parent. PostgreSQL linked JSON does not support deployment restore.
 
 This route also accepts `--yaml dag.yaml` (SDK `yaml="dag.yaml"`). Keep the
 exact original manifest and Python implementation for dry-run, execution,
-and linked resume.
+and linked resume. YAML does not support body repair.
 
-For a Python-authored SQLite DAG, if `B` needs a code fix, keep `dag.py` unchanged and put the body-only edit in
-`fixed.py`. Select `B` explicitly, including when selecting its descendants:
+For a Python-authored DAG on either backend, if `B` needs a code fix, keep
+`dag.py` unchanged and put the body-only edit in `fixed.py`. Select `B`
+explicitly, including when selecting its descendants:
 
 ```sh
 flow rerun dag.py --from-db original.sqlite --task B --include-downstream \
   --repair-task B --repair-source fixed.py --artifact-root /abs/private/cas --dry-run
 ```
 
-Replace `--dry-run` with `--db rerun.sqlite` to execute. For linked
-continuation, supply the same `fixed.py` with `--repair-source` as well as the
+On SQLite, replace `--dry-run` with `--db rerun.sqlite` to execute.
+On PostgreSQL, replace `--from-db original.sqlite` with `--postgres` and
+`--dry-run` with `--target-database RERUN_DB`. PostgreSQL linked JSON permits
+one named repair task. For linked continuation, supply the same `fixed.py`
+with `--repair-source` as well as the
 exact original `dag.py`. The repair changes the linked revision, not the
 accepted `A` receipt, its encoding, or the original run. Neither `A` nor
 independent `D` executes in this selection. Even a change to the JSON byte limit
@@ -400,12 +404,14 @@ and refusals do not import the DAG. The SQLite fixture also refuses mixed
 backend selectors without connecting to PostgreSQL.
 
 The dedicated PostgreSQL fixture uses the cached image and a private Unix
-socket. It verifies both Python and YAML linked JSON. It stops after B accepts,
-takes the parent offline, and proves C uses the new B without repeating it.
-It also checks that wrong source or codec pins, unavailable required bytes,
-and a missing retained object-plan row refuse without changing the target.
-After removing the source and CAS, it checks C's DATA ancestry through the
-target B and original A receipts and refuses missing or crossed sealed pins.
+socket. It verifies Python and YAML linked JSON, including a Python case
+where original B fails and a body-only fix creates a new B receipt. It
+stops after B accepts, takes the parent offline, and proves C uses the
+new B without repeating it. Changed input mappings, codec declarations,
+or pinned repair source, unavailable required bytes, and a missing
+retained object-plan row all refuse before execution. After removing the
+sources and CAS, the fixture checks C's DATA ancestry through the target B
+and original A receipts and refuses missing or crossed sealed pins.
 
 For a focused offline source check of the managed JSON journey without a wheel:
 

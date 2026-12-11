@@ -93,10 +93,11 @@ the linked revision at admission. Validation checks the source input digest,
 the selected/retained predecessor split, and the direct parent receipt against
 the corresponding retained commit and outcome. The reader reuses the target
 graph check, follows recomputed receipts in that revision, and stops at the
-sealed direct parent pins. SQLite Python body repairs preserve the named
-input maps and use the same read path; the repaired task's receipt belongs
-to the target revision. PostgreSQL checks the retained local JSON object
-plan and requires target receipts from the active incarnation. The parent
+sealed direct parent pins. Python body repairs on SQLite and dedicated
+PostgreSQL preserve the named input maps and use the same read path; the
+repaired task's receipt belongs to the target revision. PostgreSQL linked
+JSON permits one repair task, checks the retained local JSON object plan,
+and requires target receipts from the active incarnation. The parent
 database, source and CAS are not needed. Links lacking sealed input evidence
 cannot supply ancestry.
 

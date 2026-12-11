@@ -1027,12 +1027,12 @@ fn command() -> Result<u8> {
             workers,
             stop_after_attempt,
         } => {
-            let mut plan = Plan::read(io::stdin().lock())?;
+            let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
                 || !supports_linked_objects(&plan)
-                || (plan.has_objects() && !repair_tasks.is_empty())
+                || (plan.has_objects() && repair_tasks.len() > 1)
                 || (stop_after_attempt
                     && (target_database.is_none() || workers != 1 || !plan.has_objects()))
             {
@@ -1101,7 +1101,7 @@ fn command() -> Result<u8> {
             workers,
             stop_after_attempt,
         } => {
-            let mut plan = Plan::read_sqlite_linked(io::stdin().lock())?;
+            let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
@@ -1650,11 +1650,7 @@ fn resume_linked(
     workers: usize,
     root: Option<&Path>,
 ) -> Result<u8> {
-    let input = io::stdin().lock();
-    let mut plan = match backend {
-        Backend::Sqlite(_) => Plan::read_sqlite_linked(input)?,
-        Backend::Postgres => Plan::read(input)?,
-    };
+    let mut plan = Plan::read_linked(io::stdin().lock())?;
     if plan.has_all_done()
         || plan.has_extended_retry()
         || plan.has_deadlines()
