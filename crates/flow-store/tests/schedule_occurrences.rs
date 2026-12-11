@@ -1,11 +1,12 @@
 use flow_core::schedule::{
-    DailyCivilSchedule, DailyCivilSpec, PreparedSchedulePage, SCHEDULE_REQUEST_PREFIX,
-    SCHEDULE_TICK_KEY_PREFIX, ScheduleAdmission, ScheduleWake, TickDecision,
+    CivilCadence, DailyCivilSchedule, DailyCivilSpec, PreparedSchedulePage,
+    SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX, ScheduleAdmission, ScheduleWake,
+    TickDecision,
 };
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
-    identity::blob_digest,
+    identity::{blob_digest, sha256_bytes},
     native_task::{
         Cancellation, Completion, OutcomeStatus, Recovery, Rejection, TaskCommands, trigger_run_id,
     },
@@ -13,6 +14,7 @@ use flow_model::{
         CatalogTaskCut, MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
         TriggerRun,
     },
+    partition::window::WeekStart,
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore, TaskPlacement};
 use std::{
@@ -82,6 +84,86 @@ fn accepted(page: &PreparedSchedulePage) -> TriggerCursor {
         revision: page.evaluation.validated_next_revision().unwrap(),
         value: page.evaluation.next_cursor.clone(),
     }
+}
+
+#[test]
+fn weekly_cadence_binds_the_existing_request_and_cursor_frames_without_changing_daily_v1() {
+    let calendar = calendar(0);
+    let target = target(b"cadence");
+    let spec = DailyCivilSpec {
+        first_day: 3,
+        last_day: 10,
+        second_of_day: 0,
+        max_lateness_seconds: DAY as u32,
+    };
+    let daily =
+        DailyCivilSchedule::new("same", spec, &calendar, &target, LIMITS, &mut |_| Ok(())).unwrap();
+    let weekly = DailyCivilSchedule::with_cadence(
+        "same",
+        spec,
+        CivilCadence::Weekly {
+            weekday: WeekStart::Sunday,
+        },
+        &calendar,
+        &target,
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let target_digest = target.digest().unwrap();
+    let legacy = format!(
+        "rustflow/daily-civil-schedule/v1\0same\0{}\0{target_digest}\0{}\0{}\0{}\0{}",
+        calendar.contract_id(),
+        spec.first_day,
+        spec.last_day,
+        spec.second_of_day,
+        spec.max_lateness_seconds,
+    );
+    assert_eq!(*daily.pin(), sha256_bytes(legacy.as_bytes()));
+    let due = 3 * DAY;
+    let daily_page = page(
+        daily
+            .prepare(&TriggerCursor::default(), due, 1, &mut |_| Ok(()))
+            .unwrap(),
+    );
+    let mut raw = b"rustflow/daily-civil-cursor/v1\0".to_vec();
+    raw.extend_from_slice(daily.pin());
+    raw.extend_from_slice(&due.to_be_bytes());
+    raw.extend_from_slice(&3i64.to_be_bytes());
+    raw.push(2);
+    raw.extend_from_slice(&due.to_be_bytes());
+    assert_eq!(daily_page.evaluation.next_cursor, raw);
+    let weekly_page = page(
+        weekly
+            .prepare(&TriggerCursor::default(), due, 1, &mut |_| Ok(()))
+            .unwrap(),
+    );
+    let daily_request = &daily_page.evaluation.requests[0];
+    let weekly_request = &weekly_page.evaluation.requests[0];
+    assert_eq!(daily_request.key, weekly_request.key);
+    let mut payload = SCHEDULE_REQUEST_PREFIX.to_vec();
+    payload.extend_from_slice(daily.pin());
+    payload.extend_from_slice(&due.to_be_bytes());
+    payload.extend_from_slice(&due.to_be_bytes());
+    payload.extend_from_slice(target_digest.as_bytes());
+    assert_eq!(daily_request.payload, payload);
+    assert_ne!(daily_request.payload, weekly_request.payload);
+    assert_ne!(daily_page.evaluation.id, weekly_page.evaluation.id);
+    assert!(
+        weekly
+            .prepare(&accepted(&daily_page), due, 1, &mut |_| Ok(()))
+            .is_err()
+    );
+    assert!(
+        daily
+            .verify_occurrence_content(
+                &weekly_page.evaluation,
+                &weekly_request.key,
+                &mut |_| Ok(()),
+            )
+            .is_err()
+    );
+    assert!(weekly.day_request_key(4).is_err());
 }
 
 #[test]

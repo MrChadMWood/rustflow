@@ -149,6 +149,273 @@ def work():
         write_private(&path, &serde_json::to_vec(&sealed).unwrap());
         (path, sealed)
     }
+
+    fn launch_with_competitor(&self, profile: &Path, args: &[&str]) {
+        fs::write(self.scratch.0.join("block"), []).unwrap();
+        let mut launcher = self
+            .command("backfill-launch", profile, args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.scratch.0.join("blocked").exists() {
+            assert!(launcher.try_wait().unwrap().is_none() && Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            run(
+                &self.flow,
+                "schedule",
+                "backfill-launch",
+                profile,
+                args,
+                false
+            ),
+            "flow-local: DAILY_TASK_NOT_CLAIMABLE"
+        );
+        fs::write(self.scratch.0.join("release"), []).unwrap();
+        let output = launcher.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock weekly ordinary schedules"]
+fn wheel_installed_ordinary_weekly_retains_only_its_weekday_and_drains_in_order() {
+    let mut owner = Operator::new();
+    owner.base["trigger"] = json!("weekly-ordinary");
+    owner.base["first_day"] = json!(2);
+    owner.base["last_day"] = json!(17);
+    owner.base["horizon_end_utc"] = json!(25 * DAY);
+    owner.base["max_lateness_seconds"] = json!(0);
+    owner.base["cadence"] = json!({"kind":"weekly","weekday":"sunday"});
+    let profile = owner.profile("weekly-provision", owner.base.clone());
+    let cut = owner.provision(&profile);
+    let base = owner.pinned_profile("weekly-read", owner.base.clone(), &cut);
+    let mut daily = owner.base.clone();
+    daily.as_object_mut().unwrap().remove("cadence");
+    let daily = owner.pinned_profile("weekly-crossed-daily", daily, &cut);
+    run(
+        &owner.flow,
+        "schedule",
+        "provision-task",
+        &daily,
+        &[],
+        false,
+    );
+
+    let offline = ["plan.json", "inputs.json"].map(|name| {
+        let path = owner.scratch.0.join(name);
+        let away = path.with_extension("offline");
+        fs::rename(&path, &away).unwrap();
+        (path, away)
+    });
+    let evaluations = [3, 10, 17].map(|day| {
+        let mut profile = owner.base.clone();
+        profile["wake"] = json!({
+            "observed_utc":day * DAY, "page_days":16, "after_revision":0, "evaluation_limit":16
+        });
+        let path = owner.pinned_profile(&format!("weekly-wake-{day}"), profile, &cut);
+        owner.discard_reply("wake-once", &path, &["--evaluate-only"]);
+        let resolved = owner.call("resolve", &path, &[]);
+        assert_eq!(resolved["acceptance"]["status"], "retained");
+        assert_eq!(resolved["acceptance"]["result"]["observed_utc"], day * DAY);
+        assert_eq!(resolved["admission"]["status"], "inconclusive");
+        resolved["acceptance"]["result"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let pending = owner.call("pending", &base, &[]);
+    let keys = [3, 10, 17].map(|day| format!("schedule-tick-v1:{}", day * DAY));
+    assert_eq!(
+        pending["occurrences"],
+        json!([
+            {"evaluation_id":evaluations[0],"day":3,"request_key":keys[0]},
+            {"evaluation_id":evaluations[1],"day":10,"request_key":keys[1]},
+            {"evaluation_id":evaluations[2],"day":17,"request_key":keys[2]},
+        ])
+    );
+    let absent = format!("{}:2", evaluations[0]);
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-select",
+        &base,
+        &[&absent],
+        false,
+    );
+    let members = [
+        format!("{}:17", evaluations[2]),
+        format!("{}:3", evaluations[0]),
+        format!("{}:10", evaluations[1]),
+    ];
+    let (file, selection) = owner.select(&base, &members.each_ref().map(String::as_str));
+    let file = file.to_str().unwrap();
+    let pin = selection["pin"].as_str().unwrap();
+    run(&owner.flow, "schedule", "pending", &daily, &[], false);
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-launch",
+        &daily,
+        &[file, pin, "3"],
+        false,
+    );
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-launch",
+        &base,
+        &[file, pin, "3"],
+        false,
+    );
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run("weekly-ordinary", &keys[0])
+            .unwrap()
+            .is_none()
+    );
+    for (path, away) in &offline {
+        fs::rename(away, path).unwrap();
+    }
+    assert_eq!(
+        owner.inspect(&base, &evaluations[0], "2"),
+        json!({"kind":"not_scheduled","settled_utc":2 * DAY})
+    );
+    let skip = [file, pin, "10", "--reason", "Weekly maintenance"];
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-skip",
+        &daily,
+        &skip,
+        false,
+    );
+    assert_eq!(
+        owner.call("backfill-launch", &base, &[file, pin, "17"])["status"],
+        "waiting"
+    );
+    owner.discard_reply("backfill-launch", &base, &[file, pin, "3"]);
+    assert_eq!(
+        owner.call("backfill-launch", &base, &[file, pin, "17"])["status"],
+        "waiting"
+    );
+    owner.discard_reply("backfill-skip", &base, &skip);
+    let skipped = owner.call("backfill-skip", &base, &skip);
+    assert_eq!(skipped["reason"], "Weekly maintenance");
+    assert_eq!(skipped["request_key"], keys[1]);
+    owner.launch_with_competitor(&base, &[file, pin, "17"]);
+    for (path, away) in &offline {
+        fs::rename(path, away).unwrap();
+    }
+    let progress = owner.call("backfill-inspect", &base, &[file, pin]);
+    assert_eq!(progress["selection"], selection["selection"]);
+    assert_eq!(progress["progress"][0]["execution"]["returned"], false);
+    assert_eq!(progress["progress"][1]["execution"]["status"], "skipped");
+    assert_eq!(
+        progress["progress"][1]["execution"]["reason"],
+        "Weekly maintenance"
+    );
+    assert_eq!(progress["progress"][2]["execution"]["returned"], false);
+    assert_eq!(
+        owner.call("backfill-launch", &base, &[file, pin, "17"]),
+        progress["progress"][2]["execution"]
+    );
+    assert_eq!(owner.call("pending", &base, &[])["occurrences"], json!([]));
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run("weekly-ordinary", &keys[1])
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(2)
+    );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock weekly civil evidence"]
+fn wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff() {
+    const HAVANA: &[u8] =
+        include_bytes!("../../../../tests/fixtures/calendar/monthly/America_Havana.tzif");
+    const GAP_SETTLED: i64 = 1_710_048_600;
+    const EARLY_FOLD: i64 = 1_730_608_200;
+    const LATE_FOLD: i64 = 1_730_611_800;
+    let mut owner = Operator::new();
+    owner.base["tzif"] = json!(HAVANA);
+    owner.base["horizon_start_utc"] = json!(1_704_067_200);
+    owner.base["horizon_end_utc"] = json!(1_735_689_600);
+    owner.base["second_of_day"] = json!(1800);
+    owner.base["max_lateness_seconds"] = json!(3600);
+    owner.base["cadence"] = json!({"kind":"weekly","weekday":"sunday"});
+    for (trigger, day, observed, kind) in [
+        ("weekly-spring", 19_792, GAP_SETTLED, "civil_gap"),
+        ("weekly-fall", 20_030, LATE_FOLD, "occurrence"),
+        ("weekly-missed", 20_030, LATE_FOLD + 1, "missed_deadline"),
+    ] {
+        owner.base["trigger"] = json!(trigger);
+        owner.base["first_day"] = json!(day);
+        owner.base["last_day"] = json!(day);
+        let provision = owner.profile(trigger, owner.base.clone());
+        let cut = owner.provision(&provision);
+        let mut profile = owner.base.clone();
+        profile["wake"] = json!({
+            "observed_utc":observed, "page_days":1, "after_revision":0, "evaluation_limit":1
+        });
+        let profile = owner.pinned_profile(&format!("{trigger}-eval"), profile, &cut);
+        let wake = owner.call("wake-once", &profile, &["--evaluate-only"]);
+        let evaluation = wake["evaluation"]["id"].as_str().unwrap();
+        let decision = owner.inspect(&profile, evaluation, &day.to_string());
+        assert_eq!(decision["kind"], kind);
+        let selector = format!("{evaluation}:{day}");
+        if kind == "occurrence" {
+            assert_eq!(decision["due_utc"], EARLY_FOLD);
+            assert_eq!(decision["request_key"], "schedule-tick-v1:1730593800");
+            let (file, sealed) = owner.select(&profile, &[&selector]);
+            assert_eq!(sealed["selection"]["members"][0]["due_utc"], EARLY_FOLD);
+            let args = [
+                file.to_str().unwrap(),
+                sealed["pin"].as_str().unwrap(),
+                &day.to_string(),
+            ];
+            assert_eq!(
+                owner.call("backfill-launch", &profile, &args)["returned"],
+                false
+            );
+            let retained = owner
+                .read()
+                .lookup_trigger_evaluation(trigger, evaluation)
+                .unwrap()
+                .unwrap();
+            assert_eq!(retained.requests.len(), 1);
+        } else {
+            assert_eq!(
+                decision,
+                if kind == "civil_gap" {
+                    json!({"kind": kind, "settled_utc": GAP_SETTLED})
+                } else {
+                    json!({"kind": kind, "due_utc": EARLY_FOLD})
+                }
+            );
+            run(
+                &owner.flow,
+                "schedule",
+                "backfill-select",
+                &profile,
+                &[&selector],
+                false,
+            );
+            assert_eq!(
+                owner.call("pending", &profile, &[])["occurrences"],
+                json!([])
+            );
+        }
+    }
 }
 
 #[test]
@@ -772,33 +1039,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
     );
     // No wake admitted day four. The first launcher admits it and the
     // second cannot claim the same invocation while its body is running.
-    let block = owner.scratch.0.join("block");
-    fs::write(&block, []).unwrap();
-    let mut launcher = owner
-        .command("backfill-launch", &profile, &[file, pin, "4"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !owner.scratch.0.join("blocked").exists() {
-        assert!(launcher.try_wait().unwrap().is_none() && Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(
-        run(
-            &owner.flow,
-            "schedule",
-            "backfill-launch",
-            &profile,
-            &[file, pin, "4"],
-            false
-        ),
-        "flow-local: DAILY_TASK_NOT_CLAIMABLE"
-    );
-    fs::write(owner.scratch.0.join("release"), []).unwrap();
-    let output = launcher.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    owner.launch_with_competitor(&profile, &[file, pin, "4"]);
 
     fs::rename(
         owner.scratch.0.join("plan.json"),

@@ -579,6 +579,9 @@ fn inspect_day(
         TickDecision::MissedDeadline { due_utc } => {
             json!({"kind":"missed_deadline", "due_utc":due_utc})
         }
+        TickDecision::NotScheduled { settled_utc } => {
+            json!({"kind":"not_scheduled", "settled_utc":settled_utc})
+        }
         TickDecision::Request { due_utc } => {
             let request = schedule.occurrence_request(&schedule.day_request_key(day)?, charge)?;
             let occurrence = PendingScheduleOccurrence {

@@ -82,6 +82,15 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     });
     let path = write_profile("batch-profile.json", &batch);
     let schedule = |mode, profile: &Path, ok| run(engine, group, mode, profile, &[], ok);
+    let mut weekly_capture = batch.clone();
+    weekly_capture["cadence"] = json!({"kind":"weekly","weekday":"friday"});
+    let weekly_capture = write_profile("unsupported-weekly-capture.json", &weekly_capture);
+    assert!(
+        schedule("provision-batch", &weekly_capture, false)
+            .as_str()
+            .unwrap()
+            .ends_with("INVALID_DAILY_OPERATOR_CONFIG")
+    );
     schedule("provision-empty", &path, false);
     let provisioned = schedule("provision-batch", &path, true);
     assert_eq!(provisioned["status"], "provisioned");

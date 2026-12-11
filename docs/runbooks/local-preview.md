@@ -1028,6 +1028,38 @@ the pinned plan and inputs; skip and inspection can run with both offline.
 The selection is scoped to the active incarnation. It cannot cancel work,
 clear holds, regenerate evaluations, or rerun completed days.
 
+#### Schedule one weekday for an ordinary SQLite task
+
+Add `cadence` to the ordinary scalar `ordinary_root` profile before
+`flow schedule provision-task "$profile"`:
+
+```json
+"cadence": {"kind":"weekly", "weekday":"sunday"}
+```
+
+Choose one weekday name, `monday` through `sunday`. Omitting `cadence` or
+setting `{"kind":"daily"}` keeps the exact existing daily registration.
+Weekly pins the weekday separately, together with the inclusive epoch-day
+range, `second_of_day`, cutoff and calendar. A daily or different-weekday
+profile cannot reopen that registration or launch a sealed selection.
+
+The same bounded owner commands apply: `wake-once --evaluate-only`
+with the exact provisioned target pins, `resolve`, `pending`, and the
+existing `backfill-select`, `backfill-inspect`, `backfill-launch` and
+`backfill-skip` commands. Up to 16 **civil days** fit in the ordinary profile
+and non-occurrence days still count against `page_days`. An accepted page
+reports those days as `not_scheduled` in `inspect-day`, with the conservative
+`settled_utc` bound and no request. Only requests on the selected weekday
+can enter the queue or a backfill. The same cutoff and civil-time rules
+apply: a selected weekday in a gap reports `civil_gap`; a fold has one
+request at the earlier UTC instant, even when the wake occurs at the later
+instant. A late wake outside the earlier instant's deadline produces a
+`missed_deadline` instead. Pending weeks drain oldest first through the
+ordinary native claim. Inspecting or reopening evidence never wakes work.
+
+This mode is for stock ordinary scalar SQLite tasks. Typed capture and
+PostgreSQL schedules remain daily on their existing routes.
+
 #### Backfill one exact stock orders capture
 
 The same selection commands also support one retained request from a

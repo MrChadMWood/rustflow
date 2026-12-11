@@ -1,4 +1,4 @@
-//! Pure, externally woken preparation for one bounded daily civil schedule.
+//! Pure, externally woken preparation for one bounded civil schedule.
 //! Only native trigger acceptance can make a prepared page durable.
 
 use flow_model::{
@@ -9,7 +9,7 @@ use flow_model::{
     native_trigger::{
         CatalogTaskCut, MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest,
     },
-    partition::window::{LocalGrain, LocalWindow},
+    partition::window::{LocalGrain, LocalWindow, WeekStart},
 };
 
 const DAY: i64 = 86_400;
@@ -52,11 +52,31 @@ pub struct DailyCivilSpec {
     pub max_lateness_seconds: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum CivilCadence {
+    #[default]
+    Daily,
+    Weekly {
+        weekday: WeekStart,
+    },
+}
+
+impl CivilCadence {
+    fn schedules(self, day: i64) -> bool {
+        match self {
+            Self::Daily => true,
+            Self::Weekly { weekday } => day.rem_euclid(7) == weekday.epoch_day_offset(),
+        }
+    }
+}
+
 /// Immutable binding built from trusted schedule registration inputs, never
 /// from an occurrence payload. This is not a deployment authorization record.
 pub struct DailyCivilSchedule<'a> {
     trigger: &'a str,
     spec: DailyCivilSpec,
+    cadence: CivilCadence,
     calendar: &'a PinnedCalendar,
     min_offset: i64,
     pin: [u8; 32],
@@ -69,6 +89,7 @@ pub enum TickDecision {
     Request { due_utc: i64 },
     MissedDeadline { due_utc: i64 },
     CivilGap { settled_utc: i64 },
+    NotScheduled { settled_utc: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +183,26 @@ impl<'a> DailyCivilSchedule<'a> {
         limits: Limits,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
+        Self::with_cadence(
+            trigger,
+            spec,
+            CivilCadence::Daily,
+            calendar,
+            target,
+            limits,
+            charge,
+        )
+    }
+
+    pub fn with_cadence(
+        trigger: &'a str,
+        spec: DailyCivilSpec,
+        cadence: CivilCadence,
+        calendar: &'a PinnedCalendar,
+        target: &CatalogTaskCut,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         if !valid_key(trigger) || i64::from(spec.second_of_day) >= DAY {
             return Err(Error("INVALID_DAILY_SCHEDULE"));
         }
@@ -192,8 +233,17 @@ impl<'a> DailyCivilSchedule<'a> {
         // The IDs/keys have bounded ASCII grammars without NULs.
         charge(1024)?;
         let target_digest = target.digest().ok_or(Error("INVALID_SCHEDULE_TARGET"))?;
+        // Preserve the exact daily v1 descriptor. Weekly pins a different
+        // domain and a weekday, even for a range containing just one date.
+        let domain = match cadence {
+            CivilCadence::Daily => "rustflow/daily-civil-schedule/v1".into(),
+            CivilCadence::Weekly { weekday } => format!(
+                "rustflow/weekly-civil-schedule/v1\0{}",
+                weekday.epoch_day_offset()
+            ),
+        };
         let descriptor = format!(
-            "rustflow/daily-civil-schedule/v1\0{trigger}\0{}\0{target_digest}\0{}\0{}\0{}\0{}",
+            "{domain}\0{trigger}\0{}\0{target_digest}\0{}\0{}\0{}\0{}",
             calendar.contract_id(),
             spec.first_day,
             spec.last_day,
@@ -203,6 +253,7 @@ impl<'a> DailyCivilSchedule<'a> {
         Ok(Self {
             trigger,
             spec,
+            cadence,
             calendar,
             min_offset: i64::from(min_offset),
             pin: sha256_bytes(descriptor.as_bytes()),
@@ -213,6 +264,10 @@ impl<'a> DailyCivilSchedule<'a> {
 
     pub fn trigger(&self) -> &str {
         self.trigger
+    }
+
+    pub fn cadence(&self) -> CivilCadence {
+        self.cadence
     }
 
     pub fn target(&self) -> &CatalogTaskCut {
@@ -319,7 +374,8 @@ impl<'a> DailyCivilSchedule<'a> {
     }
 
     /// Verify the exact retained page and read one civil day's decision. In
-    /// particular, only an explicit missed day or civil gap proves absence.
+    /// particular, missed deadlines, civil gaps and off-cadence days
+    /// are explicit evidence that this evaluation produced no request.
     pub fn verify_day(
         &self,
         evaluation: &TriggerEvaluation,
@@ -339,11 +395,15 @@ impl<'a> DailyCivilSchedule<'a> {
             0 => Ok(TickDecision::CivilGap { settled_utc: time }),
             1 => Ok(TickDecision::MissedDeadline { due_utc: time }),
             2 => Ok(TickDecision::Request { due_utc: time }),
+            3 => Ok(TickDecision::NotScheduled { settled_utc: time }),
             _ => Err(mismatch),
         }
     }
 
     pub fn day_request_key(&self, day: i64) -> Result<String, Error> {
+        if !self.cadence.schedules(day) {
+            return Err(Error("INVALID_SCHEDULE_OCCURRENCE"));
+        }
         let local = local_seconds(day, self.spec.second_of_day)?;
         Ok(format!("{SCHEDULE_TICK_KEY_PREFIX}{local}"))
     }
@@ -417,14 +477,18 @@ impl<'a> DailyCivilSchedule<'a> {
         next_cursor.extend_from_slice(&first_day.to_be_bytes());
         for day in (first_day..=self.spec.last_day).take(page_days) {
             let local = local_seconds(day, self.spec.second_of_day)?;
-            // The calendar returns every UTC candidate in ascending order.
-            // This schedule's explicit fold rule chooses the first only.
-            let candidates = self.calendar.resolve_local(local, charge)?;
-            let due_utc = candidates.first().copied();
+            let scheduled = self.cadence.schedules(day);
+            let due_utc = if scheduled {
+                // The calendar returns every UTC candidate in ascending order.
+                // This schedule's explicit fold rule chooses the first only.
+                self.calendar.resolve_local(local, charge)?.first().copied()
+            } else {
+                None
+            };
             let eligible_at_utc = match due_utc {
                 Some(due) => due,
-                // A proven gap has no occurrence. Settle it only once every
-                // possible offset would put this local label at/before the cut.
+                // A gap or off-cadence day has no occurrence. Settle the day
+                // when every offset puts its local label at/before the cut.
                 None => local
                     .checked_sub(self.min_offset)
                     .ok_or(Error("INVALID_SCHEDULE_RANGE"))?,
@@ -436,6 +500,12 @@ impl<'a> DailyCivilSchedule<'a> {
                 break;
             }
             let (tag, decision) = match due_utc {
+                None if !scheduled => (
+                    3,
+                    TickDecision::NotScheduled {
+                        settled_utc: eligible_at_utc,
+                    },
+                ),
                 None => (
                     0,
                     TickDecision::CivilGap {
@@ -507,14 +577,17 @@ impl<'a> DailyCivilSchedule<'a> {
         let (accepted_cut, start, entries) = self.page_fields(&cursor.value)?;
         charge(cursor.value.len() - CURSOR.len())?;
         let mut prior = None;
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
             let instant = read_i64(&entry[1..]);
             let late = i128::from(accepted_cut) - i128::from(instant)
                 > i128::from(self.spec.max_lateness_seconds);
-            if !matches!((entry[0], late), (0, _) | (1, true) | (2, false))
-                || instant > accepted_cut
-                || prior.is_some_and(|p| instant <= p)
-            {
+            let day = start + index as i64;
+            let valid_tag = if self.cadence.schedules(day) {
+                matches!((entry[0], late), (0, _) | (1, true) | (2, false))
+            } else {
+                entry[0] == 3
+            };
+            if !valid_tag || instant > accepted_cut || prior.is_some_and(|p| instant <= p) {
                 return Err(invalid);
             }
             prior = Some(instant);

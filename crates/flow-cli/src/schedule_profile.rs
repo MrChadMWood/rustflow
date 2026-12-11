@@ -1,6 +1,8 @@
 //! Shared parser for the owner-private v1 schedule profile.
 use crate::private_operator_config::{read_private_config, validate_private_database};
-use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS};
+use flow_core::schedule::{
+    CivilCadence, DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
+};
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
@@ -32,6 +34,8 @@ pub(crate) struct Config {
     last_day: i64,
     second_of_day: u32,
     max_lateness_seconds: u32,
+    #[serde(default)]
+    cadence: CivilCadence,
     tzif: Vec<u8>,
     horizon_start_utc: i64,
     horizon_end_utc: i64,
@@ -119,6 +123,7 @@ impl Config {
             || !valid_key(&config.incarnation)
             || config.tzif.len() > LIMITS.bytes
             || config.inputs.is_some() != config.output_contract.is_some()
+            || (config.cadence != CivilCadence::Daily && config.ordinary_root.is_none())
             || (config.inputs.is_none()
                 && config.request_key().is_none()
                 && config.ordinary_root.is_none())
@@ -220,7 +225,7 @@ impl Config {
                 output_contract: self.output_contract.clone().ok_or(INVALID)?,
             }
         };
-        let schedule = DailyCivilSchedule::new(
+        let schedule = DailyCivilSchedule::with_cadence(
             &self.trigger,
             DailyCivilSpec {
                 first_day: self.first_day,
@@ -228,6 +233,7 @@ impl Config {
                 second_of_day: self.second_of_day,
                 max_lateness_seconds: self.max_lateness_seconds,
             },
+            self.cadence,
             calendar,
             &target,
             LIMITS,

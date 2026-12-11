@@ -591,6 +591,7 @@ fn require_schedule_cut(
     tx: &mut Transaction<'_>,
     schedule: &DailyCivilSchedule<'_>,
 ) -> Result<(), Error> {
+    validate(schedule.cadence() == flow_core::schedule::CivilCadence::Daily)?;
     let cut = read_cut(tx, schedule.target_digest())?.ok_or(Rejection::Stale)?;
     if &cut != schedule.target() || materialization::is_late_pin(&cut.output_contract) {
         return Err(Rejection::Conflict.into());

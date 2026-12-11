@@ -1,4 +1,4 @@
-"""Exercise the installed daily queue, sparse backfill and sparse capture."""
+"""Exercise the installed daily and weekly queues, backfill and daily capture."""
 
 import argparse
 import os
@@ -32,6 +32,13 @@ def main():
                     "wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members",
                     "wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains",
                     "wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch",
+                ),
+            ),
+            (
+                "wheel_installed_ordinary_weekly",
+                (
+                    "wheel_installed_ordinary_weekly_retains_only_its_weekday_and_drains_in_order",
+                    "wheel_installed_ordinary_weekly_proves_gap_fold_and_cutoff",
                 ),
             ),
             (

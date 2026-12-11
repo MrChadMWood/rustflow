@@ -220,6 +220,7 @@ fn evidence(
     {
         TickDecision::MissedDeadline { due_utc } => Reason::MissedDeadline { due_utc },
         TickDecision::CivilGap { settled_utc } => Reason::CivilGap { settled_utc },
+        TickDecision::NotScheduled { .. } => return Err(Rejection::Conflict.into()),
         TickDecision::Request { .. } => {
             let key = schedule
                 .day_request_key(day)

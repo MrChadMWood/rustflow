@@ -7,8 +7,9 @@ use super::{
 };
 use crate::schedule_wake::{DailyWakeStore, PreparedWake};
 use flow_core::schedule::{
-    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,
-    PendingSchedulePage, ScheduleAdmission, admission_evidence, reserves_schedule_delivery,
+    CivilCadence, DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
+    PendingScheduleOccurrence, PendingSchedulePage, ScheduleAdmission, admission_evidence,
+    reserves_schedule_delivery,
 };
 use flow_model::{
     identity::blob_digest, native_task::trigger_run_id, native_trigger::CatalogTaskCut,
@@ -58,8 +59,8 @@ mod scheduled_batch;
 pub(super) mod scheduled_capture;
 
 impl SqliteTaskStore {
-    /// Resolve one exact member of a stock daily selection. Missed
-    /// deadlines and civil gaps have no request and cannot enter a selection.
+    /// Resolve one exact member of a stock civil selection. Off-cadence days,
+    /// missed deadlines and civil gaps have no request.
     pub fn inspect_daily_backfill_member(
         &self,
         schedule: &DailyCivilSchedule<'_>,
@@ -1061,7 +1062,10 @@ fn require_schedule_cut(
     schedule: &DailyCivilSchedule<'_>,
 ) -> Result<CatalogTaskCut> {
     let cut = read_cut(tx, schedule.target_digest())?.ok_or(Rejection::Stale)?;
-    if &cut != schedule.target() || super::super::late_report::is_pin(&cut.output_contract) {
+    if &cut != schedule.target()
+        || super::super::late_report::is_pin(&cut.output_contract)
+        || (schedule.cadence() != CivilCadence::Daily && !disposition::ordinary_scalar(&cut))
+    {
         return Err(Rejection::Conflict.into());
     }
     Ok(cut)

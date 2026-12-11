@@ -9,7 +9,8 @@ pub enum LocalGrain {
 }
 
 /// The local midnight that starts a week. No implicit ISO default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum WeekStart {
     Monday,
     Tuesday,
@@ -18,6 +19,21 @@ pub enum WeekStart {
     Friday,
     Saturday,
     Sunday,
+}
+
+impl WeekStart {
+    /// Weekday residue on the civil epoch-day axis (1970-01-01 was Thursday).
+    pub fn epoch_day_offset(self) -> i64 {
+        match self {
+            Self::Thursday => 0,
+            Self::Friday => 1,
+            Self::Saturday => 2,
+            Self::Sunday => 3,
+            Self::Monday => 4,
+            Self::Tuesday => 5,
+            Self::Wednesday => 6,
+        }
+    }
 }
 
 impl LocalGrain {
@@ -52,15 +68,7 @@ impl LocalWindow {
     /// This is a data-only constructor, not a wire grain or schedule rule.
     pub fn containing_week(week_start: WeekStart, anchor: i64) -> Result<Self, Error> {
         const DAY: i128 = 86400;
-        let weekday_from_epoch = match week_start {
-            WeekStart::Thursday => 0,
-            WeekStart::Friday => 1,
-            WeekStart::Saturday => 2,
-            WeekStart::Sunday => 3,
-            WeekStart::Monday => 4,
-            WeekStart::Tuesday => 5,
-            WeekStart::Wednesday => 6,
-        };
+        let weekday_from_epoch = i128::from(week_start.epoch_day_offset());
         let day = i128::from(anchor).div_euclid(DAY);
         let start = (day - (day - weekday_from_epoch).rem_euclid(7)) * DAY;
         Ok(Self {
