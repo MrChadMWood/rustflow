@@ -117,7 +117,7 @@ impl SqliteTaskStore {
         }
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
         let parent_revision = read.revision.ok_or(CommandError::Format)?;
-        let mut plan = plan_selection(
+        let mut plan = plan_preview_rerun(
             &self.deployment,
             &parent_revision,
             source,
@@ -129,7 +129,14 @@ impl SqliteTaskStore {
             |id, bundle| pin_success(&tx, id, bundle).map_err(PreviewRerunError::from),
         )?;
         if let Some(bindings) = read.inputs {
-            plan.supplied_inputs = Some(capture_supplied_inputs(&tx, &plan, bindings)?);
+            plan.capture_supplied_inputs(
+                bindings,
+                |commit| -> std::result::Result<_, PreviewRerunError> {
+                    Ok(lookup(&tx, &self.deployment.namespace, commit)?
+                        .ok_or(CommandError::Format)?
+                        .completion)
+                },
+            )?;
         }
         plan.validate()?;
         tx.commit().map_err(CommandError::from)?;
@@ -147,30 +154,6 @@ impl SqliteTaskStore {
 /// metadata only; recomputed artifact successes are history, not target inputs.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
-    parent: &Deployment,
-    parent_revision: &str,
-    source: &[PreviewSubmission<'_>],
-    snapshots: &[TaskSnapshot],
-    selected: &[String],
-    include_downstream: bool,
-    include_upstream: bool,
-    pin_success: impl FnMut(&InvocationId, &ResultBundle) -> std::result::Result<PreviewRetained, E>,
-) -> std::result::Result<PreviewRerun, E> {
-    plan_selection(
-        parent,
-        parent_revision,
-        source,
-        snapshots,
-        selected,
-        include_downstream,
-        include_upstream,
-        None,
-        pin_success,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn plan_selection<E: From<PreviewRerunError>>(
     parent: &Deployment,
     parent_revision: &str,
     source: &[PreviewSubmission<'_>],
@@ -316,33 +299,33 @@ fn plan_selection<E: From<PreviewRerunError>>(
     })
 }
 
-fn capture_supplied_inputs(
-    tx: &Connection,
-    plan: &PreviewRerun,
-    mut parent_bindings: OrdinaryInputBindings,
-) -> Result<PreviewLinkedInputs> {
-    let mut bindings = OrdinaryInputBindings::new();
-    let mut parent_receipts = BTreeMap::new();
-    for task in &plan.tasks {
-        let inputs = parent_bindings
-            .remove(&task.name)
-            .ok_or(CommandError::Format)?;
-        for name in inputs.values() {
-            if let Some(retained) = task.retained.get(name) {
-                // read_preview_with_inputs already verified the exact
-                // acceptance, including its historical deployment and bundle.
-                let completion = lookup(tx, &plan.parent.namespace, &retained.commit)?
-                    .ok_or(CommandError::Format)?
-                    .completion;
-                parent_receipts.insert(name.clone(), completion);
+impl PreviewRerun {
+    /// Retain the verified named bindings and exact parent receipts from the
+    /// same snapshot used for planning. This adds no execution authority.
+    pub fn capture_supplied_inputs<E: From<PreviewRerunError>>(
+        &mut self,
+        mut parent_bindings: OrdinaryInputBindings,
+        mut receipt: impl FnMut(&str) -> std::result::Result<Completion, E>,
+    ) -> std::result::Result<(), E> {
+        let mut bindings = OrdinaryInputBindings::new();
+        let mut parent_receipts = BTreeMap::new();
+        for task in &self.tasks {
+            let inputs = parent_bindings
+                .remove(&task.name)
+                .ok_or_else(|| PreviewRerunError::from(CommandError::Format))?;
+            for name in inputs.values() {
+                if let Some(retained) = task.retained.get(name) {
+                    parent_receipts.insert(name.clone(), receipt(&retained.commit)?);
+                }
             }
+            bindings.insert(task.name.clone(), inputs);
         }
-        bindings.insert(task.name.clone(), inputs);
+        self.supplied_inputs = Some(PreviewLinkedInputs {
+            bindings,
+            parent_receipts,
+        });
+        Ok(())
     }
-    Ok(PreviewLinkedInputs {
-        bindings,
-        parent_receipts,
-    })
 }
 
 fn success(state: &TaskState) -> Option<&ResultBundle> {

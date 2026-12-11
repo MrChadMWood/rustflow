@@ -350,9 +350,18 @@ impl PreviewRerun {
     }
 
     pub fn invocations(&self) -> Result<Vec<Invocation>> {
+        self.invocations_with_object_contract(ObjectPlan::digest)
+    }
+
+    /// Bind the same linked invocation identities to the backend's native
+    /// object output contract. Scalar and legacy-byte links keep their pins.
+    pub fn invocations_with_object_contract(
+        &self,
+        object_contract: impl FnOnce(&ObjectPlan) -> String,
+    ) -> Result<Vec<Invocation>> {
         let revision = self.revision()?;
         let output_contract = if let Some(objects) = &self.objects {
-            objects.digest()
+            object_contract(objects)
         } else if self.artifacts {
             artifact_output_contract()
         } else {

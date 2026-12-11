@@ -134,9 +134,6 @@ def check_scope(case):
         ("rerun", [*rerun, "--repair-source", python, "--repair-task", "z_consumer"],
          "YAML execution does not support repair"),
     ]
-    if case.pg:
-        error = "linked output_codec requires SQLite built-in JSON"
-        refused.extend([("resume-linked", case.execution, error), ("rerun", rerun, error)])
     for verb, args, error in refused:
         assert not case.cli(
             "unsupported YAML JSON composition", verb, *args, code=2, error=error,

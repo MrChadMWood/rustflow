@@ -19,7 +19,7 @@ impl PostgresTasks {
         validate_link(link)?;
         let bytes = serde_json::to_vec(link).map_err(|_| Rejection::Invalid)?;
         validate(bytes.len() <= MAX_LINK_BYTES as usize)?;
-        let invocations = link.invocations().map_err(|_| Rejection::Invalid)?;
+        let invocations = target_invocations(link).map_err(|_| Rejection::Invalid)?;
         let tasks = submissions(link, &invocations)?;
 
         let mut tx = transaction(&mut client)?;
@@ -31,18 +31,11 @@ impl PostgresTasks {
                 plan bytea NOT NULL CHECK (octet_length(plan) BETWEEN 1 AND {MAX_LINK_BYTES})
             )"
         ))?;
-        for task in tasks {
-            if !placement::submit_bound_in(
-                &mut tx,
-                task.invocation,
-                None,
-                task.predecessors,
-                None,
-                None,
-                Some(placement::CompletionPin::PreviewRetry(task.retry)),
-            )? {
-                return Err(Error::Invariant);
-            }
+        if let Some(objects) = &link.objects {
+            ordinary_object::ObjectPlanPins::linked_local_json(&deployment, &tasks, objects)?
+                .insert(&mut tx, &BTreeMap::new())?;
+        } else {
+            insert_plan(&mut tx, &tasks, &BTreeMap::new())?;
         }
         if tx.execute(
             "INSERT INTO flow_native_v1.preview_rerun_link (plan) VALUES ($1)",
@@ -61,7 +54,7 @@ impl PostgresTasks {
     /// Read the historical link without touching the parent or changing task
     /// state. Return it only if it reconstructs the exact target graph and pins.
     pub fn local_preview_rerun_link(&self) -> Result<Option<PreviewRerun>, Error> {
-        self.inspect_preview(read_validated_link)
+        self.inspect_preview(|tx| read_validated_link(tx))
     }
 
     /// Verify the attached active deployment, retained link for the exact parent
@@ -107,12 +100,27 @@ impl PostgresTasks {
     }
 }
 
-pub(super) fn read_validated_link(tx: &mut Transaction<'_>) -> Result<Option<PreviewRerun>, Error> {
+pub(super) fn read_validated_link(
+    tx: &mut impl TransactionSql,
+) -> Result<Option<PreviewRerun>, Error> {
     let Some(link) = read_link(tx)? else {
         return Ok(None);
     };
-    let invocations = link.invocations().map_err(|_| Error::Invariant)?;
+    let invocations = target_invocations(&link).map_err(|_| Error::Invariant)?;
     let tasks = submissions(&link, &invocations).map_err(|_| Error::Invariant)?;
+    let retained = ordinary_object::read_for_namespace(tx, &link.parent.namespace)?;
+    let object_pins_match = match (&link.objects, retained) {
+        (None, None) => true,
+        (Some(objects), Some(plan)) => {
+            plan.local_cas()
+                && plan.revision == invocations[0].id.revision
+                && &plan.objects == objects
+        }
+        _ => false,
+    };
+    if !object_pins_match {
+        return Err(Error::Invariant);
+    }
     let expected = tasks.len() as i64;
     // Check the graph's closed world and bound the pins before reading
     // them into Rust. Task progress does not change these declarations.
@@ -246,11 +254,17 @@ pub(super) fn read_link(tx: &mut impl TransactionSql) -> Result<Option<PreviewRe
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
-    validate(link.objects.is_none())?;
+    validate(link.objects.is_none() || link.repair.is_none())?;
     // The shared manifest validates the mode, retained and recomputed records,
     // and the selected repair task and its source digest.
     let revision = link.revision().map_err(|_| Rejection::Invalid)?;
     validate(revision != link.parent_revision)
+}
+
+fn target_invocations(
+    link: &PreviewRerun,
+) -> Result<Vec<Invocation>, flow_store::native_task::CommandError> {
+    link.invocations_with_object_contract(PostgresTasks::local_json_output_contract)
 }
 
 fn submissions<'a>(
@@ -267,6 +281,8 @@ fn submissions<'a>(
         })
         .collect::<Vec<_>>();
     validate_preview_plan(&tasks)?;
-    validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
+    if link.objects.is_none() {
+        validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
+    }
     Ok(tasks)
 }

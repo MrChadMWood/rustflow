@@ -503,16 +503,21 @@ fn read_tasks_at(
     now: i64,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
+    let linked = rerun_target::check_link_presence(tx)?;
     if (head.is_some() && objects.is_some_and(|plan| !plan.local_cas()))
-        || ((head.is_some() || objects.is_some()) && has_link(tx)?)
+        || (head.is_some() && linked)
     {
         return Err(Error::Invariant);
+    }
+    if linked && objects.is_some() {
+        // A linked graph may omit codec producers. Only its checked manifest
+        // can justify the full source descriptor on this selected graph.
+        rerun_target::read_validated_link(tx)?.ok_or(Error::Invariant)?;
     }
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
-    let unconfigured_scalar =
-        head.is_none() && objects.is_none() && !rerun_target::check_link_presence(tx)?;
+    let unconfigured_scalar = head.is_none() && objects.is_none() && !linked;
     let rows = tx.query(
         include_str!("local_preview.sql"),
         &[
@@ -689,13 +694,14 @@ fn read_tasks_at(
         });
     }
     if !matched
-        || objects.is_some_and(|plan| {
-            !plan
-                .objects
-                .outputs
-                .keys()
-                .all(|name| tasks.iter().any(|task| task.name == *name))
-        })
+        || (!linked
+            && objects.is_some_and(|plan| {
+                !plan
+                    .objects
+                    .outputs
+                    .keys()
+                    .all(|name| tasks.iter().any(|task| task.name == *name))
+            }))
     {
         return Err(Error::Invariant);
     }

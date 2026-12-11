@@ -240,6 +240,7 @@ enum Args {
         artifact_root: Option<PathBuf>,
         python: PathBuf,
         workers: usize,
+        stop_after_attempt: bool,
     },
     Execute {
         mode: Mode,
@@ -529,7 +530,7 @@ impl Args {
         while let Some(flag) = args.next() {
             let mut value = || args.next().filter(|v| !v.is_empty()).ok_or(Error::Usage);
             match flag.to_str() {
-                Some("--max-attempts") if !postgres && !stop_after_attempt && value()? == "1" => {
+                Some("--max-attempts") if !stop_after_attempt && value()? == "1" => {
                     stop_after_attempt = true;
                 }
                 Some("--artifact-root") if artifact_root.is_none() => {
@@ -608,6 +609,7 @@ impl Args {
                 artifact_root,
                 python: python.ok_or(Error::Usage)?,
                 workers: workers.ok_or(Error::Usage)?,
+                stop_after_attempt,
             });
         }
         Ok(Self::Rerun {
@@ -1023,12 +1025,16 @@ fn command() -> Result<u8> {
             artifact_root,
             python,
             workers,
+            stop_after_attempt,
         } => {
             let mut plan = Plan::read(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
-                || plan.has_objects()
+                || !supports_linked_objects(&plan)
+                || (plan.has_objects() && !repair_tasks.is_empty())
+                || (stop_after_attempt
+                    && (target_database.is_none() || workers != 1 || !plan.has_objects()))
             {
                 return Err(Error::Contract);
             }
@@ -1040,7 +1046,7 @@ fn command() -> Result<u8> {
             let repaired = plan.repair_source.take();
             let repair = rerun_repair(&repair_tasks, repaired.as_deref())?;
             let selected = asset_seeds(&plan, selected, &assets)?;
-            let original = Graph::new(&plan)?;
+            let original = Graph::new_postgres_local_json(&plan)?;
             let source_endpoint = SocketEndpoint::from_env()?;
             let target_endpoint = target_database
                 .as_deref()
@@ -1050,15 +1056,20 @@ fn command() -> Result<u8> {
             if source.local_preview_placement_revision()?.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
-            let mut link = source.prepare_local_preview_rerun_with_selection(
+            let mut link = source.prepare_local_preview_selection(
                 &original.submissions(),
                 &selected,
                 include_downstream,
                 include_upstream,
+                original.objects.as_ref(),
             )?;
             link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
-            let graph = original.selected(&link, repair, cas.as_ref())?;
+            let mut graph = original.selected(&link, repair, cas.as_ref())?;
+            graph.stop_after_attempt = stop_after_attempt;
+            if graph.objects.is_some() {
+                preflight_linked_objects(&graph, &[], cas.as_ref())?;
+            }
             let Some(endpoint) = target_endpoint else {
                 write_response(&DryRunReport {
                     version: 1,
@@ -1648,7 +1659,6 @@ fn resume_linked(
         || plan.has_extended_retry()
         || plan.has_deadlines()
         || !supports_linked_objects(&plan)
-        || (plan.has_objects() && matches!(backend, Backend::Postgres))
     {
         return Err(Error::Contract);
     }
@@ -1664,6 +1674,7 @@ fn resume_linked(
             python,
             workers,
             &plan,
+            &Graph::new(&plan)?,
             repaired.as_deref(),
             cas.as_ref(),
             |deployment| store::open_sqlite_worker(&db, deployment),
@@ -1675,6 +1686,7 @@ fn resume_linked(
                 python,
                 workers,
                 &plan,
+                &Graph::new_postgres_local_json(&plan)?,
                 repaired.as_deref(),
                 cas.as_ref(),
                 |deployment| endpoint.open_worker(deployment),
@@ -1694,11 +1706,13 @@ fn supports_linked_objects(plan: &Plan) -> bool {
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn continue_linked<S: PreviewStore + Send>(
     target: S,
     python: &Path,
     workers: usize,
     plan: &Plan,
+    original: &Graph<'_>,
     edited: Option<&str>,
     cas: Option<&LocalArtifacts>,
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
@@ -1707,7 +1721,6 @@ where
     Error: From<S::Error>,
 {
     let parent_revision = plan.digest()?;
-    let original = Graph::new(plan)?;
     let link = target
         .verify_local_preview_linked_resume(&parent_revision)
         .map_err(|_| Error::LinkedResumeMismatch)?;
@@ -2254,7 +2267,9 @@ impl<'a> Graph<'a> {
         let entries = link
             .tasks
             .iter()
-            .zip(link.invocations()?)
+            .zip(link.invocations_with_object_contract(|_| {
+                self.entries[0].invocation.output_contract.clone()
+            })?)
             .map(|(selected, invocation)| {
                 let original = self
                     .by_name

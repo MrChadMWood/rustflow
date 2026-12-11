@@ -325,10 +325,10 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml",
-        "covers": "Select successful B with --include-downstream in A → B → C plus independent D. Preview selects exactly B/C and pins A's accepted receipt. The YAML JSON variant also pins A's artifact and codec, exercises a failed parent B, refuses changed declarations and unavailable required bytes, and resumes the selected target with its parent offline. Only B/C execute. Source-free inspection preserves parent and target attribution.",
-        "limitations": "Local unconfigured SQLite with scalar Python or built-in YAML JSON and a private artifact root. This binding does not exercise PostgreSQL, dynamic mapping or code repair.",
-        "inputs": "Matching Linux x86_64 CPython 3.13 or 3.14 preview wheel and fresh private local storage."
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_rerun.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4",
+        "covers": "Select successful B with --include-downstream in A → B → C plus independent D. Preview selects exactly B/C and pins A's accepted receipt. SQLite YAML JSON also exercises a failed parent B. Dedicated PostgreSQL Python and YAML JSON pin the original A artifact, codec and fence, refuse changed source or declarations and unavailable required bytes before effects, and resume C against the newly accepted B with the parent database offline. Only B/C execute. Source-free inspection preserves parent and target attribution.",
+        "limitations": "Local unconfigured SQLite or dedicated socket-only PostgreSQL with built-in JSON and a private artifact root. This binding does not exercise shared storage, dynamic mapping, code repair, or deployment restore.",
+        "inputs": "Matching Linux x86_64 CPython 3.13 or 3.14 preview wheel, fresh private local storage, and a cached disposable PostgreSQL 16.4 image for the PostgreSQL lane."
       },
       "adjustments": [
         "For supported object inputs, retain the exact accepted representation and its pinned decoding contract across linked selection."

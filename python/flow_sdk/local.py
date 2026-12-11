@@ -94,7 +94,10 @@ _PG_OBJECT_SCOPE_ERROR = (
     "without retries or --max-attempts on the unconfigured route; "
     "placement permits only a fixed one-retry policy and no --max-attempts"
 )
-_LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
+_LINKED_OBJECT_SCOPE_ERROR = (
+    "linked output_codec requires built-in JSON with --artifact-root, without retries or assets; "
+    "object body repair requires SQLite"
+)
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
 _MATERIALIZATION_UNKNOWN = (
@@ -1480,7 +1483,7 @@ def _execution_request(
     placed_scalar_sqlite=False,
     unconfigured_object_sqlite=False,
     object_postgres=False,
-    linked_object_sqlite=False,
+    linked_json=False,
     max_attempts=None,
     config=None,
 ):
@@ -1526,7 +1529,7 @@ def _execution_request(
         raise ValueError(_PLACED_JSON_SCOPE_ERROR)
     if objects:
         if command in ("rerun", "rerun-postgres", "resume-linked"):
-            if not linked_object_sqlite:
+            if not linked_json:
                 raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
             _check_linked_object_tasks(plan["tasks"])
         elif object_postgres:
@@ -1643,7 +1646,7 @@ def _resume_linked_request(
         yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
-        linked_object_sqlite=not postgres and artifact_root is not None,
+        linked_json=artifact_root is not None and (not postgres or repair_source is None),
     )
 
 
@@ -1738,8 +1741,8 @@ def _rerun_request(
         raise ValueError(
             "rerun requires at least one task or asset seed (--task or --asset)"
         )
-    if max_attempts is not None and (dry_run or postgres):
-        raise ValueError("max_attempts requires execution of a linked SQLite JSON plan")
+    if max_attempts is not None and dry_run:
+        raise ValueError("max_attempts requires execution of a linked JSON plan")
     repairs = []
     if repair_task is not None:
         if not _identifier(repair_task) or repair_task not in names:
@@ -1777,7 +1780,7 @@ def _rerun_request(
         yaml=yaml,
         repair_source=repair_source,
         artifact_root=artifact_root,
-        linked_object_sqlite=not postgres and artifact_root is not None and not keys,
+        linked_json=artifact_root is not None and not keys and (not postgres or repair_source is None),
         max_attempts=max_attempts,
     )
 
@@ -1983,7 +1986,7 @@ def _check_asset_selection(selection, selected):
         raise ValueError
 
 
-def _check_rerun(lineage, *, allow_recomputed, allow_objects):
+def _check_rerun(lineage, *, allow_recomputed, allow_objects, allow_object_repair):
     required_fields = {
         "parent",
         "parent_revision",
@@ -2021,6 +2024,7 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects):
             type(objects) is not dict or objects.keys() != {"outputs"}
             or type(objects["outputs"]) is not dict or not _task_selection(objects["outputs"])
             or "asset_selection" in lineage
+            or ("repair" in lineage and not allow_object_repair)
         ):
             raise ValueError
         codecs = {
@@ -2141,11 +2145,13 @@ def _report(
         report = _decode(result.stdout)
         if not _version_one(report):
             raise ValueError
-        allow_linked_objects = allow_objects and not json_objects_only
         if dry_run:
             if report.keys() != {"version", "rerun"}:
                 raise ValueError
-            _check_rerun(report["rerun"], allow_recomputed=allow_artifacts, allow_objects=allow_linked_objects)
+            _check_rerun(
+                report["rerun"], allow_recomputed=allow_artifacts, allow_objects=allow_objects,
+                allow_object_repair=not json_objects_only,
+            )
             return report
         fields = {"version", "tasks"}
         if require_rerun or (allow_rerun and "rerun" in report):
@@ -2167,7 +2173,7 @@ def _report(
         if "rerun" in fields:
             linked_codecs = _check_rerun(
                 report["rerun"], allow_recomputed=allow_artifacts,
-                allow_objects=allow_linked_objects,
+                allow_objects=allow_objects, allow_object_repair=not json_objects_only,
             )
             if tasks.keys() != set(report["rerun"]["selected"]):
                 raise ValueError
@@ -3289,11 +3295,11 @@ def resume_linked(
     selection, any repair, and retained inputs; the parent database is not
     needed. Accepted work is preserved, and holds and cancellations are not reset.
     For a YAML target, pass its exact original manifest as yaml as well
-    as the exact Python implementation. Linked YAML JSON is SQLite-only and
-    YAML does not support body repair.
+    as the exact Python implementation. YAML does not support body repair.
     If artifacts were enabled, pass the same private artifact root used for
-    the rerun. Only SQLite plans with built-in JSON codecs support this
-    managed object reuse. Python-authored targets can also use body-only
+    the rerun. Unconfigured SQLite and dedicated PostgreSQL plans with
+    built-in JSON codecs support this managed object reuse. Python-authored
+    SQLite targets can also use body-only
     repairs that preserve all codec declarations. Required bytes are verified
     before continuation.
 
@@ -3316,7 +3322,8 @@ def resume_linked(
         running=True,
         require_rerun=True,
         allow_artifacts=artifact_root is not None,
-        allow_objects=not postgres and artifact_root is not None,
+        allow_objects=artifact_root is not None,
+        json_objects_only=postgres,
     )
 
 
@@ -3389,7 +3396,7 @@ def rerun(
     this is provenance, not a reused input or proof of new success. The map is
     absent when no artifact producer is scheduled for recomputation.
 
-    SQLite built-in JSON plans also report the exact codec map as
+    SQLite and dedicated PostgreSQL built-in JSON plans report the exact codec map as
     objects.outputs and inherited references as retained_objects, separately
     from reused receipt identities. With one worker, max_attempts=1 may stop
     linked JSON execution after the first attempt without resetting any work.
@@ -3426,5 +3433,6 @@ def rerun(
         require_rerun=True,
         dry_run=dry_run,
         allow_artifacts=artifact_root is not None,
-        allow_objects=not postgres and artifact_root is not None,
+        allow_objects=artifact_root is not None,
+        json_objects_only=postgres,
     )

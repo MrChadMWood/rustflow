@@ -1,7 +1,10 @@
 //! Read-only selection planning from an ordinary PostgreSQL preview.
 
 use super::*;
-use flow_model::result_bundle::{ProposedOutcome, ResultBundle, ReturnValue};
+use flow_model::{
+    ordinary_object::ObjectPlan,
+    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+};
 use flow_store::native_task::{
     CommandError,
     local_preview::{PreviewRerun, PreviewRerunError, PreviewRetained, plan_preview_rerun},
@@ -30,19 +33,48 @@ impl PostgresTasks {
         include_downstream: bool,
         include_upstream: bool,
     ) -> Result<PreviewRerun, Error> {
+        self.prepare_local_preview_selection(
+            tasks,
+            selected,
+            include_downstream,
+            include_upstream,
+            None,
+        )
+    }
+
+    /// Select from an exact unconfigured scalar, local-byte, or tagged local
+    /// JSON plan. The object descriptor must match the whole original graph.
+    pub fn prepare_local_preview_selection(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        selected: &[String],
+        include_downstream: bool,
+        include_upstream: bool,
+        objects: Option<&ObjectPlan>,
+    ) -> Result<PreviewRerun, Error> {
         validate_preview_plan(tasks)?;
         let first = tasks[0].invocation;
-        // Structural validation guarantees a common run, revision, and contract.
-        validate(ordinary_retry::preview_invocation(first))?;
 
         self.inspect_preview(|tx| {
             if rerun_target::read_link(tx)?.is_some() {
                 return Err(PreviewRerunError::LinkedSource.into());
             }
-            if placement::read_head(tx)?.is_some() || ordinary_object::exists(tx)? {
+            if placement::read_head(tx)?.is_some() {
                 return Err(Rejection::Conflict.into());
             }
-            let snapshots = read_tasks(tx, &self.deployment, None)?;
+            let retained = if let Some(objects) = objects {
+                let pins =
+                    ordinary_object::ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+                Some(pins.read_retained(tx)?)
+            } else {
+                validate(ordinary_retry::preview_invocation(first))?;
+                if ordinary_object::exists(tx)? {
+                    return Err(Rejection::Conflict.into());
+                }
+                None
+            };
+            let supplied = ordinary_inputs::read(tx, &self.deployment, retained.as_ref())?;
+            let snapshots = read_tasks_with_objects(tx, &self.deployment, None, retained.as_ref())?;
             if snapshots.len() != tasks.len() {
                 return Err(PreviewRerunError::Mismatch.into());
             }
@@ -62,7 +94,7 @@ impl PostgresTasks {
                 })?;
             }
 
-            let link = plan_preview_rerun(
+            let mut link = plan_preview_rerun(
                 &self.deployment,
                 &first.id.revision,
                 tasks,
@@ -70,8 +102,17 @@ impl PostgresTasks {
                 selected,
                 include_downstream,
                 include_upstream,
-                |id, bundle| pin_success(tx, id, bundle),
+                objects,
+                |id, bundle| pin_success(tx, id, bundle, objects.is_some()),
             )?;
+            if objects.is_some()
+                && let Some((_, bindings)) = supplied
+            {
+                link.capture_supplied_inputs(bindings, |commit| -> Result<_, Error> {
+                    let row = tx.query_opt(LOOKUP, &[&commit])?.ok_or(Error::Invariant)?;
+                    Ok(receipt(row, NAMESPACE).completion)
+                })?;
+            }
             link.validate().map_err(PreviewRerunError::from)?;
             Ok(link)
         })
@@ -92,6 +133,7 @@ fn pin_success(
     tx: &mut Transaction<'_>,
     id: &InvocationId,
     bundle: &ResultBundle,
+    objects: bool,
 ) -> Result<PreviewRetained, Error> {
     // read_tasks verified the bundle and ordinary acceptance in this same
     // repeatable-read snapshot. Resolve the receipt for that exact current epoch.
@@ -119,7 +161,12 @@ fn pin_success(
         Some(ReturnValue::Bool(value)) => Value::Bool(*value),
         Some(ReturnValue::Integer(value)) => Value::from(*value),
         Some(ReturnValue::Artifact(_)) => {
-            preview_artifact(bundle).ok_or(Error::Invariant)?.to_value()
+            let reference = if objects {
+                bundle::local_return(bundle)
+            } else {
+                preview_artifact(bundle)
+            };
+            reference.ok_or(Error::Invariant)?.to_value()
         }
         _ => return Err(Error::Invariant),
     };

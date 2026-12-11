@@ -16,6 +16,8 @@ from pathlib import Path
 from local_preview import FIXTURES, ROOT, command, require
 from ordinary_repair import replace_once, snapshot
 from ordinary_rerun import IMPORT_PROBE, check_effects, facts, install
+from ordinary_postgres_rerun import facts as postgres_facts
+from postgres_preview import Journey
 
 SOURCE = '''"Installed selected-rerun fixture: import probe 86d71120."
 from pathlib import Path
@@ -71,14 +73,16 @@ SDK = '''
 import json, sys
 from flow_sdk import local
 
-operation, source, db, cas, yaml = sys.argv[1:]
+operation, source, db, cas, yaml, *backend = sys.argv[1:]
+postgres = backend == ["--postgres"]
+db = None if postgres else db
 if operation == "inspect":
-    report = local.inspect(db)
+    report = local.inspect(db, postgres=postgres)
 elif operation == "dry":
-    report = local.rerun(source, db, ["b"], include_downstream=True,
+    report = local.rerun(source, db, ["b"], postgres=postgres, include_downstream=True,
                          dry_run=True, artifact_root=cas, yaml=yaml or None)
 else:
-    report = local.resume_linked(source, db, artifact_root=cas, yaml=yaml or None)
+    report = local.resume_linked(source, db, postgres=postgres, artifact_root=cas, yaml=yaml or None)
 print(json.dumps(report))
 '''
 
@@ -331,6 +335,167 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
         check_ancestry(invoke, flow, target, parent_facts, a_attempt,
                        tasks=("a", "b", "c"), inputs=("upstream", "upstream"), retained_control=["a"])
         require(snapshot(target) == settled, "ancestry changed the target")
+
+
+def postgres_journey(pg, flow, python, *, yaml):
+    name = "yaml" if yaml else "python"
+    root = pg.root / name
+    root.mkdir()
+    parent, target, damaged = (f"{name}_{part}" for part in ("parent", "target", "damaged"))
+    for db in (parent, target):
+        pg.sql("postgres", f"CREATE DATABASE {db}")
+    source, cas = root / "tasks.py", root / "cas"
+    cas.mkdir(mode=0o700)
+    text = (SOURCE + D).replace(
+        '"count": len(upstream["padding"])',
+        '"count": len(upstream["padding"]) + int(Path("increment").read_text())',
+    )
+    manifest = source.with_suffix(".yaml") if yaml else None
+    if manifest:
+        manifest.write_text(MANIFEST)
+        text = "".join(line for line in text.splitlines(keepends=True)
+                       if not line.startswith(("@task", "from flow_sdk.local import task")))
+    source.write_text(text)
+    authoring = [source, "--yaml", manifest] if manifest else [source]
+    live, increment, imports = (root / key for key in ("live", "increment", "source-imports"))
+    live.write_text("original")
+    increment.write_text("0")
+    opts = ["--postgres", "--artifact-root", cas]
+
+    def invoke(label, argv, db, *, code=0):
+        stdout = pg.command(label, argv, cwd=root, env=pg.flow_env(db), code=code)
+        if code == 2:
+            require(not stdout, f"{label} returned a report")
+            return None
+        return json.loads(stdout)
+
+    initial = invoke("JSON parent", [flow, "run", *authoring, *opts], parent)
+    require(initial["tasks"]["c"]["value"] == 300000
+            and initial["tasks"]["d"]["value"] is False, "unexpected parent outcomes")
+    identity, run, revision, receipts = postgres_facts(pg, parent)
+    a = initial["tasks"]["a"]["object"]
+    a_attempt = pg.sql(parent, "SELECT attempt FROM flow_native_v1.acceptance WHERE task='a'").strip()
+    a_blob = blob(cas, a["artifact"])
+    a_bytes = a_blob.read_bytes()
+    require(json.loads(a_bytes) == {"key": "original", "padding": "q" * 300000},
+            "parent did not retain original A bytes")
+    parent_cut, empty_target = pg.snapshot(parent), pg.snapshot(target)
+    import_cut = imports.read_bytes()
+    live.write_text("changed")
+    increment.write_text("1")
+
+    rerun = [flow, "rerun", *authoring, "--task", "b", "--include-downstream", *opts]
+    launch = [*rerun, "--target-database", target, "--max-attempts", "1"]
+    resume = [flow, "resume-linked", *authoring, *opts]
+    sdk = [python, "-I", "-c", SDK]
+    sdk_args = [source, "", cas, manifest or "", "--postgres"]
+    dry = invoke("preview B/C", [*rerun, "--dry-run"], parent)
+    require(invoke("SDK preview B/C", [*sdk, "dry", *sdk_args], parent) == dry,
+            "CLI and SDK preview differ")
+    lineage = dry["rerun"]
+    require(lineage["selected"] == ["b", "c"] and lineage["parent"] == identity
+            and lineage["parent_revision"] == revision, "wrong selected linked graph")
+    require(lineage["reused"] == {task: {"a": receipts["a"]} for task in ("b", "c")}
+            and lineage["retained_objects"] == {"a": a["artifact"]}, "wrong retained A")
+    require(lineage["objects"]["outputs"] == {
+        "a": a["codec"], "b": initial["tasks"]["b"]["object"]["codec"],
+    }, "wrong codec descriptor")
+    require(lineage["recomputed"] == {
+        "b": {**receipts["b"], "artifact": initial["tasks"]["b"]["object"]["artifact"]},
+    }, "wrong parent B history")
+
+    def refuse_drift(argv, db):
+        if manifest:
+            manifest.write_text(MANIFEST + "\n# exact YAML bytes changed\n")
+            invoke("refuse manifest drift", argv, db, code=2)
+            manifest.write_text(MANIFEST)
+        source.write_text(text.replace("300000", "300001", 1))
+        invoke("refuse source drift", argv, db, code=2)
+        source.write_text(text)
+        declared, original = (manifest, MANIFEST) if manifest else (source, text)
+        declared.write_text(original.replace("400000", "400001"))
+        invoke("refuse codec drift", argv, db, code=2)
+        declared.write_text(original)
+
+    refuse_drift(launch, parent)
+    corrupt(a_blob, a_bytes)
+    invoke("refuse corrupt A during preview", [*rerun, "--dry-run"], parent, code=2)
+    invoke("refuse corrupt A before launch", launch, parent, code=2)
+    a_blob.unlink()
+    invoke("refuse missing A during preview", [*rerun, "--dry-run"], parent, code=2)
+    invoke("refuse missing A before launch", launch, parent, code=2)
+    require(pg.snapshot(parent) == parent_cut and pg.snapshot(target) == empty_target
+            and imports.read_bytes() == import_cut, "refused launch touched state or loaded source")
+    check_effects(root, dict(a=1, b=1, c=1, d=1))
+    a_blob.write_bytes(a_bytes)
+    a_blob.chmod(0o400)
+
+    partial = invoke("accept only B", launch, parent, code=1)
+    require(partial["rerun"] == lineage and set(partial["tasks"]) == {"b", "c"}
+            and partial["tasks"]["c"] == {"status": "pending"}, "wrong partial target")
+    target_deployment, target_run, target_revision, b_receipt = postgres_facts(pg, target)
+    require(target_deployment != identity and target_run == run
+            and target_revision == lineage["revision"] != revision
+            and set(b_receipt) == {"b"} and b_receipt["b"] != receipts["b"], "wrong accepted B")
+    link = json.loads(pg.sql(target,
+        "SELECT convert_from(plan, 'UTF8') FROM flow_native_v1.preview_rerun_link"))
+    a_pin = link["supplied_inputs"]["parent_receipts"]["a"]
+    require(a_pin["fence"]["deployment"] == identity
+            and a_pin["fence"]["invocation"] == dict(run=run, revision=revision, task="a")
+            and a_pin["fence"]["attempt"] == a_attempt
+            and {key: a_pin[key] for key in receipts["a"]} == receipts["a"], "lost exact A fence")
+    require(link["supplied_inputs"]["bindings"] == {
+        "b": {"upstream": "a"}, "c": {"upstream": "b"},
+    }, "control-only parent A became a supplied input to C")
+
+    # Disconnect the original database and inherited A before the target resumes.
+    pg.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS false")
+    a_blob.unlink()
+    b_blob = blob(cas, partial["tasks"]["b"]["object"]["artifact"])
+    b_bytes = b_blob.read_bytes()
+    require(json.loads(b_bytes) == {"key": "original", "count": 300001}, "B used fresh A or old B")
+    increment.write_text("9")
+    partial_cut, import_cut = pg.snapshot(target), imports.read_bytes()
+    refuse_drift(resume, target)
+    invoke("ordinary resume cannot adopt linked target", [flow, "resume", *authoring, *opts], target, code=2)
+    corrupt(b_blob, b_bytes)
+    invoke("refuse corrupt B before resume", resume, target, code=2)
+    b_blob.unlink()
+    invoke("refuse missing B before resume", resume, target, code=2)
+    require(pg.snapshot(target) == partial_cut and imports.read_bytes() == import_cut,
+            "refused resume changed target or imported source")
+    check_effects(root, dict(a=1, b=2, c=1, d=1))
+    b_blob.write_bytes(b_bytes)
+    b_blob.chmod(0o400)
+
+    pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {target}")
+    pg.sql(damaged, """
+        ALTER TABLE flow_native_v1.preview_object_plan DISABLE TRIGGER protect_object_plan;
+        DELETE FROM flow_native_v1.preview_object_plan;
+        ALTER TABLE flow_native_v1.preview_object_plan ENABLE TRIGGER protect_object_plan;
+    """)
+    damaged_cut = pg.snapshot(damaged)
+    invoke("refuse missing tagged JSON plan", resume, damaged, code=2)
+    require(pg.snapshot(damaged) == damaged_cut, "damaged target refusal mutated state")
+
+    finished = invoke("SDK resumes C with parent offline", [*sdk, "resume", *sdk_args], target)
+    require(finished["rerun"] == lineage and finished["tasks"]["b"] == partial["tasks"]["b"]
+            and finished["tasks"]["c"]["value"] == 300001, "C did not consume target B")
+    require(postgres_facts(pg, target)[3]["b"] == b_receipt["b"], "resume replaced B's receipt")
+    check_effects(root, dict(a=1, b=2, c=2, d=1))
+    settled = pg.snapshot(target)
+    invoke("linked JSON recovery deactivation is out of scope", [
+        flow, "recovery-deactivate", "--postgres", "--expect-incarnation", target_deployment["incarnation"],
+    ], target, code=2)
+    source.unlink()
+    if manifest:
+        manifest.unlink()
+    cas.rename(root / "cas-offline")
+    require(invoke("passive target metadata", [flow, "inspect", "--postgres"], target) == finished
+            and invoke("passive SDK target metadata", [*sdk, "inspect", *sdk_args], target) == finished
+            and pg.snapshot(target) == settled, "inspection changed receipts or required source/CAS")
+    pg.sql("postgres", f"ALTER DATABASE {parent} WITH ALLOW_CONNECTIONS true")
+    require(pg.snapshot(parent) == parent_cut, "linked work changed original database")
 
 
 def repaired_selection(root, flow, python, env):
@@ -702,7 +867,7 @@ def unsupported_retained_codec(root, flow, python, env):
         cwd=root, env=env, capture_output=True, timeout=120, check=False,
     )
     require(result.returncode != 0 and not result.stdout
-            and b"linked output_codec requires SQLite built-in JSON" in result.stderr,
+            and b"linked output_codec requires built-in JSON" in result.stderr,
             "SDK did not refuse the retained codec")
     require(not list(root.glob(f"{target.name}*")) and snapshot(parent) == before
             and (root / "source-imports").read_bytes() == imports,
@@ -734,6 +899,8 @@ def main():
     parser.add_argument("wheel", type=Path, nargs="?", help="composed wheel outside this checkout")
     parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
     parser.add_argument("--yaml", action="store_true", help="exercise YAML selected reruns without repair")
+    parser.add_argument("--postgres", action="store_true", help="use a dedicated PostgreSQL Unix socket")
+    parser.add_argument("--image", default="postgres:16.4", help="cached image for --postgres")
     options = parser.parse_args()
     if (options.wheel is None) == (options.source_native is None):
         parser.error("provide a wheel or a source-built executable")
@@ -745,20 +912,29 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rf-linked-json-") as temp:
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-        flow, python = (install if options.wheel else stage_source)(root, package, env)
-        if options.yaml:
+        setup = install if options.wheel else stage_source
+        if options.postgres:
+            pg = Journey(root, Path(shutil.which("docker")).resolve(strict=True))
+            flow, python = setup(root, package, pg.env)
+            with pg.server(options.image):
+                for yaml in ([True] if options.yaml else [False, True]):
+                    postgres_journey(pg, flow, python, yaml=yaml)
+        elif options.yaml:
+            flow, python = setup(root, package, env)
             for name, failed in (("accepted_parent", False), ("failed_parent", True)):
                 case = root / name
                 case.mkdir()
                 journey(case, flow, python, env, yaml=True, failed_parent=failed)
         else:
+            flow, python = setup(root, package, env)
             journey(root, flow, python, env)
             blocked_input_does_not_stop_independent_work(root, flow, env)
             repaired_selection(root, flow, python, env)
             overlapping_consumers(root, flow, python, env)
             unsupported_retained_codec(root, flow, python, env)
-    authoring = "YAML" if options.yaml else "Python"
-    print(f"PASS {'installed' if options.wheel else 'source-built'} SQLite linked {authoring} JSON rerun and resume")
+    backend = "PostgreSQL" if options.postgres else "SQLite"
+    authoring = "YAML" if options.yaml else "Python/YAML" if options.postgres else "Python"
+    print(f"PASS {'installed' if options.wheel else 'source-built'} {backend} linked {authoring} JSON rerun and resume")
 
 
 def blocked_input_does_not_stop_independent_work(root, flow, env):

@@ -106,7 +106,8 @@ Pass the exact original manifest and Python implementation; editing either
 file is refused before the target is created or tasks are dispatched. Task
 selection and expansion work as above. YAML does not support repair, asset
 seeds, configured placement or deferral on this route. For YAML JSON, use
-an unconfigured SQLite parent and its original `--artifact-root`.
+an unconfigured SQLite or dedicated PostgreSQL parent and its original
+`--artifact-root`.
 
 ## Trace a linked target's supplied inputs
 
@@ -133,10 +134,10 @@ covers target first attempts and refuses a crossed attempt or a link with
 missing or contradictory pins. A link admitted without this evidence can
 still be resumed or restored through its existing supported route.
 
-## Reuse managed JSON on SQLite
+## Reuse managed JSON on SQLite or dedicated PostgreSQL
 
-For an unconfigured SQLite parent using only built-in JSON codecs and inline
-scalars, pass the original source and the **same private `--artifact-root`**
+For an unconfigured parent using only built-in JSON codecs and inline scalars,
+pass the original source and the **same private `--artifact-root`**
 to `rerun` (including `--dry-run`) and `resume-linked`. Omitted producers are
 not submitted to the target. Their exact receipts are listed in `reused`, and
 `retained_objects` identifies their managed references by producer. The
@@ -144,11 +145,19 @@ not submitted to the target. Their exact receipts are listed in `reused`, and
 Prior managed outputs of selected tasks appear in `recomputed` as history;
 downstream tasks use the new target receipts instead.
 
+For PostgreSQL, point `RUSTFLOW_POSTGRES_DSN` at the dedicated parent Unix
+socket database for planning and rerun. Use `--postgres --target-database
+RERUN_DB` to execute in a precreated empty database at the same endpoint.
+For `resume-linked --postgres`, point the DSN at that target. The retained
+link supplies the original codec plan and parent receipts without opening
+the parent. PostgreSQL linked JSON does not support source body repair or
+deployment restore.
+
 This route also accepts `--yaml dag.yaml` (SDK `yaml="dag.yaml"`). Keep the
 exact original manifest and Python implementation for dry-run, execution,
 and linked resume.
 
-For a Python-authored DAG, if `B` needs a code fix, keep `dag.py` unchanged and put the body-only edit in
+For a Python-authored SQLite DAG, if `B` needs a code fix, keep `dag.py` unchanged and put the body-only edit in
 `fixed.py`. Select `B` explicitly, including when selecting its descendants:
 
 ```sh
@@ -173,7 +182,7 @@ source nor the artifact store and does not decode values.
 `--max-attempts 1` (SDK `max_attempts=1`) stops a one-worker linked JSON
 execution after its first attempt; continue pending work with `resume-linked`.
 This is not retry, checkpointing, or recovery of an interrupted body. The
-managed slice excludes pickle and custom codecs, shared storage and PostgreSQL,
+managed slice excludes pickle and custom codecs, shared storage and shared PostgreSQL,
 asset selection, configured placement, retries, deadlines, and `all_done`.
 An ordinary SQLite `run` can produce and consume a pickle object with an
 explicit trusted codec, but `rerun` and `resume-linked` do not expose that
@@ -368,6 +377,7 @@ python3 -B tests/installed/ordinary_repair.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_linked_resume.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --yaml
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 ```
 
 The journey installs offline in a fresh private venv and runs outside the
@@ -377,6 +387,12 @@ inspection, and unchanged parent database bytes. Once-only task markers and a
 passive import probe check that unselected tasks do not run, and that planning
 and refusals do not import the DAG. The SQLite fixture also refuses mixed
 backend selectors without connecting to PostgreSQL.
+
+The dedicated PostgreSQL fixture uses the cached image and a private Unix
+socket. It verifies both Python and YAML linked JSON. It stops after B accepts,
+takes the parent offline, and proves C uses the new B without repeating it.
+It also checks that wrong source or codec pins, unavailable required bytes,
+and a missing retained object-plan row refuse without changing the target.
 
 For a focused offline source check of the managed JSON journey without a wheel:
 

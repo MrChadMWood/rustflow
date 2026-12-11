@@ -34,6 +34,13 @@ enum Storage {
     LocalCas,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanRoute {
+    Ordinary,
+    Placed,
+    Linked,
+}
+
 impl PostgresTasks {
     /// Output contract for a PostgreSQL local-CAS graph. The provider tag
     /// participates in this pin, not in the portable codec descriptor.
@@ -153,7 +160,7 @@ impl PostgresTasks {
             objects,
             deadlines,
             storage,
-            false,
+            PlanRoute::Ordinary,
         )?;
         self.inspect_preview(|tx| pins.verify_retained(tx))
     }
@@ -181,7 +188,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             objects,
             &NO_DEADLINES,
             Storage::LocalCas,
-            false,
+            PlanRoute::Ordinary,
         )
     }
 
@@ -196,7 +203,24 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             objects,
             &NO_DEADLINES,
             Storage::LocalCas,
-            true,
+            PlanRoute::Placed,
+        )
+    }
+
+    /// The manifest retains the full source codec plan, even for omitted
+    /// invocations. The caller must have verified the exact link first.
+    pub(super) fn linked_local_json(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+    ) -> Result<Self, Error> {
+        Self::validate_for(
+            deployment,
+            tasks,
+            objects,
+            &NO_DEADLINES,
+            Storage::LocalCas,
+            PlanRoute::Linked,
         )
     }
 
@@ -212,7 +236,7 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
             objects,
             deadlines,
             Storage::SharedS3,
-            false,
+            PlanRoute::Ordinary,
         )
     }
 
@@ -222,10 +246,10 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         objects: &ObjectPlan,
         deadlines: &'a BTreeMap<String, i64>,
         storage: Storage,
-        placed: bool,
+        route: PlanRoute,
     ) -> Result<Self, Error> {
         let (digest, bytes) =
-            validate_request(deployment, tasks, objects, deadlines, storage, placed)?;
+            validate_request(deployment, tasks, objects, deadlines, storage, route)?;
         Ok(Self {
             deployment,
             tasks,
@@ -326,7 +350,7 @@ fn validate_request(
     objects: &ObjectPlan,
     deadlines: &BTreeMap<String, i64>,
     storage: Storage,
-    placed: bool,
+    route: PlanRoute,
 ) -> Result<(String, Vec<u8>), Error> {
     validate_preview_plan(tasks)?;
     validate(deployment.namespace == NAMESPACE && objects.is_valid())?;
@@ -338,14 +362,15 @@ fn validate_request(
         task.invocation.id.run == RUN
             && task.invocation.output_contract == digest
             && task.retry.is_none_or(|policy| {
-                storage == Storage::LocalCas && placed && !policy.is_extended()
+                storage == Storage::LocalCas && route == PlanRoute::Placed && !policy.is_extended()
             })
     }))?;
     validate(
-        objects
-            .outputs
-            .keys()
-            .all(|name| tasks.iter().any(|task| task.invocation.id.task == *name)),
+        route == PlanRoute::Linked
+            || objects
+                .outputs
+                .keys()
+                .all(|name| tasks.iter().any(|task| task.invocation.id.task == *name)),
     )?;
     validate(
         deadlines.len() <= tasks.len()
@@ -398,7 +423,14 @@ pub(super) fn read(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
 ) -> Result<Option<RetainedPlan>, Error> {
-    if deployment.namespace != NAMESPACE {
+    read_for_namespace(tx, &deployment.namespace)
+}
+
+pub(super) fn read_for_namespace(
+    tx: &mut impl TransactionSql,
+    namespace: &str,
+) -> Result<Option<RetainedPlan>, Error> {
+    if namespace != NAMESPACE {
         return Ok(None);
     }
     let row = tx.query_opt(
@@ -678,7 +710,7 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::SharedS3,
-                false
+                PlanRoute::Ordinary
             )
             .is_ok()
         );
@@ -700,7 +732,7 @@ mod tests {
                 &objects,
                 &BTreeMap::new(),
                 Storage::LocalCas,
-                false,
+                PlanRoute::Ordinary,
             )
             .is_ok()
         );
@@ -711,7 +743,7 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::LocalCas,
-                false,
+                PlanRoute::Ordinary,
             )
             .is_err()
         );
@@ -726,7 +758,7 @@ mod tests {
                     &objects,
                     &invalid,
                     Storage::SharedS3,
-                    false
+                    PlanRoute::Ordinary
                 ),
                 Err(Error::Rejected(Rejection::Invalid))
             ));
@@ -739,7 +771,7 @@ mod tests {
                 &objects,
                 &exact,
                 Storage::SharedS3,
-                false
+                PlanRoute::Ordinary
             ),
             Err(Error::Rejected(Rejection::Invalid))
         ));
