@@ -1828,7 +1828,7 @@ subject can differ from the confirmed input; the check verdict does not attest
 to that delivery and an unresolved destination hold stays visible.
 See [the detached browser command](../../../web/catalog/README.md#export-a-capture-window-with-a-confirmed-delivery-and-a-recovery-hold).
 
-##### Two ordered consumers of one ungated SQLite source
+##### Backfilled captures feeding two ordered consumers (R32-J, local SQLite)
 
 Provision two owner pairs against the same installed scheduled capture
 workspace, with distinct consumers, target resources, and trigger keys. Bind
@@ -1841,20 +1841,35 @@ receipts, holds and progress are scoped independently.
 ```sh
 unshare --user --map-root-user --map-auto --mount --propagation private \
   --pid --fork --kill-child --net -- \
-  python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
-  --two-ordered-consumers "$installed_flow_local"
+python3 -B -m tools.tests.orders_merge_split_roles "$fixture" "$installed_merge" \
+  --two-ordered-consumers "$INSTALLED_FLOW"
 ```
 
-The mapped fixture loses the acknowledgement for A's initial apply and uses
-native cancellation to retain it as a recovery hold. B confirms the same input,
-then confirms the successor after another empty poll. B's receipts leave A's
-hold intact, and a repeated wake does not repeat A's apply. Crossed manifests,
-targets, selections and bindings refuse, and direct submit and run cannot
-bypass admission. Reopened native reads verify A's
-original hold and unchanged backlog, B's two original receipts, and both empty
-polls with source snapshots, CAS and target files unavailable. This fixture
-uses the ungated local route; the stock checked route has a single retained
-ordered scope.
+Use the `flow` console from the exact installed wheel; the launcher stages its
+Python and packaged engine and invokes `flow schedule` under the mapped
+operator. The `local_merge_binding` fixture uses three original daily
+evaluations and three one-day backfill selections to capture an initial V1
+landing, a V2 completed-empty window, and a later V2 landing. Evaluation and
+selection run with the raw export offline and leave the request unadmitted
+and the source checkpoint unchanged. Each selected launch uses the ordinary
+schedule queue and stores one accepted attempt. `backfill-inspect` returns
+each original receipt after the raw exports are removed. The sidecar consumes
+the exact retained landing references from the CAS.
+
+The fixture loses the acknowledgement for A's initial apply and uses native
+cancellation to retain the original attempt as a recovery hold. B confirms
+the same input, then confirms the successor after a direct daily empty poll
+on day 4. B's receipts leave A's hold intact, and a repeated wake does not
+repeat A's apply. Crossed manifests, targets, selections and bindings refuse,
+and direct submit and run cannot bypass admission. Reopened native reads
+verify A's original hold and both pending batches, B's two original receipts,
+and both empty polls with source snapshots, CAS and target files unavailable.
+
+Passing `"$installed_flow_local"` instead of `"$INSTALLED_FLOW"` runs the
+direct-daily control against the same fixture and assertions. This covers the
+ungated local SQLite sidecar and one-day stock capture selections. It does
+not qualify a multi-day selection, consumer backfill, checked multi-consumer
+dispatch, or the full R32-J journey.
 
 ##### Concurrent ordered wakes and an independent scheduled root
 

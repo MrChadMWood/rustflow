@@ -215,7 +215,7 @@ def run(detached):
         "supply the built local_merge_binding test and installed sidecar "
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
         "| [--ordered-sensor | --checked-ordered-sensor | --exact-pass-sensor] FLOW_LOCAL "
-        "| --two-ordered-consumers FLOW_LOCAL "
+        "| --two-ordered-consumers FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static "
@@ -289,8 +289,8 @@ def run(detached):
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
-        public_pass = pass_catalog and Path(sys.argv[4]).name == "flow"
-        if public_pass:
+        public_flow = (pass_catalog or two_consumers) and Path(sys.argv[4]).name == "flow"
+        if public_flow:
             flow = Path(sys.argv[4])
             check(flow.is_absolute() and flow.is_file(), "expected the installed flow console")
             python = flow.with_name("python")
@@ -302,6 +302,10 @@ def run(detached):
             stage_daily_python(root, python, engine)
             shutil.copyfile(flow, root / "installed-flow")
             (root / "installed-flow").chmod(0o444)
+            digest = hashlib.sha256(flow.read_bytes()).hexdigest()
+            check(hashlib.sha256((root / "installed-flow").read_bytes()).hexdigest() == digest,
+                  "installed flow console stage mismatch")
+            print(f"installed-flow sha256={digest}", flush=True)
         elif installed_capture or cross_run or ordered_sensor:
             stage(root, Path(sys.argv[4] if cross_run or ordered_sensor else sys.argv[5]), "flow-local")
         if daily_policy or sensor_race:
@@ -394,8 +398,10 @@ def run(detached):
         if cross_run_static:
             name = "RUSTFLOW_TEST_ORDERED_PASS_CATALOG" if pass_catalog else "RUSTFLOW_TEST_CROSS_RUN_CATALOG"
             env[name] = "/cross-run/catalog"
-        if public_pass:
+        if public_flow and pass_catalog:
             env["RUSTFLOW_TEST_ORDERED_PASS_CONSOLE"] = "/installed-flow"
+        if public_flow and two_consumers:
+            env["RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE"] = "/installed-flow"
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact", test, "--nocapture",

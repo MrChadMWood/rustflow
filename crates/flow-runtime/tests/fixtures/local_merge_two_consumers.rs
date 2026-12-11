@@ -84,11 +84,18 @@ pub(crate) fn check(engine: &Path) {
     let workspace = private.join("capture");
     let native = workspace.join("native.sqlite");
     let cas = workspace.join("cas");
+    let console = std::env::var_os("RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE").map(PathBuf::from);
+    let mode = console
+        .as_deref()
+        .map_or(CaptureMode::Direct, CaptureMode::Backfill);
     let ([first, empty, third], commits, empty_receipt) =
-        installed_captures(engine, &workspace, &native);
+        installed_captures(engine, &workspace, &native, mode);
+    for day in 1..=3 {
+        assert!(!private.join(format!("orders-{day}.json")).exists());
+    }
     let readers = [
-        (first.schema, blob_digest(b"P1 reader")),
-        (third.schema, blob_digest(b"P3 reader")),
+        (first.schema.clone(), blob_digest(b"P1 reader")),
+        (third.schema.clone(), blob_digest(b"P3 reader")),
     ]
     .into();
     let policy = blob_digest(b"strict previous nonempty orders capture");
@@ -99,6 +106,18 @@ pub(crate) fn check(engine: &Path) {
     let [p1, p3] = captures.as_slice() else {
         panic!("expected both nonempty batches")
     };
+    for ((batch, capture), rows) in [p1, p3]
+        .into_iter()
+        .zip([&first, &third])
+        .zip([ORIGINAL_ROWS, CORRECTION_ROWS])
+    {
+        assert_eq!(&batch.capture, capture);
+        let [member] = batch.materializations.as_slice() else {
+            panic!("expected exactly one landing per nonempty batch");
+        };
+        assert_eq!(member.artifact.blob_digest(), blob_digest(rows.as_bytes()));
+        assert_eq!(member.artifact.byte_count(), rows.len() as u64);
+    }
     let [input1, input3] = [p1, p3].map(|batch| &batch.materializations[0].id);
     assert_ne!(input1, input3);
     assert_eq!([&p1.commit, &p3.commit], commits.each_ref());
@@ -255,6 +274,7 @@ pub(crate) fn check(engine: &Path) {
         engine,
         &workspace,
         &native,
+        CaptureMode::Direct,
         [(4, LATER_EMPTY, 2, schema(&V2), None)],
     );
     assert_eq!(a.pending(&store, 4), captures);
@@ -342,7 +362,12 @@ pub(crate) fn check(engine: &Path) {
             Some((receipt, confirmation)),
         );
     }
+    let source_route = if console.is_some() {
+        "public backfill"
+    } else {
+        "direct daily"
+    };
     eprintln!(
-        "two_ordered_consumers cut=4: A retained one applied hold and both pending inputs; B confirmed both exact inputs; source-free reads matched original receipts"
+        "two_ordered_consumers ({source_route}, cut=4): A retained one applied hold and both pending inputs; B confirmed both exact inputs; source-free reads matched original receipts"
     );
 }

@@ -283,6 +283,7 @@ fn installed_captures(
     engine: &Path,
     workspace: &Path,
     native: &Path,
+    mode: CaptureMode<'_>,
 ) -> ([EmptyCapture; 3], [String; 2], Receipt) {
     let initialized = json_reply(
         command_as(engine, workspace.parent().unwrap(), Some(OPERATOR))
@@ -304,6 +305,7 @@ fn installed_captures(
         engine,
         workspace,
         native,
+        mode,
         [
             (1, ORIGINAL, 1, schema(&V1), Some(ORIGINAL_ROWS)),
             (2, SCHEMA_CHANGE, 2, schema(&V2), None),
@@ -318,6 +320,21 @@ fn installed_captures(
 }
 
 type SnapshotPoll<'a> = (u64, &'a [u8], u8, String, Option<&'a str>);
+
+#[derive(Clone, Copy)]
+enum CaptureMode<'a> {
+    Direct,
+    Backfill(&'a Path),
+}
+
+enum CaptureReadback {
+    Direct(Value),
+    Backfill {
+        day: i64,
+        selection: PathBuf,
+        pin: String,
+    },
+}
 
 fn utc_calendar() -> Vec<u8> {
     let mut tzif = b"TZif\0".to_vec();
@@ -337,6 +354,7 @@ fn scheduled_captures<const N: usize>(
     engine: &Path,
     workspace: &Path,
     native: &Path,
+    mode: CaptureMode<'_>,
     polls: [SnapshotPoll<'_>; N],
 ) -> [(EmptyCapture, Receipt); N] {
     let private = workspace.parent().unwrap();
@@ -346,11 +364,25 @@ fn scheduled_captures<const N: usize>(
         .clone();
     const DAY: i64 = 86_400;
     let tzif = utc_calendar();
-    let schedule = |action: &str, profile: &Path| {
+    let schedule = |action: &str, profile: &Path, args: &[&str]| {
+        let mut command = match mode {
+            CaptureMode::Direct => {
+                let mut command = command_as(engine, private, Some(OPERATOR));
+                command.arg("__daily_schedule_operator");
+                command
+            }
+            CaptureMode::Backfill(console) => {
+                let mut command =
+                    command_as(Path::new("/daily-venv/bin/python"), private, Some(OPERATOR));
+                command.args(["-I", "-B"]).arg(console).arg("schedule");
+                command
+            }
+        };
         json_reply(
-            command_as(engine, private, Some(OPERATOR))
-                .args(["__daily_schedule_operator", action])
+            command
+                .arg(action)
                 .arg(profile)
+                .args(args)
                 .stdin(Stdio::null())
                 .output()
                 .unwrap(),
@@ -363,7 +395,7 @@ fn scheduled_captures<const N: usize>(
         profile: PathBuf,
         snapshot: PathBuf,
         handoff: PathBuf,
-        wake: Value,
+        readback: CaptureReadback,
     }
     let occurrences = polls.map(|(through, snapshot_bytes, schema_version, schema, rows)| {
         let after = through - 1;
@@ -420,18 +452,79 @@ fn scheduled_captures<const N: usize>(
         write_config(&profile, &config);
         assign_role(&profile, OPERATOR);
 
-        let provisioned = schedule(action, &profile);
+        let provisioned = schedule(action, &profile, &[]);
         assert_eq!(provisioned["status"], "provisioned");
         assert_eq!(provisioned["request_key"], request_key);
         assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
-        let wake = schedule("wake-once", &profile);
-        assert_eq!(wake["status"], "admitted");
-        assert_eq!(wake["evaluation"]["observed_utc"], observed_utc);
-        assert_eq!(wake["selected"]["evaluation_id"], wake["evaluation"]["id"]);
-        assert_eq!(wake["selected"]["request_key"], request_key);
-        let receipt: Receipt = serde_json::from_value(wake["capture_receipt"].clone()).unwrap();
+        let (receipt, readback): (Receipt, _) = match mode {
+            CaptureMode::Direct => {
+                let wake = schedule("wake-once", &profile, &[]);
+                assert_eq!(wake["status"], "admitted");
+                assert_eq!(wake["evaluation"]["observed_utc"], observed_utc);
+                assert_eq!(wake["selected"]["evaluation_id"], wake["evaluation"]["id"]);
+                assert_eq!(wake["selected"]["request_key"], request_key);
+                let receipt: Receipt =
+                    serde_json::from_value(wake["capture_receipt"].clone()).unwrap();
+                assert_eq!(
+                    wake["selected"]["invocation"],
+                    json!(receipt.completion.fence.invocation)
+                );
+                (receipt, CaptureReadback::Direct(wake))
+            }
+            CaptureMode::Backfill(_) => {
+                let store = SqliteTaskStore::open_read_only(native).unwrap();
+                let checkpoint = store.checkpoint(STREAM).unwrap();
+                assert_eq!(checkpoint.revision, capture.expected_revision);
+                let offline = snapshot.with_extension("offline");
+                fs::rename(&snapshot, &offline).unwrap();
+                let wake = schedule("wake-once", &profile, &["--evaluate-only"]);
+                assert_eq!(wake["status"], "evaluated");
+                assert_eq!(wake["evaluation"]["observed_utc"], observed_utc);
+                assert!(wake["selected"].is_null() && wake["capture_receipt"].is_null());
+                let evaluation = wake["evaluation"]["id"].as_str().unwrap();
+                let selected = schedule(
+                    "backfill-select",
+                    &profile,
+                    &[&format!("{evaluation}:{day}")],
+                );
+                assert_eq!(
+                    selected["selection"]["members"],
+                    json!([{"day": day, "evaluation_id": evaluation, "request_key": request_key,
+                            "due_utc": observed_utc}])
+                );
+                let selection = profile.with_extension("selection.json");
+                write_config(&selection, &selected);
+                assign_role(&selection, OPERATOR);
+                let file = selection.to_str().unwrap();
+                let pin = selected["pin"].as_str().unwrap().to_owned();
+                let pending = schedule("backfill-inspect", &profile, &[file, &pin]);
+                assert_eq!(
+                    pending["progress"],
+                    json!([{"day": day, "execution":
+                    {"status": "not_observed_admitted", "invocation": null}}])
+                );
+                assert_eq!(store.checkpoint(STREAM).unwrap(), checkpoint);
+                assert!(
+                    store
+                        .lookup_trigger_run(&trigger, &request_key)
+                        .unwrap()
+                        .is_none()
+                );
+                fs::rename(&offline, &snapshot).unwrap();
+                let launch = schedule("backfill-launch", &profile, &[file, &pin, &day.to_string()]);
+                assert_eq!(launch["status"], "accepted");
+                let receipt = serde_json::from_value(launch["receipt"].clone()).unwrap();
+                (
+                    receipt,
+                    CaptureReadback::Backfill {
+                        day,
+                        selection,
+                        pin,
+                    },
+                )
+            }
+        };
         let invocation = &receipt.completion.fence.invocation;
-        assert_eq!(wake["selected"]["invocation"], json!(invocation));
         assert_eq!(receipt.completion.fence.epoch, 1);
 
         let store = SqliteTaskStore::open_read_only(native).unwrap();
@@ -466,26 +559,54 @@ fn scheduled_captures<const N: usize>(
             profile,
             snapshot,
             handoff,
-            wake,
+            readback,
         }
     });
     // Recover the original receipts without their source exports.
     for occurrence in &occurrences {
-        let commands = || {
-            ["wake.command", "occurrence.command"]
-                .map(|name| fs::read(occurrence.handoff.join(name)).unwrap())
-        };
-        let original_commands = commands();
         fs::remove_file(&occurrence.snapshot).unwrap();
-        assert_eq!(
-            schedule("resolve", &occurrence.profile),
-            json!({
-                "acceptance": {"status": "retained", "result": occurrence.wake["evaluation"]},
-                "admission": {"status": "retained", "result": occurrence.wake["selected"]},
-                "capture_receipt": occurrence.receipt,
-            })
-        );
-        assert_eq!(commands(), original_commands);
+    }
+    for occurrence in &occurrences {
+        match &occurrence.readback {
+            CaptureReadback::Direct(wake) => {
+                let commands = || {
+                    ["wake.command", "occurrence.command"]
+                        .map(|name| fs::read(occurrence.handoff.join(name)).unwrap())
+                };
+                let original_commands = commands();
+                assert_eq!(
+                    schedule("resolve", &occurrence.profile, &[]),
+                    json!({
+                        "acceptance": {"status": "retained", "result": wake["evaluation"]},
+                        "admission": {"status": "retained", "result": wake["selected"]},
+                        "capture_receipt": occurrence.receipt,
+                    })
+                );
+                assert_eq!(commands(), original_commands);
+            }
+            CaptureReadback::Backfill {
+                day,
+                selection,
+                pin,
+            } => {
+                let args = [selection.to_str().unwrap(), pin];
+                let retained = schedule("backfill-inspect", &occurrence.profile, &args);
+                assert_eq!(retained["pin"], *pin);
+                assert_eq!(
+                    retained["progress"],
+                    json!([{"day": day, "execution":
+                        {"status": "accepted", "receipt": occurrence.receipt}}])
+                );
+                let id = &occurrence.receipt.completion.fence.invocation;
+                let store = SqliteTaskStore::open_read_only(native).unwrap();
+                let run = store.read_accepted_catalog_run(&id.run, &[]).unwrap();
+                let [task] = run.tasks.as_slice() else {
+                    panic!("expected the one selected capture task");
+                };
+                assert_eq!(task.receipt, occurrence.receipt);
+                assert_eq!(task.attempts.len(), 1);
+            }
+        }
     }
     occurrences.map(|occurrence| (occurrence.capture, occurrence.receipt))
 }
@@ -819,7 +940,8 @@ fn check_pair_with_policy(
     let ([first, empty, third], [first_commit, third_commit], empty_receipt, native_capture) =
         if let Some(engine) = capture_engine {
             assign_role(&private, OPERATOR);
-            let (captures, commits, gap) = installed_captures(engine, &workspace, &native);
+            let (captures, commits, gap) =
+                installed_captures(engine, &workspace, &native, CaptureMode::Direct);
             (captures, commits, gap, None)
         } else {
             let [first, empty, third] = [1, 2, 3].map(|index| EmptyCapture {
@@ -868,6 +990,7 @@ fn check_pair_with_policy(
             capture_engine.unwrap(),
             &workspace,
             &native,
+            CaptureMode::Direct,
             [(4, LATER_EMPTY, 2, schema(&V2), None)],
         );
         assert_eq!(capture.revision(), Some(4));
@@ -2136,6 +2259,7 @@ fn check_pair_with_policy(
                 capture_engine.unwrap(),
                 &workspace,
                 &native,
+                CaptureMode::Direct,
                 [(4, LATER_EMPTY, 2, schema(&V2), None)],
             );
             let store = SqliteTaskStore::open_read_only(&native).unwrap();
