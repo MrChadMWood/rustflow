@@ -134,14 +134,18 @@ function rootSchema(v) {
             && i.run[0].first === i.run[0].last && nativeKey(i.run[0].first)
             && v.archives.length >= 2 && list(v.archives, 4, r => reference(r, gen, "manifests", LIMIT)));
     }
-    if (o === null) check(i.observed.length === 0);
-    else {
-        check(shape(o, "scope", "as_of_cut", "applied_progress", "latest_source_turn") && decimal(o.as_of_cut)
-            && shape(o.scope, "workspace_id", "incarnation", "catalog_intent", "source_intent", "source_id", "source_registration_record_id")
-            && Object.values(o.scope).every(text) && c.observed === "partial" && c.observed_watermark === null);
-        const a = o.applied_progress;
-        const latest = o.latest_source_turn;
+    const paired = Array.isArray(o);
+    const cuts = paired ? o : o === null ? [] : [o];
+    if (paired) check(cuts.length === 2 && v.mode === "export");
+    if (!cuts.length) check(i.observed.length === 0);
+    for (const cut of cuts) {
+        check(shape(cut, "scope", "as_of_cut", "applied_progress", "latest_source_turn") && decimal(cut.as_of_cut)
+            && shape(cut.scope, "workspace_id", "incarnation", "catalog_intent", "source_intent", "source_id", "source_registration_record_id")
+            && Object.values(cut.scope).every(text) && c.observed === "partial" && c.observed_watermark === null);
+        const a = cut.applied_progress;
+        const latest = cut.latest_source_turn;
         check(nullable(t => shape(t, "receipt", "status") && receipt(t.receipt) && text(t.status), latest));
+        if (paired) check(a !== null && ["APPLIED", "UNCHANGED", "CLOSED"].includes(latest?.status));
         if (a === null) check(i.observed.length === 0);
         else {
             check(shape(a, "receipt", "applied_input_cut", "progress") && receipt(a.receipt) && digest(a.applied_input_cut)
@@ -149,6 +153,12 @@ function rootSchema(v) {
                 && digest(a.progress.manifest_digest) && decimal(a.progress.publication_sequence)
                 && decimal(a.progress.next_segment) && typeof a.progress.closed === "boolean");
         }
+    }
+    if (paired) {
+        const [a, b] = cuts;
+        check(a.as_of_cut === b.as_of_cut
+            && ["workspace_id", "incarnation", "catalog_intent"].every(key => a.scope[key] === b.scope[key])
+            && ["source_intent", "source_id", "source_registration_record_id"].every(key => a.scope[key] !== b.scope[key]));
     }
     return v;
 }
@@ -555,6 +565,8 @@ export async function openCatalog() {
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             if (hasOrderedPass) fields.push("ordered_pass");
             if (hasPackedHistory) fields.push("packed_history");
+            const pairedObservation = kind === "observed" && Array.isArray(root.observation);
+            if (pairedObservation) fields.push("observation_source");
             if (hasSuppliedInputs) fields.push("supplied_inputs");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
@@ -562,6 +574,15 @@ export async function openCatalog() {
             check(kind === "run" ? nullable(a => list(a, 64, attempt), v.attempts)
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
+            if (pairedObservation) {
+                const cut = root.observation.find(cut => cut.scope.source_intent === v.observation_source);
+                check(cut, "Invalid observation source");
+                const tuple = JSON.parse(v.label);
+                check(tuple.length === 5 && list(tuple, 5, item => nullable(text, item))
+                    && tuple.slice(0, 3).every(text));
+                const identity = ["rustflow.static-observed-endpoint/1", cut.scope, tuple];
+                check(id === `ol:sha256:${await sha256(new TextEncoder().encode(canonical(identity)))}`);
+            }
             check(hasPackedHistory === Boolean(root.packed_layout));
             if (hasSuppliedInputs) check(suppliedInputs(v, root), "Invalid supplied input detail");
             if (hasPackedHistory) {

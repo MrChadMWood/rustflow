@@ -351,13 +351,15 @@ async function start() {
         field(summary, "Packed history layout", `${root.packed_layout.sha256} — ${root.packed_layout.size} bytes`);
     }
     if (observation) {
-        const {scope, as_of_cut, applied_progress: applied, latest_source_turn: latest} = observation;
-        field(summary, "Observation cut (independent)", `${scope.workspace_id} / ${scope.incarnation} / ${as_of_cut}`);
-        field(summary, "Observation registration", `${scope.catalog_intent} / ${scope.source_intent} / ${scope.source_id} / ${scope.source_registration_record_id}`);
-        field(summary, "Applied observation receipt", applied ? `${applied.receipt.intent_id} / ${applied.receipt.record_id} / ${applied.receipt.committed_sequence}` : null);
-        field(summary, "Applied observation input cut", applied?.applied_input_cut);
-        field(summary, "Applied source progress", applied ? `${applied.progress.manifest_digest}; publication ${applied.progress.publication_sequence}; next segment ${applied.progress.next_segment}; closed ${applied.progress.closed}` : null);
-        field(summary, "Latest source turn (diagnostic only)", latest ? `${latest.status} / ${latest.receipt.intent_id}` : null);
+        for (const {scope, as_of_cut, applied_progress: applied, latest_source_turn: latest} of
+            (Array.isArray(observation) ? observation : [observation])) {
+            field(summary, "Observation cut (independent of native)", `${scope.workspace_id} / ${scope.incarnation} / ${as_of_cut}`);
+            field(summary, "Observation registration", `${scope.catalog_intent} / ${scope.source_intent} / ${scope.source_id} / ${scope.source_registration_record_id}`);
+            field(summary, "Applied observation receipt", applied ? `${applied.receipt.intent_id} / ${applied.receipt.record_id} / ${applied.receipt.committed_sequence}` : null);
+            field(summary, "Applied observation input cut", applied?.applied_input_cut);
+            field(summary, "Applied source progress", applied ? `${applied.progress.manifest_digest}; publication ${applied.progress.publication_sequence}; next segment ${applied.progress.next_segment}; closed ${applied.progress.closed}` : null);
+            field(summary, "Latest source turn (diagnostic only)", latest ? `${latest.status} / ${latest.receipt.intent_id}` : null);
+        }
         el("observed-option").hidden = el("observed-option").disabled = false;
     }
     for (const ref of root.archives) add(el("manifests"), "li", `${ref.path} — sha256:${ref.sha256} — ${ref.size} bytes`);
@@ -395,6 +397,10 @@ async function start() {
         field(dl, "Status", v.status);
         // URL-shaped metadata is inert by design; only verified page refs can issue GETs.
         field(dl, "Source URL (text only)", v.source_url);
+        if (v.observation_source) {
+            const {scope} = root.observation.find(cut => cut.scope.source_intent === v.observation_source);
+            field(dl, "Observed source", `${scope.source_id} / ${scope.source_registration_record_id}`);
+        }
         if (kind === "asset") list(detail, "Partitions, versions, schemas and checks", v.partitions, (li, p) => {
             add(li, "strong", p.key);
             const info = add(li, "dl", "");

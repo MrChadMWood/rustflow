@@ -26,3 +26,11 @@ pub(crate) fn supported_registration(r: &Value, profile: &OperationalProfile) ->
             )
         )
 }
+
+pub(crate) fn independent_registrations(a: &Value, b: &Value) -> bool {
+    let first = &a["registration"]["source"];
+    let second = &b["registration"]["source"];
+    first["source_id"] != second["source_id"]
+        && first["producer_registration_id"] != second["producer_registration_id"]
+        && (a["root"]["device"] != b["root"]["device"] || a["root"]["inode"] != b["root"]["inode"])
+}

@@ -29,7 +29,7 @@ def private_json(path, data):
         json.dump(data, file)
 
 
-def publish_journey(flow, state, destination, *, observe=False):
+def publish_journey(flow, state, destination, *, observe=False, pair=False):
     state.mkdir(mode=0o700)
     destination.mkdir(mode=0o700)
     env = dict(os.environ)
@@ -156,13 +156,13 @@ def publish_journey(flow, state, destination, *, observe=False):
     private_json(observed, second_pin)
     report = json.loads(invoke("history", "inspect-retention", profile, observed))
     assert report["previous"]["root"] == second_pin and report["head"]["root"] == third_pin
-    if observe:
-        views = publish_observed(flow, state, destination, invoke, publish, successor, third_pin)
+    if observe or pair:
+        views = publish_observed(flow, state, destination, invoke, publish, successor, third_pin, pair=pair)
         return views, manifests
     return [(first_root, [first]), (second_root, [first, second])], manifests
 
 
-def publish_observed(flow, state, destination, invoke, publish, native, previous):
+def publish_observed(flow, state, destination, invoke, publish, native, previous, *, pair=False):
     python = flow.with_name("python")
     sdk = Path(subprocess.check_output(
         [python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
@@ -201,8 +201,9 @@ def publish_observed(flow, state, destination, invoke, publish, native, previous
     observe("catalog", intent(3), intent(2))
     other_root = state / "other-producer"
     other_root.mkdir(mode=0o700)
-    private_json(config, dict(registration, source=dict(registration["source"], source_id="other-orders",
-                                                       producer_registration_id="other-owner")))
+    other_registration = dict(registration, source=dict(registration["source"], source_id="other-orders",
+                                                       producer_registration_id="other-owner"))
+    private_json(config, other_registration)
     other_source = observe("register", intent(8), other_root, config)
     other_workspace = json.loads(invoke("observation", "init", state / "other-observations", intent(1)))
 
@@ -221,6 +222,13 @@ def publish_observed(flow, state, destination, invoke, publish, native, previous
                            "private_note": "raw-facet-marker"},
             }),
         ), separators=(",", ":")).encode() + b"\n"
+
+    if pair:
+        return publish_observed_pair(
+            state, destination, native, previous, invoke, publish, observe, intent, event,
+            init, (producer, registration, source), (other_root, other_registration, other_source),
+            publish_openlineage_segment,
+        )
 
     head = publish_openlineage_segment(producer, registration,
                                       event("original-output", "2026-11-01T00:00:00Z"),
@@ -303,6 +311,106 @@ def publish_observed(flow, state, destination, invoke, publish, native, previous
     batches = native["batches"]
     verify_retention(invoke, state, destination, (original_pin, batches), (successor_pin, batches))
     return [(original_root, batches), (successor_root, batches)]
+
+
+def publish_observed_pair(state, destination, native, previous, invoke, publish, observe, intent,
+                          event, init, first, second, publish_segment):
+    workspace = state / "observations"
+    head = destination / HEAD
+    native_root = head.read_bytes()
+    catalog = intent(30)
+    registered = observe("catalog", catalog, intent(8), intent(2))
+    assert registered["record"]["payload"]["data"]["sources"] == [intent(8), intent(2)]
+    selections = [dict(
+        workspace=str(workspace), workspace_id=init["receipt"]["workspace_id"],
+        incarnation=init["receipt"]["incarnation"], catalog_intent=catalog, source_intent=intent(n),
+        source_registration_record_id=receipt["record"]["record_id"],
+    ) for n, (_, _, receipt) in [(8, second), (2, first)]]
+
+    def step(n, root, status):
+        turn = observe("step", intent(n), catalog, root)["turn"]
+        assert turn["record"]["payload"]["data"]["status"] == status
+        return turn
+
+    def views():
+        return [observe("lineage-snapshot", catalog, key["source_intent"]) for key in selections]
+
+    def assert_cut(raw):
+        root = json.loads(raw)
+        assert root["native"] == json.loads(native_root)["native"]
+        for cut, source in zip(root["observation"], views(), strict=True):
+            assert source["native_authority"] is False
+            assert cut["scope"] == {name: source[name] for name in (
+                "workspace_id", "incarnation", "catalog_intent", "source_intent",
+                "source_id", "source_registration_record_id",
+            )}
+            assert all(cut[key] == source[key] for key in ("as_of_cut", "applied_progress", "latest_source_turn"))
+        assert str(workspace).encode() not in raw and b"raw-facet-marker" not in raw
+
+    shared = event("equal-output", "2026-11-01T00:00:00Z")
+    first_root, first_reg, _ = first
+    second_root, second_reg, _ = second
+    first_head = publish_segment(first_root, first_reg, shared, locator="equal.jsonl")
+    second_head = publish_segment(second_root, second_reg, shared, locator="equal.jsonl")
+    step(31, second_root, "APPLIED")
+    original = dict(native, generation="pair-original", expected=previous, observation=selections)
+
+    def reject(name, expected_root, *, selection=selections, predecessor=previous,
+               error="CATALOG_MANAGED_REFUSED"):
+        publish(dict(original, generation=name, expected=predecessor, observation=selection), error=error)
+        assert head.read_bytes() == expected_root and not (destination / "generations" / name).exists()
+
+    reject("pair-missing-progress", native_root)
+    step(32, first_root, "APPLIED")
+    for name, wrong in (
+        ("duplicate", [selections[0], selections[0]]),
+        ("reversed", list(reversed(selections))),
+        ("registration", [dict(selections[0], source_registration_record_id=selections[1]["source_registration_record_id"]),
+                          dict(selections[1], source_registration_record_id=selections[0]["source_registration_record_id"])]),
+        ("catalog", [dict(selection, catalog_intent=intent(3)) for selection in selections]),
+        ("workspace", [dict(selections[0], workspace=str(state / "other-observations")), selections[1]]),
+        ("missing-source", [dict(selections[0], source_intent=intent(999)), selections[1]]),
+    ):
+        reject("pair-" + name, native_root, selection=wrong)
+    reject("pair-oversize", native_root, selection=[*selections, selections[0]],
+           error="INVALID_MANAGED_CATALOG_REQUEST")
+    request = state / "request.json"
+    private_json(request, original)
+    invoke("catalog", "publish-managed", state / "history.json", request,
+           "--capture-pins", request, error="INVALID_MANAGED_CATALOG_REQUEST")
+    assert head.read_bytes() == native_root
+
+    original_pin = publish(original)
+    first_sealed = head.read_bytes()
+    assert_cut(first_sealed)
+    first_views = views()
+    lhs, rhs = ({entry for claim in source["edge_claims"] for entry in claim["occurrences"]}
+                for source in first_views)
+    assert lhs and rhs and lhs.isdisjoint(rhs)
+    publish_segment(second_root, second_reg, event("late-pair-output", "2025-11-01T00:00:00Z"),
+                    locator="late.jsonl", previous_head=second_head)
+    step(33, second_root, "APPLIED")
+    successor = dict(original, generation="pair-successor", expected=original_pin)
+    successor_pin = publish(successor)
+    second_sealed = head.read_bytes()
+    assert_cut(second_sealed)
+    assert views()[1]["applied_progress"] == first_views[1]["applied_progress"]
+    publish_segment(first_root, first_reg, b"{\n", locator="poison.jsonl", previous_head=first_head)
+    step(34, first_root, "POISON")
+    # The first member still has a good applied turn, but a poisoned second
+    # member must not advance the serving head using its old applied progress.
+    reject("pair-poison", second_sealed, predecessor=successor_pin)
+    assert views()[1]["applied_progress"] == first_views[1]["applied_progress"]
+    first_root.rename(state / "first-offline")
+    second_root.rename(state / "second-offline")
+    workspace.rename(state / "observations-offline")
+    assert publish(original) == original_pin and publish(successor) == successor_pin
+    assert head.read_bytes() == second_sealed
+    assert (destination / original_pin["path"]).read_bytes() == first_sealed
+    assert (destination / successor_pin["path"]).read_bytes() == second_sealed
+    batches = native["batches"]
+    verify_retention(invoke, state, destination, (original_pin, batches), (successor_pin, batches))
+    return [(first_sealed, batches), (second_sealed, batches)]
 
 
 def verify_retention(invoke, state, destination, previous, head):
@@ -457,7 +565,29 @@ def browse(browser, base, root, pages):
         page.get_by_role("button", name=f"{RUN} — {RUN}", exact=True).click()
         expect(page.locator("#detail")).to_contain_text("accepted success (task first)")
         expect(page.locator("#detail")).to_contain_text("accepted success (task second)")
-        if cut := root["observation"]:
+        if isinstance(root["observation"], list):
+            cuts = root["observation"]
+            summary = page.locator("#snapshot")
+            expect(summary).to_contain_text("captured separately from native state")
+            for cut in cuts:
+                expect(summary).to_contain_text(cut["scope"]["source_registration_record_id"])
+                expect(summary).to_contain_text(cut["applied_progress"]["receipt"]["intent_id"])
+            page.get_by_label("Collection").select_option("observed")
+            page.get_by_label("Exact ID").fill("")
+            for cut in cuts:
+                source = cut["scope"]["source_id"]
+                page.get_by_role("button", name="Find").click()
+                page.get_by_role("button", name=f'["DATASET","warehouse","equal-output",null,null] — {source} —', exact=False).click()
+                expect(page.locator("#detail")).to_contain_text(cut["scope"]["source_registration_record_id"])
+                expect(page.locator("#detail")).to_contain_text("2026-11-01T00:00:00Z")
+                page.get_by_role("button", name="Inspect ol:", exact=False).click()
+                expect(page.locator("#detail")).to_contain_text('["DATASET","warehouse","landing",null,null]')
+                expect(page.locator("#detail")).to_contain_text(cut["scope"]["source_registration_record_id"])
+            page.get_by_role("button", name="Find").click()
+            expect(page.get_by_role("button", name="late-pair-output", exact=False)).to_have_count(
+                int(root["generation"] == "pair-successor")
+            )
+        elif cut := root["observation"]:
             summary = page.locator("#snapshot")
             expect(summary).to_contain_text("no shared observation snapshot")
             expect(summary).to_contain_text(cut["scope"]["workspace_id"])
@@ -495,14 +625,15 @@ def browse(browser, base, root, pages):
 def main():
     flow = Path(sys.argv[1]).resolve(strict=True)
     observe = sys.argv[2:] == ["--observed"]
-    assert observe or not sys.argv[2:]
+    pair = sys.argv[2:] == ["--observed-pair"]
+    assert observe or pair or not sys.argv[2:]
     assert flow.is_file() and flow.name == "flow"
     with tempfile.TemporaryDirectory(prefix="rf-managed-native-") as tmp:
         work = Path(tmp).resolve()
         detached = work / "detached"
         destination = work / "managed"
         state = work / "state"
-        generations, manifests = publish_journey(flow, state, destination, observe=observe)
+        generations, manifests = publish_journey(flow, state, destination, observe=observe, pair=pair)
         views = []
         for raw, selected in generations:
             generation = json.loads(raw)["generation"]
@@ -519,7 +650,7 @@ def main():
                     browse(browser, url, root, pages)
             finally:
                 browser.close()
-    detail = "; observed cut replayed with the observation store offline" if observe else ""
+    detail = "; observed cut replayed with the observation store offline" if observe or pair else ""
     print("Installed managed catalog: expected head, exact retry, read-only retention and detached GET-only browser passed"
           + detail + ".")
 

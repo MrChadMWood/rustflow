@@ -43,15 +43,9 @@ fn catalog_pair(
         };
         let [first, second] = [load(sources[0])?, load(sources[1])?];
         let [a, b] = [&first, &second].map(|receipt| &receipt["record"]["payload"]["data"]);
-        let ra = &a["registration"]["source"];
-        let rb = &b["registration"]["source"];
         // Distinct physical identity, producer attribution and root grant.
         // The comparison uses enrolled evidence without opening either root.
-        if ra["source_id"] == rb["source_id"]
-            || ra["producer_registration_id"] == rb["producer_registration_id"]
-            || (a["root"]["device"] == b["root"]["device"]
-                && a["root"]["inode"] == b["root"]["inode"])
-        {
+        if !observation_local_profile::independent_registrations(a, b) {
             return Err(Error("OBSERVATION_SCOPE_MISMATCH"));
         }
         store.indexed_catalog(intent, &sources.map(Value::from), budget)

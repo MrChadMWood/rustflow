@@ -580,7 +580,9 @@ fn project_with_invocations(
         } else {
             "No archive join.".into()
         },
-        if combined {
+        if observation_cut.is_array() {
+            "Two independently registered observation sources at one observation cut, captured separately from native state; no cross-source identity join."
+        } else if combined {
             "Observation source captured independently: no shared observation snapshot or cross-source identity join."
         } else {
             "No observation join."

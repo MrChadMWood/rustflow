@@ -1280,6 +1280,24 @@ This selection is available on the ordinary managed path; omit
 `--capture-pins`. After publishing, both databases and the producer can be
 offline for static browsing.
 
+For two local Btrfs sources, register each source under a separate producer
+root, then register both in one stock `flow observation catalog WORKSPACE
+CATALOG_INTENT FIRST_SOURCE SECOND_SOURCE`. Apply at least one turn for each
+source with the ordinary `flow observation step` command. Set `observation`
+in the managed request to a two-element array of the selection objects above,
+in the registered order. The two entries share a workspace, incarnation and
+catalog intent; each retains its own source intent and registration record ID.
+
+The publisher captures both sources at one held observation snapshot,
+separately from the native read. Both sources need applied progress and a
+latest turn of `APPLIED`, `UNCHANGED`, or `CLOSED`. Missing, crossed, repeated,
+or poisoned members refuse the pair without moving the serving head. The
+one-source object still shows the latest diagnostic alongside retained applied
+evidence. Stopped browsing uses the same static reader and labels equal
+observations by their original source. Keep the original request for exact
+replay of a sealed generation even after the observation workspace is offline.
+The existing managed page ceiling applies to the combined selection.
+
 ### Publish a settled owner-PASS delivery for stopped inspection
 
 For the supported local SQLite ordered capture, retain the exact confirmed

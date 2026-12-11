@@ -1317,6 +1317,21 @@ manifest copies over GET. It verifies the entire selected membership before
 displaying exact outcomes, with no Parquet or engine access. The fixture also
 reopens previous ordinary and packed generations and exercises refusals.
 
+### Installed managed observation pair
+
+On local Btrfs, run the managed browser fixture with `--observed-pair`:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
+  "$INSTALLED_FLOW" --observed-pair
+```
+
+The fixture applies byte-identical observations under independent stock
+registrations, then advances just one source. It verifies shared observation
+cut identity and separate source attribution, refuses incomplete or poisoned
+pair selections, replays both retained managed roots with the observation
+workspace offline, and browses the exact sealed GET pages in Chromium.
+
 ### Private stopped schema and transform fixture
 
 Build the Linux capture fixture into a private Cargo target, then pass its

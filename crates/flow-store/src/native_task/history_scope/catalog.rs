@@ -56,7 +56,7 @@ pub struct CatalogRequest {
     pub assets: Vec<String>,
     pub batches: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observation: Option<CatalogObservationSelection>,
+    pub observation: Option<CatalogObservation>,
     /// Set by the joined publisher from the authenticated profile bytes.
     /// Omission preserves the retained ordinary request encoding.
     #[doc(hidden)]
@@ -64,6 +64,57 @@ pub struct CatalogRequest {
     pub checked_capture_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packed_layout: Option<ObjectPin>,
+}
+
+/// One stock source, or the exact ordered pair from one stock catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CatalogObservation {
+    Single(CatalogObservationSelection),
+    Pair([CatalogObservationSelection; 2]),
+}
+
+impl CatalogObservation {
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Single(selection) => selection.is_valid(),
+            Self::Pair([a, b]) => {
+                a.is_valid()
+                    && b.is_valid()
+                    && a.workspace == b.workspace
+                    && a.workspace_id == b.workspace_id
+                    && a.incarnation == b.incarnation
+                    && a.catalog_intent == b.catalog_intent
+                    && a.source_intent != b.source_intent
+                    && a.source_registration_record_id != b.source_registration_record_id
+            }
+        }
+    }
+
+    fn matches_cut(&self, cut: &Value) -> bool {
+        match self {
+            Self::Single(selection) => selection.matches_cut(cut),
+            Self::Pair([a, b]) => {
+                let Some([first, second]) = cut.as_array().map(Vec::as_slice) else {
+                    return false;
+                };
+                a.matches_cut(first)
+                    && b.matches_cut(second)
+                    && first["as_of_cut"].is_string()
+                    && first["as_of_cut"] == second["as_of_cut"]
+                    && first["scope"]["source_id"].is_string()
+                    && second["scope"]["source_id"].is_string()
+                    && first["scope"]["source_id"] != second["scope"]["source_id"]
+                    && [first, second].into_iter().all(|cut| {
+                        cut["applied_progress"].is_object()
+                            && matches!(
+                                cut["latest_source_turn"]["status"].as_str(),
+                                Some("APPLIED" | "UNCHANGED" | "CLOSED")
+                            )
+                    })
+            }
+        }
+    }
 }
 
 /// Owner-supplied identities for a separately acquired stock observation cut.
@@ -881,7 +932,8 @@ fn verify_root(id: &str, capture: &Capture, root: &Value) -> Result<()> {
                 || (root["coverage"]["observed"] == "partial"
                     && root["coverage"]["observed_watermark"].is_null()
                     && root["indexes"]["observed"].is_array()
-                    && (!root["observation"]["applied_progress"].is_null()
+                    && (root["observation"].is_array()
+                        || !root["observation"]["applied_progress"].is_null()
                         || root["indexes"]["observed"] == json!([]))))
             && root["archives"]
                 == json!(capture.archives.iter().map(|a| json!({

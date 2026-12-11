@@ -2,8 +2,11 @@
 use super::{Pages, ranges, seal};
 use crate::observation_local_profile;
 use flow_inspect::catalog::PageKind;
-use flow_model::{Error, identity, value::exact_fields};
-use flow_store::{Snapshot, native_task::history_scope::CatalogObservationSelection};
+use flow_model::{Error, identity, profile::OperationalProfile, value::exact_fields};
+use flow_store::{
+    Snapshot,
+    native_task::history_scope::{CatalogObservation, CatalogObservationSelection},
+};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, fs::File, path::Path};
 
@@ -35,34 +38,68 @@ pub(super) fn capture(args: &[OsString], installed: bool) -> Result<Capture, Err
     project(&value)
 }
 
-/// Both reads use one held observation cut, with no access to the producer.
-pub(super) fn capture_managed(selection: &CatalogObservationSelection) -> Result<Capture, Error> {
-    let profile = observation_local_profile::load(&selection.workspace)?;
-    let snapshot = Snapshot::open(&selection.workspace, &profile)?;
-    let value =
-        snapshot.indexed_lineage_snapshot(&selection.catalog_intent, &selection.source_intent)?;
-    let registration = snapshot.observation_intent(&selection.source_intent)?;
-    let record = &registration["record"];
-    if record["record_id"] != selection.source_registration_record_id
-        || !observation_local_profile::supported_registration(
-            &record["payload"]["data"]["registration"],
-            &profile,
+/// Capture the stock catalog's exact selection in one held observation
+/// snapshot, independently of the native run. No producer is opened.
+pub(super) fn capture_managed(selection: &CatalogObservation) -> Result<Capture, Error> {
+    let first = match selection {
+        CatalogObservation::Single(source) | CatalogObservation::Pair([source, _]) => source,
+    };
+    let profile = observation_local_profile::load(&first.workspace)?;
+    let snapshot = Snapshot::open(&first.workspace, &profile)?;
+    let first_registration = registration(&snapshot, &profile, first)?;
+    let capture = |s: &CatalogObservationSelection| {
+        project(&snapshot.indexed_lineage_snapshot(&s.catalog_intent, &s.source_intent)?)
+    };
+    let CatalogObservation::Pair([_, second]) = selection else {
+        return capture(first);
+    };
+    let catalog = snapshot.observation_intent(&first.catalog_intent)?;
+    let payload = &catalog["record"]["payload"];
+    if payload["kind"] != "ICATALOG"
+        || payload["data"]["sources"] != json!([first.source_intent, second.source_intent])
+        || !observation_local_profile::independent_registrations(
+            &first_registration["record"]["payload"]["data"],
+            &registration(&snapshot, &profile, second)?["record"]["payload"]["data"],
         )
     {
         return Err(INVALID);
     }
-    project(&value)
+    capture(first)?.pair(capture(second)?)
+}
+
+fn registration(
+    snapshot: &Snapshot<'_>,
+    profile: &OperationalProfile,
+    selection: &CatalogObservationSelection,
+) -> Result<Value, Error> {
+    let registration = snapshot.observation_intent(&selection.source_intent)?;
+    let record = &registration["record"];
+    if record["record_id"] != selection.source_registration_record_id
+        || record["payload"]["kind"] != "IGENERATION"
+        || !observation_local_profile::supported_registration(
+            &record["payload"]["data"]["registration"],
+            profile,
+        )
+    {
+        return Err(INVALID);
+    }
+    Ok(registration)
 }
 
 struct Node {
     label: String,
+    source_intent: String,
     upstream: Vec<Value>,
 }
 
 pub(super) struct Capture {
     cut: Value,
     nodes: BTreeMap<String, Node>,
+    edges: usize,
 }
+
+const MAX_NODES: usize = 64;
+const MAX_EDGES: usize = 128;
 
 fn string(v: &Value) -> Result<&str, Error> {
     v.as_str()
@@ -127,7 +164,7 @@ fn endpoint(
     .map_err(|_| INVALID)?;
     let id = format!("ol:{}", identity::blob_digest(&exact));
     if !nodes.contains_key(&id) {
-        if nodes.len() >= 64 {
+        if nodes.len() >= MAX_NODES {
             return Err(LIMIT);
         }
         let label = tuple.to_string();
@@ -136,6 +173,7 @@ fn endpoint(
             id.clone(),
             Node {
                 label,
+                source_intent: string(&scope["source_intent"])?.into(),
                 upstream: Vec::new(),
             },
         );
@@ -189,7 +227,7 @@ fn project(v: &Value) -> Result<Capture, Error> {
             let rows = &mut nodes.get_mut(&to).ok_or(INVALID)?.upstream;
             for occurrence in occurrences {
                 count += 1;
-                if count > 128 || rows.len() >= 64 {
+                if count > MAX_EDGES || rows.len() >= MAX_NODES {
                     return Err(LIMIT);
                 }
                 rows.push(
@@ -207,10 +245,31 @@ fn project(v: &Value) -> Result<Capture, Error> {
     if cut["applied_progress"].is_null() && !nodes.is_empty() {
         return Err(INVALID);
     }
-    Ok(Capture { cut, nodes })
+    Ok(Capture {
+        cut,
+        nodes,
+        edges: count,
+    })
 }
 
 impl Capture {
+    fn pair(mut self, mut other: Self) -> Result<Self, Error> {
+        let nodes = self.nodes.len() + other.nodes.len();
+        let edges = self.edges + other.edges;
+        if nodes > MAX_NODES || edges > MAX_EDGES {
+            return Err(LIMIT);
+        }
+        self.nodes.append(&mut other.nodes);
+        if self.nodes.len() != nodes {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            cut: json!([self.cut, other.cut]),
+            nodes: self.nodes,
+            edges,
+        })
+    }
+
     pub(super) fn seal(
         self,
         pages: &mut Pages,
@@ -218,14 +277,21 @@ impl Capture {
     ) -> Result<(Value, Vec<Value>), Error> {
         let mut rows = Vec::new();
         for (id, node) in self.nodes {
-            let detail = seal(
-                pages,
-                generation,
-                PageKind::ObservedDetail,
-                json!({"id":id,"label":node.label,
-                "status":"Observed endpoint only; no native binding", "source_url":null,"partitions":null,"lineage":node.upstream}),
-            )?;
-            rows.push(json!({"id":id,"label":node.label,"detail":detail}));
+            let mut data = json!({"id":id,"label":node.label,
+                "status":"Observed endpoint only; no native binding", "source_url":null,"partitions":null,"lineage":node.upstream});
+            let mut label = node.label;
+            if let Some(cuts) = self.cut.as_array() {
+                let scope = cuts
+                    .iter()
+                    .map(|cut| &cut["scope"])
+                    .find(|scope| scope["source_intent"] == node.source_intent)
+                    .ok_or(INVALID)?;
+                data["observation_source"] = json!(node.source_intent);
+                label = format!("{label} — {}", string(&scope["source_id"])?);
+                string(&json!(label)).map_err(|_| LIMIT)?;
+            }
+            let detail = seal(pages, generation, PageKind::ObservedDetail, data)?;
+            rows.push(json!({"id":id,"label":label,"detail":detail}));
         }
         let index = ranges(pages, generation, PageKind::ObservedIndex, rows)?;
         Ok((self.cut, index))
