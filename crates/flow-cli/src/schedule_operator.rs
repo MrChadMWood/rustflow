@@ -157,6 +157,33 @@ pub(crate) fn provision_root(config: Config, cut: CatalogTaskCut) -> Result<Valu
     execute_operation(config, Operation::ProvisionRoot, Some(cut))
 }
 
+/// Shared owner operation for direct and selection-scoped ordinary daily skips.
+pub(crate) fn skip_ordinary_occurrence(
+    config: &Config,
+    schedule: &DailyCivilSchedule<'_>,
+    evaluation_id: &str,
+    request_key: &str,
+    reason: &str,
+    charge: &mut impl FnMut(usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if config.ordinary_root.is_none() {
+        return Err(INVALID);
+    }
+    let mut store =
+        SqliteTaskStore::open(&config.native_db).map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
+    if store.deployment() != &config.deployment() {
+        return Err(INVALID);
+    }
+    store
+        .skip_daily_schedule_occurrence(schedule, evaluation_id, request_key, reason, charge)
+        .map_err(|error| match error {
+            CommandError::Rejected(_) | CommandError::Schedule(_) => {
+                Error("DAILY_OPERATOR_SKIP_REFUSED")
+            }
+            _ => Error("DAILY_OPERATOR_SKIP_UNCONFIRMED"),
+        })
+}
+
 fn execute_operation(
     config: Config,
     operation: Operation<'_>,
@@ -206,28 +233,14 @@ fn execute_operation(
         reason,
     } = operation
     {
-        if config.ordinary_root.is_none() {
-            return Err(INVALID);
-        }
-        let mut store = SqliteTaskStore::open(&config.native_db)
-            .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
-        if store.deployment() != &deployment {
-            return Err(INVALID);
-        }
-        store
-            .skip_daily_schedule_occurrence(
-                &schedule,
-                evaluation_id,
-                request_key,
-                reason,
-                &mut meter,
-            )
-            .map_err(|error| match error {
-                CommandError::Rejected(_) | CommandError::Schedule(_) => {
-                    Error("DAILY_OPERATOR_SKIP_REFUSED")
-                }
-                _ => Error("DAILY_OPERATOR_SKIP_UNCONFIRMED"),
-            })?;
+        skip_ordinary_occurrence(
+            &config,
+            &schedule,
+            evaluation_id,
+            request_key,
+            reason,
+            &mut meter,
+        )?;
         return Ok(json!({"status":"skipped","evaluation_id":evaluation_id,
             "request_key":request_key,"reason":reason}));
     }

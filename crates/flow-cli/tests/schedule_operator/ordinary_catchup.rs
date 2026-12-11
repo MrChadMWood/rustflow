@@ -135,6 +135,204 @@ def work():
             output_contract: text("output_contract"),
         }
     }
+
+    fn pinned_profile(&self, name: &str, mut profile: Value, cut: &CatalogTaskCut) -> PathBuf {
+        profile["definition"] = json!(cut.definition);
+        profile["inputs"] = json!(cut.inputs);
+        profile["output_contract"] = json!(cut.output_contract);
+        self.profile(name, profile)
+    }
+
+    fn select(&self, profile: &Path, members: &[&str]) -> (PathBuf, Value) {
+        let sealed = self.call("backfill-select", profile, members);
+        let path = profile.with_extension("selection.json");
+        write_private(&path, &serde_json::to_vec(&sealed).unwrap());
+        (path, sealed)
+    }
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock sparse daily backfill disposition"]
+fn wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains() {
+    let owner = Operator::new();
+    let first = owner.step("skip-first", OBSERVED, Some(0));
+    let cut = owner.provision(&first);
+    let first_wake = owner.call("wake-once", &first, &[]);
+    let first_eval = first_wake["evaluation"]["id"].as_str().unwrap();
+    let second = owner.step("skip-queued", OBSERVED, Some(1));
+    let second_wake = owner.call("wake-once", &second, &[]);
+    let second_eval = second_wake["evaluation"]["id"].as_str().unwrap();
+    let third = owner.step("skip-later", FINAL_CUT, Some(2));
+    let third_wake = owner.call("wake-once", &third, &[]);
+    let third_eval = third_wake["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(third_wake["status"], "waiting");
+    let head = owner.read().trigger_cursor(TRIGGER).unwrap();
+    owner.call("launch-task", &first, &[first_eval, DAY_TWO]);
+
+    let profile = owner.pinned_profile("selected-skip", owner.base.clone(), &cut);
+    let (file, sealed) = owner.select(
+        &profile,
+        &[&format!("{second_eval}:3"), &format!("{third_eval}:5")],
+    );
+    let file = file.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    let reason = "  Owner approved: café maintenance  ";
+    for (supplied_pin, day, error) in [
+        ("wrong-pin", "3", "INVALID_DAILY_BACKFILL_SELECTION"),
+        (pin, "4", "DAILY_BACKFILL_DAY_NOT_SELECTED"),
+    ] {
+        assert_eq!(
+            run(
+                &owner.flow,
+                "schedule",
+                "backfill-skip",
+                &profile,
+                &[file, supplied_pin, day, "--reason", reason],
+                false,
+            ),
+            format!("flow-local: {error}")
+        );
+    }
+    assert_eq!(
+        owner.inspect(&second, second_eval, "3")["kind"],
+        "occurrence"
+    );
+    // The disposition needs neither source files nor a running engine.
+    let plan = owner.scratch.0.join("plan.json");
+    let offline = owner.scratch.0.join("plan.offline");
+    fs::rename(&plan, &offline).unwrap();
+    fs::remove_dir(profile.with_extension("")).unwrap();
+    let skip = &[file, pin, "3", "--reason", reason];
+    owner.discard_reply("backfill-skip", &profile, skip);
+    let skipped = json!({"status":"skipped","invocation":null,"reason":reason});
+    let stopped = owner.call("backfill-inspect", &profile, &[file, pin]);
+    assert_eq!(stopped["selection"], sealed["selection"]);
+    assert_eq!(stopped["progress"][0]["execution"], skipped);
+    assert_eq!(
+        owner.call("backfill-skip", &profile, skip),
+        json!({"status":"skipped","invocation":null,"reason":reason,"pin":pin,"day":3,
+               "evaluation_id":second_eval,"request_key":DAY_THREE})
+    );
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-skip",
+            &profile,
+            &[file, pin, "3", "--reason", "Changed reason"],
+            false,
+        ),
+        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+    );
+    assert_eq!(
+        owner.call("backfill-launch", &profile, &[file, pin, "3"]),
+        skipped
+    );
+    fs::rename(&offline, &plan).unwrap();
+
+    // The unselected earlier day remains pending and still blocks day five.
+    assert_eq!(
+        owner.inspect(&second, second_eval, "4")["kind"],
+        "occurrence"
+    );
+    assert_eq!(
+        owner.call("backfill-launch", &profile, &[file, pin, "5"])["status"],
+        "waiting"
+    );
+    let drain = owner.step("skip-drain-unselected", FINAL_CUT, None);
+    let wake = owner.call("wake-once", &drain, &[]);
+    assert_eq!(wake["selected"]["request_key"], DAY_FOUR);
+    owner.call("launch-task", &drain, &[second_eval, DAY_FOUR]);
+    let receipt = owner.call("backfill-launch", &profile, &[file, pin, "5"]);
+    assert_eq!(receipt["status"], "accepted");
+    assert_eq!(receipt["returned"], false);
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-skip",
+            &profile,
+            &[file, pin, "5", "--reason", reason],
+            false,
+        ),
+        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+    );
+    fs::rename(&plan, &offline).unwrap();
+    let stopped = owner.call("backfill-inspect", &profile, &[file, pin]);
+    assert_eq!(stopped["selection"], sealed["selection"]);
+    assert_eq!(stopped["progress"][0]["execution"], skipped);
+    assert_eq!(stopped["progress"][1]["execution"], receipt);
+    let read = owner.read();
+    assert!(
+        read.lookup_trigger_run(TRIGGER, DAY_THREE)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(read.trigger_cursor(TRIGGER).unwrap(), head);
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(3)
+    );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock sparse daily backfill disposition"]
+fn wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch() {
+    let owner = Operator::new();
+    let first = owner.step("race-first", OBSERVED, Some(0));
+    let cut = owner.provision(&first);
+    let first_wake = owner.call("wake-once", &first, &[]);
+    let first_eval = first_wake["evaluation"]["id"].as_str().unwrap();
+    let second = owner.step("race-second", OBSERVED, Some(1));
+    let second_wake = owner.call("wake-once", &second, &[]);
+    let second_eval = second_wake["evaluation"]["id"].as_str().unwrap();
+    assert_eq!(second_wake["status"], "waiting");
+    owner.call("launch-task", &first, &[first_eval, DAY_TWO]);
+    let profile = owner.pinned_profile("selected-race", owner.base.clone(), &cut);
+    let (file, sealed) = owner.select(&profile, &[&format!("{second_eval}:3")]);
+    let file = file.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    let reason = "Operator skip competes with the selected launch";
+
+    let skip = owner
+        .command(
+            "backfill-skip",
+            &profile,
+            &[file, pin, "3", "--reason", reason],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let launch = owner.call("backfill-launch", &profile, &[file, pin, "3"]);
+    let skip = skip.wait_with_output().unwrap();
+    let progress =
+        owner.call("backfill-inspect", &profile, &[file, pin])["progress"][0]["execution"].clone();
+    let run = owner.read().lookup_trigger_run(TRIGGER, DAY_THREE).unwrap();
+    assert_eq!(progress, launch);
+    let count = if skip.status.success() {
+        assert!(run.is_none());
+        assert_eq!(
+            progress,
+            json!({"status":"skipped","invocation":null,"reason":reason})
+        );
+        1
+    } else {
+        assert_eq!(
+            String::from_utf8(skip.stderr).unwrap().trim(),
+            "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+        );
+        assert_eq!(progress["status"], "accepted");
+        assert_eq!(
+            progress["receipt"]["completion"]["fence"]["invocation"]["run"],
+            run.unwrap().id
+        );
+        2
+    };
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n".repeat(count)
+    );
 }
 
 #[test]
@@ -150,11 +348,7 @@ fn wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members() {
     let second_eval = second_wake["evaluation"]["id"].as_str().unwrap();
     assert_eq!(second_wake["status"], "waiting");
 
-    let mut pinned = owner.base.clone();
-    pinned["definition"] = json!(cut.definition);
-    pinned["inputs"] = json!(cut.inputs);
-    pinned["output_contract"] = json!(cut.output_contract);
-    let profile = owner.profile("backfill", pinned);
+    let profile = owner.pinned_profile("backfill", owner.base.clone(), &cut);
     let two = format!("{first_eval}:2");
     let four = format!("{second_eval}:4");
     let sealed = owner.call("backfill-select", &profile, &[&four, &two]);
@@ -538,7 +732,7 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
     spec["wake"] =
         json!({"observed_utc":OBSERVED,"page_days":2,"after_revision":0,"evaluation_limit":2});
     let first = owner.profile("held-head", spec.clone());
-    owner.call("provision-task", &first, &[]);
+    let cut = owner.provision(&first);
     let wake = owner.call("wake-once", &first, &[]);
     assert_eq!(wake["status"], "admitted");
     let evaluation = wake["selected"]["evaluation_id"].as_str().unwrap();
@@ -569,6 +763,25 @@ fn held_does_not_block_another_trigger(owner: &Operator) {
     let held = owner.call("resolve-task", &first, &[evaluation, DAY_THREE]);
     assert_eq!(held["status"], "held");
     assert_eq!(held["hold"]["epoch"], 1);
+    let pinned = owner.pinned_profile("selected-held", spec.clone(), &cut);
+    let (file, selection) = owner.select(&pinned, &[&format!("{evaluation}:3")]);
+    let file = file.to_str().unwrap();
+    let pin = selection["pin"].as_str().unwrap();
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-skip",
+            &pinned,
+            &[file, pin, "3", "--reason", "Held is already admitted"],
+            false,
+        ),
+        "flow-local: DAILY_OPERATOR_SKIP_REFUSED"
+    );
+    assert_eq!(
+        owner.call("backfill-inspect", &pinned, &[file, pin])["progress"][0]["execution"],
+        held
+    );
     assert_eq!(
         run(
             &owner.flow,

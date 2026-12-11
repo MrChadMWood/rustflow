@@ -974,14 +974,29 @@ asset materialization or check coverage.
 
 Each launch names one selected day and uses the previous schedule's ordinary
 root and native claim. Earlier unsettled runs or earlier queued requests
-(including unselected days) can make it return `waiting`. To settle an
-unselected queued occurrence without running it, use the ordinary owner
-`skip-task` command if appropriate. A backfill does not cancel work, clear a
-hold, regenerate schedule evaluations, or rerun a completed day. After a lost
-reply, inspect first: a settled receipt is the original receipt, and only a
-native claim can start an admitted task. New launches need the pinned plan and
-inputs. This selection is scoped to the active incarnation; it is not a
-cross-restore campaign, a date-range expansion, or an asset backfill.
+(including unselected days) can make it return `waiting`.
+
+To settle one selected day permanently before admission, give its day and an
+explicit reason:
+
+```sh
+flow schedule backfill-skip "$profile" "$selection" "$SELECTION_PIN" "$day_a" --reason "Upstream maintenance"
+```
+
+The skip uses the original evaluation and request in the selection. It records
+the reason without creating a run or changing membership. If the reply is
+lost, `backfill-inspect` reads the original reason; repeating the same command
+returns that reason, and a different reason is refused. Skip and admission
+compete for the same request. Once admitted, a day cannot be skipped, even if
+held. An omitted day is never skipped by this command and can still block
+progress. The separate owner `skip-task` operation can settle an unselected
+queued day by its original evaluation ID and request key.
+
+Only a native claim can start an admitted task. New launches need the pinned
+plan and inputs; skip and inspection can run with both offline. The backfill
+does not cancel or physically stop work, clear holds, regenerate evaluations,
+or rerun completed days. It covers exact ordinary daily requests in the active
+incarnation.
 
 #### Restore a settled scheduled capture workspace
 

@@ -29,7 +29,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         [mode, rest @ ..]
             if matches!(
                 mode.to_str(),
-                Some("backfill-select" | "backfill-inspect" | "backfill-launch")
+                Some("backfill-select" | "backfill-inspect" | "backfill-launch" | "backfill-skip")
             ) =>
         {
             backfill::execute(mode, rest)

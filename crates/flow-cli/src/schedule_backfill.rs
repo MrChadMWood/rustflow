@@ -1,6 +1,8 @@
 //! Bounded selections over the existing stock daily queue.
 use super::{BINDING, NATIVE, read_evidence, read_profile, read_result, read_root, run};
-use crate::private_operator_config::read_private_config;
+use crate::{
+    private_operator_config::read_private_config, schedule_operator::skip_ordinary_occurrence,
+};
 use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission};
 use flow_model::{
     Error,
@@ -19,6 +21,11 @@ const MAX_MEMBERS: usize = 4;
 const FORMAT: &str = "rustflow/ordinary-daily-backfill/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_SELECTION");
 const NOT_SELECTED: Error = Error("DAILY_BACKFILL_DAY_NOT_SELECTED");
+
+enum Action<'a> {
+    Launch(&'a Path),
+    Skip(&'a str),
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -134,14 +141,21 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             selection
         }));
     }
-    let (path, pin, launch) = match operands {
+    let (path, pin, selected_action) = match operands {
         [path, pin] if mode == "backfill-inspect" => (path, pin, None),
-        [path, pin, day, flag, python] if mode == "backfill-launch" && flag == "--python" => {
+        [path, pin, day, flag, value] => {
             let day = day
                 .to_str()
                 .and_then(|day| day.parse::<i64>().ok())
                 .ok_or(INVALID)?;
-            (path, pin, Some((day, Path::new(python))))
+            let action = match mode.to_str() {
+                Some("backfill-launch") if flag == "--python" => Action::Launch(Path::new(value)),
+                Some("backfill-skip") if flag == "--reason" => {
+                    Action::Skip(value.to_str().ok_or(INVALID)?)
+                }
+                _ => return Err(INVALID),
+            };
+            (path, pin, Some((day, action)))
         }
         _ => return Err(INVALID),
     };
@@ -173,7 +187,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         }
         exact.push((member.day, occurrence));
     }
-    let Some((day, python)) = launch else {
+    let Some((day, action)) = selected_action else {
         let progress = exact
             .iter()
             .map(|(day, occurrence)| {
@@ -186,6 +200,24 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         .into_iter()
         .find(|(member, _)| *member == day)
         .ok_or(NOT_SELECTED)?;
+    let python = match action {
+        Action::Launch(python) => python,
+        Action::Skip(reason) => {
+            skip_ordinary_occurrence(
+                &config,
+                &schedule,
+                &occurrence.evaluation_id,
+                &occurrence.request.key,
+                reason,
+                &mut meter,
+            )?;
+            return Ok(
+                json!({"status":"skipped", "invocation":null, "pin":sealed.pin, "day":day,
+                "evaluation_id":occurrence.evaluation_id, "request_key":occurrence.request.key,
+                "reason":reason}),
+            );
+        }
+    };
     // Check the exact retained plan before admitting. Inspection and settled
     // readback need only the pinned profile and native store.
     let status = progress(&reader, &schedule, &occurrence)?;
