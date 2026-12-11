@@ -29,6 +29,44 @@ the default build or public wheel and has no PostgreSQL, archive, or web route.
 `flow asset dependencies MATERIALIZATION_ID` still returns only the direct
 dependency response.
 
+#### Stock SQLite producer boundary
+
+The private reader opens a `flow_store::Snapshot` workspace. Its root is an
+accepted publication binding, and every traversed edge is an exact DATA proof
+from the consumer's retained admission and the producer's committed output.
+The stock Linux wheel's ordinary runs and materializations instead use
+`SqliteTaskStore`. An ordinary `flow run` can supply data across several
+hops, but an asset declaration on the final task still produces an ordinary
+task result. Stock `flow materialize` accepts an exact asset and commit, but
+allows DATA only on the materializing task, from one or two input-free
+prerequisites. Control-only followers do not extend upstream DATA lineage.
+
+The stock SQLite catalog selects the materialization version from that store
+by retained acceptance. Its asset detail has no native graph. Reading more
+pages or opening the catalog with the candidate profile cannot supply the
+missing admission and publication evidence. Scheduled capture/check/consumption
+receipts have their own exact selectors; ordering and verdicts do not establish
+arbitrary DATA hops. OpenLineage claims and matching artifact references do
+not join those records into a native graph.
+
+The stock transitive read needs a supported producer path that accepts a
+materialization downstream of multiple DATA hops and retains the acceptance
+identity and the original producer attempt and output for each named input.
+That producer and the read path can then share the exact proof in the same
+native store; a reader-only change cannot establish that proof.
+
+The installed boundary probe checks a three-hop ordinary DAG and a separate
+accepted asset with the same artifact reference. With source and CAS paths
+offline, it checks the exact asset version in the stock catalog and that the
+ordinary result and a missing asset both fail selection without changing the
+catalog head. This probe does not qualify transitive lineage.
+
+```sh
+python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
+```
+
+#### Opt-in reader and fixtures
+
 ```sh
 cargo build --offline --locked -j1 -p flow-cli --bin flow \
   --features operator-sqlite-exact-upstream
