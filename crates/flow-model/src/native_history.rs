@@ -18,13 +18,22 @@ pub struct ObjectPin {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OutcomeEvent {
     pub event_id: String,
     pub invocation: InvocationId,
     pub epoch: i64,
     pub succeeded: bool,
     pub outcome_digest: String,
+}
+
+impl OutcomeEvent {
+    pub fn is_valid(&self) -> bool {
+        valid_key(&self.event_id)
+            && self.invocation.is_valid()
+            && self.epoch > 0
+            && valid_digest(&self.outcome_digest)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,9 +55,7 @@ impl OutcomeBatch {
 
     pub fn identity(source: &Deployment, events: &[OutcomeEvent]) -> Option<String> {
         if events.len() > MAX_DISCOVERY_PAGE as usize
-            || events.iter().any(|e| {
-                !e.invocation.is_valid() || e.epoch <= 0 || !valid_digest(&e.outcome_digest)
-            })
+            || events.iter().any(|event| !event.is_valid())
         {
             return None;
         }

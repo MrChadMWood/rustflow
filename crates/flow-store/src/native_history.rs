@@ -1,4 +1,4 @@
-//! Trusted filesystem publication of exact, bounded native outcome batches.
+//! Trusted filesystem publication and inspection of bounded native outcome batches.
 
 use std::{
     fs::File,
@@ -10,18 +10,21 @@ use std::{
     },
 };
 
+use bytes::Bytes;
 use flow_model::{
     identity::blob_digest,
     native_history::{
-        BATCH_FORMAT, BatchManifest, MAX_MANIFEST_BYTES, MAX_PARQUET_BYTES, ObjectPin, OutcomeBatch,
+        BATCH_FORMAT, BatchManifest, MAX_MANIFEST_BYTES, MAX_PARQUET_BYTES, ObjectPin,
+        OutcomeBatch, OutcomeEvent,
     },
+    native_task::{Deployment, InvocationId, MAX_DISCOVERY_PAGE, valid_digest},
 };
 use parquet::{
     basic::Compression,
     data_type::{BoolType, ByteArray, ByteArrayType, Int64Type},
     file::{
         properties::WriterProperties,
-        reader::{FileReader, SerializedFileReader},
+        reader::{ChunkReader, FileReader, SerializedFileReader},
         writer::SerializedFileWriter,
     },
     record::RowAccessor,
@@ -230,6 +233,47 @@ impl HistoryArchive {
         Ok(self.read_batch_objects(batch)?.map(|(_, objects)| objects))
     }
 
+    /// Read a detached batch using the caller's retained manifest pin.
+    /// The pin authenticates exact bytes; only the caller's provenance for
+    /// the pin can establish that SQL acknowledged the original export.
+    pub fn read_pinned_batch(
+        &self,
+        expected: &ObjectPin,
+    ) -> io::Result<(BatchManifest, Vec<OutcomeEvent>)> {
+        let hex = expected
+            .path
+            .strip_prefix("batch-")
+            .and_then(|path| path.strip_suffix(".json"))
+            .filter(|hex| hex.len() == 64)
+            .ok_or_else(invalid)?;
+        if !valid_digest(&format!("sha256:{hex}"))
+            || !valid_digest(&expected.sha256)
+            || !(1..=MAX_MANIFEST_BYTES).contains(&expected.size)
+        {
+            return Err(invalid());
+        }
+        let (_, bytes) = self
+            .read_file(&expected.path, expected.size)?
+            .ok_or_else(invalid)?;
+        let manifest = BatchManifest::decode_pinned(expected, &bytes).ok_or_else(invalid)?;
+        let parquet = self.read_pinned_parquet(&manifest.parquet)?;
+        let events =
+            read_rows(Bytes::from(parquet), manifest.member_ids.len()).map_err(|_| invalid())?;
+        let batch = OutcomeBatch {
+            batch_id: manifest.batch_id.clone(),
+            source: Deployment {
+                namespace: manifest.namespace.clone(),
+                incarnation: manifest.reserved_incarnation.clone(),
+            },
+            events,
+            manifest: None,
+        };
+        if !batch.is_valid() || !manifest.matches(&batch) {
+            return Err(invalid());
+        }
+        Ok((manifest, batch.events))
+    }
+
     fn read_batch_objects(
         &self,
         batch: &OutcomeBatch,
@@ -253,12 +297,7 @@ impl HistoryArchive {
         let manifest = BatchManifest::decode_pinned(&manifest_pin, &bytes)
             .filter(|m| m.matches(batch))
             .ok_or_else(invalid)?;
-        let (_, parquet) = self
-            .read_file(&manifest.parquet.path, manifest.parquet.size)?
-            .ok_or_else(invalid)?;
-        if pin(&manifest.parquet.path, &parquet) != manifest.parquet {
-            return Err(invalid());
-        }
+        self.read_pinned_parquet(&manifest.parquet)?;
         Ok(Some((
             bytes,
             BatchArchiveReferences {
@@ -266,6 +305,16 @@ impl HistoryArchive {
                 parquet: manifest.parquet,
             },
         )))
+    }
+
+    fn read_pinned_parquet(&self, expected: &ObjectPin) -> io::Result<Vec<u8>> {
+        let (_, bytes) = self
+            .read_file(&expected.path, expected.size)?
+            .ok_or_else(invalid)?;
+        if pin(&expected.path, &bytes) != *expected {
+            return Err(invalid());
+        }
+        Ok(bytes)
     }
 
     fn recover(&self, batch: &OutcomeBatch, path: &str) -> io::Result<Option<DurableBatch>> {
@@ -435,33 +484,77 @@ fn encode(batch: &OutcomeBatch) -> parquet::errors::Result<Vec<u8>> {
 }
 
 fn verify_rows(file: File, batch: &OutcomeBatch) -> parquet::errors::Result<()> {
+    if read_rows(file, batch.events.len())? != batch.events {
+        return Err(parquet::errors::ParquetError::General(
+            "native history row mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_rows(
+    data: impl ChunkReader + 'static,
+    count: usize,
+) -> parquet::errors::Result<Vec<OutcomeEvent>> {
     let mismatch = || parquet::errors::ParquetError::General("native history row mismatch".into());
-    let reader = SerializedFileReader::new(file)?;
+    let size = data.len();
+    if !(1..=MAX_DISCOVERY_PAGE as usize).contains(&count) || size > MAX_PARQUET_BYTES {
+        return Err(mismatch());
+    }
+    let reader = SerializedFileReader::new(data)?;
     let metadata = reader.metadata().file_metadata();
     if metadata.schema() != &parse_message_type(SCHEMA)?
-        || metadata.num_rows() != batch.events.len() as i64
+        || metadata.num_rows() != count as i64
         || reader.num_row_groups() != 1
     {
         return Err(mismatch());
     }
-    let mut rows = reader.get_row_iter(None)?;
-    for event in &batch.events {
-        let row = rows.next().ok_or_else(mismatch)??;
-        if row.get_string(0)? != &event.event_id
-            || row.get_string(1)? != &event.invocation.run
-            || row.get_string(2)? != &event.invocation.revision
-            || row.get_string(3)? != &event.invocation.task
-            || row.get_long(4)? != event.epoch
-            || row.get_bool(5)? != event.succeeded
-            || row.get_string(6)? != &event.outcome_digest
+    let group = reader.metadata().row_group(0);
+    if group.num_rows() != count as i64 {
+        return Err(mismatch());
+    }
+    for column in group.columns() {
+        let data_start = column.data_page_offset();
+        let start = column.dictionary_page_offset().unwrap_or(data_start);
+        let length = column.compressed_size();
+        if column.file_path().is_some()
+            || column.compression() != Compression::UNCOMPRESSED
+            || column.num_values() != count as i64
+            || start < 4
+            || data_start < start
+            || length <= 0
+            || length != column.uncompressed_size()
+            || start
+                .checked_add(length)
+                .is_none_or(|end| end <= data_start || end as u64 > size)
         {
             return Err(mismatch());
         }
     }
+    let mut rows = reader.get_row_iter(None)?;
+    let mut events = Vec::with_capacity(count);
+    for _ in 0..count {
+        let row = rows.next().ok_or_else(mismatch)??;
+        let event = OutcomeEvent {
+            event_id: row.get_string(0)?.clone(),
+            invocation: InvocationId {
+                run: row.get_string(1)?.clone(),
+                revision: row.get_string(2)?.clone(),
+                task: row.get_string(3)?.clone(),
+            },
+            epoch: row.get_long(4)?,
+            succeeded: row.get_bool(5)?,
+            outcome_digest: row.get_string(6)?.clone(),
+        };
+        if !event.is_valid() {
+            return Err(mismatch());
+        }
+        events.push(event);
+    }
     if rows.next().is_some() {
         return Err(mismatch());
     }
-    Ok(())
+    Ok(events)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -581,6 +674,10 @@ mod tests {
 
         let acknowledged = store.history_batch(&batch.batch_id).unwrap().unwrap();
         assert_eq!(&acknowledged, pub1.batch());
+        assert_eq!(
+            archive.read_pinned_batch(pinned).unwrap(),
+            (manifest, acknowledged.events.clone())
+        );
         let mut conflicting = acknowledged.clone();
         conflicting.manifest.as_mut().unwrap().sha256 = blob_digest(b"other manifest");
         assert!(archive.read_batch_references(&conflicting).is_err());
@@ -608,5 +705,75 @@ mod tests {
             restored.history_batch(&batch.batch_id).unwrap(),
             Some(acknowledged)
         );
+    }
+
+    #[test]
+    fn pinned_history_rejects_resealed_invalid_rows() {
+        let root = Scratch::new("native-history-typed-pins");
+        let archive = HistoryArchive::open(root.path()).unwrap();
+        let source = Deployment {
+            namespace: "workspace".into(),
+            incarnation: "incarnation".into(),
+        };
+        let events: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|task| OutcomeEvent {
+                event_id: task.into(),
+                invocation: InvocationId {
+                    run: "run".into(),
+                    revision: "rev".into(),
+                    task: task.into(),
+                },
+                epoch: 1,
+                succeeded: task == "first",
+                outcome_digest: blob_digest(task.as_bytes()),
+            })
+            .collect();
+        let original = OutcomeBatch {
+            batch_id: OutcomeBatch::identity(&source, &events).unwrap(),
+            source,
+            events,
+            manifest: None,
+        };
+        let durable = archive.publish(&original).unwrap();
+        let ack = durable.batch().manifest.as_ref().unwrap();
+        let (manifest, rows) = archive.read_pinned_batch(ack).unwrap();
+        assert_eq!(rows, original.events);
+        let reseal = |bytes: &[u8]| {
+            let data = BatchManifest::parquet_path(&blob_digest(bytes)).unwrap();
+            std::fs::write(root.path().join(&data), bytes).unwrap();
+            let mut changed = manifest.clone();
+            changed.parquet = pin(&data, bytes);
+            let bytes = serde_json::to_vec(&changed).unwrap();
+            let forged = pin(&ack.path, &bytes);
+            std::fs::write(root.path().join(&ack.path), bytes).unwrap();
+            assert_eq!(
+                archive.read_pinned_batch(&forged).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        };
+        let mut wrong_schema = encode(&original).unwrap();
+        let name = b"native_outcome_v1";
+        let offset = wrong_schema
+            .windows(name.len())
+            .position(|part| part == name)
+            .unwrap();
+        wrong_schema[offset + name.len() - 1] = b'2';
+        reseal(&wrong_schema);
+        let mut wrong = original.clone();
+        wrong.events.swap(0, 1);
+        reseal(&encode(&wrong).unwrap());
+        let mut wrong = original.clone();
+        wrong.events.pop();
+        reseal(&encode(&wrong).unwrap());
+        let mut wrong = original.clone();
+        wrong.events[1].epoch = 0;
+        reseal(&encode(&wrong).unwrap());
+        let mut wrong = original.clone();
+        wrong.events[1].invocation.run = "invalid/run".into();
+        reseal(&encode(&wrong).unwrap());
+        let mut wrong = original.clone();
+        wrong.events[1].outcome_digest = "not a digest".into();
+        reseal(&encode(&wrong).unwrap());
     }
 }

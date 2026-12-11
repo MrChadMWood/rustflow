@@ -583,6 +583,16 @@ def main(argv=None):
             operation.add_argument(
                 "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
             )
+    inspect_batch = history_commands.add_parser(
+        "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
+    )
+    inspect_batch.add_argument(
+        "archive", metavar="ARCHIVE", help="absolute detached archive directory"
+    )
+    inspect_batch.add_argument(
+        "ack_pin", metavar="ACK_PIN", help="absolute owner-private manifest pin file"
+    )
+    inspect_batch.add_argument("--run", metavar="RUN", help="show only events for one exact run")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -759,6 +769,11 @@ def main(argv=None):
             return 0
         if options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
+        elif options.command == "history" and options.operation == "inspect-batch":
+            args = ["history", "inspect-batch", options.archive, options.ack_pin]
+            if options.run is not None:
+                args.extend(("--run", options.run))
+            request = args, None
         elif options.command == "history":
             args = ["history", options.operation, options.profile]
             if options.operation == "export-next":

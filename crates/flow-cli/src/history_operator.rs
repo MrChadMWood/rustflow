@@ -15,6 +15,8 @@ use std::{
 
 const CONFIG: Error = Error("INVALID_HISTORY_PROFILE");
 
+#[path = "history_operator/detached_batch.rs"]
+mod detached_batch;
 #[path = "history_operator/retention.rs"]
 mod retention;
 
@@ -68,6 +70,11 @@ fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<Scop
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    if let [mode, operands @ ..] = args
+        && mode == "inspect-batch"
+    {
+        return detached_batch::inspect(operands);
+    }
     if let [mode, profile, previous] = args
         && mode == "inspect-retention"
     {

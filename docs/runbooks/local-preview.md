@@ -1046,6 +1046,32 @@ reservation could be verified.
 could not be verified. The command does not recover or acknowledge exports,
 inventory files, or grant permission to delete anything.
 
+### Inspect one detached history batch
+
+Keep the `manifest` pin (`path`, `sha256`, `size`) from an acknowledged
+`flow history export-next` response. You can also use `archive.manifest`
+from a verified previous or head root in `inspect-retention`. Save just
+that pin as an owner-private JSON file (mode `0600`).
+
+Copy the pinned manifest and its referenced Parquet file into a directory
+you control. Keep their original relative names. The archive copy needs
+only those two files; the pin file is a separate input.
+
+```sh
+flow history inspect-batch /srv/rustflow/detached-archive /srv/rustflow/ack-pin.json
+flow history inspect-batch /srv/rustflow/detached-archive /srv/rustflow/ack-pin.json --run "$RUN"
+```
+
+The command verifies both objects and every typed row before returning
+retained outcome metadata in commit-ID order. `--run` filters those
+verified rows by exact run ID. `no_match` means there is no matching row in
+this batch; it says nothing about other batches or the live deployment.
+Missing, mismatched or damaged evidence refuses the whole read.
+
+The reader needs no database, task source, service or enrollment sidecar.
+It verifies evidence against your retained pin; neither a manifest on disk
+nor a pin generated from an arbitrary copy can establish acknowledgement.
+
 ### Linux process and resource controls
 
 The ordinary native runner starts a fresh isolated Python interpreter for each

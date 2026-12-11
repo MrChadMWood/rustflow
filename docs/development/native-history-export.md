@@ -68,6 +68,17 @@ exact member IDs; they are not native read cuts, freshness, coverage, or
 snapshot-generation IDs. Snapshot producers must capture their native cut and
 select acknowledged archive pins for their versioned generation independently.
 
+## Detached batch inspection
+
+[`flow history inspect-batch`](../runbooks/local-preview.md#inspect-one-detached-history-batch)
+reads one exact manifest and its Parquet object using a retained,
+operator-supplied ACK pin. `HistoryArchive::read_pinned_batch` checks names,
+sizes and hashes, then gives the existing native row decoder the same
+bounded bytes it just verified. It validates the one row group, native v1
+schema, row counts, exact member order and typed outcome identities before
+the CLI applies a run filter. It does not use the publisher's recovery or
+sync paths. The manifest cannot attest to its own acknowledgement.
+
 ## Exact references for a retirement proposal
 
 `HistoryArchive::read_batch_references` consumes an exact retained
