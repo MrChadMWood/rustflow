@@ -8,8 +8,9 @@ URLs, extension data and raw events are retained, not redacted.
 ## Publish, ingest and inspect
 
 1. Use the [stock wheel runbook](../runbooks/local-preview.md#replay-local-openlineage-segments)
-   to initialize a private workspace, register one private local producer
-   directory, and select its registration intent as the catalog's one source.
+   to initialize a private workspace and select one or two owner-registered
+   local producer directories, in turn order. A stock pair must use distinct
+   registered directories, source IDs and producer registration IDs.
    The fixed CLI profile uses the existing indexed genesis, owner lock, journal
    and projection. It does not accept a `--candidate-profile` override.
    The ordinary registration, manifest and head fields are in
@@ -43,6 +44,12 @@ URLs, extension data and raw events are retained, not redacted.
    the existing workspace writer lock: a busy caller can look up its original
    intent, and, when it owns the writer, replay that same intent. A closed
    generation yields `CLOSED` for a fresh turn without reading its source.
+   For a pair, the catalog's retained `sources` list and the last committed
+   turn's `next_source` index determine which directory to pass next. `inspect`
+   identifies that last turn; `intent` reopens it without a producer.
+   A committed disposition advances the turn cursor independently of applied
+   progress. Non-applying turns keep the selected source's prior applied
+   receipt. They cannot change the other source's progress.
 
 The [focused CLI journey](../../tools/tests/test_standard_observation_journey.py)
 uses both the public `flow` entry point and the SDK publisher from the same
@@ -56,6 +63,12 @@ FLOW_INSTALLED_OBSERVATION="$VENV/bin/flow" TMPDIR="$SCRATCH" \
 
 The `FLOW_BINARY` mode remains available for development fixtures that use
 the explicit profile, including the separate pinned native reader test.
+The two-source journey uses identical producer claims and job/dataset names
+under separate registrations. It checks retained turn order, wrong-root
+refusal, unavailable/poison/closed turns, a healthy source applying late data
+while the other is blocked, and exact replay and per-source lineage receipts
+after removing both producer paths. Static publication still selects one
+explicit observation source at a time.
 
 ## Occurrences, progress and projection
 

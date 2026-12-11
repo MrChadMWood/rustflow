@@ -92,7 +92,9 @@ class StandardObservationJourney(unittest.TestCase):
                 "intent": ("intent", ("intent",)),
             }[action]
             args = [str(Path(INSTALLED_FLOW).resolve()), "observation", command, str(self.root / "store")]
-            args.extend(str(options[key]) for key in operands)
+            for key in operands:
+                value = options[key]
+                args.extend(value if key == "sources" and isinstance(value, tuple) else (str(value),))
             env = dict(os.environ)
             env.pop("PYTHONPATH", None)
             result = subprocess.run(args, cwd=self.root, env=env, capture_output=True, check=False, timeout=30)
@@ -106,6 +108,8 @@ class StandardObservationJourney(unittest.TestCase):
         args = [str(Path(FLOW).resolve()), "observation", action, "--json", "--candidate-profile",
                 "--profile", str(self.profile), "--workspace", str(self.root / "store")]
         for key, value in options.items():
+            if key == "sources" and isinstance(value, tuple):
+                value = ",".join(value)
             args += [f"--{key.replace('_', '-')}", str(value)]
         result = subprocess.run(args, capture_output=True, check=False, timeout=30)
         response = json.loads(result.stdout)
@@ -134,6 +138,159 @@ class StandardObservationJourney(unittest.TestCase):
         self.call("indexed-register", intent=intent(2), directory=self.source, registration=path)
         self.call("indexed-catalog", intent=intent(3), directory=self.source, sources=intent(2))
         return reg
+
+    def test_two_local_sources_keep_independent_applied_receipts(self):
+        a, b = intent(2), intent(8)
+        order = [b, a]  # Keep the caller's order, rather than sorting by intent.
+        reg_a = self.register("jsonl")
+        dir_b = self.root / "second"
+        dir_b.mkdir(mode=0o700)
+        reg_b = dict(reg_a, source=dict(reg_a["source"], source_id="second-source",
+                                      producer_registration_id="second-owner-registration"))
+        pin = self.root / "second.json"
+        pin.touch(mode=0o600)
+        pin.write_text(_canonical(reg_b))
+        self.call("indexed-register", intent=b, directory=dir_b, registration=pin)
+        if INSTALLED_FLOW:
+            # A second intent is not an independent source if it names the
+            # same directory grant, even with different registration labels.
+            alias = intent(90)
+            alias_pin = self.root / "alias.json"
+            alias_pin.touch(mode=0o600)
+            alias_pin.write_text(_canonical(dict(reg_b, source=dict(
+                reg_b["source"], source_id="alias-source", producer_registration_id="alias-owner",
+            ))))
+            self.call("indexed-register", intent=alias, directory=self.source, registration=alias_pin)
+            for sources in ((a, a), (a, alias)):
+                result, error = self.invoke("indexed-catalog", intent=intent(91), directory=self.source,
+                                            sources=sources)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(error["error"]["code"], "OBSERVATION_SCOPE_MISMATCH")
+        catalog = intent(9)
+        selected = self.call("indexed-catalog", intent=catalog, directory=self.source, sources=tuple(order))
+        self.assertEqual(selected["record"]["payload"]["data"]["sources"], order)
+        self.assertEqual(self.call("intent", intent=catalog), selected)
+
+        directories = {a: self.source, b: dir_b}
+        registrations = {a: reg_a, b: reg_b}
+        heads = {a: None, b: None}
+
+        def publish(source, raw, locator, *, seal=False):
+            heads[source] = publish_openlineage_segment(
+                directories[source], registrations[source], raw, locator=locator,
+                previous_head=heads[source], seal=seal,
+            )
+
+        def next_source():
+            view = self.call("indexed-inspect", catalog=catalog)
+            self.assertIs(view["native_authority"], False)
+            latest = view["latest_turn"]
+            if latest is None:
+                return order[0]
+            receipt = self.call("intent", intent=latest["intent_id"])
+            self.assertEqual(receipt["record"]["record_id"], latest["record_id"])
+            return order[int(receipt["record"]["payload"]["data"]["next_source"])]
+
+        def turn(n, source, status, directory=None):
+            self.assertEqual(next_source(), source)
+            response = self.call("indexed-step", intent=intent(n), catalog=catalog,
+                                 directory=directories[source] if directory is None else directory)
+            receipt = response["turn"]
+            data = receipt["record"]["payload"]["data"]
+            self.assertEqual(data["source_intent"], source)
+            self.assertEqual(data["status"], status)
+            self.assertEqual(response["lists"], "0")
+            return response, data
+
+        def snapshot(source):
+            view = self.call("indexed-lineage-snapshot", catalog=catalog, source_intent=source)
+            self.assertIs(view["native_authority"], False)
+            self.assertEqual(view["source_intent"], source)
+            return view
+
+        # Same reported producer, job, dataset names and event bytes at both
+        # roots. Only the enrolled registration supplies their attribution.
+        shared = self.snapshot_fixture("orders") + b"\n"
+        publish(a, shared, "orders.jsonl")
+        publish(b, shared, "orders.jsonl")
+        _, wrong = turn(10, b, "POISON", directory=self.source)
+        self.assertEqual(wrong["retry_key"]["outcome"], "OBSERVATION_SCOPE_MISMATCH")
+        self.assertEqual((wrong["capture_bytes"], wrong["occurrences"]), ("", []))
+        self.assertIsNone(snapshot(b)["applied_progress"])
+        original_a, applied_a = turn(11, a, "APPLIED")
+        original_b, applied_b = turn(12, b, "APPLIED")
+        applied_by_source = {a: [applied_a], b: [applied_b]}
+        for source, applied in ((a, applied_a), (b, applied_b)):
+            self.assertEqual(applied["capture_bytes"].encode("latin1"), shared)
+            [occurrence] = applied["occurrences"]
+            self.assertEqual(occurrence["physical"][0], registrations[source]["source"]["source_id"])
+            self.assertEqual(occurrence["payload_digest"], digest(shared[:-1]))
+        self.assertNotEqual(applied_a["occurrences"][0]["physical"], applied_b["occurrences"][0]["physical"])
+
+        aside = dir_b.rename(self.root / "second-offline")
+        b_before = snapshot(b)["applied_progress"]
+        turn(13, a, "UNCHANGED")
+        unavailable, rejected = turn(14, b, "POISON_UNCHANGED")
+        self.assertEqual(unavailable["source_access"], "UNAVAILABLE_OR_UNSAFE")
+        self.assertEqual(rejected["occurrences"], [])
+        self.assertEqual(snapshot(b)["applied_progress"], b_before)
+        late = self.snapshot_fixture("orders", "2025-01-01") + b"\n"
+        publish(a, late, "late.jsonl")
+        _, late_a = turn(15, a, "APPLIED")
+        applied_by_source[a].append(late_a)
+        self.assertEqual(snapshot(b)["applied_progress"], b_before)
+        aside.rename(dir_b)
+        publish(b, late, "late.jsonl")
+        late_b_turn, late_b = turn(16, b, "APPLIED")
+        applied_by_source[b].append(late_b)
+        self.assertEqual(late_b["capture_bytes"].encode("latin1"), late)
+        turn(17, a, "UNCHANGED")
+
+        b_latest = snapshot(b)["applied_progress"]
+        publish(b, self.snapshot_fixture("must-not-apply") + b"\n{\n", "poison.jsonl")
+        _, poison = turn(18, b, "POISON")
+        self.assertEqual(poison["retry_key"]["outcome"], "INVALID_OBSERVATION_EVENT")
+        self.assertEqual(poison["occurrences"], [])
+        self.assertEqual(snapshot(b)["applied_progress"], b_latest)
+        sealed = self.snapshot_fixture("orders", "2025-02-01") + b"\n"
+        publish(a, sealed, "final.jsonl", seal=True)
+        _, final_a = turn(19, a, "APPLIED")
+        applied_by_source[a].append(final_a)
+        self.assertTrue(final_a["progress"]["closed"])
+
+        self.source.rename(self.root / "first-offline")
+        turn(20, b, "POISON_UNCHANGED")
+        closed, _ = turn(21, a, "CLOSED")
+        self.assertEqual((closed["source_access"], closed["reads"]), ("NOT_REQUIRED", "0"))
+        dir_b.rename(self.root / "second-offline")
+
+        for source, applied in applied_by_source.items():
+            view = snapshot(source)
+            self.assertEqual(view["applied_progress"]["receipt"]["intent_id"], intent(19 if source == a else 16))
+            self.assertEqual(view["applied_progress"]["progress"], applied[-1]["progress"])
+            self.assertEqual(view["latest_source_turn"]["status"], "CLOSED" if source == a else "POISON_UNCHANGED")
+            occurrences = {digest(_canonical(row["physical"]).encode())
+                           for receipt in applied for row in receipt["occurrences"]}
+            self.assertCountEqual(
+                [occurrence for claim in view["edge_claims"] for occurrence in claim["occurrences"]],
+                occurrences,
+            )
+            self.assertEqual({edge["to"]["name"] for claim in view["edge_claims"] for edge in claim["edges"]},
+                             {"orders"})
+        for n, original in ((11, original_a), (12, original_b), (16, late_b_turn)):
+            receipt = original["turn"]
+            self.assertEqual(self.call("intent", intent=intent(n)), receipt)
+            replay = self.call("indexed-step", intent=intent(n), catalog=catalog, directory=dir_b)
+            self.assertEqual(replay, {"source_access": "NOT_REQUIRED", "turn": receipt})
+        self.assertEqual(
+            self.call("indexed-catalog", intent=catalog, directory=self.source, sources=tuple(order)),
+            selected,
+        )
+        result, error = self.invoke("indexed-catalog", intent=catalog, directory=self.source, sources=(a, b))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(error["error"]["code"], "INTENT_COLLISION")
+        self.assertEqual(next_source(), b)  # Replaying earlier turns did not rotate.
+        self.assert_no_execution()
 
     @unittest.skipUnless(INSTALLED_FLOW, "stock enrollment and dispatch controls")
     def test_installed_crossed_enrollment_source_and_turn_do_not_apply(self):

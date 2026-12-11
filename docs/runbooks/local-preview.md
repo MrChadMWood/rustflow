@@ -1057,6 +1057,35 @@ with the same intent and catalog returns the original turn without reading
 the producer directory. The route does not follow mutable tails, fetch
 schema URLs, or grant native task or publication authority.
 
+#### Take turns across two registered producers
+
+Register each producer's private directory separately, with distinct
+`source_id` and `producer_registration_id` values. Keep each registration
+intent together with its directory. Pass one or two intents to `catalog` in
+the desired turn order:
+
+```sh
+flow observation catalog "$WORKSPACE" "$CATALOG_INTENT" "$FIRST_SOURCE" "$SECOND_SOURCE"
+```
+
+For a new catalog the first turn selects the first source. Each `step`
+still takes just the directory for **one** source. To resume, run
+`flow observation inspect "$WORKSPACE" "$CATALOG_INTENT"`. If `latest_turn`
+is `null`, use the first source. Otherwise look up `latest_turn.intent_id`
+with `flow observation intent`. In the returned `record.payload.data`,
+`next_source` is the zero-based index into the catalog receipt's `sources`
+list (`0` for first, `1` for second). A `step` response has the same field
+under `turn.record.payload.data`. The catalog receipt itself is also
+available through `intent`.
+
+Serialize fresh turns for a catalog when selecting directories from these
+receipts. The retained writer cursor decides which source a turn can read.
+A committed closed, unchanged, poison, unavailable, or wrong-directory
+turn rotates to the next source without applying bytes. Exact committed
+replay returns the original turn and does not rotate. Use `lineage-snapshot`
+with either original registration intent for that source's applied receipt
+and attributed claims, even after both producer directories are offline.
+
 ### Browse native metadata and observed lineage with the engine stopped
 
 Use an owner-private native SQLite database and a dedicated, existing

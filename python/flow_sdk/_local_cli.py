@@ -624,7 +624,8 @@ def main(argv=None):
     for verb, help_text, operands in (
         ("init", "initialize an owner-private observation workspace", ("intent",)),
         ("register", "enroll an exact local source generation", ("intent", "directory", "registration")),
-        ("catalog", "select one registered source generation", ("intent", "source_intent")),
+        ("catalog", "select one or two registered generations in turn order",
+         ("intent", "source_intent", "second_source_intent")),
         ("step", "apply one bounded turn or resolve its retained receipt", ("intent", "catalog", "directory")),
         ("inspect", "read retained observations without the producer", ("catalog",)),
         ("lineage-snapshot", "read exact source-scoped lineage without the producer", ("catalog", "source_intent")),
@@ -636,6 +637,8 @@ def main(argv=None):
         for operand in operands:
             if operand in ("directory", "registration"):
                 operation.add_argument(operand, metavar=operand.upper(), type=os.path.abspath)
+            elif operand == "second_source_intent":
+                operation.add_argument(operand, metavar=operand.upper(), nargs="?")
             else:
                 operation.add_argument(operand, metavar=operand.upper())
     schedule = commands.add_parser(
@@ -899,7 +902,8 @@ def main(argv=None):
         elif options.command == "observation":
             request = [
                 "observation", options.operation, options.workspace,
-                *(getattr(options, name) for name in observation_operands[options.operation]),
+                *(value for name in observation_operands[options.operation]
+                  if (value := getattr(options, name)) is not None),
             ], None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
