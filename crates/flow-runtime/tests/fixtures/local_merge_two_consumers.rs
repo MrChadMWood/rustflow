@@ -167,7 +167,7 @@ pub(crate) fn check(engine: &Path) {
         ).unwrap());
         for (intent, input) in intent.iter().zip([input1, input3]) {
             assert_eq!(intent.scope(), &scope);
-            assert_eq!(intent.inputs(), [input.clone()]);
+            assert_eq!(intent.inputs(), std::slice::from_ref(input));
             assert_eq!(intent.operation(), scope.application_digest(input).unwrap());
         }
         assert_eq!(json_reply(invoke("bind-order", &dispatch[0], OPERATOR))["status"], "bound");
@@ -180,7 +180,7 @@ pub(crate) fn check(engine: &Path) {
     );
     assert_ne!(a.intent[0].operation(), b.intent[0].operation());
     for consumer in [&a, &b] {
-        assert_eq!(consumer.pending(&store, 2), [p1.clone()]);
+        assert_eq!(consumer.pending(&store, 2), std::slice::from_ref(p1));
         assert_eq!(consumer.pending(&store, 3), captures);
     }
 
@@ -249,7 +249,7 @@ pub(crate) fn check(engine: &Path) {
     let b_receipt1 = accept_b(0, &b_first);
     let b_confirmation1 = b.destination(namespace, 1, ORIGINAL_ROWS).remove(0);
     assert_eq!(a.pending(&store, 3), captures);
-    assert_eq!(b.pending(&store, 3), [p3.clone()]);
+    assert_eq!(b.pending(&store, 3), std::slice::from_ref(p3));
     assert_eq!(resolve(&a_first), a_admission);
     let [(later, later_empty_receipt)] = scheduled_captures(
         engine,
@@ -258,7 +258,7 @@ pub(crate) fn check(engine: &Path) {
         [(4, LATER_EMPTY, 2, schema(&V2), None)],
     );
     assert_eq!(a.pending(&store, 4), captures);
-    assert_eq!(b.pending(&store, 4), [p3.clone()]);
+    assert_eq!(b.pending(&store, 4), std::slice::from_ref(p3));
     let b_receipt3 = accept_b(1, &b.wake(1, 1, 4));
     let b_confirmations = b.destination(namespace, 2, CORRECTION_ROWS);
     assert_eq!(b_confirmations[0], b_confirmation1);
