@@ -76,13 +76,19 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         let copied = recovery_identity(&mut tx)?;
         require_inactive(&copied.deployment, expected, copied.active)?;
-        if let Some(head) = copied.placed {
-            let references = placed_json::validate_settled(&mut tx, &copied.deployment, head)?;
+        let references = if let Some(head) = copied.placed {
+            placed_json::validate_settled(&mut tx, &copied.deployment, head)?
+        } else {
+            recovery_history(&mut tx, &copied.deployment, false)?
+        };
+        tx.commit()?;
+        // Validation proves the pinned bytes for the captured inactive cut.
+        // It is not an activation grant and does not hold SQL open during CAS reads.
+        if copied.placed.is_some() {
             placed_json::verify_objects(references, cas)?;
         } else {
-            verify_objects(recovery_history(&mut tx, &copied.deployment, false)?, cas)?;
+            verify_objects(references, cas)?;
         }
-        tx.commit()?;
         Ok(copied.deployment)
     }
 

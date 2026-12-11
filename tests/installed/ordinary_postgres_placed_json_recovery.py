@@ -17,6 +17,7 @@ from ordinary_rerun import check_effects
 from ordinary_resume import wait_for
 from ordinary_retry import wait_until_eligible
 from postgres_preview import DSN, ROOT, Journey, require
+from preview_matrix import POSTGRES_IMAGE
 
 DELAY = 2500
 SDK_VALIDATE = """\
@@ -217,20 +218,23 @@ def check_hold(case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    wheel = parser.parse_args().wheel.resolve(strict=True)
+    parser.add_argument("--image", default=POSTGRES_IMAGE)
+    args = parser.parse_args()
+    wheel = args.wheel.resolve(strict=True)
     docker = shutil.which("docker")
     require(docker and sys.platform == "linux" and sys.implementation.name == "cpython"
             and wheel.suffix == ".whl" and not wheel.is_relative_to(ROOT),
             "use a compatible external wheel and cached Docker image")
     with tempfile.TemporaryDirectory(prefix="rf-pg-json-copy-") as directory:
-        journey = Journey(Path(directory), Path(docker).resolve())
+        root = Path(directory).resolve()
+        require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
+        journey = Journey(root, Path(docker).resolve())
         journey.install(wheel)
-        with journey.server("postgres:16.4", expected_major=16) as version:
-            require(version == "160004", "expected exact PostgreSQL 16.4")
+        with journey.server(args.image) as version:
             body = CLASSIFIED.replace("count == 2", "count == 1").replace("count <= 2", "count == 1")
             check_copy(Case(journey, "placed_passive_source", body, {"delay_ms": DELAY}))
             check_hold(Case(journey, "placed_unresolved", "    __import__('os')._exit(23)"))
-    print(f"PASS installed passive configured PostgreSQL JSON dump/load validation (16.4): {wheel}")
+    print(f"PASS installed passive configured PostgreSQL JSON validation (server_version_num={version}): {wheel}")
 
 
 if __name__ == "__main__":

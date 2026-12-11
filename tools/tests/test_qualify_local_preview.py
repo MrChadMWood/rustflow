@@ -46,6 +46,7 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_placed_json_retry"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_retry"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_placed_json_renewal"), journeys)
+        self.assertIn(qualify.journey("ordinary_postgres_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_renewal"), journeys)
         self.assertIn(qualify.journey("ordinary_deferral"), journeys)
         self.assertIn(qualify.journey("ordinary_explain"), journeys)
