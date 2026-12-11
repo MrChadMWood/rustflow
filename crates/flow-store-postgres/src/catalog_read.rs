@@ -121,6 +121,51 @@ impl PostgresTasks {
         tx.commit()?;
         Ok((read, supplied))
     }
+
+    /// Select one pre-acknowledged archive batch and its accepted run from
+    /// the same snapshot. The caller separately verifies the local objects
+    /// behind the checked archive binding before publishing anything.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_archive(
+        client: &mut Client,
+        deployment: &Deployment,
+        run: &str,
+        archive_binding: &str,
+        batch_id: &str,
+        manifest: &flow_model::native_history::ObjectPin,
+    ) -> Result<CatalogAcceptedRun, Error> {
+        validate(
+            valid_deployment(deployment)
+                && valid_key(run)
+                && valid_digest(batch_id)
+                && valid_digest(archive_binding),
+        )?;
+        let mut tx = read_transaction(client)?;
+        let captured_at = pin(&mut tx, deployment)?;
+        outbox::require_archive_binding(&mut tx, deployment, archive_binding)?;
+        let mut read = read_at(&mut tx, deployment, run, &[], captured_at)?;
+        let batch = outbox::load_batch(&mut tx, &deployment.namespace, batch_id)?
+            .ok_or(Rejection::Conflict)?;
+        validate(
+            &batch.source == deployment
+                && batch.manifest.as_ref() == Some(manifest)
+                && batch.events.iter().all(|event| {
+                    read.tasks.iter().any(|task| {
+                        let completion = &task.receipt.completion;
+                        completion.commit == event.event_id
+                            && &completion.fence.deployment == deployment
+                            && completion.fence.invocation == event.invocation
+                            && completion.fence.epoch == event.epoch
+                            && (completion.status == OutcomeStatus::Succeeded) == event.succeeded
+                            && completion.outcome == event.outcome_digest
+                    })
+                }),
+        )?;
+        read.archives.push(batch);
+        tx.commit()?;
+        Ok(read)
+    }
 }
 
 fn export_points_at(

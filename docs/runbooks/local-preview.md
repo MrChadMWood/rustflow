@@ -1206,6 +1206,40 @@ generation while its published files remain available. The absence of a
 visible hold does not establish physical stop or external settlement and
 does not authorize retry or resolution.
 
+#### Attach one acknowledged batch to a PostgreSQL run catalog
+
+For an ordinary run on an active, unlinked dedicated PostgreSQL deployment,
+set `assets` to `[]`, omit `invocations` and `supplied_inputs`, and add this
+selection to the same SELECT-only catalog profile:
+
+```json
+"archive": {
+  "root": "/srv/rustflow/pg-history",
+  "batch_id": "sha256:EXACT_BATCH_ID",
+  "manifest": {"path": "batch-EXACT_BATCH_ID.json", "sha256": "sha256:EXACT_MANIFEST_DIGEST", "size": 512}
+}
+```
+
+Use the exact ID and pin from [history ACK readback](#read-back-one-exact-postgresql-history-ack)
+or retain the pin from the original successful export. Run `flow catalog
+export-postgres` as the trusted OS owner of the enrolled archive. Keep the
+catalog profile on its separate SELECT-only SQL role; the history writer
+profile and credentials are not inputs. Keep the archive and all profiles
+outside the directory you serve. The repository's `web/catalog/README.md`
+lists the additional read permissions.
+
+The exporter verifies the archive binding, acknowledged manifest pin, and
+every member against the selected run's accepted receipts in one SQL
+snapshot. It verifies the exact manifest and typed Parquet rows locally
+before publishing and again before switching the serving head. A crossed,
+mixed-run, pending, missing, or damaged selection leaves the head unchanged.
+
+The stopped catalog lists the manifest reference under **Accepted archive
+manifest references**. It serves the sealed manifest copy, without the
+Parquet file or archive root. The archive coverage is partial: one selected
+batch, with no watermark or completeness claim. Repeating the selection
+preserves the native cut and original manifest pin in a new generation.
+
 #### Publish the supplied inputs of one exact PostgreSQL materialization
 
 For the dedicated PostgreSQL three-task scalar chain, use the same owner

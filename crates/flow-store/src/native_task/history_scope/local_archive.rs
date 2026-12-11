@@ -72,14 +72,15 @@ impl LocalHistoryArchive {
 
     /// Read the acknowledged objects through the same pinned directory, without
     /// running publication or recovery. Verify the typed rows against SQL too.
-    pub fn verify_acknowledged(&self, batch: &OutcomeBatch) -> Result<()> {
+    pub fn read_acknowledged_manifest(&self, batch: &OutcomeBatch) -> Result<Vec<u8>> {
         let pin = batch.manifest.as_ref().ok_or(CommandError::Format)?;
-        let (manifest, events) =
-            HistoryArchive::from_bound_directory(self.0.dir.try_clone()?).read_pinned_batch(pin)?;
+        let (bytes, manifest, events) =
+            HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
+                .read_pinned_batch_bytes(pin)?;
         if !manifest.matches(batch) || events != batch.events {
             return Err(CommandError::Format);
         }
-        Ok(())
+        Ok(bytes)
     }
 }
 

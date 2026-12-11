@@ -165,10 +165,77 @@ def main():
     host, fixture_log = (Path(arg).resolve() for arg in sys.argv[1:3])
     if sys.argv[3:] == ["--invocations"]:
         check_invocations(host, fixture_log)
+    elif sys.argv[3:] == ["--archive"]:
+        check_archive(host, fixture_log)
     elif not sys.argv[3:]:
         check_materialization(host, fixture_log)
     else:
-        raise SystemExit("usage: postgres_browser_test.py HTTP_ROOT FIXTURE_LOG [--invocations]")
+        raise SystemExit("usage: postgres_browser_test.py HTTP_ROOT FIXTURE_LOG [--invocations|--archive]")
+
+
+def check_archive(host, fixture_log):
+    expected = json.loads(fixture_log.read_text().split("CATALOG_PG_ARCHIVE ", 1)[1].splitlines()[0])
+    docroot = host / "catalog"
+    pointer = docroot / "catalog-v1.json"
+    repeat_bytes = pointer.read_bytes()
+    assert json.loads(repeat_bytes) == expected["repeat"]
+    assert expected["original"]["native"] == expected["repeat"]["native"]
+    assert not list(docroot.rglob("*.parquet")) and not list(docroot.rglob("archive-reader.json"))
+    assert {path.name for path in host.iterdir()} == {"catalog"}
+
+    def install_pointer(body):
+        with NamedTemporaryFile(dir=host.parent, delete=False) as temp:
+            temp.write(body)
+        os.replace(temp.name, pointer)
+
+    with server(host) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
+            def open_view(root):
+                page = browser.new_page()
+                requests = []
+                page.on("request", lambda request: requests.append((request.method, request.url)))
+                page.goto(url)
+                expect(page.locator("#snapshot")).to_contain_text(root["generation"])
+                return page, requests
+
+            try:
+                install_pointer(json.dumps(expected["original"]).encode())
+                old = open_view(expected["original"])
+            finally:
+                install_pointer(repeat_bytes)
+            fresh = open_view(expected["repeat"])
+            for (page, requests), root in ((old, expected["original"]), (fresh, expected["repeat"])):
+                [ref] = root["archives"]
+                assert ref["sha256"] == expected["pin"]["sha256"].removeprefix("sha256:")
+                assert ref["size"] == expected["pin"]["size"]
+                assert root["coverage"]["archive_watermark"] is None
+                expect(page.locator("#snapshot")).to_contain_text("Native: partial; archive: partial; observed: unknown")
+                page.get_by_text("Accepted archive manifest references").click()
+                expect(page.locator("#manifests li")).to_have_text(f'{ref["path"]} — {expected["pin"]["sha256"]} — {ref["size"]} bytes')
+                run = expected["run"]
+                page.get_by_label("Collection").select_option("run")
+                page.get_by_label("Exact ID").fill(run)
+                page.get_by_role("button", name="Find").click()
+                page.get_by_role("button", name=f"{run} — {run}", exact=True).click()
+                expect(page.locator("#status")).to_contain_text(root["generation"])
+                for task in ("first", "second", "third"):
+                    expect(page.locator("#detail")).to_contain_text(f"accepted success (task {task})")
+                data = page.evaluate("""async path => {
+                    const response = await fetch(path);
+                    if (!response.ok) throw new Error("manifest unavailable");
+                    const bytes = await response.arrayBuffer();
+                    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+                    return {size: bytes.byteLength,
+                            hash: Array.from(digest, n => n.toString(16).padStart(2, "0")).join(""),
+                            manifest: JSON.parse(new TextDecoder().decode(bytes))};
+                }""", ref["path"])
+                assert data == dict(size=ref["size"], hash=ref["sha256"], manifest=expected["manifest"])
+                fixed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", ref["path"])}
+                prefix = url + f'generations/{root["generation"]}/pages/'
+                assert requests.count(("GET", url + "catalog-v1.json")) == 1
+                assert requests.count(("GET", url + ref["path"])) == 1
+                assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
+    print("Installed PostgreSQL static catalog: original acknowledged pin verified across detached GET-only replay")
 
 
 if __name__ == "__main__":

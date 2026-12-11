@@ -14,6 +14,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod acknowledged_archive;
 mod supplied_inputs;
 
 fn connect(database: &str, role: &str) -> Client {

@@ -10,6 +10,8 @@ use postgres::Transaction;
 
 #[cfg(target_os = "linux")]
 mod local_archive;
+#[cfg(target_os = "linux")]
+pub(super) use local_archive::require_archive_binding;
 
 impl PostgresTasks {
     /// Return a bounded page of pending commit IDs, which identify immutable
@@ -160,7 +162,7 @@ fn lock_history(tx: &mut Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn load_batch(
+pub(super) fn load_batch(
     tx: &mut Transaction<'_>,
     namespace: &str,
     id: &str,

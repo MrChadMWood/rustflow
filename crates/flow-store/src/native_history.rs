@@ -242,6 +242,14 @@ impl HistoryArchive {
         &self,
         expected: &ObjectPin,
     ) -> io::Result<(BatchManifest, Vec<OutcomeEvent>)> {
+        let (_, manifest, events) = self.read_pinned_batch_bytes(expected)?;
+        Ok((manifest, events))
+    }
+
+    pub(crate) fn read_pinned_batch_bytes(
+        &self,
+        expected: &ObjectPin,
+    ) -> io::Result<(Vec<u8>, BatchManifest, Vec<OutcomeEvent>)> {
         manifest_batch_id(expected)?;
         let bytes = self.read_pinned(expected)?;
         let manifest = BatchManifest::decode_pinned(expected, &bytes).ok_or_else(invalid)?;
@@ -249,7 +257,7 @@ impl HistoryArchive {
         let events =
             read_rows(Bytes::from(parquet), manifest.member_ids.len()).map_err(|_| invalid())?;
         verify_manifest_rows(&manifest, &events)?;
-        Ok((manifest, events))
+        Ok((bytes, manifest, events))
     }
 
     fn read_batch_objects(

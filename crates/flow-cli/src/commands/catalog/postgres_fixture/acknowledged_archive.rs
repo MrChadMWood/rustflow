@@ -1,0 +1,317 @@
+//! Installed SELECT-only export of one pre-acknowledged archive batch.
+use super::*;
+use flow_model::{
+    native_history::{BatchManifest, ObjectPin},
+    native_task::Deployment,
+};
+use flow_store::{native_history::HistoryOutbox, native_task::local_preview::RUN};
+use std::os::unix::fs::PermissionsExt;
+
+const DB: &str = "catalog_static_archive";
+const READER: &str = "catalog_archive_reader";
+const LIMITED: &str = "catalog_archive_limited";
+
+#[test]
+#[ignore = "requires the installed wheel and dedicated PostgreSQL catalog fixture"]
+fn postgres_static_acknowledged_archive() {
+    let cli = PathBuf::from(std::env::var_os("CATALOG_PG_FLOW").unwrap());
+    let socket = PathBuf::from(std::env::var_os("CATALOG_PG_SOCKET").unwrap());
+    let destination = PathBuf::from(std::env::var_os("CATALOG_PG_OUTPUT").unwrap());
+    let work = socket.parent().unwrap();
+    let archive = work.join("enrolled-archive");
+    fs::create_dir(&archive).unwrap();
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut admin = connect(DB, "postgres");
+    let source = work.join("archive-tasks.py");
+    fs::write(
+        &source,
+        "from flow_sdk.local import task\n\
+         @task\n\
+         def first():\n    return False\n\
+         @task\n\
+         def second():\n    return None\n\
+         @task(after=['first', 'second'])\n\
+         def third():\n    return 42\n",
+    )
+    .unwrap();
+    let flow = || {
+        let mut command = Command::new(&cli);
+        command.current_dir(work).env_clear();
+        command
+    };
+    let checked = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    checked(
+        flow()
+            .env(
+                "RUSTFLOW_POSTGRES_DSN",
+                format!("host='{}' dbname={DB} user=postgres", socket.display()),
+            )
+            .args(["run", "--postgres"])
+            .arg(&source),
+    );
+    fs::remove_file(source).unwrap();
+    let row = admin
+        .query_one(
+            "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE active",
+            &[],
+        )
+        .unwrap();
+    let deployment = Deployment {
+        namespace: row.get(0),
+        incarnation: row.get(1),
+    };
+    let mut native = PostgresTasks::attach(connect(DB, "postgres"), deployment.clone()).unwrap();
+    let owner_profile = work.join("history-owner.json");
+    let reader_profile = work.join("archive-reader.json");
+    let private_json = |path: &Path, body: &Value| {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(&serde_json::to_vec(body).unwrap())
+            .unwrap();
+    };
+    let endpoint = json!({
+        "version":1, "socket_dir":socket, "socket_owner_uid":fs::metadata(&socket).unwrap().uid(),
+        "port":5432, "database":DB, "namespace":deployment.namespace,
+    });
+    let mut owner = endpoint.clone();
+    owner["owner_role"] = json!("postgres");
+    owner["incarnation"] = json!(deployment.incarnation);
+    owner["archive"] = json!(archive);
+    private_json(&owner_profile, &owner);
+    let history = |action: &str| {
+        let mut command = flow();
+        command.args(["history", action]).arg(&owner_profile);
+        command
+    };
+    let export = |limit: &str| {
+        let mut command = history("export-next-postgres");
+        command.args(["--limit", limit]);
+        command
+    };
+    let selector = |report: Value| {
+        let pin: ObjectPin = serde_json::from_value(report["manifest"].clone()).unwrap();
+        let id = format!(
+            "sha256:{}",
+            pin.path
+                .strip_prefix("batch-")
+                .unwrap()
+                .strip_suffix(".json")
+                .unwrap()
+        );
+        json!({"root":archive,"batch_id":id,"manifest":pin})
+    };
+    checked(&mut history("enroll-postgres"));
+    let original = selector(checked(&mut export("2")));
+    let original_id = original["batch_id"].as_str().unwrap();
+    let pin: ObjectPin = serde_json::from_value(original["manifest"].clone()).unwrap();
+    let report = checked(history("read-ack-postgres").arg(original_id));
+    assert_eq!(report["manifest"], original["manifest"]);
+    let accepted = native.history_batch(original_id).unwrap().unwrap();
+    assert_eq!(accepted.events.len(), 2);
+    assert!(
+        accepted
+            .events
+            .iter()
+            .all(|event| event.invocation.run == RUN)
+    );
+    let manifest_path = archive.join(&pin.path);
+    let bytes = fs::read(&manifest_path).unwrap();
+    let manifest = BatchManifest::decode_pinned(&pin, &bytes).unwrap();
+
+    // Native-only fixture members distinguish a crossed batch from a mixed
+    // one which also contains a genuine accepted outcome of the selected run.
+    let worker = native.register_worker("archive-fixture").unwrap();
+    let accept_other = |native: &mut PostgresTasks, task: &str, commit: &str| {
+        let id = InvocationId {
+            run: "other-run".into(),
+            revision: "rev".into(),
+            task: task.into(),
+        };
+        let digest = identity::blob_digest(b"archive-fixture");
+        native
+            .submit(&Invocation {
+                id: id.clone(),
+                definition: digest.clone(),
+                inputs: digest.clone(),
+                output_contract: digest.clone(),
+                loss_policy: LossPolicy::Hold,
+            })
+            .unwrap();
+        let fence = native.claim(&id, &worker, 60_000).unwrap().unwrap().fence;
+        native
+            .complete(&Completion {
+                fence,
+                commit: commit.into(),
+                status: OutcomeStatus::Succeeded,
+                outcome: digest,
+            })
+            .unwrap();
+    };
+    accept_other(&mut native, "mixed", "mixed-commit");
+    let mixed = selector(checked(&mut export("2")));
+    let mixed_batch = native
+        .history_batch(mixed["batch_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mixed_batch
+            .events
+            .iter()
+            .filter(|event| event.invocation.run == RUN)
+            .count(),
+        1
+    );
+    accept_other(&mut native, "crossed", "crossed-commit");
+    let crossed = selector(checked(&mut export("1")));
+    accept_other(&mut native, "pending", "pending-commit");
+    admin
+        .batch_execute(
+            "CREATE FUNCTION public.fixture_history_ack() RETURNS trigger LANGUAGE plpgsql
+           AS $$ BEGIN RAISE EXCEPTION 'fixture withholds ACK'; END $$;
+         CREATE TRIGGER fixture_history_ack BEFORE UPDATE ON flow_native_v1.history_batch
+           FOR EACH ROW EXECUTE FUNCTION public.fixture_history_ack();",
+        )
+        .unwrap();
+    assert!(!export("1").output().unwrap().status.success());
+    admin
+        .batch_execute(
+            "DROP TRIGGER fixture_history_ack ON flow_native_v1.history_batch;
+         DROP FUNCTION public.fixture_history_ack()",
+        )
+        .unwrap();
+    let pending_id: String = admin
+        .query_one(
+            "SELECT id FROM flow_native_v1.history_batch WHERE manifest_hash IS NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let pending = native.history_batch(&pending_id).unwrap().unwrap();
+    let pending_pin = HistoryArchive::open(&archive)
+        .unwrap()
+        .read_batch_references(&pending)
+        .unwrap()
+        .unwrap()
+        .manifest;
+    let pending = json!({"root":archive,"batch_id":pending_id,"manifest":pending_pin});
+
+    admin.batch_execute(
+        "CREATE ROLE catalog_archive_reader LOGIN NOINHERIT;
+         CREATE ROLE catalog_archive_limited LOGIN NOINHERIT;
+         REVOKE ALL ON DATABASE catalog_static_archive FROM PUBLIC;
+         GRANT CONNECT ON DATABASE catalog_static_archive TO catalog_archive_reader, catalog_archive_limited;
+         REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA flow_native_v1 FROM PUBLIC;
+         GRANT USAGE ON SCHEMA flow_native_v1 TO catalog_archive_reader, catalog_archive_limited;
+         GRANT SELECT ON flow_native_v1.deployment, flow_native_v1.attempt, flow_native_v1.worker,
+           flow_native_v1.acceptance TO catalog_archive_reader, catalog_archive_limited;
+         GRANT SELECT ON flow_native_v1.local_preview_v1, flow_native_v1.history_local_archive,
+           flow_native_v1.history_batch, flow_native_v1.outcome_outbox TO catalog_archive_reader;
+         GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO catalog_archive_reader;",
+    ).unwrap();
+    let mut profile = endpoint;
+    profile["reader_role"] = json!(READER);
+    profile["deployment_incarnation"] = json!(deployment.incarnation);
+    profile["run"] = json!(RUN);
+    profile["assets"] = json!([]);
+    profile["archive"] = original.clone();
+    let catalog = |profile: &Value| {
+        private_json(&reader_profile, profile);
+        let mut command = flow();
+        command
+            .env(
+                "RUSTFLOW_POSTGRES_DSN",
+                "postgres://ambient.invalid/ignored",
+            )
+            .args(["catalog", "export-postgres"])
+            .arg(&reader_profile)
+            .arg(&destination);
+        command
+    };
+    let head_path = destination.join("catalog-v1.json");
+    let first = checked(&mut catalog(&profile));
+    let head = fs::read(&head_path).unwrap();
+    let first_root: Value = serde_json::from_slice(&head).unwrap();
+    let generations = destination.join("generations");
+    let refuse = |profile: &Value| {
+        let output = catalog(profile).output().unwrap();
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&head_path).unwrap(), head);
+        assert_eq!(fs::read_dir(&generations).unwrap().count(), 1);
+    };
+    for selection in [mixed, crossed, pending] {
+        let mut invalid = profile.clone();
+        invalid["archive"] = selection;
+        // The pending reservation matches this other run; only ACK is absent.
+        if invalid["archive"]["batch_id"] == pending_id {
+            invalid["run"] = json!("other-run");
+        }
+        refuse(&invalid);
+    }
+    let mut invalid = profile.clone();
+    invalid["archive"]["manifest"]["sha256"] = json!(identity::blob_digest(b"crossed-pin"));
+    refuse(&invalid);
+    invalid = profile.clone();
+    invalid["reader_role"] = json!(LIMITED);
+    refuse(&invalid);
+    invalid["reader_role"] = json!("postgres");
+    refuse(&invalid);
+    let alternate = work.join("alternate-archive");
+    fs::rename(&archive, &alternate).unwrap();
+    invalid = profile.clone();
+    invalid["archive"]["root"] = json!(alternate);
+    refuse(&invalid);
+    fs::rename(&alternate, &archive).unwrap();
+    for path in [&manifest_path, &archive.join(&manifest.parquet.path)] {
+        let saved = archive.join("fixture-saved");
+        fs::rename(path, &saved).unwrap();
+        refuse(&profile);
+        fs::write(path, b"damaged fixture").unwrap();
+        refuse(&profile);
+        fs::rename(saved, path).unwrap();
+    }
+    let repeat = checked(&mut catalog(&profile));
+    assert_eq!(repeat["native"], first["native"]);
+    assert_ne!(repeat["generation"], first["generation"]);
+    assert_eq!(
+        native.history_batch(original_id).unwrap().unwrap(),
+        accepted
+    );
+    let second_root: Value = serde_json::from_slice(&fs::read(&head_path).unwrap()).unwrap();
+    for root in [&first_root, &second_root] {
+        let [copy] = root["archives"].as_array().unwrap().as_slice() else {
+            panic!("expected exactly one manifest");
+        };
+        assert_eq!(
+            fs::read(destination.join(copy["path"].as_str().unwrap())).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            copy["sha256"].as_str().unwrap(),
+            pin.sha256.strip_prefix("sha256:").unwrap()
+        );
+        assert_eq!(copy["size"], pin.size);
+    }
+    fs::rename(&archive, work.join("archive-offline")).unwrap();
+    println!(
+        "CATALOG_PG_ARCHIVE {}",
+        json!({
+            "run": RUN, "original":first_root,"repeat":second_root,
+            "pin":pin,"manifest":manifest,
+        })
+    );
+}

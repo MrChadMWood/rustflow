@@ -96,7 +96,7 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             archive
-                .verify_acknowledged(&batch)
+                .read_acknowledged_manifest(&batch)
                 .map_err(|_| Error::Invariant)?;
             validate(archive.binding().map_err(|_| Error::Invariant)? == binding)?;
             batch.manifest.ok_or(Error::Invariant)
@@ -111,36 +111,67 @@ fn require_bound_archive(
 ) -> Result<String, Error> {
     require_local_owner(tx, deployment)?;
     let pin = archive.binding().map_err(|_| Error::Invariant)?;
+    match_archive_binding(tx, deployment, &pin)?;
+    Ok(pin)
+}
+
+pub(crate) fn require_archive_binding(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    pin: &str,
+) -> Result<(), Error> {
+    require_dedicated_preview(tx, deployment)?;
+    match_archive_binding(tx, deployment, pin)
+}
+
+fn match_archive_binding(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    pin: &str,
+) -> Result<(), Error> {
     validate(
         tx.query_one(
             "SELECT EXISTS (
                 SELECT 1 FROM flow_native_v1.history_local_archive a
                 JOIN pg_catalog.pg_database d ON d.oid = a.database_oid
+                JOIN pg_catalog.pg_namespace n ON n.nspname = 'flow_native_v1'
                 CROSS JOIN pg_catalog.pg_control_system() c
                 WHERE a.singleton AND a.incarnation = $1 AND a.archive_pin = $2
-                  AND a.owner_oid = current_user::regrole::oid
+                  AND a.owner_oid = d.datdba AND a.owner_oid = n.nspowner
                   AND d.datname = current_database() AND a.server_id = c.system_identifier::text
             )",
             &[&deployment.incarnation, &pin],
         )?
         .try_get(0)?,
-    )?;
-    Ok(pin)
+    )
 }
 
 fn require_local_owner(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<(), Error> {
-    local_preview::require_preview_server(tx)?;
-    local_preview::require_unlinked_preview(tx, deployment)?;
+    require_dedicated_preview(tx, deployment)?;
     validate(
         tx.query_one(
             "SELECT session_user = current_user
-            AND inet_client_addr() IS NULL AND inet_server_addr() IS NULL
-            AND current_setting('listen_addresses') = ''
-            AND current_setting('fsync') = 'on'
             AND EXISTS (SELECT 1 FROM pg_catalog.pg_database
                         WHERE datname = current_database() AND datdba = current_user::regrole)
             AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
                         WHERE nspname = 'flow_native_v1' AND nspowner = current_user::regrole)",
+            &[],
+        )?
+        .try_get(0)?,
+    )
+}
+
+fn require_dedicated_preview(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+) -> Result<(), Error> {
+    local_preview::require_preview_server(tx)?;
+    local_preview::require_unlinked_preview(tx, deployment)?;
+    validate(
+        tx.query_one(
+            "SELECT inet_client_addr() IS NULL AND inet_server_addr() IS NULL
+            AND current_setting('listen_addresses') = ''
+            AND current_setting('fsync') = 'on'",
             &[],
         )?
         .try_get(0)?,

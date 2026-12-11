@@ -837,8 +837,9 @@ missing selected asset refuses before publication. The CLI closes the
 read-only repeatable-read session before handing the result to the **same**
 v1 projection, sealing and publication code used by the SQLite CLI. The
 PostgreSQL-domain read-cut digest describes selected evidence, not a reusable
-snapshot token or watermark. The route is native-only: no archive or
-observation joins or managed/packed export.
+snapshot token or watermark. The default route is native-only; the explicit
+archive selection below attaches one batch. Observation joins and
+managed/packed export are outside this route.
 It covers dedicated local previews; shared, remote and production PostgreSQL
 catalogs are outside this boundary. Serve only the output directory over
 static HTTP. The database, CAS, task source and RustFlow processes can all
@@ -890,9 +891,37 @@ input receipts come from one read-only repeatable-read transaction. The
 shared static asset page displays the original pins without deriving
 reads, asset-to-asset lineage, or any archive or observation join.
 
+#### Attach one acknowledged native history batch
+
+Follow the [owner runbook](../../docs/runbooks/local-preview.md#attach-one-acknowledged-batch-to-a-postgresql-run-catalog)
+for the `archive` selection and original ACK pin. This selection is for
+an active, unlinked dedicated PostgreSQL task preview with `assets: []`;
+it does not combine with invocation, materialization, or observation
+selectors. A batch may cover a subset of the accepted run, but every batch
+member must match a receipt in that run.
+
+Use the trusted OS owner of the existing private archive. The exporter
+opens the enrolled directory and keeps its guard through publication. It
+uses the separate SELECT-only SQL login in the catalog profile and does not
+open the history owner profile or use the SQL owner login. In addition to
+the run-only grants, grant `SELECT` on `flow_native_v1.local_preview_v1`,
+`history_local_archive`, `history_batch`, and `outcome_outbox`, and permit
+`EXECUTE` on the built-in read-only `pg_catalog.pg_control_system()` on that
+dedicated database. No writer role membership or lifecycle grants are
+needed. This path does not delegate archive access across OS users.
+
+One read-only repeatable-read snapshot checks the enrolled archive's
+binding, active deployment, the exact batch's committed pin and the selected
+run's receipts. Local verification uses the original manifest bytes and
+matches the typed Parquet rows before staging and again before the head
+switch. The existing static publisher copies only the manifest into the
+sealed generation; keep the archive and profiles outside the static
+document root. A replay has a new generation with the same native cut and
+manifest pin; retain earlier generations for already-open views.
+
 #### Verify the installed PostgreSQL exports
 
-To reproduce the materialization, supplied-input and invocation journeys with
+To reproduce the materialization, supplied-input, invocation and archive journeys with
 cached PostgreSQL 16.4 (Docker), Cargo inputs and prepared Playwright/Chromium:
 
 ```sh
@@ -932,6 +961,15 @@ refuse without changing the head or creating a generation. Repeating an
 exact selection gives the same native cut and preserves the original
 generation. After PostgreSQL stops, detached Chromium reads both named
 inputs from the original generation and the successor over GET-only HTTP.
+
+For the archive selection, the installed history owner publishes and
+acknowledges a batch for an ordinary run. A separate SELECT-only login
+publishes the catalog. Mixed or crossed membership, pending ACK, a wrong
+pin or archive locator, insufficient or owner grants, and missing or
+damaged objects leave the head unchanged. With PostgreSQL and the archive
+disconnected, Chromium reads the accepted run and verifies the exact
+manifest copy in both the original and replayed generations using only
+static GETs.
 
 The `catalog_holds` test above commits an audited release from a second
 session between reading the accepted run and its invocation points. The

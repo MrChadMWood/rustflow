@@ -165,6 +165,25 @@ pub(crate) fn publish_postgres_installed(
 
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn publish_postgres_archive(
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+    archive: ArchiveReader<'_>,
+) -> Result<Value, Error> {
+    export_with_archive_reader(
+        NativeBackend::Postgres,
+        destination,
+        run,
+        read,
+        Some(archive),
+        None,
+        Details::default(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error> {
     let [db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
@@ -322,6 +341,8 @@ struct Details {
     supplied_inputs: Option<CatalogSuppliedInputs>,
 }
 
+type ArchiveReader<'a> = &'a dyn Fn(&OutcomeBatch) -> Result<Vec<u8>, Error>;
+
 // The authenticated store read has already committed its read transaction.
 // No backend connection enters projection/publication. The matching archive
 // stays append-only; its directory handle is reused for both verifications.
@@ -334,24 +355,45 @@ fn export_selected_with_invocations(
     observation: Option<observed::Capture>,
     details: Details,
 ) -> Result<Value, Error> {
-    if archive_root.is_some() == read.archives.is_empty() {
-        return Err(ARCHIVE_UNAVAILABLE);
-    }
-    let generation = new_generation()?;
     let archive = archive_root
         .map(HistoryArchive::open)
         .transpose()
         .map_err(|_| ARCHIVE_UNAVAILABLE)?;
-    let mut manifest_bytes = Vec::new();
-    if let Some(archive) = &archive {
-        for batch in &read.archives {
-            manifest_bytes.push(
-                archive
-                    .read_acknowledged_manifest(batch)
-                    .map_err(|_| ARCHIVE_UNAVAILABLE)?,
-            );
-        }
+    let verify = |batch: &OutcomeBatch| {
+        archive
+            .as_ref()
+            .ok_or(ARCHIVE_UNAVAILABLE)?
+            .read_acknowledged_manifest(batch)
+            .map_err(|_| ARCHIVE_UNAVAILABLE)
+    };
+    export_with_archive_reader(
+        backend,
+        destination,
+        run,
+        read,
+        archive.as_ref().map(|_| &verify as ArchiveReader<'_>),
+        observation,
+        details,
+    )
+}
+
+fn export_with_archive_reader(
+    backend: NativeBackend,
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+    archive: Option<ArchiveReader<'_>>,
+    observation: Option<observed::Capture>,
+    details: Details,
+) -> Result<Value, Error> {
+    if archive.is_some() == read.archives.is_empty() {
+        return Err(ARCHIVE_UNAVAILABLE);
     }
+    let generation = new_generation()?;
+    let manifest_bytes = match archive {
+        Some(verify) => read.archives.iter().map(verify).collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
     let projection = project_with_invocations(
         backend,
         &generation,
@@ -365,9 +407,7 @@ fn export_selected_with_invocations(
         destination,
         &generation,
         projection,
-        archive
-            .as_ref()
-            .map(|archive| (archive, read.archives.as_slice())),
+        archive.map(|verify| (verify, read.archives.as_slice())),
     )
 }
 
@@ -389,7 +429,7 @@ fn publish_projection(
         manifests,
         root,
     }: Projection,
-    archive: Option<(&HistoryArchive, &[OutcomeBatch])>,
+    archive: Option<(ArchiveReader<'_>, &[OutcomeBatch])>,
 ) -> Result<Value, Error> {
     let prepared = prepare_root(destination, generation, &pages, &manifests, &root)?;
     switch_root(&prepared, archive, sync_dir)?;
@@ -749,16 +789,14 @@ fn prepare_root(
 
 fn switch_root(
     prepared: &PreparedRoot,
-    selection: Option<(&HistoryArchive, &[OutcomeBatch])>,
+    selection: Option<(ArchiveReader<'_>, &[OutcomeBatch])>,
     sync_destination: impl FnOnce(&Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    if let Some((archive, batches)) = selection {
+    if let Some((verify, batches)) = selection {
         for batch in batches {
             // The manifest pin binds the exact Parquet pin; the read verifies
             // both objects. Visibility still relies on append-only writers.
-            archive
-                .read_acknowledged_manifest(batch)
-                .map_err(|_| ARCHIVE_UNAVAILABLE)?;
+            verify(batch)?;
         }
     }
     prepared.guard.verify().map_err(|_| IO)?;

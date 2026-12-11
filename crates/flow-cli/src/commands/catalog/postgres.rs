@@ -1,13 +1,15 @@
 //! One-shot export using an owner-provisioned Unix-socket reader.
-use super::catalog::publish_postgres_installed;
+use super::catalog::{publish_postgres_archive, publish_postgres_installed};
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
 use flow_model::{
     Error,
-    native_task::{Deployment, InvocationId, valid_key},
+    native_history::{MAX_MANIFEST_BYTES, ObjectPin, OutcomeBatch},
+    native_task::{Deployment, InvocationId, valid_digest, valid_key},
 };
+use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::native_task::{
-    CatalogSuppliedInputSelection, MAX_CATALOG_INVOCATIONS, local_preview::valid_preview_asset_key,
-    preview_materialization,
+    CatalogSuppliedInputSelection, MAX_CATALOG_INVOCATIONS, history_scope::LocalHistoryArchive,
+    local_preview::valid_preview_asset_key, preview_materialization,
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Deserialize;
@@ -19,6 +21,7 @@ use std::{
 const INVALID: Error = Error("INVALID_CATALOG_POSTGRES_PROFILE");
 const SOURCE: Error = Error("CATALOG_SOURCE_FAILED");
 const SELECTION: Error = Error("CATALOG_SELECTION_UNAVAILABLE");
+const ARCHIVE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 // Room for 64 exact triples with three maximum-length native keys each.
 const MAX_PROFILE_BYTES: u64 = 32 * 1024;
 
@@ -28,6 +31,14 @@ struct ProfileInvocation {
     run: String,
     revision: String,
     task: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveSelection {
+    root: PathBuf,
+    batch_id: String,
+    manifest: ObjectPin,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +57,7 @@ struct Profile {
     #[serde(default)]
     invocations: Vec<ProfileInvocation>,
     supplied_inputs: Option<CatalogSuppliedInputSelection>,
+    archive: Option<ArchiveSelection>,
 }
 
 impl Profile {
@@ -75,6 +87,16 @@ impl Profile {
                     || profile.assets.len() != 1
                     || !profile.invocations.is_empty()
                     || !pins.is_valid()
+            })
+            || profile.archive.as_ref().is_some_and(|archive| {
+                profile.run == preview_materialization::RUN
+                    || !profile.assets.is_empty()
+                    || !profile.invocations.is_empty()
+                    || profile.supplied_inputs.is_some()
+                    || OutcomeBatch::manifest_path(&archive.batch_id).as_ref()
+                        != Some(&archive.manifest.path)
+                    || !valid_digest(&archive.manifest.sha256)
+                    || !(1..=MAX_MANIFEST_BYTES).contains(&archive.manifest.size)
             })
         {
             return Err(SELECTION);
@@ -123,6 +145,15 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         namespace: profile.namespace,
         incarnation: profile.deployment_incarnation,
     };
+    if let Some(archive) = profile.archive {
+        return export_archive(
+            client,
+            &deployment,
+            &profile.run,
+            Path::new(destination),
+            archive,
+        );
+    }
     let (read, points, supplied_inputs) = if let Some(selection) = &profile.supplied_inputs {
         let [asset] = profile.assets.as_slice() else {
             return Err(SELECTION);
@@ -156,4 +187,43 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         &points,
         supplied_inputs,
     )
+}
+
+fn export_archive(
+    mut client: ::postgres::Client,
+    deployment: &Deployment,
+    run: &str,
+    destination: &Path,
+    selection: ArchiveSelection,
+) -> Result<serde_json::Value, Error> {
+    trusted_parents(&selection.root, rustix::process::geteuid().as_raw()).map_err(|_| ARCHIVE)?;
+    let archive = LocalHistoryArchive::acquire(&selection.root, false).map_err(|_| ARCHIVE)?;
+    let canonical_destination = std::fs::canonicalize(destination).map_err(|_| ARCHIVE)?;
+    if canonical_destination.starts_with(&selection.root)
+        || selection.root.starts_with(&canonical_destination)
+    {
+        return Err(ARCHIVE);
+    }
+    let binding = archive.binding().map_err(|_| ARCHIVE)?;
+    let read = PostgresTasks::read_catalog_export_with_archive(
+        &mut client,
+        deployment,
+        run,
+        &binding,
+        &selection.batch_id,
+        &selection.manifest,
+    )
+    .map_err(|_| SELECTION)?;
+    drop(client);
+    // The SQL reader is closed; this lock and descriptor stay pinned through
+    // staging and the final check before renaming the head.
+    publish_postgres_archive(destination, run, read, &|batch| {
+        let bytes = archive
+            .read_acknowledged_manifest(batch)
+            .map_err(|_| ARCHIVE)?;
+        if archive.binding().map_err(|_| ARCHIVE)? != binding {
+            return Err(ARCHIVE);
+        }
+        Ok(bytes)
+    })
 }

@@ -379,7 +379,15 @@ fn successor_catalog_preserves_exact_reader_and_export_recovery_references() {
     let parquet = archive_dir.join(&successor_pins.parquet.path);
     let offline = root.join("offline.parquet");
     fs::rename(&parquet, &offline).unwrap();
-    let selection = Some((&archive, std::slice::from_ref(&selected)));
+    let verify = |batch: &OutcomeBatch| {
+        archive
+            .read_acknowledged_manifest(batch)
+            .map_err(|_| ARCHIVE_UNAVAILABLE)
+    };
+    let selection = Some((
+        &verify as ArchiveReader<'_>,
+        std::slice::from_ref(&selected),
+    ));
     assert_eq!(
         switch_root(&prepared, selection, |_| panic!("must not switch")).unwrap_err(),
         ARCHIVE_UNAVAILABLE
