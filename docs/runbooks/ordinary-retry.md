@@ -105,22 +105,24 @@ jitter. Uncertain loss still does not authorize repetition.
 
 ### Set an absolute cutoff on a task
 
-On an ordinary, unconfigured scalar SQLite DAG you can add
-`deadline_at_ms` to `@task`, independently of `retry`:
+On an ordinary, unconfigured scalar SQLite or dedicated PostgreSQL DAG, add
+`deadline_at_ms` to `@task`:
 
 ```python
-@task(deadline_at_ms=1_800_000_000_000, retry={"delay_ms": 250})
+@task(deadline_at_ms=1_800_000_000_000)
 def finish():
     return 42
 ```
 
 Replace the example integer with your cutoff in Unix epoch milliseconds. Use
 a positive signed 64-bit integer literal. The
-[scalar YAML equivalent](ordinary-yaml.md#set-an-absolute-task-deadline-on-sqlite)
-puts the same `deadline_at_ms` field under a producer. The same cutoff applies
-to the initial attempt and every retry. Use exact source on resume; restarting does
-not renew the cutoff or move a stored retry eligibility time. The cutoff uses
-the local store's wall clock, not elapsed time since a worker started.
+[scalar YAML equivalent](ordinary-yaml.md#set-an-absolute-task-deadline)
+puts the same `deadline_at_ms` field under a producer. On SQLite, the same task
+can declare `retry`, and the cutoff applies to the initial attempt and every
+retry. PostgreSQL does not combine the cutoff with classified retry on the
+same task. Use exact source on resume; restarting does not renew the cutoff
+or move a stored retry eligibility time. The cutoff uses the local store's
+wall clock, not elapsed time since a worker started.
 
 At or after the cutoff no new attempt may claim the task, and a late result
 cannot be accepted. `flow inspect` reports `deadline_expired` with the original
@@ -132,12 +134,12 @@ remains accepted. The Linux worker exchange may stop earlier to leave time
 for acceptance, and its existing process-group limits still apply.
 
 An exact resume of a deadline-bearing plan with no ready tasks and no
-dispatches to finish or recover reports from SQLite without registering workers,
+dispatches to finish or recover reports without registering workers,
 even if multiple workers were requested. Ready work and outstanding dispatches
 still use normal coordination and recovery; a native error remains exit 2.
 
-Deadline-bearing plans cannot use PostgreSQL, configured placement, artifact
-mode, declared assets, `all_done`, materialization, linked rerun or linked
+Deadline-bearing plans cannot use configured placement, artifact mode,
+declared assets, `all_done`, materialization, linked rerun or linked
 resume. This does not add a run-wide deadline, remote cancellation, or a
 relative task timeout.
 
@@ -152,6 +154,7 @@ python3 -B tests/installed/ordinary_retry.py /absolute/path/to/preview.whl --pos
 python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_yaml_retry.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_deadline.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_deadline.py /absolute/path/to/preview.whl
 ```
 
 Each invocation installs the wheel offline in a fresh venv and runs the public

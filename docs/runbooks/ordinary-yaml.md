@@ -169,10 +169,10 @@ policy to keep the default hold. Do not combine the policy with `retry` or
 `deadline_at_ms` on that producer, or with `all_done` anywhere in the graph.
 This option does not apply to configured placement or linked reruns.
 
-### Set an absolute task deadline on SQLite
+### Set an absolute task deadline
 
-For unconfigured scalar SQLite `run` and exact `resume`, add
-`deadline_at_ms` under a producer, optionally alongside `retry`:
+For unconfigured scalar SQLite or dedicated PostgreSQL `run` and exact
+`resume`, add `deadline_at_ms` under a producer:
 
 ```yaml
   summarize:
@@ -180,19 +180,19 @@ For unconfigured scalar SQLite `run` and exact `resume`, add
     inputs:
       flag: {task: read_flag, output: result}
     deadline_at_ms: 1800000000000
-    retry: {delay_ms: 250}
 ```
 
 Use an unquoted positive signed 64-bit integer in Unix epoch milliseconds;
 `flow plan --json` shows the literal cutoff. Neither restarting nor changing
-the manifest can renew it: resume requires both original files. A waiting
-retry retains its original eligibility, but at or after the cutoff no new
+the manifest can renew it: resume requires both original files. On SQLite,
+the same producer can declare `retry`, and a waiting retry retains its
+original eligibility. At or after the cutoff no new
 attempt can start and no late result can be accepted. `flow inspect` shows
 `deadline_expired` and the original cutoff for expired unclaimed work.
 Previously accepted results remain unchanged. See the
 [ordinary deadline behavior](ordinary-retry.md#set-an-absolute-cutoff-on-a-task)
-for cases where an already-dispatched attempt stays held. YAML deadlines
-are not supported on PostgreSQL or on linked routes.
+for cases where an already-dispatched attempt stays held. Linked routes do
+not support YAML deadlines.
 
 ### Select tasks in a separate run
 

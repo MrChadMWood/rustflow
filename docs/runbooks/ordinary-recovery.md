@@ -99,6 +99,9 @@ the original incarnation and placement history and stays inactive;
 
 ## PostgreSQL
 
+Cutoff-bearing scalar plans support resume on the original PostgreSQL store.
+The commands in this section refuse restore of those plans.
+
 Keep the source DSN selected while running `recovery-status` and
 `recovery-deactivate` with `--postgres`. Record the inactive incarnation. Use
 PostgreSQL's `pg_dump` and `pg_restore` to transfer the inactive database into a
