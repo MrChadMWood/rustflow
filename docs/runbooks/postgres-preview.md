@@ -84,6 +84,14 @@ cannot confirm the reply, the runner exits with an error. Use `flow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
 unresolved dispatch after its last lease expires.
+
+After an abrupt child exit, `inspect` can show the task and its dependents as
+pending while the original lease is still live. Inspection leaves that state
+unchanged. `flow resume dag.py --postgres` with the exact original source can
+settle the expired attempt into a hold. Its dependents remain blocked, and
+independent work that was still queued can run. A selected `rerun` cannot bypass
+the hold.
+
 If cancellation definitively fences one worker, other workers can still
 finish eligible tasks and the runner can report the retained outcomes.
 
