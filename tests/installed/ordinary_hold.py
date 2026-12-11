@@ -39,7 +39,7 @@ def dependent(value):
 
 
 @task
-def independent():
+def z_independent():
     # No scheduler edge. Synchronize only the fixture, so this task cannot
     # complete before the lost child releases its effect file at process exit.
     deadline = monotonic() + 15
@@ -74,11 +74,15 @@ def check_hold(root, flow, storage, invoke, snapshot, *, postgres=False):
     cwd.mkdir()
     source = cwd / "dag.py"
     source.write_text(DAG, encoding="utf-8")
-    run = [flow, "run", source, *storage, "--workers", "2"]
+    # On PostgreSQL, leave the independent task unclaimed at loss so the test
+    # measures resume of queued work, rather than assuming an interrupted
+    # peer's attempt is safe to repeat.
+    workers = "1" if postgres else "2"
+    run = [flow, "run", source, *storage, "--workers", workers]
     expected = {
         "lost": ("held", NO_VALUE),
         "dependent": ("blocked", NO_VALUE),
-        "independent": ("succeeded", 42),
+        "z_independent": ("succeeded", 42),
     }
     lost = invoke("lost body run", run, cwd, code=2)
     if postgres:
@@ -89,11 +93,13 @@ def check_hold(root, flow, storage, invoke, snapshot, *, postgres=False):
         pending = json.loads(invoke("inspect pending loss", [flow, "inspect", *storage], cwd))
         require(
             pending["tasks"]["lost"] == {"status": "pending"}
-            and pending["tasks"]["dependent"] == {"status": "pending"},
+            and pending["tasks"]["dependent"] == {"status": "pending"}
+            and pending["tasks"]["z_independent"] == {"status": "pending"},
             "inspection did not preserve the pending loss frontier",
         )
         require(snapshot() == before, "pre-expiry inspection changed durable state")
         require((cwd / "lost.effect").read_bytes() == b"lost\n", "wrong lost effects")
+        require(not (cwd / "independent.effect").exists(), "independent task ran before resume")
         ran = check_report(
             invoke(
                 "resume after lease expiry",
