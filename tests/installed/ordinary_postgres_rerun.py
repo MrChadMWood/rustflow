@@ -210,12 +210,31 @@ def check_uncertainty(journey):
     env = journey.flow_env(parent)
     (cwd / "value.json").write_text("false", encoding="utf-8")
     (cwd / "lose-b").touch()
-    journey.command(
-        "lose B after its effect", journey.run_args(source), cwd=cwd, env=env, code=2
+    require(
+        not journey.command(
+            "lose B after its effect", journey.run_args(source), cwd=cwd, env=env, code=2
+        ).strip(),
+        "uncertain exchange returned a result report",
     )
+    before = journey.snapshot(parent)
+    pending = json.loads(
+        journey.command(
+            "inspect pending B", [journey.flow, "inspect", "--postgres"], cwd=cwd, env=env
+        )
+    )
+    require(
+        pending["tasks"]["B"] == {"status": "pending"}
+        and pending["tasks"]["C"] == {"status": "pending"},
+        "inspection did not preserve the pending loss frontier",
+    )
+    require(journey.snapshot(parent) == before, "pre-expiry inspection changed source")
     original = json.loads(
         journey.command(
-            "inspect held B", [journey.flow, "inspect", "--postgres"], cwd=cwd, env=env
+            "resume after lease expiry",
+            [journey.flow, "resume", source, "--postgres", "--workers", "2"],
+            cwd=cwd,
+            env=env,
+            code=1,
         )
     )
     require(

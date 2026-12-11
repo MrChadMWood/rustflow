@@ -1,6 +1,7 @@
 """Verify ambiguous ordinary body loss across installed CLI processes."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -68,7 +69,7 @@ def check_effects(cwd):
     require(not (cwd / "dependent.effect").exists(), "dependent task executed")
 
 
-def check_hold(root, flow, storage, invoke, snapshot):
+def check_hold(root, flow, storage, invoke, snapshot, *, postgres=False):
     cwd = root / "ordinary-hold"
     cwd.mkdir()
     source = cwd / "dag.py"
@@ -79,8 +80,31 @@ def check_hold(root, flow, storage, invoke, snapshot):
         "dependent": ("blocked", NO_VALUE),
         "independent": ("succeeded", 42),
     }
-    # Unusable worker exchange is a runtime error, not a reported task failure.
-    ran = check_report(invoke("lost body run", run, cwd, code=2), expected)
+    lost = invoke("lost body run", run, cwd, code=2)
+    if postgres:
+        # The renewable PostgreSQL owner retires on unknown completion.
+        # Inspection cannot reclaim its lease or turn uncertainty into a verdict.
+        require(not lost.strip(), "uncertain exchange returned a result report")
+        before = snapshot()
+        pending = json.loads(invoke("inspect pending loss", [flow, "inspect", *storage], cwd))
+        require(
+            pending["tasks"]["lost"] == {"status": "pending"}
+            and pending["tasks"]["dependent"] == {"status": "pending"},
+            "inspection did not preserve the pending loss frontier",
+        )
+        require(snapshot() == before, "pre-expiry inspection changed durable state")
+        require((cwd / "lost.effect").read_bytes() == b"lost\n", "wrong lost effects")
+        ran = check_report(
+            invoke(
+                "resume after lease expiry",
+                [flow, "resume", source, *storage, "--workers", "2"],
+                cwd,
+                code=1,
+            ),
+            expected,
+        )
+    else:
+        ran = check_report(lost, expected)
     check_effects(cwd)
     retained = snapshot()
 
@@ -161,7 +185,8 @@ def check_postgres(root, wheel, image):
             return journey.command(label, argv, cwd=cwd, env=env, code=code)
 
         check_hold(
-            root, journey.flow, ["--postgres"], invoke, lambda: journey.snapshot(db)
+            root, journey.flow, ["--postgres"], invoke, lambda: journey.snapshot(db),
+            postgres=True,
         )
 
 
