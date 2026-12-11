@@ -202,8 +202,8 @@
       "verification_status": "NOT_RUN",
       "current_binding": {
         "command": "cargo test --locked -p flow-store --lib native_task::history_scope::tests:: -- --test-threads=1 && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/managed_native_browser_test.py \"$INSTALLED_FLOW\" && bash web/catalog/postgres_operator_fixture.sh",
-        "covers": "Installed Linux SQLite managed export joins an accepted run with exact acknowledged Parquet manifest copies, switches against the expected head, and returns the original root on exact retry. Wrong-run, missing or crossed evidence preserves the last root. Chromium browses both detached generations by GET with SQLite, control and archive offline. Separately, private packed tests preserve exact rows, prior readers and pending export pins; the opt-in native PostgreSQL fixture verifies stopped static GET inspection of a selected run and asset.",
-        "limitations": "The installed managed catalog serves manifest references for bounded single-run batches. Packed serving remains a private fixture without installed browser or inactive restore. PostgreSQL has no packed or observation join. General old-run query cost, broader indexed lineage navigation, retention and reclamation are unqualified.",
+        "covers": "Installed Linux SQLite managed export joins an accepted run with exact acknowledged Parquet manifest copies, switches against the expected head, and returns the original root on exact retry. Wrong-run, missing or crossed evidence preserves the last root. The installed retention report verifies the two consecutive completed roots, page and manifest copies, and matching archive objects before Chromium browses both detached generations by GET with SQLite, control and archive offline. Separately, private packed tests preserve exact rows, prior readers and pending export pins; the opt-in native PostgreSQL fixture verifies stopped static GET inspection of a selected run and asset.",
+        "limitations": "The installed managed catalog serves manifest references for bounded single-run batches. Packed serving remains a private fixture without installed browser or inactive restore. PostgreSQL has no packed or observation join. General old-run query cost, broader indexed lineage navigation, retention bounds and reclamation are unqualified.",
         "inputs": "Linux host, locked Rust dependencies, exact wheel-installed flow, temporary SQLite/archive paths and cached disposable PostgreSQL 16.4 plus Playwright/Chromium as described in web/catalog/README.md."
       }
     },
@@ -2084,7 +2084,12 @@
         "R32-M5-04"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "cargo test --offline --locked -p flow-store --lib retained_packed_reader_reopens_its_exact_chain_after_managed_switch && \"$CATALOG_BROWSER_PYTHON\" -B web/catalog/managed_native_browser_test.py \"$INSTALLED_FLOW\" && RF_M503_INSTALLED_FLOW=\"$INSTALLED_FLOW\" cargo test --offline --locked -p flow-store --lib wheel_installed_history_resumes_after_link_loss -- --ignored",
+        "covers": "The installed SQLite report verifies the immediately previous and serving roots, sealed member references and exact acknowledged batches. Stale pins and missing or corrupt published files refuse. When export is killed at either immutable link, the report distinguishes no reservation, a matching unacknowledged archive, and incomplete evidence, while preserving the original member identities. The private packed-reader control separately reopens its retained exact generation after a managed switch.",
+        "limitations": "Positive reference evidence for two completed local generations and one pending reservation. Packed publishing remains fixture-only. This does not qualify general reachability, reader leases, production compaction races or reclamation.",
+        "inputs": "Linux, locked Rust dependencies, an exact wheel-installed flow console, a private fixture directory, and Playwright/Chromium for the installed managed catalog journey."
+      }
     },
     {
       "acceptance_id": "R32-P20",
