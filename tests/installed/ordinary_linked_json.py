@@ -550,8 +550,9 @@ def postgres_journey(pg, flow, python, *, yaml=False, repair=False):
     require(target_facts[3]["b"] == b_receipt["b"], "resume replaced B's receipt")
     check_effects(root, dict(a=1, b=2, c=1 if repair else 2, d=1))
     settled = pg.snapshot(target)
-    invoke("linked JSON recovery deactivation is out of scope", [
-        flow, "recovery-deactivate", "--postgres", "--expect-incarnation", target_deployment["incarnation"],
+    invoke("active linked JSON is not a passive recovery cut", [
+        flow, "recovery-validate", "--postgres", "--expect-incarnation", target_deployment["incarnation"],
+        "--artifact-root", cas,
     ], target, code=2)
     source.unlink()
     if repair:

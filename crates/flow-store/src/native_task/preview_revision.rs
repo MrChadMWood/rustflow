@@ -37,7 +37,7 @@ pub struct PreviewRerun {
     /// outputs and resolves retained producer codecs without the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objects: Option<ObjectPlan>,
-    /// Captured only by the stock SQLite planner from verified parent pins.
+    /// Captured from verified ordinary parent pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_inputs: Option<PreviewLinkedInputs>,
 }
@@ -48,6 +48,13 @@ pub struct PreviewRerun {
 pub struct PreviewLinkedInputs {
     pub(super) bindings: OrdinaryInputBindings,
     pub(super) parent_receipts: BTreeMap<String, Completion>,
+}
+
+impl PreviewLinkedInputs {
+    /// Original completions for the omitted producers that supplied DATA.
+    pub fn parent_receipts(&self) -> &BTreeMap<String, Completion> {
+        &self.parent_receipts
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

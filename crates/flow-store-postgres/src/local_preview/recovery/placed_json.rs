@@ -2,7 +2,6 @@
 
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
-use std::io;
 
 pub(super) fn validate_settled(
     tx: &mut Transaction<'_>,
@@ -98,17 +97,4 @@ fn validate_admissions(
     }
     tx.batch_execute("CLOSE passive_placement")?;
     validate(previous == head)
-}
-
-pub(super) fn verify_objects(
-    references: BTreeMap<String, ArtifactRef>,
-    cas: Option<&LocalArtifacts>,
-) -> Result<(), Error> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    for reference in references.values() {
-        cas.ok_or(Error::Artifact(flow_model::Error("ARTIFACT_ROOT_REQUIRED")))?
-            .copy_verified(reference, io::sink(), reference.byte_count(), deadline)
-            .map_err(Error::Artifact)?;
-    }
-    Ok(())
 }

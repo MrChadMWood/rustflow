@@ -162,7 +162,9 @@ socket database for planning and rerun. Use `--postgres --target-database
 RERUN_DB` to execute in a precreated empty database at the same endpoint.
 For `resume-linked --postgres`, point the DSN at that target. The retained
 link supplies the original codec plan and parent receipts without opening
-the parent. PostgreSQL linked JSON does not support deployment restore.
+the parent. A settled target also supports
+[passive validation of an inactive dump/load](ordinary-recovery.md#passive-validation-of-linked-postgresql-json);
+it cannot acquire new deployment authority.
 
 This route also accepts `--yaml dag.yaml` (SDK `yaml="dag.yaml"`). Keep the
 exact original manifest and Python implementation for dry-run, execution,

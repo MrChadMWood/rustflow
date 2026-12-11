@@ -1,5 +1,5 @@
 //! Installed recovery for dedicated preview databases, with passive validation
-//! of settled configured JSON and scalar cutoff graphs on the original
+//! of settled configured or linked JSON and scalar cutoff graphs on the original
 //! inactive deployment.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
@@ -12,8 +12,12 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::local_preview::{MAX_ARTIFACT_BYTES, preview_value_artifact},
 };
-use std::time::{Duration, Instant};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
+mod linked_json;
 mod placed_json;
 mod scalar_cutoff;
 
@@ -23,9 +27,14 @@ struct Preview {
     active: bool,
     placed: Option<i64>,
     cutoff: bool,
+    linked_json: bool,
 }
 
 impl Preview {
+    fn passive_only(&self) -> bool {
+        self.placed.is_some() || self.cutoff || self.linked_json
+    }
+
     fn validate_history(
         &self,
         tx: &mut Transaction<'_>,
@@ -35,6 +44,8 @@ impl Preview {
         } else if self.cutoff {
             scalar_cutoff::validate_settled(tx, &self.deployment)?;
             Ok(BTreeMap::new())
+        } else if self.linked_json {
+            linked_json::validate_settled(tx, &self.deployment)
         } else {
             recovery_history(tx, &self.deployment, self.active)
         }
@@ -47,7 +58,7 @@ impl PostgresTasks {
     pub fn local_preview_recovery_status(client: &mut Client) -> Result<(Deployment, bool), Error> {
         let mut tx = read_transaction(client)?;
         let preview = recovery_identity(&mut tx)?;
-        if preview.placed.is_some() || preview.cutoff {
+        if preview.passive_only() {
             preview.validate_history(&mut tx)?;
         }
         tx.commit()?;
@@ -65,7 +76,7 @@ impl PostgresTasks {
         let mut tx = transaction(client)?;
         let source = lock_preview(&mut tx, expected)?;
         source.validate_history(&mut tx)?;
-        if source.placed.is_none() && !source.cutoff && source.active {
+        if !source.passive_only() && source.active {
             tx.batch_execute(
                 "UPDATE flow_native_v1.attempt SET state = 'held' WHERE state = 'active';
                  UPDATE flow_native_v1.invocation SET state = 'held' WHERE state = 'active';",
@@ -96,8 +107,8 @@ impl PostgresTasks {
         tx.commit()?;
         // Validation proves the pinned bytes for the captured inactive cut.
         // It is not an activation grant and does not hold SQL open during CAS reads.
-        if copied.placed.is_some() {
-            placed_json::verify_objects(references, cas)?;
+        if copied.placed.is_some() || copied.linked_json {
+            verify_json_objects(references, cas)?;
         } else {
             verify_objects(references, cas)?;
         }
@@ -116,9 +127,7 @@ impl PostgresTasks {
     ) -> Result<Deployment, Error> {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
-        // Expired, never-dispatched work is still stored as ready with its
-        // original cutoff. A new server clock must not reopen that edge.
-        if preview.placed.is_some() || preview.cutoff {
+        if preview.passive_only() {
             return Err(Error::UnsupportedFormat);
         }
         let copied = preview.deployment;
@@ -169,9 +178,13 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     if outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
-        || (placed.is_none() && ordinary_object::exists(tx)?)
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
     {
+        return Err(Error::UnsupportedFormat);
+    }
+    let linked_json =
+        placed.is_none() && rerun_target::read_link(tx)?.is_some_and(|link| link.objects.is_some());
+    if placed.is_none() && !linked_json && ordinary_object::exists(tx)? {
         return Err(Error::UnsupportedFormat);
     }
     Ok(Preview {
@@ -179,6 +192,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         active,
         placed,
         cutoff,
+        linked_json,
     })
 }
 
@@ -266,6 +280,19 @@ fn verify_objects(
     for reference in refs.values() {
         cas.ok_or(Error::Artifact(flow_model::Error("ARTIFACT_ROOT_REQUIRED")))?
             .verify_durable(reference, MAX_ARTIFACT_BYTES, deadline)
+            .map_err(Error::Artifact)?;
+    }
+    Ok(())
+}
+
+fn verify_json_objects(
+    references: BTreeMap<String, ArtifactRef>,
+    cas: Option<&LocalArtifacts>,
+) -> Result<(), Error> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for reference in references.values() {
+        cas.ok_or(Error::Artifact(flow_model::Error("ARTIFACT_ROOT_REQUIRED")))?
+            .copy_verified(reference, io::sink(), reference.byte_count(), deadline)
             .map_err(Error::Artifact)?;
     }
     Ok(())

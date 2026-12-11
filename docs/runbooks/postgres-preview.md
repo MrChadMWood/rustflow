@@ -186,6 +186,11 @@ target; restarting a runner does not establish that a previous task stopped.
 
 For an [ordinary scalar YAML DAG](ordinary-yaml.md), add `--yaml dag.yaml`
 (`yaml="dag.yaml"` in the SDK) to both forms of `rerun` and to `resume-linked`.
+
+A settled, unconfigured [linked JSON target](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql)
+also supports [passive recovery validation](ordinary-recovery.md#passive-validation-of-linked-postgresql-json)
+after deactivation and offline dump/load. The copy retains the original
+incarnation and cannot be activated.
 Keep both original files byte-for-byte; YAML linked execution does not
 support repair, asset seeds or artifacts. The same source and target DSN
 rules apply. For unconfigured `run` and `resume`, see

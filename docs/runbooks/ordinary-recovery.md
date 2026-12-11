@@ -4,7 +4,8 @@ Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
 targets and bounded local artifacts. Settled configured JSON graphs support
 passive copy and validation on SQLite and passive validation of an offline
-dump/load on local PostgreSQL. Remote workers, S3, high availability
+dump/load on local PostgreSQL. Settled unconfigured linked JSON also supports
+passive PostgreSQL validation. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -119,7 +120,7 @@ flow recovery-status --postgres
 
 For this unconfigured route, the destination must already be inactive. Do
 not expose it to workers until validation and activation succeed. Leave the
-original database inactive. Stop before activation for either passive route
+original database inactive. Stop before activation for the passive routes
 below.
 
 ### Passive validation of settled scalar cutoffs
@@ -180,6 +181,42 @@ The load keeps the original incarnation and remains inactive;
 `recovery-activate` refuses it. Neither the source nor the loaded copy can run
 more tasks through this passive workflow.
 
+### Passive validation of linked PostgreSQL JSON
+
+This route covers an unconfigured built-in JSON linked target on a dedicated
+Unix-socket database, including a target with one verified Python body repair.
+Every selected task must have an accepted first-attempt receipt under the
+original target incarnation. A terminal failed receipt is allowed if every
+selected prerequisite succeeded and no selected task is left unresolved.
+Queued, live, held, or cancelled work does not form a settled cut.
+
+Stop the runner before fencing the target. With the **linked target** DSN
+selected, run `flow recovery-status --postgres` and then
+`flow recovery-deactivate --postgres --expect-incarnation "$old"` with its
+reported incarnation. These commands check metadata without the CAS.
+Dump and load that inactive target into an isolated empty database as above.
+Point the DSN at the **loaded database**:
+
+```sh
+flow recovery-validate --postgres --expect-incarnation "$old" \
+  --artifact-root /absolute/private/cas
+flow inspect --postgres
+```
+
+Validation checks the sealed link, codec plan, original incarnation, and exact
+accepted attempts. Keep the accepted target objects and the original objects
+that the sealed named inputs identify as supplied DATA. An omitted
+control-only producer needs its retained receipt, not its bytes. Historical
+outputs replaced by new target tasks also need only their pinned metadata.
+Required objects must match their recorded sizes and digests; a supplied input
+does not prove a task read it.
+
+Neither the original parent database nor the original and repaired source files
+are needed. The original target and its copy stay inactive.
+`recovery-activate` refuses both, and recovery never dispatches work.
+Unlinked unconfigured JSON, archive-enrolled databases, and shared storage
+are outside this route.
+
 ## Artifacts and continuation
 
 When the run opted in to local bytes, add `--artifact-root /absolute/private/cas`
@@ -210,6 +247,7 @@ python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 ```
 
@@ -217,5 +255,5 @@ The PostgreSQL journey uses a disposable socket-only server with persistent
 container storage. It abruptly stops and reopens that server after loading the
 inactive copy. This exercises process-loss recovery, not storage-device loss
 or failover to another host.
-The configured PostgreSQL fixture uses a separate disposable 16.4 server to
-verify a passive load, including validation under a SELECT-only SQL role.
+The configured and linked PostgreSQL JSON fixtures use disposable servers to
+verify passive loads, including validation under a SELECT-only SQL role.
