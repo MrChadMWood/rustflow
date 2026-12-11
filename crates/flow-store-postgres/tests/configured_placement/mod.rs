@@ -452,9 +452,11 @@ fn configured_placement_rollback_cas_and_claim_race() {
             PostgresTasks::deactivate_local_preview(&mut admin, expected),
             Err(Error::UnsupportedFormat)
         ));
+        // Validation requires an inactive copy before it checks the route's
+        // retained history. The live scalar deployment stays available.
         assert!(matches!(
             PostgresTasks::validate_local_preview_restore(&mut admin, expected, None),
-            Err(Error::UnsupportedFormat)
+            Err(Error::Rejected(Rejection::Conflict))
         ));
         assert!(matches!(
             PostgresTasks::activate_local_preview_restore(&mut admin, expected, None),
@@ -510,4 +512,43 @@ fn configured_placement_rollback_cas_and_claim_race() {
     );
     succeed(&mut claimer, second, ReturnValue::Bool(false));
     assert!(!call(claimer.local_preview_has_work()));
+
+    #[cfg(target_os = "linux")]
+    {
+        // Model a quarantined, inactive copy in this disposable database
+        // after finishing all source-side claim and fencing assertions.
+        let settled = call(claimer.local_preview_snapshot());
+        let count = counts(&mut admin);
+        let expected = &editor.deployment().incarnation;
+        assert_eq!(
+            admin
+                .execute(
+                    "UPDATE flow_native_v1.deployment SET active = false
+                 WHERE singleton AND active AND incarnation = $1",
+                    &[expected],
+                )
+                .unwrap(),
+            1,
+        );
+        // Even a settled inactive configured scalar cut has no passive
+        // restore route. Passive inspection must still return its evidence.
+        assert!(matches!(
+            PostgresTasks::validate_local_preview_restore(&mut admin, expected, None),
+            Err(Error::UnsupportedFormat)
+        ));
+        assert!(matches!(
+            PostgresTasks::activate_local_preview_restore(&mut admin, expected, None),
+            Err(Error::UnsupportedFormat)
+        ));
+        let detached = call(PostgresTasks::inspect_local_preview(&mut admin));
+        assert!(detached.tasks == settled);
+        assert_eq!(detached.placement_revision, Some(v3));
+        assert_eq!(counts(&mut admin), count);
+        assert!(
+            admin.query_one(
+                "SELECT NOT active AND incarnation = $1 FROM flow_native_v1.deployment WHERE singleton",
+                &[expected],
+            ).unwrap().get::<_, bool>(0)
+        );
+    }
 }

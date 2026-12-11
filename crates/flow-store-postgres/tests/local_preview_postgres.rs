@@ -1173,23 +1173,64 @@ mod atomic_plan {
             store.submit_local_preview_plan(&plan),
             Err(Error::Rejected(Rejection::Inactive))
         ));
+        let policy = flow_store_postgres::PolicySnapshot {
+            tasks: plan
+                .iter()
+                .map(|task| task.invocation.id.task.clone())
+                .collect(),
+            ..Default::default()
+        }
+        .encode_for_activation()
+        .unwrap();
         admin
-            .batch_execute(
-                "UPDATE flow_native_v1.deployment SET active = true;
-             INSERT INTO flow_native_v1.placement_policy VALUES (1, decode('01', 'hex'));
-             UPDATE flow_native_v1.placement_head SET revision = 1",
+            .batch_execute("UPDATE flow_native_v1.deployment SET active = true")
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO flow_native_v1.placement_policy VALUES (1, $1)",
+                &[&policy],
             )
+            .unwrap();
+        // A revision without the installed marker is an invalid preview head.
+        admin
+            .batch_execute("UPDATE flow_native_v1.placement_head SET revision = 1")
+            .unwrap();
+        assert!(matches!(
+            store.submit_local_preview_plan(&plan),
+            Err(Error::Invariant)
+        ));
+        // A valid installed placement head also excludes ordinary submission.
+        admin
+            .batch_execute("UPDATE flow_native_v1.placement_head SET installed_preview = true")
             .unwrap();
         assert!(matches!(
             store.submit_local_preview_plan(&plan),
             Err(Error::Rejected(Rejection::Conflict))
         ));
+        let reader = call(PostgresTasks::open_local_preview(connect(&url)));
+        assert!(
+            admin
+                .query_one(
+                    "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation)
+                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker)
+                    AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt)
+                    AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head
+                                WHERE singleton AND installed_preview AND revision=1)
+                    AND (SELECT count(*) FROM flow_native_v1.placement_policy)=1
+                    AND EXISTS (SELECT 1 FROM flow_native_v1.placement_policy
+                                WHERE revision=1 AND snapshot=$1)",
+                    &[&policy],
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+        );
         admin
             .batch_execute(
-                "UPDATE flow_native_v1.placement_head SET revision = NULL;
+                "UPDATE flow_native_v1.placement_head SET revision = NULL, installed_preview = false;
              DELETE FROM flow_native_v1.placement_policy",
             )
             .unwrap();
+        assert_empty(&reader, &mut admin);
 
         // A fixture-only trigger proves that a preceding row was inserted and
         // visible to this transaction before rejecting the final insert.
@@ -1213,7 +1254,6 @@ mod atomic_plan {
             error.as_db_error().unwrap().message(),
             "fixture late insert failure"
         );
-        let reader = call(PostgresTasks::open_local_preview(connect(&url)));
         assert_empty(&reader, &mut admin);
 
         admin
