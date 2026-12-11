@@ -150,7 +150,32 @@ essentially describe the last sample. No tail, scale or general backend
 performance claim follows. This does not measure CPU use, WAL traffic, queue
 fairness, shared workers, artifact I/O, fault recovery or full M6-02.
 
-## Integrated reproduction
+## Format-80 development wheel
+
+Driver `18f04cbd53d4b08fb4f2547a7007751c6bfe18b5` ran the same protocol
+on the exact `3017174b` CPython 3.14 wheel and reran the `154b16d9`
+format-79 control separately. Each cut passed 20 fresh runs, 20 exact
+completed resumes, and 20 source-free inspections. The driver also refused
+an unpinned wheel before starting a measurement.
+
+| Backend | Sleep per task | Format-80 fresh median (range), ms | Completed resume median, ms | Source-free inspect median, ms |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 5 ms | 413 (403–458) | 161 | 62 |
+| PostgreSQL | 5 ms | 1,361 (1,303–1,404) | 223 | 77 |
+| SQLite | 150 ms | 922 (886–938) | 166 | 64 |
+| PostgreSQL | 150 ms | 1,840 (1,803–1,939) | 235 | 73 |
+
+Format-79 control medians were 418/1,352 ms at 5 ms and 933/1,891 ms at
+150 ms for SQLite/PostgreSQL. Keep the two runs separate: neither was
+CPU-pinned, and caches were not flushed. With five samples per condition,
+these numbers describe this fixture and do not establish an effect of the
+format change or a support bound.
+
+Raw JSON SHA-256: format 80
+`0f10e74e8667e997371d3f7e9054c97b926e2b8e293f9baa6f6bdefe259b7e66`;
+format 79 `04cceb6745622ef3a6634dcbd57ed1aec1a08c754cb859a512a0fd45bb5e5b80`.
+
+## Integrated format-79 reproduction
 
 The driver at `8d61567614f7014b23380d963bbc3c5224ebfcb9` repeated the same
 20-run protocol on the same wheel. All fresh, completed-resume and source-free
