@@ -144,6 +144,7 @@ pub(in crate::native_task::history_scope) fn project(
         .collect::<Result<Vec<_>>>()?;
     let cut = selection_cut(&read.deployment, run, &acks)?;
     Ok(CatalogCandidate {
+        frontend: None,
         root: json!({"format":ROOT_FORMAT,"mode":"export","generation":generation,
             "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
                 "read_cut":cut,"cut_kind":"selected-native-sha256"},

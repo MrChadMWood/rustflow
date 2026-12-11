@@ -335,7 +335,51 @@ contending at the live link boundary and an incarnation change between
 Parquet and manifest links. They do not simulate power loss or prove
 inactive-copy handoff, or reclamation.
 
-#### Private managed catalog publication
+#### Installed managed catalog publication
+
+On Linux, use the same owner-private profile and scope returned by `flow
+history enroll`. First export the desired history with `flow history
+export-next`. Retain the batch IDs from those acknowledged manifests. Supply a
+separate mode-`0600` request file with an exact native run and sorted unique
+batch IDs (one to eight). Every event in each batch must match an accepted
+receipt of that run; a batch covering multiple runs cannot be selected.
+
+```json
+{
+  "generation": "first",
+  "expected": null,
+  "run": "local-preview-v1",
+  "assets": [],
+  "batches": ["sha256:0000000000000000000000000000000000000000000000000000000000000000"]
+}
+```
+
+Replace the example batch ID with the acknowledged manifest's `batch_id`.
+Use `assets: []` for an ordinary run; an exact materialization run can
+select up to four supported unpartitioned asset keys in sorted order.
+
+```sh
+flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
+```
+
+The acknowledged response names the generation and gives its `root` pin
+(`path`, `sha256`, `size`). For a successor, choose a fresh generation ID
+and set `expected` to that complete pin. Keep each original request file
+until its acknowledgement is known. `CATALOG_PUBLICATION_UNKNOWN` or a
+lost response can mean the head already switched. Retry the **original**
+request without changing the expected pin. An acknowledged retry can return
+an older generation's pin while a successor is being served.
+`CATALOG_MANAGED_REFUSED` reports that this call refused; it does not establish
+that an earlier attempt failed to publish.
+
+The dedicated destination contains the existing static reader, the active
+`catalog-v1.json` and immutable generation files. Serve those public files
+over ordinary static HTTP; exclude dotfiles and keep the native database,
+archive and control directory outside the document root. The detached view
+can inspect run details and exact manifest references after those sources
+are offline. It does not serve the Parquet file or claim archive
+completeness. The publisher installs its bundled reader before the first
+root switch and will not replace different reader bytes.
 
 `ScopeGuard::publish_catalog` takes a retained `CatalogRequest`: a fresh
 generation ID, the expected prior root pin (or `None` on first publication),
@@ -344,9 +388,9 @@ batch. The expected pin must also match the last completed sidecar switch.
 Keep the full request across an uncertain result. The trusted formatter
 receives just the committed native selection and verified manifest bytes; it
 supplies the static root and pages using the existing catalog projection.
-There is no independent observation join, no installed managed command, and
-no raw writer handle. This private path publishes the data root and members,
-not the bundled browser asset files.
+There is no independent observation join or raw writer handle. Browser
+assets use fixed names and are linked from synced staging files under the
+same destination lock.
 
 The same guard stays held from capture start through completion. The scope
 stages and verifies all supplied page pins, archive copies and the exact
@@ -370,6 +414,12 @@ invalid registered object refuses. Refusal on reopen is not proof of
 nonpublication. A capture-only interruption consumes its generation ID but
 does not block a new generation; it grants no switch authority. No recovery
 in this slice removes registered roots or orphan files.
+
+The installed detached fixture accepts the wheel's `bin/flow`:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py "$INSTALLED_FLOW"
+```
 
 #### Offline retention evidence after a managed switch
 

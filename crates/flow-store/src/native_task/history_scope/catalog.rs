@@ -62,6 +62,27 @@ pub struct CatalogRequest {
 pub struct CatalogCandidate {
     pub root: Value,
     pub pages: Vec<(String, Vec<u8>)>,
+    pub frontend: Option<CatalogFrontend>,
+}
+
+/// The trusted publisher's bundled reader, shared across generations.
+/// Callers supply bytes for only these fixed names.
+pub struct CatalogFrontend {
+    pub index_html: &'static [u8],
+    pub catalog_js: &'static [u8],
+    pub source_js: &'static [u8],
+    pub catalog_css: &'static [u8],
+}
+
+impl CatalogFrontend {
+    pub fn files(&self) -> [(&'static str, &'static [u8]); 4] {
+        [
+            ("index.html", self.index_html),
+            ("catalog.js", self.catalog_js),
+            ("source.js", self.source_js),
+            ("catalog.css", self.catalog_css),
+        ]
+    }
 }
 
 #[derive(Debug)]
@@ -662,6 +683,21 @@ fn prepare(
     }
     for (archive, bytes) in capture.archives.iter().zip(manifests) {
         write_file(&copies, file_name(&archive.copy.path)?, bytes)?;
+    }
+    if let Some(frontend) = rendered.frontend {
+        for (name, bytes) in frontend.files() {
+            require(!bytes.is_empty() && bytes.len() <= MAX_BYTES)?;
+            if let Some(existing) = read_bytes(dst, name)? {
+                require(existing == bytes)?;
+            } else {
+                // Sync a private file before making its fixed name visible.
+                // A stopped publisher cannot leave a partial shared asset.
+                let stage = format!(".{name}.tmp");
+                write_file(&generation, &stage, bytes)?;
+                fs::linkat(&generation, &stage, dst, name, AtFlags::empty()).map_err(io_error)?;
+                fs::unlinkat(&generation, &stage, AtFlags::empty()).map_err(io_error)?;
+            }
+        }
     }
     write_file(&generation, "root.json", &root)?;
     for dir in [&pages, &copies, &generation, &generations, dst] {

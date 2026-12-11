@@ -1,4 +1,4 @@
-//! Private composition: no argument parser or installed caller.
+//! Trusted formatter shared by the installed owner and native regression.
 
 use super::*;
 use flow_model::native_history::ObjectPin;
@@ -7,8 +7,8 @@ use flow_store::native_task::{
     history_scope::{CatalogCandidate, CatalogPublicationError, CatalogRequest, ScopeGuard},
 };
 
-#[allow(dead_code)] // Reserved for the trusted owner; not an installed command.
-fn publish(
+#[allow(dead_code, reason = "installed entry point lives in flow-local")]
+pub(crate) fn publish(
     guard: &mut ScopeGuard,
     request: &CatalogRequest,
 ) -> Result<ObjectPin, CatalogPublicationError> {
@@ -34,6 +34,7 @@ fn publish(
         Ok(CatalogCandidate {
             root: projection.root,
             pages,
+            frontend: Some(FRONTEND),
         })
     })
 }

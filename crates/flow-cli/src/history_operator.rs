@@ -28,6 +28,42 @@ struct Profile {
     scope: Option<String>,
 }
 
+impl Profile {
+    fn read(path: &Path) -> Result<Self, Error> {
+        let uid = rustix::process::geteuid().as_raw();
+        let profile: Self = read_private_config(path, uid, 24 * 1024).map_err(|_| CONFIG)?;
+        if profile.version != 1
+            || !valid_key(&profile.namespace)
+            || !valid_key(&profile.incarnation)
+        {
+            return Err(CONFIG);
+        }
+        validate_private_database(&profile.native_db, uid).map_err(|_| CONFIG)?;
+        for path in [&profile.archive, &profile.destination, &profile.control] {
+            trusted_parents(path, uid).map_err(|_| CONFIG)?;
+        }
+        Ok(profile)
+    }
+
+    fn authority(self) -> (Locators, Deployment, Option<String>) {
+        let deployment = Deployment {
+            namespace: self.namespace,
+            incarnation: self.incarnation,
+        };
+        let paths = Locators {
+            native: self.native_db,
+            archive: self.archive,
+            destination: self.destination,
+            control: self.control,
+        };
+        (paths, deployment, self.scope)
+    }
+}
+
+fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<ScopeGuard, Error> {
+    ScopeGuard::acquire(paths, scope, deployment).map_err(|_| Error("HISTORY_SCOPE_UNAVAILABLE"))
+}
+
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let (profile, limit) = match args {
         [mode, profile] if mode == "enroll" => (profile, None),
@@ -43,33 +79,12 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         ),
         _ => return Err(CONFIG),
     };
-    let uid = rustix::process::geteuid().as_raw();
-    let profile: Profile =
-        read_private_config(Path::new(profile), uid, 24 * 1024).map_err(|_| CONFIG)?;
-    if profile.version != 1
-        || !valid_key(&profile.namespace)
-        || !valid_key(&profile.incarnation)
-        || profile.scope.is_some() != limit.is_some()
-    {
+    let (paths, deployment, scope) = Profile::read(Path::new(profile))?.authority();
+    if scope.is_some() != limit.is_some() {
         return Err(CONFIG);
     }
-    validate_private_database(&profile.native_db, uid).map_err(|_| CONFIG)?;
-    for path in [&profile.archive, &profile.destination, &profile.control] {
-        trusted_parents(path, uid).map_err(|_| CONFIG)?;
-    }
-    let deployment = Deployment {
-        namespace: profile.namespace,
-        incarnation: profile.incarnation,
-    };
-    let paths = Locators {
-        native: profile.native_db,
-        archive: profile.archive,
-        destination: profile.destination,
-        control: profile.control,
-    };
-    if let Some((scope, limit)) = profile.scope.zip(limit) {
-        let mut guard = ScopeGuard::acquire(paths, &scope, &deployment)
-            .map_err(|_| Error("HISTORY_SCOPE_UNAVAILABLE"))?;
+    if let Some((scope, limit)) = scope.zip(limit) {
+        let mut guard = acquire(paths, &deployment, &scope)?;
         match guard.export_next(limit) {
             Ok(Some(manifest)) => Ok(json!({"status": "acknowledged", "manifest": manifest})),
             Ok(None) => Ok(json!({"status": "no_work"})),
@@ -79,4 +94,25 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         let scope = enroll(paths, &deployment).map_err(|_| Error("HISTORY_ENROLL_UNCONFIRMED"))?;
         Ok(json!({"status": "enrolled", "scope": scope}))
     }
+}
+
+#[cfg(not(test))]
+pub(crate) fn publish_catalog(args: &[OsString]) -> Result<Value, Error> {
+    use crate::catalog_publication::catalog::managed;
+    use flow_store::native_task::history_scope::{CatalogPublicationError, CatalogRequest};
+
+    const REQUEST: Error = Error("INVALID_MANAGED_CATALOG_REQUEST");
+    let [profile, request] = args else {
+        return Err(REQUEST);
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let request: CatalogRequest =
+        read_private_config(Path::new(request), uid, 8 * 1024).map_err(|_| REQUEST)?;
+    let (paths, deployment, scope) = Profile::read(Path::new(profile))?.authority();
+    let mut guard = acquire(paths, &deployment, &scope.ok_or(CONFIG)?)?;
+    let root = managed::publish(&mut guard, &request).map_err(|err| match err {
+        CatalogPublicationError::Refused(_) => Error("CATALOG_MANAGED_REFUSED"),
+        CatalogPublicationError::Unknown(_) => Error("CATALOG_PUBLICATION_UNKNOWN"),
+    })?;
+    Ok(json!({"status": "acknowledged", "generation": request.generation, "root": root}))
 }

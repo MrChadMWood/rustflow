@@ -4,7 +4,8 @@ use flow_model::{Error, identity, native_history::OutcomeBatch};
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
-        CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore, history_scope::UnregisteredGuard,
+        CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore,
+        history_scope::{CatalogFrontend, UnregisteredGuard},
     },
 };
 use serde_json::{Value, json};
@@ -18,6 +19,12 @@ use std::{
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
+const FRONTEND: CatalogFrontend = CatalogFrontend {
+    index_html: include_bytes!("../../../../web/catalog/index.html"),
+    catalog_js: include_bytes!("../../../../web/catalog/catalog.js"),
+    source_js: include_bytes!("../../../../web/catalog/source.js"),
+    catalog_css: include_bytes!("../../../../web/catalog/catalog.css"),
+};
 #[cfg(target_os = "linux")]
 mod capture_window;
 mod checked;
@@ -29,7 +36,7 @@ mod exact_check;
 mod exact_consumption;
 mod invocation_detail;
 #[cfg(target_os = "linux")]
-mod managed;
+pub(crate) mod managed;
 mod observed;
 #[cfg(feature = "operator-postgres-static-catalog")]
 mod postgres;
@@ -636,24 +643,7 @@ fn prepare_root(
         }
         sync_dir(&directory)?;
     }
-    for (name, bytes) in [
-        (
-            "index.html",
-            include_bytes!("../../../../web/catalog/index.html").as_slice(),
-        ),
-        (
-            "catalog.js",
-            include_bytes!("../../../../web/catalog/catalog.js"),
-        ),
-        (
-            "source.js",
-            include_bytes!("../../../../web/catalog/source.js"),
-        ),
-        (
-            "catalog.css",
-            include_bytes!("../../../../web/catalog/catalog.css"),
-        ),
-    ] {
+    for (name, bytes) in FRONTEND.files() {
         let path = destination.join(name);
         if path.exists() {
             // Do not replace the deployed reader in an existing view.

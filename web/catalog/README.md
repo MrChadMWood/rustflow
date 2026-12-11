@@ -529,6 +529,11 @@ authority.
 
 ### Opt in to acknowledged native history
 
+For an enrolled local SQLite destination, use the installed
+[`flow catalog publish-managed` lifecycle](../../docs/development/native-history-export.md#installed-managed-catalog-publication)
+instead. It publishes the same reader with a retained expected-root pin and
+an exact selection of acknowledged history batches.
+
 Append `--archive ARCHIVE_DIR sha256:BATCH_ID [sha256:BATCH_ID ...]` after
 the asset keys and before any `--observation` option. The directory must be
 the trusted, append-only history root for this database. Select one to eight

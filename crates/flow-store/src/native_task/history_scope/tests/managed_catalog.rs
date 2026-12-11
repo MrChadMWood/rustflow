@@ -42,6 +42,7 @@ fn render(
         &blob_digest(&page)[7..]
     );
     Ok(CatalogCandidate {
+        frontend: None,
         root: json!({"format":"rustflow.static-catalog/1", "mode":"export", "generation":generation,
             "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
                 "read_cut":&blob_digest(req.run.as_bytes())[7..],"cut_kind":"selected-native-sha256"},

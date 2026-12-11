@@ -174,6 +174,12 @@ def main(argv=None):
     check_sqlite.add_argument("subject_commit", metavar="SUBJECT_COMMIT")
     check_sqlite.add_argument("materialization_id", metavar="MATERIALIZATION_ID")
     check_sqlite.add_argument("evaluation_commit", metavar="EVALUATION_COMMIT")
+    publish_managed = catalog_commands.add_parser(
+        "publish-managed", help="publish one generation from an enrolled SQLite history scope",
+        allow_abbrev=False,
+    )
+    publish_managed.add_argument("profile", metavar="PROFILE", help="absolute owner-private history profile")
+    publish_managed.add_argument("request", metavar="REQUEST", help="absolute owner-private generation request")
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
@@ -819,6 +825,8 @@ def main(argv=None):
             if options.operation in ("provision-task", "launch-task"):
                 args.extend(local._python_args())
             request = args, None
+        elif options.command == "catalog" and options.operation == "publish-managed":
+            request = ["__catalog_publish_managed", options.profile, options.request], None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [
                 "__catalog_check_sqlite",
