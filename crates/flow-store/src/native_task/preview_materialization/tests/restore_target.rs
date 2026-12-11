@@ -182,15 +182,16 @@ fn restore_target_requires_the_exact_binding_of_every_sibling() {
 }
 
 #[test]
-fn restore_target_refuses_unsupported_accepted_shapes() {
-    for shape in ["dag", "subset", "completed_empty"] {
+fn restore_target_distinguishes_supported_and_unsupported_accepted_shapes() {
+    for shape in ["dag", "one_of_two", "one_of_three", "completed_empty"] {
         let scratch = Scratch::new("preview-materialization-restore-sibling");
         let path = scratch.path().join("native");
         let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
         let revision = blob_digest(b"revision");
         let plan = match shape {
             "dag" => plan(),
-            "subset" => subset_plan(&[ASSET, SIBLING], ASSET).unwrap(),
+            "one_of_two" => subset_plan(&[ASSET, SIBLING], ASSET).unwrap(),
+            "one_of_three" => subset_plan(&[ASSET, SIBLING, UNSELECTED], ASSET).unwrap(),
             "completed_empty" => {
                 PreviewMaterialization::new_completed_empty("producer", &revision, ASSET).unwrap()
             }
@@ -239,13 +240,18 @@ fn restore_target_refuses_unsupported_accepted_shapes() {
             "succeeded",
             "{shape}"
         );
-        assert!(
-            matches!(
-                reader.preview_materialization_restore_target(ASSET),
-                Err(CommandError::Rejected(Rejection::Conflict))
-            ),
-            "{shape}"
-        );
+        let target = reader.preview_materialization_restore_target(ASSET);
+        if shape == "one_of_two" {
+            assert_eq!(
+                target.unwrap(),
+                ("producer".into(), completion.commit, refs[ASSET].clone())
+            );
+        } else {
+            assert!(
+                matches!(target, Err(CommandError::Rejected(Rejection::Conflict))),
+                "{shape}"
+            );
+        }
         assert!(
             reader
                 .preview_materialization_restore_target(SIBLING)
