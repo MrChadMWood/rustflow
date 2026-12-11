@@ -3,12 +3,15 @@
 use super::*;
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 use flow_store::native_task::local_preview::{
-    MAX_TASKS, NAMESPACE, RUN, TaskSnapshot, TaskState, artifact_output_contract, failed_outcome,
-    output_contract, preview_artifact,
+    MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
+    artifact_output_contract, failed_outcome, output_contract, preview_artifact,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 mod configured_placement;
+#[cfg(target_os = "linux")]
+mod ordinary_ancestry;
+pub(super) mod ordinary_inputs;
 #[cfg(target_os = "linux")]
 mod recovery;
 mod rerun_source;
@@ -31,6 +34,7 @@ impl PostgresTasks {
         require_preview_server(&mut tx)?;
         let (deployment, _) = preview_identity(&mut tx)?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
+        ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?;
         let tasks = read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?;
         if tasks.is_empty() {
             return Err(Error::Invariant);
@@ -76,22 +80,37 @@ impl PostgresTasks {
         &mut self,
         tasks: &[PreviewSubmission<'_>],
     ) -> Result<(), Error> {
+        self.submit_local_preview_plan_with_inputs(tasks, None)
+    }
+
+    /// Install the ordinary graph and its optional supplied-input evidence in
+    /// the same transaction, before any worker can observe it.
+    pub fn submit_local_preview_plan_with_inputs(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<(), Error> {
         validate_preview_plan(tasks)?;
         // Structural validation guarantees a non-empty plan with common run
         // and output contract pins. Require the reserved preview values.
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
 
-        self.command(|tx| {
-            prepare_fresh_plan(tx, &self.deployment)?;
-            insert_plan(tx, tasks, &BTreeMap::new())
-        })
+        self.command(|tx| submit_plan_in(tx, &self.deployment, tasks, inputs))
     }
 
     /// Verify the complete retained graph in one read-only snapshot before resume.
     pub fn verify_local_preview_plan(&self, tasks: &[PreviewSubmission<'_>]) -> Result<(), Error> {
+        self.verify_local_preview_plan_with_inputs(tasks, None)
+    }
+
+    pub fn verify_local_preview_plan_with_inputs(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<(), Error> {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
-        self.inspect_preview(|tx| verify_plan_in(tx, &self.deployment, tasks))
+        self.inspect_preview(|tx| verify_plan_in(tx, &self.deployment, tasks, inputs))
     }
 
     /// Cancel one exact name in an existing ordinary local preview. An admitted
@@ -148,17 +167,33 @@ impl PostgresTasks {
     }
 }
 
+pub(super) fn submit_plan_in(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    inputs: Option<&OrdinaryInputBindings>,
+) -> Result<(), Error> {
+    prepare_fresh_plan(tx, deployment)?;
+    insert_plan(tx, tasks, &BTreeMap::new())?;
+    ordinary_inputs::pin(tx, deployment, &tasks[0].invocation.id.revision, inputs)
+}
+
 pub(super) fn verify_plan_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
+    inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<(), Error> {
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    if read_tasks(tx, deployment, None)?.len() != tasks.len() {
+    let objects = ordinary_object::read(tx, deployment)?;
+    if objects.is_some()
+        || read_tasks_with_objects(tx, deployment, None, None)?.len() != tasks.len()
+    {
         return Err(Rejection::Conflict.into());
     }
+    ordinary_inputs::verify(tx, deployment, None, inputs)?;
     for task in tasks {
         ordinary_retry::verify_preview_pins(
             tx,
@@ -345,7 +380,7 @@ fn preview_identity(tx: &mut impl TransactionSql) -> Result<(Deployment, bool), 
     Ok((deployment, row.try_get(1)?))
 }
 
-fn check_preview_objects(tx: &mut impl TransactionSql) -> Result<(), Error> {
+pub(super) fn check_preview_objects(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if !tx
         .query_one(include_str!("local_preview/required_objects.sql"), &[])?
         .try_get::<_, bool>(0)?
@@ -361,6 +396,7 @@ fn read_tasks(
     required: Option<&InvocationId>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let objects = ordinary_object::read(tx, deployment)?;
+    ordinary_inputs::read(tx, deployment, objects.as_ref())?;
     read_tasks_with_objects(tx, deployment, required, objects.as_ref())
 }
 

@@ -52,6 +52,7 @@ impl Cohort {
                 &socket,
                 config.clone().application_name("rustflow-scalar-launcher"),
                 &graph.submissions(),
+                &graph.input_bindings(),
                 matches!(mode, Mode::Run),
                 until,
             )

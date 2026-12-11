@@ -2,7 +2,9 @@
 
 use super::*;
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
-use flow_store::native_task::local_preview::{MAX_TASKS, RUN, TaskSnapshot, output_contract};
+use flow_store::native_task::local_preview::{
+    MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
+};
 
 impl Control {
     /// Bind a launcher owner before any worker can claim. Fresh schema and
@@ -12,6 +14,7 @@ impl Control {
         path: &Path,
         config: &Config,
         tasks: &[PreviewSubmission<'_>],
+        inputs: &OrdinaryInputBindings,
         fresh: bool,
         until: Instant,
     ) -> Result<Self, Error> {
@@ -28,8 +31,7 @@ impl Control {
                 WRITE_SETTINGS,
                 |tx| {
                     let deployment = local_preview::initialize_preview(tx, None)?;
-                    local_preview::prepare_fresh_plan(tx, &deployment)?;
-                    local_preview::insert_plan(tx, tasks, &Default::default())?;
+                    local_preview::submit_plan_in(tx, &deployment, tasks, Some(inputs))?;
                     Ok(deployment)
                 },
             )?
@@ -42,7 +44,7 @@ impl Control {
                     local_preview::require_preview_server(tx)?;
                     let deployment = local_preview::preview_deployment(tx)?;
                     verify_attach_format(tx)?;
-                    local_preview::verify_plan_in(tx, &deployment, tasks)?;
+                    local_preview::verify_plan_in(tx, &deployment, tasks, Some(inputs))?;
                     Ok(deployment)
                 },
             )?

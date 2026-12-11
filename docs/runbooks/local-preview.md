@@ -1145,19 +1145,24 @@ detail in a stock SQLite catalog lists it as
 
 ```sh
 flow catalog ordinary-upstream "$DB" "$TASK" "$ATTEMPT"
+# Dedicated PostgreSQL preview, using the usual Unix-socket RUSTFLOW_POSTGRES_DSN:
+flow catalog ordinary-upstream --postgres "$TASK" "$ATTEMPT"
 ```
 
-The command opens only the private SQLite database, read-only. Stock SQLite
-retains the named input maps at submission and checks them against the
-original invocation digests and predecessor sets. Each DATA edge follows one required
+The command reads the existing database in one read-only snapshot, without
+the plan, task source, artifact store, or worker. Both stores retain the
+named input maps at submission and check them against the original
+invocation digests and predecessor sets. Each DATA edge follows one required
 predecessor to its unique accepted attempt in the same native run and
 revision. The output gives each task's attempt, commit and outcome digest.
 `control_only` lists required predecessors that supplied no named input;
 the query does not traverse their ancestry. Separate named inputs can point
 to the same upstream task.
 
-This route covers ordinary unplaced and unlinked SQLite runs, including
-local byte and managed JSON results, and accepted first attempts. It refuses
+This route covers accepted first attempts in ordinary unplaced and unlinked
+SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
+and managed JSON results. The PostgreSQL preview marker must include the
+input-pin columns and immutability guard. It refuses
 crossed attempt IDs, missing or contradictory evidence and out-of-scope
 execution, without returning a partial graph. The limits are 64 tasks and 512
 DATA edges. The graph records supplied inputs; it does not

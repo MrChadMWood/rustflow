@@ -174,13 +174,7 @@ pub(crate) fn initialize_preview(
     };
     validate(parent != Some(&deployment))?;
     PostgresTasks::initialize_schema(tx, &deployment)?;
-    tx.batch_execute(
-        "CREATE TABLE flow_native_v1.local_preview_v1 (
-            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-            incarnation text COLLATE \"C\" NOT NULL REFERENCES flow_native_v1.deployment_incarnation,
-            linked boolean NOT NULL
-        )",
-    )?;
+    tx.batch_execute(include_str!("marker.sql"))?;
     tx.execute(
         "INSERT INTO flow_native_v1.local_preview_v1 (incarnation, linked) VALUES ($1, $2)",
         &[&deployment.incarnation, &parent.is_some()],

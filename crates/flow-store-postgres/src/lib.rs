@@ -308,6 +308,9 @@ fn verify_attach_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
     if preview_materialization::has_route(tx)? {
         return Err(Error::UnsupportedFormat);
     }
+    if local_preview::has_marker(tx)? {
+        local_preview::check_preview_objects(tx)?;
+    }
     Ok(())
 }
 

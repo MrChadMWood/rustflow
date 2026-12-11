@@ -278,17 +278,19 @@ fn submit_postgres(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
-    _inputs: Option<&OrdinaryInputBindings>,
+    inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<()> {
     if environment.is_some() || !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
     if let Some(objects) = objects {
         return store
-            .submit_local_json_plan(tasks, objects)
+            .submit_local_json_plan_with_inputs(tasks, objects, inputs)
             .map_err(Into::into);
     }
-    store.submit_local_preview_plan(tasks).map_err(Into::into)
+    store
+        .submit_local_preview_plan_with_inputs(tasks, inputs)
+        .map_err(Into::into)
 }
 
 fn verify_postgres(
@@ -297,15 +299,17 @@ fn verify_postgres(
     all_done: &[String],
     deadlines: &BTreeMap<String, i64>,
     objects: Option<&ObjectPlan>,
-    _inputs: Option<&OrdinaryInputBindings>,
+    inputs: Option<&OrdinaryInputBindings>,
 ) -> Result<Option<Vec<TaskSnapshot>>> {
     if !all_done.is_empty() || !deadlines.is_empty() {
         return Err(Error::Usage);
     }
     if let Some(objects) = objects {
-        return Ok(Some(store.verify_local_json_plan(tasks, objects)?));
+        return Ok(Some(
+            store.verify_local_json_plan_with_inputs(tasks, objects, inputs)?,
+        ));
     }
-    store.verify_local_preview_plan(tasks)?;
+    store.verify_local_preview_plan_with_inputs(tasks, inputs)?;
     Ok(None)
 }
 

@@ -71,6 +71,10 @@ mod recovery;
 mod scalar_postgres;
 #[path = "store.rs"]
 mod store;
+
+pub(crate) fn connect_catalog_postgres() -> Result<postgres::Client> {
+    store::SocketEndpoint::from_env()?.connect(true)
+}
 #[path = "trigger_launch.rs"]
 pub(crate) mod trigger_launch;
 #[cfg(test)]
@@ -1828,13 +1832,7 @@ where
                 && tasks
                     .iter()
                     .all(|task| task.invocation.loss_policy == LossPolicy::Hold))
-            .then(|| {
-                graph
-                    .entries
-                    .iter()
-                    .map(|entry| (entry.task.name.clone(), entry.task.inputs.clone()))
-                    .collect()
-            });
+            .then(|| graph.input_bindings());
             match (mode, graph.deferral_root()) {
                 (Mode::Run, _) => store.submit_local_preview_plan(
                     &tasks,
@@ -2207,6 +2205,13 @@ impl<'a> Graph<'a> {
             entries,
             by_name,
         })
+    }
+
+    fn input_bindings(&self) -> OrdinaryInputBindings {
+        self.entries
+            .iter()
+            .map(|entry| (entry.task.name.clone(), entry.task.inputs.clone()))
+            .collect()
     }
 
     fn submissions(&self) -> Vec<PreviewSubmission<'_>> {

@@ -1,14 +1,41 @@
--- Check the dedicated preview's readiness, expiry and outbox access paths.
+-- Check the dedicated preview's marker, readiness, expiry and outbox paths.
 -- Transactions set search_path to pg_catalog, so deparsed table names are
 -- qualified. These are logical definitions, independent of restored OIDs.
-SELECT EXISTS (
-    -- Earlier preview markers did not independently record the linked mode.
-    SELECT 1 FROM pg_catalog.pg_attribute a
-    JOIN pg_catalog.pg_class r ON r.oid = a.attrelid
-    WHERE r.oid = to_regclass('flow_native_v1.local_preview_v1')
-      AND r.relkind = 'r' AND r.relpersistence = 'p'
-      AND a.attname = 'linked' AND a.atttypid = 'boolean'::regtype
-      AND a.attnotnull AND NOT a.attisdropped
+SELECT NOT EXISTS (
+    SELECT 1 FROM (VALUES ('linked', 3, 'boolean'::regtype, true),
+                         ('ordinary_input_bindings', 4, 'bytea'::regtype, false),
+                         ('ordinary_inputs_sealed', 5, 'boolean'::regtype, true))
+        required(name, position, kind, required_value)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class r ON r.oid = a.attrelid
+        WHERE r.oid = to_regclass('flow_native_v1.local_preview_v1')
+          AND r.relkind = 'r' AND r.relpersistence = 'p'
+          AND a.attname = required.name AND a.attnum = required.position AND a.atttypid = required.kind
+          AND a.attnotnull = required.required_value AND NOT a.attisdropped)
+) AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = to_regclass('flow_native_v1.local_preview_v1')
+      AND conname = 'ordinary_inputs_pin' AND contype = 'c' AND convalidated
+      AND pg_get_expr(conbin, conrelid) =
+          '((ordinary_inputs_sealed = (ordinary_input_bindings IS NOT NULL)) AND ((NOT ordinary_inputs_sealed) OR ((NOT linked) AND ((octet_length(ordinary_input_bindings) >= 1) AND (octet_length(ordinary_input_bindings) <= 1048576)))))'
+) AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger t
+    JOIN pg_catalog.pg_proc f ON f.oid = t.tgfoid
+    JOIN pg_catalog.pg_language l ON l.oid = f.prolang
+    WHERE t.tgrelid = to_regclass('flow_native_v1.local_preview_v1')
+      AND t.tgname = 'ordinary_inputs_immutable' AND NOT t.tgisinternal AND t.tgtype = 19
+      AND t.tgattr::text = '3 4 5' AND t.tgqual IS NULL AND t.tgnargs = 0
+      AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
+      AND f.oid = to_regprocedure('flow_native_v1.keep_ordinary_inputs()')
+      AND l.lanname = 'plpgsql' AND f.prorettype = 'trigger'::regtype
+      AND f.proconfig = ARRAY['search_path=pg_catalog']
+      AND btrim(f.prosrc, E'\n') = $body$BEGIN
+    IF OLD.ordinary_inputs_sealed THEN
+        RAISE EXCEPTION 'ordinary input bindings are immutable';
+    END IF;
+    RETURN NEW;
+END;$body$
 ) AND NOT EXISTS (
     SELECT 1 FROM (VALUES
         ('invocation_ready', 'invocation',

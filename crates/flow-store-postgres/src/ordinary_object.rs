@@ -7,6 +7,7 @@ use flow_model::{
     preview_submission::{PreviewSubmission, validate_preview_plan},
     result_bundle::ResultBundle,
 };
+use flow_store::native_task::local_preview::OrdinaryInputBindings;
 use flow_store::native_task::local_preview::{NAMESPACE, RUN, TaskSnapshot, failed_outcome};
 use std::collections::BTreeMap;
 
@@ -49,8 +50,25 @@ impl PostgresTasks {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<(), Error> {
+        self.submit_local_json_plan_with_inputs(tasks, objects, None)
+    }
+
+    pub fn submit_local_json_plan_with_inputs(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<(), Error> {
         let plan = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
-        self.command(|tx| plan.install(tx))
+        self.command(|tx| {
+            plan.install(tx)?;
+            local_preview::ordinary_inputs::pin(
+                tx,
+                &self.deployment,
+                &tasks[0].invocation.id.revision,
+                inputs,
+            )
+        })
     }
 
     /// Verify the exact tagged local JSON graph on an active deployment and
@@ -61,7 +79,17 @@ impl PostgresTasks {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        self.verify_object_plan(tasks, objects, &BTreeMap::new(), Storage::LocalCas)
+        self.verify_local_json_plan_with_inputs(tasks, objects, None)
+    }
+
+    pub fn verify_local_json_plan_with_inputs(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        objects: &ObjectPlan,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        let pins = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        self.inspect_preview(|tx| pins.verify_retained_with_inputs(tx, inputs))
     }
 
     /// Install a fresh ordinary graph with immutable output codec pins. Tasks
@@ -227,10 +255,21 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         &self,
         tx: &mut impl TransactionSql,
     ) -> Result<Vec<TaskSnapshot>, Error> {
+        self.verify_retained_with_inputs(tx, None)
+    }
+
+    fn verify_retained_with_inputs(
+        &self,
+        tx: &mut impl TransactionSql,
+        inputs: Option<&OrdinaryInputBindings>,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
         if placement::read_head(tx)?.is_some() {
             return Err(Rejection::Conflict.into());
         }
         let plan = self.read_retained(tx)?;
+        if plan.local_cas() {
+            local_preview::ordinary_inputs::verify(tx, self.deployment, Some(&plan), inputs)?;
+        }
         let snapshot =
             local_preview::read_tasks_with_objects(tx, self.deployment, None, Some(&plan))?;
         if snapshot.len() != self.tasks.len() {

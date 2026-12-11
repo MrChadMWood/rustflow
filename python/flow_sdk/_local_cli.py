@@ -161,10 +161,11 @@ def main(argv=None):
     )
     catalog_commands = catalog.add_subparsers(dest="operation", required=True)
     ordinary_upstream = catalog_commands.add_parser(
-        "ordinary-upstream", help="read supplied DATA ancestry for one accepted SQLite task attempt",
+        "ordinary-upstream", help="read supplied DATA ancestry for one accepted ordinary task attempt",
         allow_abbrev=False,
     )
-    ordinary_upstream.add_argument("db", metavar="DB", help="existing private ordinary SQLite database")
+    ordinary_upstream.add_argument("--postgres", action="store_true", help="existing dedicated local PostgreSQL preview")
+    ordinary_upstream.add_argument("db", metavar="DB", nargs="?", help="existing private ordinary SQLite database")
     ordinary_upstream.add_argument("task", metavar="TASK", help="exact ordinary task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
     export_sqlite = catalog_commands.add_parser(
@@ -950,8 +951,11 @@ def main(argv=None):
                 options.evaluation_commit,
             ], None
         elif options.command == "catalog" and options.operation == "ordinary-upstream":
+            if options.postgres == (options.db is not None):
+                ordinary_upstream.error("select an existing SQLite DB or --postgres")
+            selector = "--postgres" if options.postgres else os.path.abspath(options.db)
             request = [
-                "__catalog_ordinary_upstream", os.path.abspath(options.db),
+                "__catalog_ordinary_upstream", selector,
                 options.task, options.attempt,
             ], None
         elif options.command == "catalog" and options.operation == "export-sqlite":
