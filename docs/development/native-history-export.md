@@ -250,8 +250,9 @@ for installed provisioning, commands, and lost-reply behavior.
 
 The maintained `tests/installed/incremental_capture.py` journey enrolls the
 capture workspace after an accepted batch, explicit empty and successor. It
-verifies the exact manifest and Parquet pins and checks that another export
-does not repeat the three accepted outcomes.
+verifies that an unrelated run finds no work and that a scoped export pins
+the manifest and Parquet for the three exact accepted capture commits.
+A later deployment-wide export does not repeat them.
 
 An unconfirmed enrollment can leave markers behind. Resolve it against the
 original locators and deployment before attempting another enrollment.

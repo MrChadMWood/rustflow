@@ -14,6 +14,7 @@ from local_preview import ROOT, command, db_snapshot, require
 from ordinary_rerun import install
 
 SOURCE = "orders"
+CAPTURE_RUN = "local-preview-inbox-capture-v1"
 
 
 def digest(data):
@@ -65,7 +66,7 @@ def batch_pin(receipt, reader):
     }
 
 
-def export_capture_history(capture, deployment, *, accepted_count):
+def export_capture_history(capture, deployment, commits):
     profile = {
         "version": 1,
         "namespace": deployment["namespace"],
@@ -96,15 +97,24 @@ def export_capture_history(capture, deployment, *, accepted_count):
     enrolled = history("enroll")
     require(enrolled["status"] == "enrolled" and enrolled["scope"], "history not enrolled")
     profile["scope"] = enrolled["scope"]
-    exported = history("export-next", "--limit", "256")
-    require(exported["status"] == "acknowledged", "capture history was not acknowledged")
+    before = set(archive.iterdir())
+    require(
+        history("export-next", "--limit", "256", "--run", "unrelated-run")
+        == {"status": "no_work", "run": "unrelated-run"}
+        and set(archive.iterdir()) == before,
+        "a different run was credited with capture history",
+    )
+    exported = history("export-next", "--limit", "256", "--run", CAPTURE_RUN)
+    require(
+        exported["status"] == "acknowledged" and exported["run"] == CAPTURE_RUN,
+        "capture history was not acknowledged for the exact run",
+    )
     manifest = json.loads(verify_pin(exported["manifest"]))
-    events = manifest["member_ids"]
     require(
         manifest["namespace"] == deployment["namespace"]
         and manifest["reserved_incarnation"] == deployment["incarnation"]
-        and len(events) == len(set(events)) == accepted_count,
-        "archive did not retain one outcome per accepted capture",
+        and manifest["member_ids"] == sorted(commits),
+        "archive did not retain the exact accepted capture commits",
     )
     verify_pin(manifest["parquet"])
     files = set(archive.iterdir())
@@ -456,7 +466,9 @@ def capture_journey(root, flow, env):
     fetch(3, second["commit"], second_id, expected_bytes=raw_b)
     require(snapshot() == retained, "capture fetch changed durable SQLite bytes")
     # Archive after the batch, explicit empty and successor have all settled.
-    export_capture_history(capture, initialized, accepted_count=3)
+    export_capture_history(
+        capture, initialized, (first["commit"], empty["commit"], second["commit"]),
+    )
 
 
 def typed_capture_journey(root, flow, env):
