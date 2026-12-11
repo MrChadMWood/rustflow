@@ -337,9 +337,7 @@ fn journey(engine: &Path, group: &str) {
     assert_eq!(active["active"], true);
     assert_eq!(active["namespace"], initialized["namespace"]);
     assert_ne!(active["incarnation"], old);
-    let (ok, restored_approval) = inspect_subject(&target, commit);
-    assert!(ok, "{restored_approval}");
-    assert_eq!(restored_approval["data"], approval["data"]);
+    assert_eq!(inspect_subject(&target, commit, true), approval);
     recover("recovery-deactivate", &target, &expect, false);
     assert_eq!(recover("recovery-status", &db, &[], true), inactive);
     assert_eq!(pending_at(&restored, "1")["batches"], pending["batches"]);
