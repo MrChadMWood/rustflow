@@ -4,7 +4,7 @@ use flow_model::{Error, identity, native_history::OutcomeBatch};
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
-        CatalogAcceptedRun, MAX_CATALOG_BATCHES, SqliteTaskStore,
+        CatalogAcceptedRun, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, SqliteTaskStore,
         history_scope::{CatalogFrontend, UnregisteredGuard},
     },
 };
@@ -164,6 +164,35 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
+    if rest.iter().any(|arg| arg == "--supplied-inputs") {
+        let [flag, asset, materialization, commit] = rest else {
+            return Err(Error("INVALID_ARGUMENTS"));
+        };
+        if flag != "--supplied-inputs" {
+            return Err(Error("INVALID_ARGUMENTS"));
+        }
+        let [run, asset, materialization, commit] = [run, asset, materialization, commit]
+            .map(|word| word.to_str().ok_or(Error("INVALID_ARGUMENTS")));
+        let (run, asset, materialization, commit) = (run?, asset?, materialization?, commit?);
+        let store =
+            SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+        let (read, supplied_inputs) = store
+            .read_catalog_export_with_supplied_inputs(run, asset, materialization, commit)
+            .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+        drop(store);
+        return export_selected_with_invocations(
+            NativeBackend::Sqlite,
+            destination,
+            run,
+            read,
+            None,
+            None,
+            Details {
+                supplied_inputs: Some(supplied_inputs),
+                ..Details::default()
+            },
+        );
+    }
     let (assets, observation) = match rest.iter().position(|a| a == "--observation") {
         Some(i) => (&rest[..i], Some(&rest[i + 1..])),
         None => (rest, None),
@@ -276,6 +305,7 @@ struct Details {
     capture_window: Option<capture_window::Projection>,
     cross_run_delivery: Option<Value>,
     capture_lineage: Option<Value>,
+    supplied_inputs: Option<CatalogSuppliedInputs>,
 }
 
 // The authenticated store read has already committed its read transaction.
@@ -473,19 +503,32 @@ fn project_with_invocations(
             check.asset_detail
         ]));
     }
+    let supplied_inputs = details
+        .supplied_inputs
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+    if let Some(inputs) = &supplied_inputs {
+        let [(_, version)] = read.assets.as_slice() else {
+            return Err(Error("INVALID_CATALOG_PAGE"));
+        };
+        if inputs["materialization"] != *version {
+            return Err(Error("INVALID_CATALOG_PAGE"));
+        }
+        selection.push(json!(["rustflow.catalog-supplied-inputs/1", inputs]));
+    }
     let selected = serde_json::to_vec(&selection).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
     let digest = identity::blob_digest(&selected);
     let cut = &digest["sha256:".len()..];
     for (asset, version) in &read.assets {
-        let detail = seal(
-            &mut pages,
-            generation,
-            PageKind::AssetDetail,
-            json!({
-                "id":asset,"label":asset,"status":"Accepted native materialization (metadata only)",
-                "source_url":null,"partitions":[{"key":"unpartitioned","version":version,"schema":null,"checks":null}],"lineage":null
-            }),
-        )?;
+        let mut detail = json!({
+            "id":asset,"label":asset,"status":"Accepted native materialization (metadata only)",
+            "source_url":null,"partitions":[{"key":"unpartitioned","version":version,"schema":null,"checks":null}],"lineage":null
+        });
+        if let Some(inputs) = &supplied_inputs {
+            detail["supplied_inputs"] = inputs.clone();
+        }
+        let detail = seal(&mut pages, generation, PageKind::AssetDetail, detail)?;
         asset_rows.push(json!({"id":asset, "label":asset, "detail":detail}));
     }
     if let Some(check) = details.exact_check {
@@ -525,6 +568,8 @@ fn project_with_invocations(
             "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
         } else if exact_capture_window {
             "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."
+        } else if supplied_inputs.is_some() {
+            "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
         } else {
             "Native lineage, checks and schemas not evaluated."
         },

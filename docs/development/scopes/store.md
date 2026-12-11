@@ -48,16 +48,16 @@ same-revision acceptances and verifies their bundles in the same read.
 Control-only followers on other materialization shapes do not extend DATA lineage.
 
 The stock SQLite catalog selects the materialization version from that store
-by retained acceptance. Its asset detail has no native graph. Reading more
-pages or opening the catalog with the candidate profile cannot supply the
-missing admission and publication evidence. Scheduled capture/check/consumption
+by retained acceptance. Its bounded
+[supplied-input selector](../../runbooks/local-preview.md#publish-the-supplied-inputs-of-one-exact-sqlite-materialization)
+checks the exact asset, materialization and commit while verifying the
+closed graph inside the accepted-run snapshot. It seals both named inputs on
+the existing asset page, independently of passive observation, and includes
+them in the native selection digest. Scheduled capture/check/consumption
 receipts have their own exact selectors; ordering and verdicts do not establish
 arbitrary DATA hops. OpenLineage claims and matching artifact references do
 not join those records into a native graph.
 
-The next catalog reader can use the same closed-graph verification in a
-read-only native cut, with the selected asset key, materialization ID and
-commit checked against the report before projecting its `supplied_inputs`.
 The ordinary scalar slot here is the sole return value. Multiple output slots,
 later materializations in a shared workspace, and authoritative historical
 catalog selection require broader acceptance and pinning contracts.

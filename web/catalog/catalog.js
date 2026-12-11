@@ -428,6 +428,23 @@ async function start() {
                 if (v.capture_lineage) showCaptureLineage(detail, v.capture_lineage);
             }
         }
+        if (v.supplied_inputs) {
+            const evidence = v.supplied_inputs;
+            const keys = add(detail, "dl", "");
+            field(keys, "Native run", evidence.run);
+            field(keys, "Native revision", evidence.revision);
+            field(keys, "Materialization commit", evidence.commit);
+            list(detail, "Supplied execution inputs", evidence.edges, (li, edge) => {
+                const row = add(li, "details", "");
+                add(row, "summary", `${edge.upstream} → ${edge.consumer} (${edge.input})`);
+                const pins = add(row, "dl", "");
+                field(pins, "Upstream attempt", edge.upstream_attempt);
+                field(pins, "Upstream commit", edge.upstream_commit);
+                field(pins, "Upstream outcome digest", edge.upstream_outcome);
+                field(pins, "Consumer attempt", edge.consumer_attempt);
+                field(pins, "Consumer commit", edge.consumer_commit);
+            });
+        }
         add(detail, "p", "Reported evidence only. Supplied inputs do not prove a read; lineage is not scheduling authority.");
         list(detail, "Upstream lineage evidence", v.lineage, (li, e) => {
             const fields = add(li, "dl", "");

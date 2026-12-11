@@ -169,7 +169,7 @@ def main(argv=None):
     ordinary_upstream.add_argument("task", metavar="TASK", help="exact ordinary task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
     export_sqlite = catalog_commands.add_parser(
-        "export-sqlite", help="publish one retained SQLite run and optional observed lineage cut",
+        "export-sqlite", help="publish a retained SQLite run with optional selected evidence",
         allow_abbrev=False,
     )
     export_sqlite.add_argument("db", metavar="DB", help="owner-private native SQLite database")
@@ -179,6 +179,10 @@ def main(argv=None):
     export_sqlite.add_argument(
         "--observation", action="append", nargs=3, metavar=("OBS_WORKSPACE", "CATALOG_INTENT", "SOURCE_INTENT"),
         help="include passive lineage from one source in the stock observation journal",
+    )
+    export_sqlite.add_argument(
+        "--supplied-inputs", action="append", nargs=3, metavar=("ASSET", "MATERIALIZATION_ID", "COMMIT"),
+        help="select the exact accepted SQLite scalar-chain asset and its supplied DATA inputs",
     )
     export_capture = catalog_commands.add_parser(
         "export-capture", help="publish an exact retained SQLite delivery cut", allow_abbrev=False
@@ -968,6 +972,11 @@ def main(argv=None):
                     export_sqlite.error("select one observation source")
                 [(workspace, catalog_intent, source_intent)] = options.observation
                 args.extend(("--observation", os.path.abspath(workspace), catalog_intent, source_intent))
+            if options.supplied_inputs is not None:
+                if len(options.supplied_inputs) != 1 or options.assets or options.observation:
+                    export_sqlite.error("--supplied-inputs requires one exact selection without other asset or observation selectors")
+                [pins] = options.supplied_inputs
+                args.extend(("--supplied-inputs", *pins))
             request = args, None
         elif options.command == "catalog":
             request = [

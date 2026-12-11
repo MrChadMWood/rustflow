@@ -573,6 +573,24 @@ detached reader shows run details and exact manifest references after those
 sources are offline. It does not serve Parquet files or assert archive
 completeness. The publisher will not replace different reader bytes.
 
+#### Browse supplied execution inputs for one materialization
+
+The stock `catalog export-sqlite` command accepts
+`--supplied-inputs ASSET MATERIALIZATION_ID COMMIT` for one accepted SQLite
+scalar-chain materialization. It seals two receipt-backed named inputs in the
+existing asset detail page. The result remains browseable after the native
+database, source and CAS are offline. A newer serving root never changes
+the input receipts displayed by a reader already pinned to a generation.
+The input rows identify tasks and attempts; they are not asset-to-asset links
+or evidence that user code read a value.
+
+Run the installed Chromium check with the same local environment used for
+the other native browser checks:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/dependent_materialization_browser_test.py "$INSTALLED_FLOW"
+```
+
 #### Include a stock observation source in an ordinary managed generation
 
 Add the [exact observation selector](../../docs/runbooks/local-preview.md#include-observed-lineage-in-a-managed-catalog-generation)

@@ -75,6 +75,32 @@ async function readJson(url, ref = null) {
     return JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
 }
 
+function suppliedInputs(asset, root) {
+    const v = asset.supplied_inputs;
+    const edge = e => shape(e, "consumer", "consumer_attempt", "consumer_commit", "input",
+        "upstream", "upstream_attempt", "upstream_commit", "upstream_outcome")
+        && nativeKey(e.consumer) && nativeKey(e.consumer_attempt) && nativeKey(e.consumer_commit)
+        && nativeKey(e.input) && nativeKey(e.upstream) && nativeKey(e.upstream_attempt)
+        && nativeKey(e.upstream_commit) && digest(e.upstream_outcome);
+    if (!(root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
+        && !root.packed_layout && root.archives.length === 0 && root.observation === null
+        && shape(v, "run", "revision", "materialization", "commit", "edges")
+        && v.run === "local-materialization-v1" && digest(v.revision)
+        && root.indexes.run.length === 1 && root.indexes.run[0].first === v.run
+        && root.indexes.run[0].last === v.run
+        && contentRef(v.materialization, "materialization") && nativeKey(v.commit)
+        && list(v.edges, 2, edge) && v.edges.length === 2
+        && asset.source_url === null && asset.lineage === null && asset.partitions?.length === 1
+        && asset.partitions[0].key === "unpartitioned" && asset.partitions[0].version === v.materialization
+        && asset.partitions[0].schema === null && asset.partitions[0].checks === null)) return false;
+    const [first, second] = v.edges;
+    return first.consumer === second.upstream && first.consumer_attempt === second.upstream_attempt
+        && first.consumer_commit === second.upstream_commit && second.consumer_commit === v.commit
+        && new Set([first.upstream, first.consumer, second.consumer]).size === 3
+        && new Set([first.upstream_attempt, first.consumer_attempt, second.consumer_attempt]).size === 3
+        && new Set([first.upstream_commit, first.consumer_commit, second.consumer_commit]).size === 3;
+}
+
 function rootSchema(v) {
     const fields = ["format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation"];
     if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
@@ -518,6 +544,8 @@ export async function openCatalog() {
             const hasReconciledSensor = runField("reconciled_sensor");
             const hasOrderedPass = runField("ordered_pass");
             const hasPackedHistory = runField("packed_history");
+            const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
+                && Object.hasOwn(v, "supplied_inputs");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
             if (hasInvocationEvidence) fields.push("invocation_evidence");
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
@@ -527,6 +555,7 @@ export async function openCatalog() {
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             if (hasOrderedPass) fields.push("ordered_pass");
             if (hasPackedHistory) fields.push("packed_history");
+            if (hasSuppliedInputs) fields.push("supplied_inputs");
             check(shape(v, ...fields)
                 && entityId(v.id) && v.id === id && text(v.label) && nullable(text, v.source_url)
                 && nullable(text, v.status) && nullable(a => list(a, 64, evidence), v.lineage));
@@ -534,6 +563,7 @@ export async function openCatalog() {
                 : kind === "asset" ? nullable(a => list(a, 64, partition), v.partitions)
                 : v.partitions === null && v.source_url === null && list(v.lineage, 64, e => evidence(e) && e.kind === "observed"));
             check(hasPackedHistory === Boolean(root.packed_layout));
+            if (hasSuppliedInputs) check(suppliedInputs(v, root), "Invalid supplied input detail");
             if (hasPackedHistory) {
                 check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id
                     && v.attempts === null && v.lineage === null && v.source_url === null);

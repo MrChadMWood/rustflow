@@ -1136,6 +1136,29 @@ Serve the dedicated directory over static HTTP after the command exits.
 Both databases and the artifact store can be offline. Omit `--observation`
 for a native-only generation.
 
+#### Publish the supplied inputs of one exact SQLite materialization
+
+For the three-task scalar materialization chain, take `id` and `commit` from
+the accepted `materialization` report (or `flow inspect-materialization`).
+Select the asset, materialization ID, and commit together:
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" local-materialization-v1 \
+  --supplied-inputs "$ASSET" "$MATERIALIZATION_ID" "$COMMIT"
+```
+
+Export needs the private SQLite database. Source and CAS can already be
+offline. The chosen asset, its required-output acceptance, and both named
+input receipts are verified at one native read cut. A crossed or missing
+selection refuses before switching the serving root. This selector accepts
+one asset and is used on its own; omit positional assets and `--observation`.
+
+In the stopped browser, select the asset and expand either row under
+**Supplied execution inputs** to see the native task, argument, attempt
+and commit pins. These rows describe supplied execution inputs. They do
+not prove that user code read them or establish asset-to-asset links or
+scheduling authority.
+
 ### Trace supplied inputs of an accepted ordinary task
 
 After the run, select the exact accepted attempt ID for the task. The run
