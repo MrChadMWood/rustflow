@@ -1,7 +1,8 @@
 //! Bounded selections over the existing stock daily queue.
 use super::{BINDING, NATIVE, read_evidence, read_profile, read_result, read_root, run};
 use crate::{
-    private_operator_config::read_private_config, schedule_operator::skip_ordinary_occurrence,
+    private_operator_config::read_private_config,
+    schedule_operator::{orders_capture::Prepared, skip_ordinary_occurrence},
 };
 use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission};
 use flow_model::{
@@ -10,7 +11,7 @@ use flow_model::{
     native_task::{Deployment, TaskCommands},
 };
 use flow_store::{
-    native_task::SqliteTaskStore,
+    native_task::{CatalogRecoveryHold, SqliteTaskStore},
     schedule_wake::{DailyWakeStore, RetainedWakeAdmission},
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use std::{ffi::OsString, path::Path};
 
 const MAX_MEMBERS: usize = 4;
 const FORMAT: &str = "rustflow/ordinary-daily-backfill/v1";
+const CAPTURE_FORMAT: &str = "rustflow/orders-capture-daily-backfill/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_SELECTION");
 const NOT_SELECTED: Error = Error("DAILY_BACKFILL_DAY_NOT_SELECTED");
 
@@ -80,7 +82,7 @@ fn point(
     meter: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(PendingScheduleOccurrence, i64), Error> {
     store
-        .inspect_ordinary_daily_backfill_member(schedule, evaluation, day, meter)
+        .inspect_daily_backfill_member(schedule, evaluation, day, meter)
         .map_err(|_| INVALID)
 }
 
@@ -90,9 +92,20 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     };
     let config = read_profile(Path::new(profile))?;
     let deployment = config.deployment();
-    if config.ordinary_root.is_none() || !config.has_target_pins() {
-        return Err(INVALID);
-    }
+    let (capture, cut) = match (config.orders(), config.request_key()) {
+        (Some(orders), Some(key)) => {
+            let prepared = orders.prepare(&deployment.namespace)?;
+            let cut = prepared.stock_cut(&config, &deployment, key)?;
+            (Some((orders, key, prepared)), Some(cut))
+        }
+        (None, None) if config.ordinary_root.is_some() && config.has_target_pins() => (None, None),
+        _ => return Err(INVALID),
+    };
+    let format = if capture.is_some() {
+        CAPTURE_FORMAT
+    } else {
+        FORMAT
+    };
     let uid = rustix::process::geteuid().as_raw();
     config.validate_database(uid)?;
     let mut budget = 1_000_000usize;
@@ -101,12 +114,22 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         Ok(())
     };
     let calendar = config.calendar(&mut meter)?;
-    let schedule = config.schedule(&calendar, None, &mut meter)?;
+    let schedule = config.schedule(&calendar, cut, &mut meter)?;
     let db = &config.native_db;
     let reader = SqliteTaskStore::open_read_only(db).map_err(|_| NATIVE)?;
     if reader.deployment() != &deployment {
         return Err(BINDING);
     }
+    let exact_member = |evaluation: &str, day, meter: &mut _| {
+        let (occurrence, due_utc) = point(&reader, &schedule, evaluation, day, meter)?;
+        if capture
+            .as_ref()
+            .is_some_and(|(_, key, _)| *key != occurrence.request.key)
+        {
+            return Err(INVALID);
+        }
+        Ok((occurrence, due_utc))
+    };
     if mode == "backfill-select" {
         if !(1..=MAX_MEMBERS).contains(&operands.len()) {
             return Err(INVALID);
@@ -118,7 +141,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
                 .and_then(|selector| selector.rsplit_once(':'))
                 .ok_or(INVALID)?;
             let day = day.parse().map_err(|_| INVALID)?;
-            let (occurrence, due_utc) = point(&reader, &schedule, evaluation, day, &mut meter)?;
+            let (occurrence, due_utc) = exact_member(evaluation, day, &mut meter)?;
             members.push(Member {
                 day,
                 evaluation_id: occurrence.evaluation_id,
@@ -128,7 +151,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         }
         members.sort_unstable_by_key(|member| member.day);
         let selection = Selection {
-            format: FORMAT.into(),
+            format: format.into(),
             deployment,
             trigger: schedule.trigger().into(),
             schedule_pin: *schedule.pin(),
@@ -165,7 +188,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     selection.check_order()?;
     if pin.to_str() != Some(sealed.pin.as_str())
         || sealed.pin != selection.pin()?
-        || selection.format != FORMAT
+        || selection.format != format
         || selection.deployment != deployment
         || selection.trigger != schedule.trigger()
         || &selection.schedule_pin != schedule.pin()
@@ -175,13 +198,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     }
     let mut exact = Vec::with_capacity(selection.members.len());
     for member in &selection.members {
-        let (occurrence, due_utc) = point(
-            &reader,
-            &schedule,
-            &member.evaluation_id,
-            member.day,
-            &mut meter,
-        )?;
+        let (occurrence, due_utc) = exact_member(&member.evaluation_id, member.day, &mut meter)?;
         if occurrence.request.key != member.request_key || due_utc != member.due_utc {
             return Err(INVALID);
         }
@@ -191,7 +208,13 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         let progress = exact
             .iter()
             .map(|(day, occurrence)| {
-                Ok(json!({"day":day, "execution": progress(&reader, &schedule, occurrence)?}))
+                let execution = if let Some((_, _, typed)) = &capture {
+                    capture_progress(typed, &reader, &schedule, occurrence)?
+                        .unwrap_or_else(not_observed_admitted)
+                } else {
+                    progress(&reader, &schedule, occurrence)?
+                };
+                Ok(json!({"day":day, "execution":execution}))
             })
             .collect::<Result<Vec<_>, Error>>()?;
         return Ok(json!({"pin":sealed.pin, "selection":selection, "progress":progress}));
@@ -203,6 +226,9 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     let python = match action {
         Action::Launch(python) => python,
         Action::Skip(reason) => {
+            if capture.is_some() {
+                return Err(Error("DAILY_OPERATOR_SKIP_REFUSED"));
+            }
             skip_ordinary_occurrence(
                 &config,
                 &schedule,
@@ -218,6 +244,28 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             );
         }
     };
+    if let Some((orders, _, typed)) = &capture {
+        // Any retained admission, even without a receipt, belongs to the
+        // original caller. Only a fresh acknowledgment can start capture.
+        if let Some(status) = capture_progress(typed, &reader, &schedule, &occurrence)? {
+            return Ok(status);
+        }
+        let verified = orders.verify(typed, db, &deployment, uid)?;
+        let mut writer = SqliteTaskStore::open(db).map_err(|_| NATIVE)?;
+        let invocation = match typed.admit_selected(
+            &mut writer,
+            &deployment,
+            &schedule,
+            &occurrence,
+            &mut meter,
+        )? {
+            ScheduleAdmission::Waiting => return Ok(json!({"status":"waiting","invocation":null})),
+            ScheduleAdmission::Admitted(invocation) => invocation,
+            ScheduleAdmission::Skipped => return Err(NATIVE),
+        };
+        let receipt = typed.finish(&mut writer, &invocation, verified.as_ref())?;
+        return Ok(json!({"status":"accepted","receipt":receipt}));
+    }
     // Check the exact retained plan before admitting. Inspection and settled
     // readback need only the pinned profile and native store.
     let status = progress(&reader, &schedule, &occurrence)?;
@@ -258,6 +306,40 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     )
 }
 
+fn capture_progress(
+    typed: &Prepared,
+    store: &SqliteTaskStore,
+    schedule: &DailyCivilSchedule<'_>,
+    occurrence: &PendingScheduleOccurrence,
+) -> Result<Option<Value>, Error> {
+    let Some(id) = typed.lookup_selected(store, schedule, occurrence)? else {
+        return Ok(None);
+    };
+    let evidence = read_evidence(store, &id)?;
+    let progress = match (evidence.accepted, evidence.recovery_hold) {
+        (Some(receipt), None) => {
+            let receipt = typed.resolve_receipt(store, &id, receipt)?;
+            json!({"status":"accepted","receipt":receipt})
+        }
+        (None, None) => json!({"status":"inconclusive","invocation":id}),
+        (None, Some(CatalogRecoveryHold::Unscoped { attempt, epoch, .. })) => {
+            json!({"status":"held","invocation":id,"hold":{"attempt":attempt,"epoch":epoch}})
+        }
+        (None, Some(CatalogRecoveryHold::Scoped(hold))) => {
+            json!({"status":"held","invocation":id,"hold":{
+                "attempt":hold.summary.attempt, "epoch":hold.summary.epoch,
+                "generation":hold.summary.generation
+            }})
+        }
+        _ => return Err(NATIVE),
+    };
+    Ok(Some(progress))
+}
+
+fn not_observed_admitted() -> Value {
+    json!({"status":"not_observed_admitted","invocation":null})
+}
+
 fn progress(
     store: &SqliteTaskStore,
     schedule: &DailyCivilSchedule<'_>,
@@ -275,5 +357,5 @@ fn progress(
     {
         return Ok(json!({"status":"skipped","invocation":null,"reason":reason}));
     }
-    Ok(json!({"status":"not_observed_admitted","invocation":null}))
+    Ok(not_observed_admitted())
 }

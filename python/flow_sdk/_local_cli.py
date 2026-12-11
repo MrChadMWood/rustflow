@@ -691,9 +691,9 @@ def main(argv=None):
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
         ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
-        ("backfill-select", "seal one to four exact retained ordinary daily occurrences"),
+        ("backfill-select", "seal exact retained ordinary or stock orders capture occurrences"),
         ("backfill-inspect", "read a sealed daily selection and its original occurrence results"),
-        ("backfill-launch", "admit and launch one selected ordinary daily occurrence"),
+        ("backfill-launch", "admit and launch one selected daily occurrence"),
         ("backfill-skip", "permanently skip one selected ordinary daily occurrence before admission"),
     ):
         operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -709,6 +709,11 @@ def main(argv=None):
         elif verb == "pending":
             operation.add_argument("--after", default="", help="next cursor from the same schedule")
             operation.add_argument("--limit", type=int, default=16, help="evaluation revisions (1–16)")
+        elif verb == "wake-once":
+            operation.add_argument(
+                "--evaluate-only", action="store_true",
+                help="retain the stock orders evaluation without admitting a capture",
+            )
         elif verb == "backfill-select":
             operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY", nargs="+")
         elif verb in ("backfill-inspect", "backfill-launch", "backfill-skip"):
@@ -965,6 +970,8 @@ def main(argv=None):
                 args.extend((options.evaluation_id, str(options.day)))
             elif options.operation == "pending":
                 args.extend((options.after, str(options.limit)))
+            elif options.operation == "wake-once" and options.evaluate_only:
+                args.append("--evaluate-only")
             elif options.operation == "backfill-select":
                 args.extend(options.members)
             elif options.operation in ("backfill-inspect", "backfill-launch", "backfill-skip"):

@@ -62,7 +62,9 @@ impl SqliteTaskStore {
         self.provision_capture_schedule(schedule, request_key, &expected, charge)
     }
 
-    pub(crate) fn admit_scheduled_batch_capture(
+    /// Admit only the original stock batch. A retained admission is never
+    /// permission to start another attempt.
+    pub fn admit_scheduled_batch_capture(
         &mut self,
         deployment: &Deployment,
         schedule: &DailyCivilSchedule<'_>,
@@ -81,7 +83,9 @@ impl SqliteTaskStore {
         self.admit_batch_occurrence(deployment, schedule, occurrence, batch, charge)
     }
 
-    pub(crate) fn lookup_scheduled_batch_capture_admission(
+    /// Resolve the original stock declaration without reading source or
+    /// artifact bytes and without granting a launch.
+    pub fn lookup_scheduled_batch_capture_admission(
         &self,
         deployment: &Deployment,
         schedule: &DailyCivilSchedule<'_>,

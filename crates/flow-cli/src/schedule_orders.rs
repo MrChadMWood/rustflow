@@ -3,7 +3,7 @@ use super::schedule_profile::{Config, Orders};
 use crate::capture_batch::CaptureBatch;
 use flow_core::{
     capture_order::InitialBoundary,
-    schedule::{DailyCivilSchedule, ScheduleAdmission},
+    schedule::{DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission},
 };
 use flow_model::{
     Error,
@@ -36,19 +36,19 @@ const UNCONFIRMED: Error = Error("DAILY_OPERATOR_EMPTY_CAPTURE_UNCONFIRMED");
 const INVALID_BATCH: Error = Error("DAILY_OPERATOR_INVALID_BATCH_ORDERS");
 const BATCH_UNCONFIRMED: Error = Error("DAILY_OPERATOR_BATCH_CAPTURE_UNCONFIRMED");
 
-pub(super) struct Prepared {
+pub(crate) struct Prepared {
     predecessor: Checkpoint,
     capture: EmptyCapture,
     batch: Option<CaptureBatch>,
 }
 
-pub(super) struct VerifiedBatch {
+pub(crate) struct VerifiedBatch {
     cas: LocalArtifacts,
     rows: String,
 }
 
 impl Orders {
-    pub(super) fn prepare(&self, namespace: &str) -> Result<Prepared, Error> {
+    pub(crate) fn prepare(&self, namespace: &str) -> Result<Prepared, Error> {
         let schema = match self.schema_version {
             1 => orders_snapshot::schema(&V1),
             2 => orders_snapshot::schema(&V2),
@@ -84,7 +84,7 @@ impl Orders {
         })
     }
 
-    pub(super) fn verify(
+    pub(crate) fn verify(
         &self,
         prepared: &Prepared,
         db: &Path,
@@ -125,6 +125,20 @@ impl Orders {
 }
 
 impl Prepared {
+    /// The installed backfill supports exactly the stock, one-occurrence
+    /// orders declaration. Construct the cut without opening its source.
+    pub(crate) fn stock_cut(
+        &self,
+        config: &Config,
+        deployment: &Deployment,
+        key: &str,
+    ) -> Result<CatalogTaskCut, Error> {
+        if !self.is_batch() && config.definition != blob_digest(orders_snapshot::READER) {
+            return Err(INVALID);
+        }
+        self.cut(config, deployment, key)
+    }
+
     fn empty_operands(&self) -> ScheduledEmptyCapture<'_> {
         ScheduledEmptyCapture {
             predecessor: &self.predecessor,
@@ -255,9 +269,64 @@ impl Prepared {
         }
     }
 
+    /// A sealed selection already retains the exact command, so it does not
+    /// use the wake caller's one-shot occurrence file.
+    #[allow(dead_code, reason = "used only by the stock flow-local binary")]
+    pub(crate) fn admit_selected(
+        &self,
+        store: &mut SqliteTaskStore,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<ScheduleAdmission, Error> {
+        match &self.batch {
+            Some(batch) => store.admit_scheduled_batch_capture(
+                deployment,
+                schedule,
+                occurrence,
+                &self.batch_operands(batch),
+                charge,
+            ),
+            None => store.admit_scheduled_empty_capture(
+                deployment,
+                schedule,
+                occurrence,
+                &self.empty_operands(),
+                charge,
+            ),
+        }
+        .map_err(|_| self.unconfirmed())
+    }
+
+    #[allow(dead_code, reason = "used only by the stock flow-local binary")]
+    pub(crate) fn lookup_selected(
+        &self,
+        store: &SqliteTaskStore,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+    ) -> Result<Option<InvocationId>, Error> {
+        let deployment = store.deployment();
+        match &self.batch {
+            Some(batch) => store.lookup_scheduled_batch_capture_admission(
+                deployment,
+                schedule,
+                occurrence,
+                &self.batch_operands(batch),
+            ),
+            None => store.lookup_scheduled_empty_capture_admission(
+                deployment,
+                schedule,
+                occurrence,
+                &self.empty_operands(),
+            ),
+        }
+        .map_err(|_| self.unconfirmed())
+    }
+
     /// Call only on a freshly acknowledged typed admission. Once the claim
     /// is obtained, any unknown return is resolved by exact receipt lookup.
-    pub(super) fn finish(
+    pub(crate) fn finish(
         &self,
         store: &mut SqliteTaskStore,
         id: &InvocationId,
@@ -316,16 +385,34 @@ impl Prepared {
         let Some(receipt) = evidence.accepted else {
             return Ok(None);
         };
+        Ok(Some(self.resolve_receipt(store, id, receipt)?))
+    }
+
+    pub(crate) fn resolve_receipt(
+        &self,
+        store: &SqliteTaskStore,
+        id: &InvocationId,
+        receipt: Receipt,
+    ) -> Result<Receipt, Error> {
+        let unconfirmed = self.unconfirmed();
+        let completion = &receipt.completion;
+        if &completion.fence.invocation != id
+            || &completion.fence.deployment != store.deployment()
+            || completion.fence.epoch != 1
+            || completion.commit != format!("local:{}", completion.fence.attempt)
+            || completion.status != OutcomeStatus::Succeeded
+            || self.outcome().as_deref() != Some(completion.outcome.as_str())
+        {
+            return Err(unconfirmed);
+        }
         if let Some(batch) = &self.batch {
-            if receipt.completion.status != OutcomeStatus::Succeeded
-                || self.outcome().as_deref() != Some(receipt.completion.outcome.as_str())
-                || !batch
-                    .matches_retained(store, &self.capture, &receipt.completion.commit)
-                    .map_err(|_| unconfirmed)?
+            if !batch
+                .matches_retained(store, &self.capture, &completion.commit)
+                .map_err(|_| unconfirmed)?
             {
                 return Err(unconfirmed);
             }
-            return Ok(Some(receipt));
+            return Ok(receipt);
         }
         let retained = store
             .read_completed_empty_capture(
@@ -340,6 +427,6 @@ impl Prepared {
         if retained.as_ref() != Some(&receipt) {
             return Err(UNCONFIRMED);
         }
-        Ok(retained)
+        Ok(receipt)
     }
 }

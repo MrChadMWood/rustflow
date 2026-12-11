@@ -67,7 +67,7 @@ pub(super) struct Wake {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Orders {
+pub(crate) struct Orders {
     pub(super) request_key: Option<String>,
     pub(super) snapshot: PathBuf,
     pub(super) snapshot_sha256: String,
@@ -158,11 +158,11 @@ impl Config {
             })
     }
 
-    pub(super) fn request_key(&self) -> Option<&str> {
+    pub(crate) fn request_key(&self) -> Option<&str> {
         self.orders()?.request_key.as_deref()
     }
 
-    pub(super) fn orders(&self) -> Option<&Orders> {
+    pub(crate) fn orders(&self) -> Option<&Orders> {
         self.empty_orders.as_ref().or(self.batch_orders.as_ref())
     }
 

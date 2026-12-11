@@ -1,6 +1,6 @@
 //! One trusted operator invocation, no clock discovery, scheduler or worker.
 #[path = "schedule_orders.rs"]
-mod orders_capture;
+pub(crate) mod orders_capture;
 #[path = "schedule_profile.rs"]
 mod schedule_profile;
 use flow_core::schedule::{
@@ -33,7 +33,9 @@ enum Operation<'a> {
         batch: bool,
     },
     ProvisionRoot,
-    Wake,
+    Wake {
+        evaluate_only: bool,
+    },
     Resolve(Option<Box<AdmissionReader<'a>>>),
     Inspect {
         evaluation_id: &'a str,
@@ -87,7 +89,18 @@ pub(crate) fn execute_with_cut(
     let (operation, path) = match args {
         [mode, path] if mode == "provision-empty" => (Operation::Provision { batch: false }, path),
         [mode, path] if mode == "provision-batch" => (Operation::Provision { batch: true }, path),
-        [mode, path] if mode == "wake-once" => (Operation::Wake, path),
+        [mode, path] if mode == "wake-once" => (
+            Operation::Wake {
+                evaluate_only: false,
+            },
+            path,
+        ),
+        [mode, path, flag] if mode == "wake-once" && flag == "--evaluate-only" => (
+            Operation::Wake {
+                evaluate_only: true,
+            },
+            path,
+        ),
         [mode, path] if mode == "resolve" => (Operation::Resolve(None), path),
         [mode, path, after, limit] if mode == "pending" => {
             let after = after.to_str().ok_or(Error("INVALID_ARGUMENTS"))?;
@@ -189,7 +202,13 @@ fn execute_operation(
     operation: Operation<'_>,
     ordinary_cut: Option<CatalogTaskCut>,
 ) -> Result<Value, Error> {
-    let wake = matches!(operation, Operation::Wake);
+    let wake = matches!(operation, Operation::Wake { .. });
+    let evaluate_only = matches!(
+        operation,
+        Operation::Wake {
+            evaluate_only: true
+        }
+    );
     let provision = matches!(
         operation,
         Operation::Provision { .. } | Operation::ProvisionRoot
@@ -210,13 +229,16 @@ fn execute_operation(
         .map(|orders| orders.prepare(&deployment.namespace))
         .transpose()?;
     let derived = if let Some(key) = request_key {
-        Some(
-            typed
-                .as_ref()
-                .ok_or(INVALID)?
-                .cut(&config, &deployment, key)?,
-        )
+        let typed = typed.as_ref().ok_or(INVALID)?;
+        Some(if evaluate_only {
+            typed.stock_cut(&config, &deployment, key)?
+        } else {
+            typed.cut(&config, &deployment, key)?
+        })
     } else {
+        if evaluate_only {
+            return Err(INVALID);
+        }
         ordinary_cut
     };
     let mut budget = 1_000_000usize;
@@ -342,7 +364,10 @@ fn execute_operation(
             "catalog_cut_digest": schedule.target_digest(),
         }));
     }
-    let verified = if wake && let (Some(orders), Some(typed)) = (config.orders(), &typed) {
+    let verified = if wake
+        && !evaluate_only
+        && let (Some(orders), Some(typed)) = (config.orders(), &typed)
+    {
         orders.verify(typed, &config.native_db, &deployment, uid)?
     } else {
         None
@@ -424,7 +449,16 @@ fn execute_operation(
                 "status": "evaluation_replay", "evaluation": accepted, "selected": null, "next": null,
             }),
             WakeProgress::Discovery { next, selected } => {
-                let (status, selected) = if let Some(command) = selected {
+                let (status, selected) = if evaluate_only {
+                    (
+                        if accepted.is_some() {
+                            "evaluated"
+                        } else {
+                            "no_candidate"
+                        },
+                        None,
+                    )
+                } else if let Some(command) = selected {
                     let occurrence = command.occurrence();
                     let admission = if let Some(typed) = &typed {
                         typed.admit(&mut files, &command, &mut store, &schedule, &mut meter)

@@ -58,9 +58,9 @@ mod scheduled_batch;
 pub(super) mod scheduled_capture;
 
 impl SqliteTaskStore {
-    /// Resolve one exact member of a stock ordinary daily selection. Missed
+    /// Resolve one exact member of a stock daily selection. Missed
     /// deadlines and civil gaps have no request and cannot enter a selection.
-    pub fn inspect_ordinary_daily_backfill_member(
+    pub fn inspect_daily_backfill_member(
         &self,
         schedule: &DailyCivilSchedule<'_>,
         evaluation_id: &str,
@@ -69,7 +69,10 @@ impl SqliteTaskStore {
     ) -> Result<(PendingScheduleOccurrence, i64)> {
         use flow_core::schedule::TickDecision;
 
-        require(valid_key(evaluation_id) && disposition::ordinary_scalar(schedule.target()))?;
+        let selectable = disposition::ordinary_scalar(schedule.target());
+        #[cfg(target_os = "linux")]
+        let selectable = selectable || stock_capture_cut(schedule.target());
+        require(valid_key(evaluation_id) && selectable)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         require_registration(&tx, schedule)?;
@@ -404,12 +407,14 @@ impl SqliteTaskStore {
             if !binding.pending {
                 return Err(CommandError::Format);
             }
-            if matches!(root, OccurrenceRoot::Ordinary(_))
-                && disposition::ordinary_scalar(schedule.target())
-            {
+            let oldest_first = matches!(root, OccurrenceRoot::Ordinary(_))
+                && disposition::ordinary_scalar(schedule.target());
+            #[cfg(target_os = "linux")]
+            let oldest_first = oldest_first || stock_capture_cut(schedule.target());
+            if oldest_first {
                 let revision = evaluation.validated_next_revision().ok_or(CommandError::Format)?;
                 let ordinal = i64::try_from(request_ordinal).map_err(|_| CommandError::Format)?;
-                // For stock scalar catch-up the discovery seek is advisory.
+                // For stock catch-up the discovery seek is advisory.
                 // Even direct admission cannot skip an earlier pending tick.
                 let earlier_pending: bool = tx.query_row(
                     "SELECT EXISTS (

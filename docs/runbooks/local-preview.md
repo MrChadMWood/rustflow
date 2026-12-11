@@ -1015,11 +1015,48 @@ held. An omitted day is never skipped by this command and can still block
 progress. The separate owner `skip-task` operation can settle an unselected
 queued day by its original evaluation ID and request key.
 
-Only a native claim can start an admitted task. New launches need the pinned
-plan and inputs; skip and inspection can run with both offline. The backfill
-does not cancel or physically stop work, clear holds, regenerate evaluations,
-or rerun completed days. It covers exact ordinary daily requests in the active
-incarnation.
+Only a native claim can start an admitted task. New ordinary launches need
+the pinned plan and inputs; skip and inspection can run with both offline.
+The selection is scoped to the active incarnation. It cannot cancel work,
+clear holds, regenerate evaluations, or rerun completed days.
+
+#### Backfill one exact stock orders capture
+
+The same selection commands also support one retained request from a
+stock `batch_orders` or `empty_orders` profile with an explicit `request_key`.
+Provision the matching one-day schedule with `provision-batch` or
+`provision-empty`. The profile pins that day and the original predecessor,
+source window, schema and expected outcome. A sparse landing and a
+completed-empty capture use separate registrations and selections.
+
+To retain a new evaluation without admitting the capture, use an unused
+handoff directory and run:
+
+```sh
+flow schedule wake-once "$capture_profile" --evaluate-only
+# Use the original `evaluation.id` as EVALUATION_ID and the profile's epoch day as DAY.
+umask 077
+flow schedule backfill-select "$capture_profile" "$EVALUATION_ID:$DAY" > "$selection"
+# Save the top-level `pin` independently as SELECTION_PIN.
+flow schedule backfill-inspect "$capture_profile" "$selection" "$SELECTION_PIN"
+flow schedule backfill-launch "$capture_profile" "$selection" "$SELECTION_PIN" "$DAY"
+```
+
+`--evaluate-only` uses the same bounded daily evaluation and cutoff. If its
+reply is lost, `schedule resolve` on the original handoff reads the evaluation;
+an expired or missing tick cannot enter the selection. Initial launch verifies
+the exact source export, then uses the existing native queue, capture claim
+and source checkpoint. The sparse case atomically accepts the exact landing
+reference; the completed-empty case advances the source checkpoint without a
+landing. Neither advances destination consumption.
+
+Selection and inspection do not need source or artifact bytes. After launch,
+use `backfill-inspect` for the original receipt or held/inconclusive admission,
+including when the launch reply is lost. Reopening a retained launch reports
+the original state without claiming the invocation again. `backfill-skip`
+remains available only for ordinary daily tasks. Stock capture backfill does
+not provide a multi-day capture campaign, replacement of a held capture,
+consumer replay or check coverage.
 
 #### Restore a settled scheduled capture workspace
 

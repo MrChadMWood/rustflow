@@ -8,13 +8,19 @@ const ROWS: &[u8] = br#"[{"seq":4,"order":"A-17","quantity":2}]"#;
 #[test]
 #[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
 fn wheel_installed_public_schedule_batch_then_empty() {
-    journey(&installed_flow(), "schedule", false);
+    journey(&installed_flow(), "schedule", false, false);
+}
+
+#[test]
+#[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
+fn wheel_installed_schedule_backfill_batch_then_empty() {
+    journey(&installed_flow(), "schedule", false, true);
 }
 
 #[test]
 #[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
 fn wheel_installed_scheduled_capture_named_check() {
-    journey(&installed_flow(), "schedule", true);
+    journey(&installed_flow(), "schedule", true, false);
 }
 
 #[test]
@@ -22,6 +28,7 @@ fn native_schedule_batch_then_empty_uses_ordinary_capture_workspace() {
     journey(
         Path::new(env!("CARGO_BIN_EXE_flow-local")),
         "__daily_schedule_operator",
+        false,
         false,
     );
 }
@@ -32,10 +39,11 @@ fn native_scheduled_capture_named_check() {
         Path::new(env!("CARGO_BIN_EXE_flow-local")),
         "__daily_schedule_operator",
         true,
+        false,
     );
 }
 
-fn journey(engine: &Path, group: &str, evaluate_check: bool) {
+fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     let scratch = scratch();
     let workspace = scratch.0.join("orders");
     let initialized = run(engine, "capture", "init", &workspace, &[], true);
@@ -103,9 +111,22 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     );
     drop(read);
 
-    let admitted = schedule("wake-once", &path, true);
-    assert_eq!(admitted["status"], "admitted");
-    let original: Receipt = serde_json::from_value(admitted["capture_receipt"].clone()).unwrap();
+    let batch_selection = backfill.then(|| select(engine, &path, &source, "1"));
+    let admitted = if let Some(selection) = &batch_selection {
+        selection.race_launch(engine, &path)
+    } else {
+        schedule("wake-once", &path, true)
+    };
+    let receipt_key = if backfill {
+        "receipt"
+    } else {
+        "capture_receipt"
+    };
+    assert_eq!(
+        admitted["status"],
+        if backfill { "accepted" } else { "admitted" }
+    );
+    let original: Receipt = serde_json::from_value(admitted[receipt_key].clone()).unwrap();
     let commit = &original.completion.commit;
     let read = SqliteTaskStore::open_read_only(&db).unwrap();
     let before = read.capture_batches(STREAM, 1, 0, 2).unwrap().batches;
@@ -141,8 +162,13 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     let empty_path = write_profile("empty-profile.json", &empty);
     schedule("provision-batch", &empty_path, false);
     schedule("provision-empty", &empty_path, true);
-    let completed_empty = schedule("wake-once", &empty_path, true);
-    assert_eq!(completed_empty["status"], "admitted");
+    let empty_selection = backfill.then(|| select(engine, &empty_path, &empty_source, "2"));
+    let completed_empty = if let Some(selection) = &empty_selection {
+        selection.launch(engine, &empty_path)
+    } else {
+        schedule("wake-once", &empty_path, true)
+    };
+    assert_eq!(completed_empty["status"], admitted["status"]);
     let read = SqliteTaskStore::open_read_only(&db).unwrap();
     assert_eq!(
         read.checkpoint(STREAM).unwrap(),
@@ -181,13 +207,42 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     fs::remove_file(source).unwrap();
     fs::remove_file(empty_source).unwrap();
     fs::rename(workspace.join("cas"), workspace.join("offline-cas")).unwrap();
-    let resolved = schedule("resolve", &path, true);
-    assert_eq!(resolved["capture_receipt"], admitted["capture_receipt"]);
-    assert_eq!(resolved["admission"]["result"], admitted["selected"]);
-    assert_eq!(
-        schedule("resolve", &empty_path, true)["capture_receipt"],
-        completed_empty["capture_receipt"]
-    );
+    if let (Some(batch), Some(empty)) = (&batch_selection, &empty_selection) {
+        for (selection, profile, original) in [
+            (batch, &path, &admitted),
+            (empty, &empty_path, &completed_empty),
+        ] {
+            assert_eq!(
+                &selection.inspect(engine, profile)["progress"][0]["execution"],
+                original
+            );
+            assert_eq!(&selection.launch(engine, profile), original);
+        }
+        run(
+            engine,
+            "schedule",
+            "backfill-inspect",
+            &empty_path,
+            &batch.args()[..2],
+            false,
+        );
+        run(
+            engine,
+            "schedule",
+            "backfill-inspect",
+            &wrong,
+            &batch.args()[..2],
+            false,
+        );
+    } else {
+        let resolved = schedule("resolve", &path, true);
+        assert_eq!(resolved["capture_receipt"], admitted["capture_receipt"]);
+        assert_eq!(resolved["admission"]["result"], admitted["selected"]);
+        assert_eq!(
+            schedule("resolve", &empty_path, true)["capture_receipt"],
+            completed_empty["capture_receipt"]
+        );
+    }
     schedule("resolve", &wrong, false);
     assert!(!workspace.join("cas").exists());
     let inspect_subject = |db: &Path, commit: &str, ok: bool| {
@@ -227,7 +282,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     assert_eq!(approval["subject"], json!(member.check_subject()));
     assert!(approval["checks"].is_null());
     assert!(approval["evaluation_materializations"].is_null());
-    let crossed = completed_empty["capture_receipt"]["completion"]["commit"]
+    let crossed = completed_empty[receipt_key]["completion"]["commit"]
         .as_str()
         .unwrap();
     let refused = inspect_subject(&db, crossed, false);
@@ -421,6 +476,16 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     copy(false);
     let inactive = recover("recovery-deactivate", &db, &expect, true);
     assert_eq!(inactive["active"], false);
+    if let Some(selection) = &batch_selection {
+        run(
+            engine,
+            "schedule",
+            "backfill-inspect",
+            &path,
+            &selection.args()[..2],
+            false,
+        );
+    }
     let blob = cas
         .join(initialized["namespace"].as_str().unwrap())
         .join(member.artifact.local_blob_name().unwrap());
@@ -452,8 +517,8 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
     assert_eq!(pending_at(&restored, "2"), pending);
     let read = SqliteTaskStore::open_read_only(&target).unwrap();
     for receipt in [
-        admitted["capture_receipt"].clone(),
-        completed_empty["capture_receipt"].clone(),
+        admitted[receipt_key].clone(),
+        completed_empty[receipt_key].clone(),
     ] {
         let receipt: Receipt = serde_json::from_value(receipt).unwrap();
         assert_eq!(
@@ -486,4 +551,195 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool) {
         "admitted"
     );
     assert_eq!(pending_at(&restored, "3")["batches"], pending["batches"]);
+    if backfill {
+        let mut missed = profile(4, "daily-missed", &blob_digest(READER));
+        missed["native_db"] = next["native_db"].clone();
+        missed["incarnation"] = active["incarnation"].clone();
+        missed["wake"]["observed_utc"] = json!(4 * DAY + 1);
+        missed["empty_orders"] = next["empty_orders"].clone();
+        missed["empty_orders"]["request_key"] = json!("schedule-tick-v1:345600");
+        let missed = write_profile("missed-profile.json", &missed);
+        schedule("provision-empty", &missed, true);
+        let wake = run(
+            engine,
+            "schedule",
+            "wake-once",
+            &missed,
+            &["--evaluate-only"],
+            true,
+        );
+        let selector = format!("{}:4", wake["evaluation"]["id"].as_str().unwrap());
+        run(
+            engine,
+            "schedule",
+            "backfill-select",
+            &missed,
+            &[&selector],
+            false,
+        );
+    }
+}
+
+struct Selection {
+    file: PathBuf,
+    pin: String,
+    day: String,
+}
+
+impl Selection {
+    fn args(&self) -> [&str; 3] {
+        [self.file.to_str().unwrap(), &self.pin, &self.day]
+    }
+
+    fn inspect(&self, engine: &Path, profile: &Path) -> Value {
+        run(
+            engine,
+            "schedule",
+            "backfill-inspect",
+            profile,
+            &self.args()[..2],
+            true,
+        )
+    }
+
+    fn launch(&self, engine: &Path, profile: &Path) -> Value {
+        run(
+            engine,
+            "schedule",
+            "backfill-launch",
+            profile,
+            &self.args(),
+            true,
+        )
+    }
+
+    fn race_launch(&self, engine: &Path, profile: &Path) -> Value {
+        let start = || {
+            Command::new(engine)
+                .args(["schedule", "backfill-launch"])
+                .arg(profile)
+                .args(self.args())
+                .env_remove("PYTHONPATH")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let racers = [start(), start()];
+        let mut accepted = None;
+        for child in racers {
+            let output = child.wait_with_output().unwrap();
+            if output.status.success() {
+                let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+                if reply["status"] == "accepted" {
+                    assert!(accepted.as_ref().is_none_or(|earlier| earlier == &reply));
+                    accepted = Some(reply);
+                } else {
+                    assert_eq!(reply["status"], "inconclusive");
+                }
+            } else {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("DAILY_OPERATOR_BATCH_CAPTURE_UNCONFIRMED"),
+                    "{output:?}"
+                );
+            }
+        }
+        accepted.expect("the fresh caller must complete the original capture")
+    }
+}
+
+fn select(engine: &Path, profile: &Path, source: &Path, day: &str) -> Selection {
+    let offline = source.with_extension("offline");
+    fs::rename(source, &offline).unwrap();
+    let wake = run(
+        engine,
+        "schedule",
+        "wake-once",
+        profile,
+        &["--evaluate-only"],
+        true,
+    );
+    assert_eq!(wake["status"], "evaluated");
+    assert!(wake["selected"].is_null() && wake["capture_receipt"].is_null());
+    let resolved = run(engine, "schedule", "resolve", profile, &[], true);
+    assert_eq!(resolved["acceptance"]["result"], wake["evaluation"]);
+    assert_eq!(resolved["admission"]["status"], "inconclusive");
+    let id = wake["evaluation"]["id"].as_str().unwrap();
+    let selector = format!("{id}:{day}");
+    let selected = run(
+        engine,
+        "schedule",
+        "backfill-select",
+        profile,
+        &[&selector],
+        true,
+    );
+    assert_eq!(
+        selected["selection"]["members"][0]["due_utc"],
+        day.parse::<i64>().unwrap() * DAY
+    );
+    run(
+        engine,
+        "schedule",
+        "backfill-select",
+        profile,
+        &[&selector, &selector],
+        false,
+    );
+    let file = profile.with_extension("selection.json");
+    write_private(&file, &serde_json::to_vec(&selected).unwrap());
+    let selection = Selection {
+        file,
+        pin: selected["pin"].as_str().unwrap().into(),
+        day: day.into(),
+    };
+    let [path, pin, day] = selection.args();
+    assert_eq!(
+        selection.inspect(engine, profile)["progress"][0]["execution"]["status"],
+        "not_observed_admitted"
+    );
+    run(
+        engine,
+        "schedule",
+        "backfill-launch",
+        profile,
+        &[path, "wrong-pin", day],
+        false,
+    );
+    run(
+        engine,
+        "schedule",
+        "backfill-launch",
+        profile,
+        &[path, pin, "0"],
+        false,
+    );
+    let skip = run(
+        engine,
+        "schedule",
+        "backfill-skip",
+        profile,
+        &[path, pin, day, "--reason", "maintenance"],
+        false,
+    );
+    assert!(
+        skip.as_str()
+            .unwrap()
+            .ends_with("DAILY_OPERATOR_SKIP_REFUSED")
+    );
+    run(
+        engine,
+        "schedule",
+        "backfill-launch",
+        profile,
+        &selection.args(),
+        false,
+    );
+    assert_eq!(
+        selection.inspect(engine, profile)["progress"][0]["execution"]["status"],
+        "not_observed_admitted"
+    );
+    fs::rename(offline, source).unwrap();
+    selection
 }

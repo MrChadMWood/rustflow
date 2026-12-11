@@ -202,6 +202,19 @@ fn stock_batch_refuses_substituted_member_and_preserves_original_expired_hold() 
         panic!("expected one occurrence")
     };
     let occurrence = command.occurrence();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert_eq!(
+        reader
+            .inspect_daily_backfill_member(&schedule, &occurrence.evaluation_id, 1, &mut |_| Ok(()))
+            .unwrap(),
+        (occurrence.clone(), 86_400)
+    );
+    assert!(
+        reader
+            .inspect_daily_backfill_member(&schedule, &occurrence.evaluation_id, 2, &mut |_| Ok(()))
+            .is_err()
+    );
+    drop(reader);
     assert!(is_conflict(store.admit_daily_schedule_occurrence(
         &schedule,
         &occurrence.evaluation_id,
