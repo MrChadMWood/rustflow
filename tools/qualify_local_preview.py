@@ -155,6 +155,11 @@ NATIVE = (
                 test_args="--exact",
             ),
             cargo_test(
+                "preview-configured-checkpoint",
+                "-p flow-store-postgres --features unix-control --test local_preview_postgres configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation -- --ignored --exact",
+                databases=(("PREVIEW_CHECKPOINT_PLACEMENT", "preview_checkpoint_placement"),),
+            ),
+            cargo_test(
                 "preview-retained-loss-policy",
                 "-p flow-store-postgres --features unix-control --test local_preview_postgres retained_loss_policy_fences_expiry_and_exact_resume -- --ignored --exact",
                 databases=(("LOSS_POLICY", "preview_loss_policy"),),
@@ -397,6 +402,7 @@ JOURNEYS = (
                 ),
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
+            journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
             postgres("ordinary_linked_json"),
             postgres("ordinary_placed_upstream"),
             journey("ordinary_postgres_retry_safe_loss", "--yaml", name="yaml-postgres-retry-safe-loss"),

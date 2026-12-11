@@ -71,10 +71,13 @@ install the unchanged base with their own deltas.
 
 ## Dedicated PostgreSQL
 
-On a dedicated PostgreSQL 16+ Unix-socket database, one unconfigured ordinary
-scalar Python root may use the same authored contract. Classified retry
-policies, RetrySafe replacement, YAML, placement, artifacts, linked rerun
-and restore are outside this PostgreSQL route. Use one or two local workers.
+On a dedicated PostgreSQL 16+ Unix-socket database, one ordinary scalar
+Python root may use the same authored contract, with or without configured
+placement. A placed continuation uses the current admitted policy and exact
+placement revision; the checkpoint retains its original writer and policy.
+Classified retry, RetrySafe replacement, YAML, artifacts, linked rerun and
+restore are outside this PostgreSQL route. Absolute cutoffs are supported on
+the unconfigured path. Use one or two local workers.
 The existing PostgreSQL worker checkpoint pins a versioned S3 object for
 RetrySafe replacement and does not participate in cooperative deferral.
 
@@ -90,10 +93,11 @@ Future wakes return incomplete without waiting. An unacknowledged end
 reopens through retained state, and lost live continuation authority follows
 the ordinary Hold path. A waiting cancellation preserves the ended fence.
 
-The PostgreSQL format now requires `invocation_state_v4`,
-`invocation_absolute_cutoff_v2`, the `checkpoint_v1` root pin, the ended
-attempt state, and the immutable `ordinary_deferral` evidence. Both the
-previous layout and a disabled deferral guard are refused on attach.
+The PostgreSQL format requires `invocation_state_v4`,
+`invocation_absolute_cutoff_v2`, `invocation_checkpoint_placement_v2`,
+`attempt_state_v3`, the `checkpoint_v1` root pin and immutable
+`ordinary_deferral` evidence. Attach refuses the previous layout or a
+disabled deferral guard.
 
 `cooperative_deferral_closed_cut_and_competing_continuations` in
 `crates/flow-store-postgres/tests/local_preview_postgres.rs` uses a fresh
@@ -105,6 +109,11 @@ wheel, use `python3.14 -B tests/installed/ordinary_postgres_deferral.py "$wheel"
 The fixture runs cached PostgreSQL 16.4 over a private socket and kills only
 its own installed runner. It includes a committed cooperative end whose
 reply is withheld, observing and preserving the record on fresh connections.
+Run the same installed fixture with `--placed` to check exact reply
+readback, replacement before due time, original attempt placement and
+competing continuation claims. The native
+`configured_placement::placed_checkpoint_keeps_the_writer_and_fences_continuation`
+case uses its own fresh PostgreSQL database and requires `unix-control`.
 
 ## Focused source verification
 
