@@ -19,8 +19,12 @@ can preserve accepted work and continue eligible dependencies after restart.
 An interrupted in-flight task stays held by default. A scalar SQLite Python
 task can [declare replay-safe loss recovery](../runbooks/ordinary-recovery.md#resume-after-ordinary-runner-loss)
 for a fresh attempt on the same invocation after lease expiry. The bounded
-local SQLite R32-J journey combines installed scheduled capture, an
-owner-provisioned ordered load, and stopped catalog inspection. Mapped
+local SQLite R32-J journey combines installed scheduled capture, one exact
+accepted landing check, and a separately owner-authorized ordered load.
+Stopped catalog inspection shows the checked version and confirmed input
+separately. The check verdict does not authorize delivery or control sensor
+readiness. The supported inactive copy verifies the retained landings and
+diagnostic artifact; fresh ordered activation is not supported. Mapped
 destination fixtures exercise no-op confirmation and original-identity
 reconciliation. Shared PostgreSQL and artifact access remain unqualified
 for that journey.
