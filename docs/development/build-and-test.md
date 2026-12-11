@@ -164,6 +164,9 @@ identity survive, the never-dispatched consumer accepts once, and neither the
 explicitly held nor the expired uncertain dispatch is replayed. The shared
 oracle also checks changed source/codec and missing/corrupt input refusals and
 read-only inspection with the engine stopped and source/CAS unavailable.
+The configured fixture replaces worker slots while the old JSON worker is
+still admitted, verifies its result and the replacement consumer's exact
+handoff, and checks unchanged registrations and receipts on refusal.
 This is a socket-only single-host journey, not shared storage, cross-host
 recovery or PostgreSQL server-loss coverage.
 

@@ -149,12 +149,13 @@ from pathlib import Path
 from flow_sdk.local import LocalRunIncomplete, inspect, restore_artifact, resume, run
 
 mode, db, *args = sys.argv[1:]
+backend = {"postgres": True} if db == "--postgres" else {"db": db}
 try:
     if mode == "inspect":
-        report = inspect(db)
+        report = inspect(**backend)
     elif mode == "placed-resume":
         source, cas, policy = args
-        report = resume(source, db, artifact_root=cas, placement=json.loads(Path(policy).read_bytes()))
+        report = resume(source, **backend, artifact_root=cas, placement=json.loads(Path(policy).read_bytes()))
     elif mode == "restore":
         task, backup, cas = args
         report = restore_artifact(task, backup, db, artifact_root=cas)
@@ -493,7 +494,7 @@ def restore_placed_json(case, blob, backup, object_result):
             "exact restore replay changed the accepted object")
 
 
-def check_placed_json(case):
+def check_placed_json(case, postgres=None):
     # A control-only barrier lets the producer commit while the consumer is
     # still queued. The original writer remains live during replacement.
     source = case.source.read_text(encoding="utf-8").replace(
@@ -512,20 +513,27 @@ def wait_gate():
             raise RuntimeError("placement fixture timed out")
         sleep(0.01)
 '''
+    if postgres is not None:
+        # Exercise managed completion itself through the old admission fence.
+        source = source.replace("@task\ndef wait_gate", "@task(output_codec='json')\ndef wait_gate")
+        source += '    return {"gate": "g" * (513 * 1024)}\n'
     case.source.write_text(source, encoding="utf-8")
     policy_file = case.cwd / "placement.json"
     release = case.cwd / "release"
-    inspect = [case.flow, "inspect", "--db", case.db]
-    run = [case.flow, "run", case.source, *case.storage, "--placement", policy_file]
+    database = case.cwd.name
+    target = ["--postgres"] if postgres is not None else ["--db", case.db]
+    inspect = [case.flow, "inspect", *target]
+    run = [case.flow, "run", case.source, *target, "--artifact-root", case.cas, "--placement", policy_file]
     resume = [case.flow, "resume", *run[2:]]
 
     def policy(reader, *, replacement=False, qualified=True):
+        writer = "next_writer" if replacement else "writer"
         value = {
             "groups": {"encode": {"tasks": ["producer", "wait_gate"]},
                        "decode": {"tasks": ["consumer"]}},
-            "group_routes": {"encode": ["writer"], "decode": [reader]},
+            "group_routes": {"encode": [writer], "decode": [reader]},
             "requires": {"producer": ["encode"], "wait_gate": ["encode"], "consumer": ["decode"]},
-            "profiles": {"writer": {"capabilities": ["encode"]},
+            "profiles": {writer: {"capabilities": ["encode"]},
                          reader: {"capabilities": ["decode"] if qualified else []}},
         }
         if replacement:
@@ -542,6 +550,19 @@ def wait_gate():
     def native_facts():
         # The live original fence may renew its lease independently. Compare
         # authority, receipts and attempts without comparing lease clocks.
+        if postgres is not None:
+            def query(columns, tables):
+                return [tuple(json.loads(row)) for row in postgres.sql(
+                    database, f"SELECT json_build_array({columns}) FROM flow_native_v1.{tables}"
+                ).splitlines()]
+
+            return (
+                query("revision, snapshot", "placement_policy ORDER BY revision"),
+                query("incarnation, logical_id", "worker ORDER BY incarnation"),
+                query("a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker",
+                      "attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker ORDER BY a.task"),
+                query("task, commit_id, outcome", "acceptance ORDER BY task"),
+            )
         with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
             history = conn.execute("SELECT revision, snapshot FROM placement_policy ORDER BY revision").fetchall()
             workers = conn.execute("SELECT incarnation, logical_id FROM worker ORDER BY incarnation").fetchall()
@@ -552,13 +573,20 @@ def wait_gate():
             accepted = conn.execute("SELECT task, commit_id, digest FROM accepted ORDER BY task").fetchall()
         return history, workers, claims, accepted
 
+    def require_fresh():
+        empty = (
+            not case.db.exists() if postgres is None else
+            postgres.sql(database, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t"
+        )
+        require(empty and not list(case.cas.iterdir()), "refusal wrote native or CAS state")
+
     policy("reader", qualified=False)
     refuse("unsuitable fresh reader", run, b"impossible configuration")
-    require(not case.db.exists() and not list(case.cas.iterdir()), "refusal wrote native or CAS state")
+    require_fresh()
     case.source.write_text(source.replace("output_codec='json'", "output_codec='pickle'"), encoding="utf-8")
     policy("reader")
     refuse("placed pickle", run, b"built-in JSON v1")
-    require(not case.db.exists() and not list(case.cas.iterdir()), "wrong codec initialized placed work")
+    require_fresh()
     case.source.write_text(source, encoding="utf-8")
 
     with subprocess.Popen(run, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as original:
@@ -598,15 +626,18 @@ def wait_gate():
             refuse("corrupt retained input", resume, b"verified bytes in a trusted root")
             require(native_facts() == before, "corrupt input changed native authority or history")
             blob.unlink()
-            case.source.unlink()
-            restore_placed_json(case, blob, saved, first["tasks"]["producer"]["object"])
-            require(native_facts() == before, "object restore changed authority, attempts, or receipts")
-            saved.unlink()
-            case.source.write_text(source, encoding="utf-8")
+            if postgres is None:
+                case.source.unlink()
+                restore_placed_json(case, blob, saved, first["tasks"]["producer"]["object"])
+                require(native_facts() == before, "object restore changed authority, attempts, or receipts")
+                saved.unlink()
+                case.source.write_text(source, encoding="utf-8")
+            else:
+                saved.rename(blob)
             check_effects(case.cwd, {"producer": 1, "wait_gate": 1})
             case.input.write_text("wrong if recomputed", encoding="utf-8")
             continuation = [
-                case.python, "-I", "-c", SDK, "placed-resume", case.db,
+                case.python, "-I", "-c", SDK, "placed-resume", target[-1],
                 case.source, case.cas, policy_file,
             ]
             with subprocess.Popen(continuation, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as replacement:
@@ -631,6 +662,11 @@ def wait_gate():
 
     require(finished["placement_revision"] == 2, "wrong replacement revision")
     require(finished["tasks"]["producer"] == first["tasks"]["producer"], "accepted object changed")
+    if postgres is not None:
+        gate_blob = check_object(finished["tasks"]["wait_gate"], "json", case.cas)
+        require(json.loads(gate_blob.read_bytes()) == {"gate": "g" * (513 * 1024)},
+                "original worker did not accept its JSON return after replacement")
+        gate_blob.unlink()
     check_consumer(finished["tasks"]["consumer"])
     history, _, claims, receipts = native_facts()
     require([revision for revision, _ in history] == [1, 2], "unexpected accepted policy history")
@@ -648,7 +684,13 @@ def wait_gate():
     case.source.unlink()
     policy_file.unlink()
     blob.unlink()
-    case.inspect(finished)
+    if postgres is None:
+        case.inspect(finished)
+    else:
+        for args in (inspect, [case.python, "-I", "-c", SDK, "inspect", "--postgres"]):
+            require(case.invoke("metadata-only placed PostgreSQL inspect", args) == finished,
+                    "inspect changed report")
+        require(native_facts() == after, "inspect changed retained PostgreSQL state")
 
 
 def check_failed_output(case, stage, *, collision=None):

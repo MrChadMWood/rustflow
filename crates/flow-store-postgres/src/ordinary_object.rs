@@ -1,4 +1,4 @@
-//! Native pins for dedicated, unconfigured ordinary object previews.
+//! Native pins for dedicated ordinary object previews.
 
 use super::*;
 use flow_model::{
@@ -14,6 +14,7 @@ const MAX_PLAN_BYTES: usize = 65_536;
 // A separate, explicitly admitted PostgreSQL route. The original shared S3
 // encoding is the unprefixed canonical ObjectPlan and remains unchanged.
 const LOCAL_PLAN_TAG: &[u8] = b"rustflow/pg-local-json/v1\0";
+static NO_DEADLINES: BTreeMap<String, i64> = BTreeMap::new();
 // A version ID can itself be 1024 bytes. This is a metadata bound, not an
 // artifact payload limit, and does not widen the local preview's other routes.
 pub(super) const MAX_BUNDLE_BYTES: i32 = 2048;
@@ -48,14 +49,7 @@ impl PostgresTasks {
         tasks: &[PreviewSubmission<'_>],
         objects: &ObjectPlan,
     ) -> Result<(), Error> {
-        let deadlines = BTreeMap::new();
-        let plan = ObjectPlanPins::validate_for(
-            &self.deployment,
-            tasks,
-            objects,
-            &deadlines,
-            Storage::LocalCas,
-        )?;
+        let plan = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
         self.command(|tx| plan.install(tx))
     }
 
@@ -142,6 +136,14 @@ pub(super) struct ObjectPlanPins<'a, 'plan> {
 }
 
 impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
+    pub(super) fn local_json(
+        deployment: &'a Deployment,
+        tasks: &'a [PreviewSubmission<'plan>],
+        objects: &ObjectPlan,
+    ) -> Result<Self, Error> {
+        Self::validate_for(deployment, tasks, objects, &NO_DEADLINES, Storage::LocalCas)
+    }
+
     pub(super) fn validate(
         deployment: &'a Deployment,
         tasks: &'a [PreviewSubmission<'plan>],
@@ -169,10 +171,10 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         })
     }
 
-    pub(super) fn verify_retained(
+    pub(super) fn read_retained(
         &self,
         tx: &mut impl TransactionSql,
-    ) -> Result<Vec<TaskSnapshot>, Error> {
+    ) -> Result<RetainedPlan, Error> {
         let plan = read(tx, self.deployment)?.ok_or(Rejection::Conflict)?;
         if plan.storage != self.storage
             || plan.revision != self.tasks[0].invocation.id.revision
@@ -181,6 +183,17 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         {
             return Err(Rejection::Conflict.into());
         }
+        Ok(plan)
+    }
+
+    pub(super) fn verify_retained(
+        &self,
+        tx: &mut impl TransactionSql,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        if placement::read_head(tx)?.is_some() {
+            return Err(Rejection::Conflict.into());
+        }
+        let plan = self.read_retained(tx)?;
         let snapshot =
             local_preview::read_tasks_with_objects(tx, self.deployment, None, Some(&plan))?;
         if snapshot.len() != self.tasks.len() {
@@ -205,8 +218,16 @@ impl<'a, 'plan> ObjectPlanPins<'a, 'plan> {
         {
             return Err(Rejection::Conflict.into());
         }
-        local_preview::insert_plan_with(tx, self.tasks, &BTreeMap::new(), |task| {
-            placement::CompletionPin::SharedObject(
+        self.insert(tx, &BTreeMap::new())
+    }
+
+    pub(super) fn insert(
+        &self,
+        tx: &mut impl TransactionSql,
+        bindings: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), Error> {
+        local_preview::insert_plan_with(tx, self.tasks, bindings, |task| {
+            placement::CompletionPin::PreviewObject(
                 self.deadlines.get(&task.invocation.id.task).copied(),
             )
         })?;
@@ -413,6 +434,10 @@ impl RetainedPlan {
             || pins.output_contract != self.digest
             || !locked.ordinary
             || locked.placement.is_some()
+                != (self.local_cas()
+                    && placement::read_head_state(tx)?
+                        .preview_revision()?
+                        .is_some())
             || locked.retry.is_some()
             || locked.epoch > 1
             || (self.local_cas() && locked.deadline_at_ms.is_some())

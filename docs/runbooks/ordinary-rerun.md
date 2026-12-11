@@ -282,7 +282,7 @@ SQLite Python run. Use the original database and CAS root. The retained codec
 limits the backup read, and the acknowledgement uses `object` containing the
 exact `artifact` and `codec` fields from `inspect`. The command does not decode
 the backup or change placement. Supply the exact original source and current
-policy revision separately to [resume the placed DAG](local-preview.md#place-a-python-sqlite-json-object-graph).
+policy revision separately to [resume the placed DAG](local-preview.md#place-a-python-json-object-graph).
 Object restoration here is Linux SQLite configured JSON only; it does not
 enable linked recomputation or any other codec.
 

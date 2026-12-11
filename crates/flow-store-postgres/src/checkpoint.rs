@@ -594,14 +594,15 @@ impl<'a> PreparedAcceptance<'a> {
             }
             None
         };
-        if route == Evidence::VerifiedLocalReturn && materialization_head.is_none() {
-            local_preview::require_preview(tx, deployment)?;
-            // The unplaced route checks the head in claim lock order.
-            let head = placement::lock_head_state(tx, false)?;
-            if head.revision.is_some() || head.installed_preview {
-                return Err(Rejection::Conflict.into());
-            }
-        }
+        let local_return_head =
+            if route == Evidence::VerifiedLocalReturn && materialization_head.is_none() {
+                local_preview::require_preview(tx, deployment)?;
+                // Match claim lock order; completion uses the admitted fence even
+                // if the installed policy has since been replaced.
+                Some(placement::lock_head_state(tx, false)?)
+            } else {
+                None
+            };
         let invocation = lock_invocation(tx, id)?;
         if route == Evidence::VerifiedLocalMixed {
             preview_materialization::verify_mixed_request(
@@ -688,6 +689,10 @@ impl<'a> PreparedAcceptance<'a> {
             }
         } else if route == Evidence::VerifiedLocalReturn {
             if !object_plan {
+                let head = local_return_head.ok_or(Error::Invariant)?;
+                if head.revision.is_some() || head.installed_preview {
+                    return Err(Rejection::Conflict.into());
+                }
                 validate(bundle.and_then(preview_artifact).is_some())?;
                 bundle::validate_artifact_invocation(tx, invocation)?;
             }

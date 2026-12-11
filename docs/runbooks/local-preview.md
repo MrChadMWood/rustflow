@@ -206,10 +206,11 @@ For [required-success YAML DAGs](ordinary-yaml.md#explain-and-configure-placemen
 add `--yaml dag.yaml` to run, resume, or prospective `flow explain` (SDK
 `yaml=...`). Resume pins both original authoring files.
 
-#### Place a Python SQLite JSON object graph
+#### Place a Python JSON object graph
 
-On stock SQLite, a Python DAG using built-in JSON v1 managed returns may
-combine `--placement` with `--artifact-root`. Use the same private artifact root
+On stock SQLite or dedicated local Unix-socket PostgreSQL, a Python DAG using
+built-in JSON v1 managed returns may combine `--placement` with
+`--artifact-root`. Use the same private artifact root
 for each command. Scalar tasks can coexist in the graph. Placement rules name
 ordinary tasks and capabilities; no asset declaration or artifact handle is
 needed in the consumer.
@@ -220,6 +221,11 @@ flow inspect --db placed.sqlite
 flow resume dag.py --db placed.sqlite --artifact-root /absolute/private/cas --placement replacement.json
 ```
 
+For PostgreSQL, provision a fresh dedicated database as described in the
+[Unix-socket preview](postgres-preview.md) and replace `--db placed.sqlite`
+with `--postgres` in all three commands (SDK: `postgres=True`). Keep the
+runner, worker processes, and private CAS on the same host.
+
 Resume uses the exact source and retained codec descriptors and requires the
 current `expected_revision`. Before replacing workers it checks the exact
 retained bytes needed by queued work. An unavailable or corrupt object, or
@@ -229,7 +235,7 @@ again. Existing admitted attempts keep their fences. `inspect` reads the
 accepted object references and current policy revision without loading source
 or opening the artifact root.
 
-If an accepted JSON object is missing, use
+On SQLite, if an accepted JSON object is missing, use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 with an independent copy of the exact bytes, then retry the placed resume. The
 restore command needs no source or placement file, cannot overwrite a corrupt
@@ -238,7 +244,9 @@ occupied slot, and does not rerun the producer or replace the policy.
 Pass `artifact_root=...` and `placement=...` together for the same SDK route.
 This combination supports required-success graphs without retry or
 `--max-attempts`. It does not include legacy byte artifacts, pickle, custom
-codecs, YAML, prospective object `explain`, linked execution, or PostgreSQL.
+codecs, YAML, prospective object `explain`, linked execution, or shared
+storage. PostgreSQL placed JSON has no `artifact-restore` or database restore
+route.
 
 ### Bounded local bytes on SQLite
 

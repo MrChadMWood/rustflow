@@ -384,7 +384,8 @@ class LocalPlacement(unittest.TestCase):
                 for method in (local.run, local.resume):
                     with self.assertRaisesRegex(ValueError, "artifact-root"):
                         method(
-                            self.source, artifact_root="cas", placement=self.placement,
+                            self.source, artifact_root="cas", max_attempts=1,
+                            placement=self.placement,
                             **backend,
                         )
             with self.assertRaisesRegex(ValueError, "workers"):
@@ -424,13 +425,16 @@ class LocalPlacement(unittest.TestCase):
             self.config.unlink()
             os.mkfifo(self.config)
             self.assertEqual(_local_cli.main(argv), 2)
-            with patch("flow_sdk.local._read_placement") as read_placement:
-                self.assertEqual(_local_cli.main([*argv, "--artifact-root", "cas"]), 2)
+            with patch("flow_sdk.local._read_placement", return_value=self.placement):
+                self.assertEqual(
+                    _local_cli.main([*argv, "--artifact-root", "cas", "--max-attempts", "1"]),
+                    2,
+                )
                 self.assertEqual(
                     _local_cli.main(
                         [
                             "resume", str(self.source), "--postgres", *argv[4:],
-                            "--artifact-root", "cas",
+                            "--artifact-root", "cas", "--max-attempts", "1",
                         ]
                     ),
                     2,
@@ -453,7 +457,6 @@ class LocalPlacement(unittest.TestCase):
                     with self.assertRaises(SystemExit) as exc:
                         _local_cli.main(command)
                     self.assertEqual(exc.exception.code, 2)
-                read_placement.assert_not_called()
             read.assert_not_called()
             native.assert_not_called()
         self.assertNotIn("do-not-echo-secret", stderr.getvalue())
@@ -779,7 +782,7 @@ class LocalCommands(unittest.TestCase):
         self.assertIn("--workers {1,2}", help_text)
         self.assertIn("(--db PATH | --postgres | --retained NAME)", help_text)
         self.assertIn(
-            "--postgres and --artifact-root support built-in JSON v1 task objects",
+            "--postgres and --artifact-root support built-in JSON v1 task objects, optionally with --placement",
             help_text,
         )
         with (

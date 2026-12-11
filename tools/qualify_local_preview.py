@@ -148,6 +148,12 @@ NATIVE = (
                 "local_preview_postgres ordinary_retry_exact_restart_fences_and_restore",
                 databases=(("PREVIEW_RETRY", "preview_retry"),),
             ),
+            pg_test(
+                "preview-configured-json-cut",
+                "local_preview_postgres configured_placement::configured_json_rechecks_cut_after_concurrent_completion",
+                databases=(("PREVIEW_JSON_PLACEMENT", "preview_json_placement"),),
+                test_args="--exact",
+            ),
         ),
     ),
     (

@@ -44,6 +44,145 @@ fn wait_blocked(admin: &mut Client, waiter: i32, blocker: i32) {
 
 #[test]
 #[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
+fn configured_json_rechecks_cut_after_concurrent_completion() {
+    use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectPlan};
+
+    let url = &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_JSON_PLACEMENT")
+        .expect("fresh fixture config");
+    let mut admin = connect(url);
+    let mut editor_client = connect(url);
+    let editor_pid = pid(&mut editor_client);
+    let mut editor = call(PostgresTasks::initialize_local_preview(editor_client));
+    let mut worker_client = connect(url);
+    let worker_pid = pid(&mut worker_client);
+    let mut worker = call(PostgresTasks::open_local_preview(worker_client));
+
+    let objects = ObjectPlan {
+        outputs: BTreeMap::from([(
+            "producer".into(),
+            ObjectCodec {
+                id: CodecId::Json,
+                version: 1,
+                max_bytes: 1024,
+                module: None,
+            },
+        )]),
+    };
+    let [gate, producer] = ["gate", "producer"].map(|name| {
+        let mut invocation = task(name);
+        invocation.output_contract = PostgresTasks::local_json_output_contract(&objects);
+        invocation
+    });
+    let plan = [&gate, &producer].map(|invocation| PreviewSubmission {
+        invocation,
+        predecessors: if invocation == &producer {
+            std::slice::from_ref(&gate.id.task)
+        } else {
+            &[]
+        },
+        retry: None,
+    });
+    let bindings = BTreeMap::from_iter(plan.iter().map(|entry| {
+        let name = entry.invocation.id.task.clone();
+        (
+            name.clone(),
+            TaskPlacement {
+                task: name,
+                capabilities: BTreeSet::new(),
+            },
+        )
+    }));
+    let policy = PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        workers: BTreeMap::from([(
+            "local".into(),
+            WorkerFacts {
+                slot: "local".into(),
+                supported: plan
+                    .iter()
+                    .map(|entry| DefinitionRevision {
+                        task: entry.invocation.id.task.clone(),
+                        revision: entry.invocation.definition.clone(),
+                    })
+                    .collect(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let (v1, workers) =
+        call(editor.configure_local_json_placement(&plan, &bindings, None, &policy, &objects));
+    let queued = call(editor.verify_local_json_placement(&plan, &bindings, v1, &objects));
+    let admitted = call(worker.claim(&gate.id, &workers["local"], 60_000)).unwrap();
+    assert!(matches!(
+        editor.configure_local_json_placement(
+            &plan,
+            &bindings,
+            Some((v1, &queued)),
+            &policy,
+            &objects
+        ),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(counts(&mut admin), (2, 1, 1, 1));
+    let in_flight = call(editor.verify_local_json_placement(&plan, &bindings, v1, &objects));
+    assert!(matches!(state(&in_flight, "gate"), TaskState::InFlight));
+
+    // Hold the actual completion after its invocation write. Replacement
+    // must see the committed change after waiting for the table lock.
+    admin.batch_execute(
+        "CREATE FUNCTION flow_native_v1.fixture_cut_barrier() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           PERFORM pg_advisory_xact_lock(58424);
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER fixture_cut_barrier AFTER UPDATE ON flow_native_v1.invocation
+         FOR EACH ROW WHEN (NEW.state = 'complete') EXECUTE FUNCTION flow_native_v1.fixture_cut_barrier()",
+    ).unwrap();
+    let mut locker = connect(url);
+    let locker_pid = pid(&mut locker);
+    let mut hold = locker.transaction().unwrap();
+    hold.query_one("SELECT pg_advisory_xact_lock(58424)", &[])
+        .unwrap();
+    thread::scope(|scope| {
+        let complete = scope.spawn(|| succeed(&mut worker, admitted, ReturnValue::Bool(false)));
+        wait_blocked(&mut admin, worker_pid, locker_pid);
+        let replace = scope.spawn(|| {
+            editor.configure_local_json_placement(
+                &plan,
+                &bindings,
+                Some((v1, &in_flight)),
+                &policy,
+                &objects,
+            )
+        });
+        wait_blocked(&mut admin, editor_pid, worker_pid);
+        hold.commit().unwrap();
+        complete.join().unwrap();
+        assert!(matches!(
+            replace.join().unwrap(),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+    });
+    assert_eq!(counts(&mut admin), (2, 1, 1, 1));
+    assert_eq!(call(editor.local_preview_placement_revision()), Some(v1));
+    let current = call(editor.verify_local_json_placement(&plan, &bindings, v1, &objects));
+    assert!(matches!(
+        state(&current, "gate"),
+        TaskState::Succeeded { .. }
+    ));
+    let (v2, _) = call(editor.configure_local_json_placement(
+        &plan,
+        &bindings,
+        Some((v1, &current)),
+        &policy,
+        &objects,
+    ));
+    assert_eq!(v2, v1 + 1);
+}
+
+#[test]
+#[ignore = "requires a dedicated fresh disposable PostgreSQL 16+ database"]
 fn configured_placement_rollback_cas_and_claim_race() {
     let url =
         &std::env::var("RUSTFLOW_TEST_POSTGRES_PREVIEW_PLACEMENT").expect("fresh fixture config");

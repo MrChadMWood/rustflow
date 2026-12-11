@@ -98,6 +98,20 @@ finish eligible tasks and the runner can report the retained outcomes.
 Configured workers, linked runs, artifact and object returns, and
 materialization retain their existing execution limits.
 
+## Place built-in JSON objects on the same host
+
+An ordinary required-success Python DAG can combine `--postgres`,
+`--artifact-root /absolute/private/cas` and `--placement FILE` for built-in
+JSON v1. Use a dedicated database and the same private CAS for run and
+exact resume. See [placed JSON](local-preview.md#place-a-python-json-object-graph)
+for the command and replacement contract. The replacement verifies required
+accepted input bytes outside SQL and rechecks the exact task cut in the
+policy transaction before registering workers. A previously admitted worker
+can still accept its result with its original fence after policy replacement.
+This uses the bounded local object runner, without the scalar route's
+renewal or lost-reply readback. It does not add retry, exact JSON byte restore,
+linked execution, or shared storage.
+
 ## Rerun named tasks in a separate database
 
 Keep `RUSTFLOW_POSTGRES_DSN` pointed at the original database and use the exact
@@ -160,7 +174,7 @@ linked rerun with `--target-database`; the new revision records prior receipt
 provenance without using the old bytes. `inspect` reads metadata only and does
 not need the artifact root.
 
-Configured placement with artifacts, distributed or S3 storage on this path,
+Configured placement with raw byte artifacts, distributed or S3 storage on this path,
 and linked chaining are not supported. Restoring a blob is not restoring the
 database; see [inactive local recovery](ordinary-recovery.md) for the latter.
 

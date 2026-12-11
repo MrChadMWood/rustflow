@@ -107,12 +107,12 @@ encode, size-limit and output write failures are fixed failure codes, not safe
 retries. An exact `RetryTask` from an opted-in body uses the existing native
 ordinary retry authority with the same retained codec plan; acceptance and
 unknown outcomes retain the same fences and holds. Linked JSON rerun does not
-support retry declarations. Shared or configured access, checkpoints, deadlines,
-named outputs, YAML choices, required scientific fixture qualification, and
-resource/asset composition remain release obligations, not implied support.
+support retry declarations. Shared access, broader configured codec support,
+checkpoints, deadlines, named outputs, YAML choices, required scientific
+fixture qualification, and resource/asset composition remain release obligations.
 
-The source-built PostgreSQL route supports **unconfigured Python runs and exact
-source resume** with built-in JSON v1 and inline scalars:
+The local PostgreSQL route supports **ordinary Python runs and exact source
+resume** with built-in JSON v1 and inline scalars. For unconfigured execution:
 
 ```sh
 flow run dag.py --postgres --artifact-root /absolute/private/cas --workers 2
@@ -128,9 +128,16 @@ required accepted inputs before registering a worker, then dispatches only
 never-dispatched work. Held or unresolved attempts are not repeated. Both CLI
 and SDK inspection read the retained codec and reference without source, worker
 processes, or CAS bytes. PostgreSQL object execution does not admit retries,
-deadlines, attempt cuts, placement, YAML, asset or extended routes, pickle/custom
+deadlines, attempt cuts, YAML, asset or extended routes, pickle/custom
 decoding, rerun, linked resume, or restore. It does not launch a shared provider
 or authorize cross-host access.
+
+[Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
+uses the same tagged JSON plan and CAS with a complete placement file in place
+of `--workers`. Replacement checks required queued input bytes outside SQL and
+compares the observed task cut in the policy CAS transaction. The new worker
+registrations apply to future admissions; existing attempts retain their fences.
+
 See the [source-built fixture](../../../benchmarks/ordinary-postgres-microbatch.md#source-built-strict-json-v1-successor-boundary).
 
 #### Opt-in scientific object fixture

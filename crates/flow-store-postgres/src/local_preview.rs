@@ -371,7 +371,7 @@ pub(super) fn read_tasks_with_objects(
     objects: Option<&ordinary_object::RetainedPlan>,
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
-    if (head.is_some() && objects.is_some())
+    if (head.is_some() && objects.is_some_and(|plan| !plan.local_cas()))
         || ((head.is_some() || objects.is_some()) && has_link(tx)?)
     {
         return Err(Error::Invariant);

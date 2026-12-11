@@ -104,7 +104,8 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ([journey.flow, "resume-linked", source, *storage], "linked output_codec requires"),
             ([journey.flow, "rerun", source, *storage, "--task", "consumer", "--dry-run"],
              "linked output_codec requires"),
-            (cli + ["--placement", placement_file], "placement cannot be combined"),
+            (cli + ["--placement", placement_file, "--max-attempts", "1"],
+             "without retries or --max-attempts"),
         ):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
         for label, options, error in (
@@ -140,7 +141,7 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ("resume-linked", storage, {}, {}),
             ("rerun-postgres", [*storage[1:], "--task", "consumer", "--dry-run"], {}, {}),
             ("run", [*storage, "--max-attempts", "1"], {}, {}),
-            ("run", storage, {"placement": placement}, {}),
+            ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {}),
             ("run", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
             ("run", storage, {}, {"output_codec": {
                 "id": "custom", "version": 1, "max_bytes": 64, "module": "never_imported"
@@ -148,7 +149,8 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ("run", storage, {}, {"retry": {"delay_ms": 1}}),
             ("run", storage, {}, {"deadline_at_ms": 1}),
             ("resume", [*storage, "--max-attempts", "1"], {}, {}),
-            ("resume", storage, {"placement": placement}, {}),
+            ("resume", [*storage, "--max-attempts", "1"],
+             {"placement": {**placement, "expected_revision": 1}}, {}),
             ("resume", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
             ("resume", storage, {}, {"retry": {"delay_ms": 1}}),
             ("resume", storage, {}, {"deadline_at_ms": 1}),

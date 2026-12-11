@@ -36,8 +36,8 @@ on the same trusted local Unix socket and database. In the SDK pass the same
 configuration as a dictionary: `flow_sdk.run("dag.py", "run.sqlite",
 placement=config)` or `flow_sdk.resume("dag.py", "run.sqlite", placement=config)`.
 The configuration chooses the local workers; do not combine it with `--workers`.
-Stock SQLite can also use these rules with a
-[Python built-in JSON object graph](local-preview.md#place-a-python-sqlite-json-object-graph).
+Both local backends can also use these rules with a
+[Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
 
 - A route applies recursively to its group and names alternative slots. Tasks
   without a route may use any compatible slot. Conflicting inherited routes,
@@ -130,9 +130,10 @@ admitted attempts keep their existing fences, and accepted outcomes and holds
 are not reset. If activation is not confirmed, inspect the store before
 choosing whether to try again.
 
-For placed SQLite JSON, replacement also verifies the retained codec map and
-required queued input bytes before changing policy. Missing or corrupt inputs
-refuse the change; the runner verifies the bytes again when preparing dispatch.
+For placed JSON, replacement also verifies the retained codec map and
+required queued input bytes, then checks that the observed task cut is still
+current before changing policy. Missing or corrupt inputs refuse the change;
+the runner verifies the bytes again when preparing dispatch.
 Other artifact modes, linked execution, restore, cross-host workers and soft
 ranking are outside configured placement. A configured run cannot be resumed
 without a placement configuration. [Ordinary unconfigured execution](ordinary-resume.md)
@@ -140,4 +141,5 @@ retains its existing behavior.
 
 Installed verification: `python3 -B tests/installed/ordinary_placement.py
 /absolute/path/to/preview.whl` (use `--postgres` for the local PostgreSQL fixture).
-The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`.
+The SQLite JSON placement fixture is part of `tests/installed/ordinary_objects.py`;
+the PostgreSQL fixture is part of `tests/installed/ordinary_postgres_json.py`.

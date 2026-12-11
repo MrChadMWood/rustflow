@@ -165,7 +165,7 @@ class ObjectTests(unittest.TestCase):
                 lambda: local.materialize(self.source, self.db, artifact_root=self.root),
                 lambda: local.preview_materialization(self.source, asset="ns:a"),
                 lambda: local.run(self.source, self.db, placement={}),
-                lambda: local.run(self.source, postgres=True, artifact_root=self.root, placement={"profiles": {"local": {}}}),
+                lambda: local.run(self.source, postgres=True, artifact_root=self.root, max_attempts=1, placement={"profiles": {"local": {}}}),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=1, placement={"profiles": {"local": {}}}),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=True),
                 lambda: local.run(self.source, self.db, artifact_root=self.root, max_attempts=2),
@@ -182,8 +182,12 @@ class ObjectTests(unittest.TestCase):
                     local.run(self.source, self.db, artifact_root=self.root)
             self.source.write_text(_SOURCE.replace('output_codec="json"', 'output_codec="pickle"'))
             for launch in (local.run, local.resume):
-                with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
-                    launch(self.source, postgres=True, artifact_root=self.root)
+                for placement in (None, {
+                    "profiles": {"local": {}},
+                    **({"expected_revision": 1} if launch is local.resume else {}),
+                }):
+                    with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
+                        launch(self.source, postgres=True, artifact_root=self.root, placement=placement)
             with self.assertRaises(ValueError):
                 local.resume_linked(self.source, self.db, artifact_root=self.root)
             with self.assertRaises(ValueError):
@@ -201,12 +205,19 @@ class ObjectTests(unittest.TestCase):
         self.source.write_text(_SOURCE)
         with patch.object(local, "environment", side_effect=AssertionError):
             for command in ("run", "resume"):
-                args, frame = local._run_request(
-                    self.source, None, 2, postgres=True, artifact_root=self.root, command=command,
-                )
-                self.assertEqual(args[:4], [command, "--postgres", "--artifact-root", str(self.root)])
-                self.assertEqual(json.loads(frame)["tasks"][0]["output_codec"], _JSON)
-                self.assertIs(json.loads(frame)["artifacts"], True)
+                configured = {"profiles": {"local": {}}}
+                if command == "resume":
+                    configured["expected_revision"] = 1
+                for placement, workers in ((None, 2), (configured, 1)):
+                    args, frame = local._run_request(
+                        self.source, None, workers, postgres=True, artifact_root=self.root,
+                        command=command, placement=placement,
+                    )
+                    self.assertEqual(args[:4], [command, "--postgres", "--artifact-root", str(self.root)])
+                    plan = json.loads(frame)
+                    self.assertEqual(plan["tasks"][0]["output_codec"], _JSON)
+                    self.assertIs(plan["artifacts"], True)
+                    self.assertEqual(plan.get("placement"), placement)
         opts = {"command": "resume", "artifact_root": self.root}
         for maximum in (None, 1):
             args, frame = local._run_request(self.source, self.db, 1, max_attempts=maximum, **opts)

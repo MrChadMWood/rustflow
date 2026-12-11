@@ -1,6 +1,8 @@
-//! Closed-graph configuration for installed local scalar/control workers.
+//! Closed-graph configuration for installed local workers.
 
 use super::*;
+use crate::ordinary_object::ObjectPlanPins;
+use flow_model::ordinary_object::ObjectPlan;
 
 impl PostgresTasks {
     /// Atomically install a fresh bound DAG and policy, or replace the policy
@@ -18,67 +20,97 @@ impl PostgresTasks {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        validate_preview_plan(tasks)?;
-        let first = tasks[0].invocation;
-        validate(
-            ordinary_retry::preview_invocation(first) && first.output_contract == output_contract(),
-        )?;
+        self.configure_preview(tasks, bindings, expected, snapshot, None, None)
+    }
+
+    /// Read the exact bound JSON plan and task cut for same-host CAS preflight.
+    pub fn verify_local_json_placement(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+    ) -> Result<Vec<TaskSnapshot>, Error> {
+        let pins = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        let bindings = encode_bindings(tasks, bindings)?;
+        self.inspect_preview(|tx| {
+            let head = placement::read_head_state(tx)?;
+            check_route(tx, &head, Some(expected), true)?;
+            verify_replacement(tx, &self.deployment, tasks, &bindings, Some(&pins))
+        })
+    }
+
+    /// Install a bound local JSON graph or replace only the policy for the
+    /// exact task cut whose required bytes the caller verified outside SQL.
+    pub fn configure_local_json_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<(i64, &[TaskSnapshot])>,
+        snapshot: &PolicySnapshot,
+        objects: &ObjectPlan,
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        let pins = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected.map(|(revision, _)| revision),
+            snapshot,
+            Some(&pins),
+            expected.map(|(_, cut)| cut),
+        )
+    }
+
+    fn configure_preview(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        objects: Option<&ObjectPlanPins<'_, '_>>,
+        checked_cut: Option<&[TaskSnapshot]>,
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        if objects.is_none() {
+            validate_preview_plan(tasks)?;
+            let first = tasks[0].invocation;
+            validate(
+                ordinary_retry::preview_invocation(first)
+                    && first.output_contract == output_contract(),
+            )?;
+        }
         validate(
             expected.is_none_or(|revision| revision > 0)
-                && bindings.len() == tasks.len()
                 && snapshot.tasks.len() == tasks.len()
+                && tasks
+                    .iter()
+                    .all(|task| snapshot.tasks.contains(&task.invocation.id.task))
                 && snapshot
                     .workers
                     .iter()
                     .all(|(slot, facts)| slot == &facts.slot),
         )?;
-        let bindings = tasks
-            .iter()
-            .map(|task| {
-                let name = &task.invocation.id.task;
-                let binding = bindings.get(name).ok_or(Rejection::Invalid)?;
-                validate(binding.task == *name && snapshot.tasks.contains(name))?;
-                Ok((name.clone(), binding.encode_for_submit()?))
-            })
-            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+        let bindings = encode_bindings(tasks, bindings)?;
         snapshot.encode_for_activation()?;
 
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;
             let head = placement::lock_head_state(tx, true)?;
-            if head.revision != expected
-                || head.installed_preview != expected.is_some()
-                || rerun_target::read_link(tx)?.is_some()
-                || ordinary_object::exists(tx)?
-            {
-                return Err(Rejection::Conflict.into());
-            }
+            check_route(tx, &head, expected, objects.is_some())?;
             if expected.is_none() {
                 require_empty_invocations(tx)?;
             }
 
-            // Exclude concurrent inserts through generic submit paths while
-            // checking the closed graph. Verify all retained pins before any
-            // worker registration or head change. The reads take no row locks.
+            // The head lock excludes claims. The invocation table lock waits
+            // for state writers and excludes inserts and completions through
+            // commit. These reads take no row locks: a completion may already
+            // hold an invocation row lock and still need to update its state.
             lock_plan_table(tx)?;
             if expected.is_none() {
                 require_empty_invocations(tx)?;
             } else {
-                if read_tasks(tx, &self.deployment, None)?.len() != tasks.len() {
+                let current = verify_replacement(tx, &self.deployment, tasks, &bindings, objects)?;
+                if objects.is_some() && checked_cut != Some(current.as_slice()) {
                     return Err(Rejection::Conflict.into());
-                }
-                for task in tasks {
-                    ordinary_retry::verify_preview_pins(
-                        tx,
-                        task.invocation,
-                        task.predecessors,
-                        task.retry,
-                        Some(bindings[&task.invocation.id.task].as_slice()),
-                    )
-                    .map_err(|error| match error {
-                        Error::Rejected(Rejection::Stale) => Rejection::Conflict.into(),
-                        other => other,
-                    })?;
                 }
             }
 
@@ -100,7 +132,11 @@ impl PostgresTasks {
                 true,
             )?;
             if expected.is_none() {
-                insert_plan(tx, tasks, &bindings)?;
+                if let Some(pins) = objects {
+                    pins.insert(tx, &bindings)?;
+                } else {
+                    insert_plan(tx, tasks, &bindings)?;
+                }
             }
             Ok((revision, incarnations))
         })
@@ -110,4 +146,64 @@ impl PostgresTasks {
     pub fn local_preview_placement_revision(&self) -> Result<Option<i64>, Error> {
         self.inspect_preview(|tx| placement::read_head_state(tx)?.preview_revision())
     }
+}
+
+fn encode_bindings(
+    tasks: &[PreviewSubmission<'_>],
+    bindings: &BTreeMap<String, TaskPlacement>,
+) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    validate(bindings.len() == tasks.len())?;
+    tasks
+        .iter()
+        .map(|task| {
+            let name = &task.invocation.id.task;
+            let binding = bindings.get(name).ok_or(Rejection::Invalid)?;
+            validate(binding.task == *name)?;
+            Ok((name.clone(), binding.encode_for_submit()?))
+        })
+        .collect()
+}
+
+fn check_route(
+    tx: &mut impl TransactionSql,
+    head: &placement::Head,
+    expected: Option<i64>,
+    objects: bool,
+) -> Result<(), Error> {
+    if head.revision != expected
+        || head.installed_preview != expected.is_some()
+        || rerun_target::read_link(tx)?.is_some()
+        || ordinary_object::exists(tx)? != (expected.is_some() && objects)
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn verify_replacement(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    tasks: &[PreviewSubmission<'_>],
+    bindings: &BTreeMap<String, Vec<u8>>,
+    objects: Option<&ObjectPlanPins<'_, '_>>,
+) -> Result<Vec<TaskSnapshot>, Error> {
+    let objects = objects.map(|pins| pins.read_retained(tx)).transpose()?;
+    let cut = read_tasks_with_objects(tx, deployment, None, objects.as_ref())?;
+    if cut.len() != tasks.len() {
+        return Err(Rejection::Conflict.into());
+    }
+    for task in tasks {
+        ordinary_retry::verify_preview_pins(
+            tx,
+            task.invocation,
+            task.predecessors,
+            task.retry,
+            Some(bindings[&task.invocation.id.task].as_slice()),
+        )
+        .map_err(|error| match error {
+            Error::Rejected(Rejection::Stale) => Rejection::Conflict.into(),
+            other => other,
+        })?;
+    }
+    Ok(cut)
 }

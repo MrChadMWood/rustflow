@@ -130,7 +130,7 @@ impl PostgresTasks {
         self.complete_inner(completion, None, Some(bundle))
     }
 
-    /// Accept one bounded local object or byte return for an unplaced ordinary preview
+    /// Accept one bounded local JSON object, an unplaced ordinary byte return,
     /// or the exact artifact-capable prerequisite of a materialization preview.
     /// The trusted preview runner supplies its CAS; no artifact I/O runs in SQL.
     #[cfg(target_os = "linux")]

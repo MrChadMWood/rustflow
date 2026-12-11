@@ -87,9 +87,9 @@ _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix milli
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar Python SQLite run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
-_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires Python SQLite run/resume with built-in JSON v1, without retries or --max-attempts"
+_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary Python run/resume with built-in JSON v1, without retries or --max-attempts"
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
-_PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires unconfigured built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
+_PG_OBJECT_SCOPE_ERROR = "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, without retries or --max-attempts"
 _LINKED_OBJECT_SCOPE_ERROR = "linked output_codec requires SQLite built-in JSON with --artifact-root, without retries or assets"
 _OBJECT_OMITTED = object()
 _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeeded")
@@ -1540,7 +1540,7 @@ def _run_request(
     if config is not None and placement is not None:
         raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None:
-        if artifact_root is not None and (postgres or yaml is not None or max_attempts is not None):
+        if artifact_root is not None and (yaml is not None or max_attempts is not None):
             raise ValueError(_PLACED_JSON_SCOPE_ERROR)
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
@@ -2228,12 +2228,13 @@ def run(
     ``config=ConfigSnapshot(...)`` adds a JSON v1 ``configuration`` producer.
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
-    Unconfigured PostgreSQL runs also support built-in JSON v1 with a private
+    Local Unix-socket PostgreSQL runs support built-in JSON v1 with a private
     artifact_root, but not retries, deadlines or max_attempts.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
-    placement can use artifact_root only for Python SQLite built-in JSON v1
-    without retries or max_attempts. A configured report includes the active
+    placement can use artifact_root for ordinary Python built-in JSON v1 on
+    SQLite or local Unix-socket PostgreSQL, without retries or max_attempts.
+    A configured report includes the active
     placement_revision.
     In an unconfigured scalar Python SQLite DAG, one root can declare
     ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
@@ -3122,13 +3123,13 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
-    For placed SQLite built-in JSON, use the original artifact root. Replacement
+    For placed built-in JSON, use the original artifact root. Replacement
     verifies required retained bytes and refuses if the task cut has changed.
     SQLite object plans with one worker may use ``max_attempts=1``.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
-    PostgreSQL object plans support only unconfigured built-in JSON v1 and
+    PostgreSQL object plans support only built-in JSON v1 and
     require the original local CAS bytes for pending consumers.
     For an ordinary scalar YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.

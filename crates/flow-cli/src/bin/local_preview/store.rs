@@ -59,23 +59,19 @@ pub(super) trait PreviewStore: TaskCommands {
     ) -> Result<(i64, BTreeMap<String, String>)>;
     fn verify_local_json_placement(
         &self,
-        _tasks: &[PreviewSubmission<'_>],
-        _bindings: &BTreeMap<String, TaskPlacement>,
-        _expected: i64,
-        _objects: &ObjectPlan,
-    ) -> Result<Vec<TaskSnapshot>> {
-        Err(Error::PlacementUnsupported)
-    }
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+    ) -> Result<Vec<TaskSnapshot>>;
     fn configure_local_json_placement(
         &mut self,
-        _tasks: &[PreviewSubmission<'_>],
-        _bindings: &BTreeMap<String, TaskPlacement>,
-        _expected: Option<(i64, &[TaskSnapshot])>,
-        _snapshot: &PolicySnapshot,
-        _objects: &ObjectPlan,
-    ) -> Result<(i64, BTreeMap<String, String>)> {
-        Err(Error::PlacementUnsupported)
-    }
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<(i64, &[TaskSnapshot])>,
+        snapshot: &PolicySnapshot,
+        objects: &ObjectPlan,
+    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn local_preview_placement_revision(&self) -> Result<Option<i64>>;
     fn submit_local_preview_plan(
         &mut self,
@@ -130,6 +126,31 @@ macro_rules! impl_preview_store {
             ) -> Result<(i64, BTreeMap<String, String>)> {
                 <$store>::configure_local_preview(self, tasks, bindings, expected, snapshot)
                     .map_err(|_| Error::PlacementConflict)
+            }
+
+            fn verify_local_json_placement(
+                &self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: i64,
+                objects: &ObjectPlan,
+            ) -> Result<Vec<TaskSnapshot>> {
+                <$store>::verify_local_json_placement(self, tasks, bindings, expected, objects)
+                    .map_err(|_| Error::PlacementConflict)
+            }
+
+            fn configure_local_json_placement(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: Option<(i64, &[TaskSnapshot])>,
+                snapshot: &PolicySnapshot,
+                objects: &ObjectPlan,
+            ) -> Result<(i64, BTreeMap<String, String>)> {
+                <$store>::configure_local_json_placement(
+                    self, tasks, bindings, expected, snapshot, objects,
+                )
+                .map_err(|_| Error::PlacementConflict)
             }
 
             fn local_preview_placement_revision(&self) -> Result<Option<i64>> {
@@ -285,29 +306,6 @@ impl_preview_store!(
     verify_sqlite,
     true,
     Error::from,
-    fn verify_local_json_placement(
-        &self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: i64,
-        objects: &ObjectPlan,
-    ) -> Result<Vec<TaskSnapshot>> {
-        SqliteTaskStore::verify_local_json_placement(self, tasks, bindings, expected, objects)
-            .map_err(|_| Error::PlacementConflict)
-    },
-    fn configure_local_json_placement(
-        &mut self,
-        tasks: &[PreviewSubmission<'_>],
-        bindings: &BTreeMap<String, TaskPlacement>,
-        expected: Option<(i64, &[TaskSnapshot])>,
-        snapshot: &PolicySnapshot,
-        objects: &ObjectPlan,
-    ) -> Result<(i64, BTreeMap<String, String>)> {
-        SqliteTaskStore::configure_local_json_placement(
-            self, tasks, bindings, expected, snapshot, objects,
-        )
-        .map_err(|_| Error::PlacementConflict)
-    },
     fn retains_exact_completion(
         &self,
         completion: &Completion,

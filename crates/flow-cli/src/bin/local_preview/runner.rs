@@ -1220,10 +1220,8 @@ fn command() -> Result<u8> {
                 .placement
                 .as_ref()
                 .map(|config| {
-                    let placed_json = matches!(backend, Backend::Sqlite(_))
-                        && plan.is_placed_json()
-                        && artifact_root.is_some()
-                        && !stop_after_attempt;
+                    let placed_json =
+                        plan.is_placed_json() && artifact_root.is_some() && !stop_after_attempt;
                     if (!placed_json && (plan.artifacts || artifact_root.is_some())) || workers != 1
                     {
                         return Err(Error::PlacementUnsupported);

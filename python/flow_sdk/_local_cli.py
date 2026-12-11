@@ -348,8 +348,8 @@ def main(argv=None):
         if verb == "run":
             run = command
             run.epilog = (
-                "Fresh unconfigured runs with --postgres and --artifact-root support "
-                "built-in JSON v1 task objects without retries or --max-attempts."
+                "Runs with --postgres and --artifact-root support built-in JSON v1 task "
+                "objects, optionally with --placement, without retries or --max-attempts."
             )
             backend.add_argument(
                 "--retained", metavar="NAME", action="append",
