@@ -1,0 +1,343 @@
+//! The stock named-pair adapter to the ordinary worker's claim/lease loop.
+use super::{Entry, Error, Mode, Plan, Preparation, PreviewStore, Result, child, object_io, wire};
+use flow_model::{
+    Limits,
+    native_task::Admission,
+    ordinary_object::ObjectFailure,
+    result_bundle::{NamedReturnContract, ProposedOutcome, ResultBundle},
+    workflow::partitions::ports::TaskOwner,
+};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::{
+        LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput, SqliteTaskStore,
+        local_preview::{NAMESPACE, TaskState},
+    },
+};
+use std::{collections::BTreeMap, io, os::fd::OwnedFd, path::Path, time::Instant};
+use wire::{AttemptReply, ObjectFile, ObjectIo, Request, WireValue};
+
+pub(super) struct Graph {
+    producer: usize,
+    consumer: usize,
+    contract: NamedReturnContract,
+    input: LocalNamedInput,
+}
+
+impl Graph {
+    pub(super) fn build(
+        plan: &Plan,
+        entries: &mut [Entry<'_>],
+        by_name: &BTreeMap<&str, usize>,
+    ) -> Result<Self> {
+        let (root, sink) = plan.named_pair()?;
+        let producer = by_name[root.name.as_str()];
+        let consumer = by_name[sink.name.as_str()];
+        let id = &entries[producer].invocation.id;
+        let owner = TaskOwner::new(
+            &format!("definition:{}", id.revision),
+            &id.task,
+            Limits {
+                bytes: 128,
+                depth: 4,
+                nodes: 32,
+                integer_digits: 20,
+            },
+        )
+        .map_err(|_| Error::Contract)?;
+        let contract =
+            NamedReturnContract::new(owner, root.named_outputs.clone().into_iter().collect())
+                .map_err(|_| Error::Contract)?;
+        let (parameter, slot) = sink.input_slots.first_key_value().ok_or(Error::Contract)?;
+        let input = LocalNamedInput::new(parameter, id, &contract, slot)?;
+        entries[producer].invocation.output_contract = contract.digest();
+        entries[consumer].invocation.inputs = input.digest();
+        entries[consumer].invocation.output_contract = super::output_contract();
+        Ok(Self {
+            producer,
+            consumer,
+            contract,
+            input,
+        })
+    }
+
+    pub(super) fn bind(
+        &self,
+        store: &mut impl PreviewStore,
+        mode: Mode,
+        graph: &super::Graph<'_>,
+        cas: &LocalArtifacts,
+    ) -> Result<()> {
+        let producer = &graph.entries[self.producer].invocation;
+        let consumer = &graph.entries[self.consumer].invocation;
+        match mode {
+            Mode::Run => store.sqlite_mut()?.submit_stock_named_dependency(
+                producer,
+                &self.contract,
+                consumer,
+                &self.input,
+            )?,
+            Mode::Resume => {
+                let cut = store
+                    .sqlite()?
+                    .verify_stock_named_dependency(producer, &self.contract, consumer, &self.input)
+                    .map_err(|_| Error::ResumeMismatch)?;
+                if cut.iter().any(|row| {
+                    row.name == consumer.id.task && matches!(row.state, TaskState::Queued)
+                }) && let Some(bundle) = cut.iter().find_map(|row| match &row.state {
+                    TaskState::StockNamedSucceeded { bundle, .. }
+                        if row.name == producer.id.task =>
+                    {
+                        Some(bundle)
+                    }
+                    _ => None,
+                }) {
+                    let slot = self.input.slot();
+                    let reference = bundle.proposal().slots().get(slot).ok_or(Error::Native)?;
+                    cas.copy_verified(
+                        reference,
+                        io::sink(),
+                        self.contract.slots()[slot].max_bytes,
+                        Instant::now() + super::lease::STAGING_LIMIT,
+                    )
+                    .map_err(|_| Error::Artifact)?;
+                }
+            }
+            Mode::LinkedResume => return Err(Error::Contract),
+        }
+        Ok(())
+    }
+
+    pub(super) fn claim(
+        &self,
+        store: &mut SqliteTaskStore,
+        entry: &Entry<'_>,
+        worker: &str,
+    ) -> Result<Option<Attempt>> {
+        if entry.invocation.id == *self.input.producer() {
+            Ok(store
+                .claim_stock_named_producer(
+                    &entry.invocation,
+                    &self.contract,
+                    worker,
+                    child::LEASE_MS,
+                )?
+                .map(|attempt| Attempt::Producer(Box::new(attempt))))
+        } else {
+            Ok(store
+                .claim_stock_named_consumer(
+                    &entry.invocation,
+                    &self.input,
+                    worker,
+                    child::LEASE_MS,
+                )?
+                .map(|attempt| Attempt::Consumer(Box::new(attempt))))
+        }
+    }
+
+    pub(super) fn execute<S: PreviewStore + Send>(
+        &self,
+        mut attempt: Attempt,
+        store: &mut SqliteTaskStore,
+        control: Option<&mut S>,
+        entry: &Entry<'_>,
+        (python, cas): (&Path, &LocalArtifacts),
+        started: Instant,
+    ) -> Result<()> {
+        let claim = attempt.admission().clone();
+        super::check_claim(entry, &claim)?;
+        let (outcome, timing) = super::prepare_attempt(control, &claim, started, None, |timing| {
+            let outcome = match &mut attempt {
+                Attempt::Producer(attempt) => {
+                    let Ok(stages) = attempt.writers() else {
+                        return Ok((Outcome::Failed(Some(ObjectFailure::OutputWrite)), false));
+                    };
+                    let outputs = self
+                        .contract
+                        .slots()
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, (name, codec))| {
+                            (
+                                name.as_str(),
+                                ObjectFile {
+                                    slot,
+                                    size: None,
+                                    codec,
+                                },
+                            )
+                        })
+                        .collect();
+                    let io = ObjectIo {
+                        inputs: BTreeMap::new(),
+                        output: None,
+                        outputs,
+                    };
+                    match exchange(&claim, entry, python, started, timing, io, stages)? {
+                        AttemptReply::NamedObjects(sizes) => {
+                            match attempt.install(&sizes, cas, timing.staging_deadline()) {
+                                Ok(()) => Outcome::Named,
+                                Err(stage) => Outcome::Failed(Some(stage)),
+                            }
+                        }
+                        reply => failure(reply)?,
+                    }
+                }
+                Attempt::Consumer(attempt) => {
+                    let (codec, reference) = attempt.argument();
+                    let Ok(fd) = object_io::StagedObject::input(
+                        object_io::InputResolver::Local(cas),
+                        reference,
+                        codec.max_bytes,
+                        timing.staging_deadline(),
+                    )
+                    .and_then(|stage| stage.reader().map_err(|_| flow_model::Error("ARTIFACT_IO"))) else {
+                        return Ok((Outcome::Failed(Some(ObjectFailure::InputRead)), false));
+                    };
+                    let inputs = BTreeMap::from([(
+                        self.input.parameter(),
+                        ObjectFile {
+                            slot: 0,
+                            size: Some(reference.byte_count()),
+                            codec,
+                        },
+                    )]);
+                    let io = ObjectIo {
+                        inputs,
+                        output: None,
+                        outputs: BTreeMap::new(),
+                    };
+                    match exchange(&claim, entry, python, started, timing, io, vec![fd])? {
+                        AttemptReply::Succeeded(WireValue::Scalar(value)) => Outcome::Scalar(value),
+                        reply => failure(reply)?,
+                    }
+                }
+            };
+            let artifact = matches!(outcome, Outcome::Named);
+            Ok((outcome, artifact))
+        })?;
+        timing.check()?;
+        match (attempt, outcome) {
+            (Attempt::Producer(attempt), outcome) => {
+                let (mut success, mut stage) = match outcome {
+                    Outcome::Named => (true, None),
+                    Outcome::Failed(stage) => (false, stage),
+                    Outcome::Scalar(_) => return Err(Error::Child),
+                };
+                let response = if success {
+                    match store.complete_local_named_staged(
+                        &attempt,
+                        cas,
+                        timing.verification_deadline(),
+                    ) {
+                        Err(flow_store::native_task::CommandError::Artifact(_)) => {
+                            timing.check()?;
+                            success = false;
+                            stage = Some(ObjectFailure::OutputWrite);
+                            store.fail_local_named_attempt(&attempt, stage)
+                        }
+                        response => response,
+                    }
+                } else {
+                    store.fail_local_named_attempt(&attempt, stage)
+                };
+                let expected = attempt.expected_completion(success, stage)?;
+                timing.confirm_exact(&expected, response.map_err(Into::into), || {
+                    store
+                        .retains_local_named_attempt(&attempt, &expected)
+                        .unwrap_or(false)
+                })
+            }
+            (Attempt::Consumer(attempt), outcome) => {
+                let (bundle, stage) = match outcome {
+                    Outcome::Scalar(value) => (
+                        Some(
+                            ResultBundle::new(
+                                NAMESPACE,
+                                ProposedOutcome::Succeeded {
+                                    returned: Some(value.into_return()),
+                                    outputs: vec![],
+                                    checks: vec![],
+                                },
+                            )
+                            .map_err(|_| Error::Native)?,
+                        ),
+                        None,
+                    ),
+                    Outcome::Failed(stage) => (None, stage),
+                    Outcome::Named => return Err(Error::Child),
+                };
+                let expected = attempt.expected_completion(bundle.as_ref(), stage);
+                let response =
+                    store.complete_local_named_consumer(&attempt, bundle.as_ref(), stage);
+                timing.confirm_exact(&expected, response.map_err(Into::into), || {
+                    store
+                        .retains_local_named_consumer(&attempt, bundle.as_ref(), stage)
+                        .unwrap_or(false)
+                })
+            }
+        }
+    }
+}
+
+pub(super) enum Attempt {
+    Producer(Box<LocalNamedAttempt>),
+    Consumer(Box<LocalNamedConsumer>),
+}
+
+impl Attempt {
+    fn admission(&self) -> &Admission {
+        match self {
+            Self::Producer(attempt) => attempt.admission(),
+            Self::Consumer(attempt) => attempt.admission(),
+        }
+    }
+}
+
+enum Outcome {
+    Named,
+    Scalar(wire::Scalar),
+    Failed(Option<ObjectFailure>),
+}
+
+fn failure(reply: AttemptReply) -> Result<Outcome> {
+    match reply {
+        AttemptReply::Failed => Ok(Outcome::Failed(None)),
+        AttemptReply::ObjectFailed(stage) => Ok(Outcome::Failed(Some(stage))),
+        _ => Err(Error::Child),
+    }
+}
+
+fn exchange<'a>(
+    claim: &Admission,
+    entry: &'a Entry<'a>,
+    python: &Path,
+    started: Instant,
+    timing: Preparation<'_>,
+    io: ObjectIo<'a>,
+    stages: Vec<OwnedFd>,
+) -> Result<AttemptReply> {
+    timing.check()?;
+    let request = Request {
+        version: 1,
+        source: entry.source,
+        task: &entry.task.name,
+        inputs: BTreeMap::new(),
+        object_io: Some(io),
+        artifacts: false,
+        materialization_assets: &[],
+        requested_asset: None,
+        requested_assets: None,
+        completed_empty: false,
+        empty_asset: None,
+    };
+    let launch = child::Launch::Direct(python);
+    let reply = match timing {
+        Preparation::Legacy(_) => {
+            child::run_launched(launch, &request, stages, started, claim.lease_until_ms)
+        }
+        Preparation::Renewing(watch) => child::run_renewed(launch, &request, stages, watch),
+    }?;
+    timing.check()?;
+    Ok(reply)
+}

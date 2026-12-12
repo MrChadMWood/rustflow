@@ -102,7 +102,7 @@ def _print_task_summary(report, heading):
     print(f"{heading}: {len(report['tasks'])} tasks")
     for task in report["tasks"]:
         notes = [
-            f"{parameter} <- {upstream}.result"
+            f"{parameter} <- {upstream}.{task.get('input_slots', {}).get(parameter, 'result')}"
             for parameter, upstream in task["inputs"].items()
         ]
         if task.get("after"):

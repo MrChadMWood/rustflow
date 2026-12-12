@@ -277,6 +277,49 @@ Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, custom codecs, prospective object `explain`, linked execution, or shared storage.
 PostgreSQL placed JSON byte restoration does not restore the database.
 
+### Pass one slot from two named JSON outputs on SQLite
+
+An unconfigured local SQLite Python run can have one producer with two
+required named JSON v1 outputs and one scalar consumer of exactly one slot:
+
+```python
+from flow_sdk.local import task
+
+@task(outputs={
+    "label": {"id": "json", "max_bytes": 64},
+    "values": {"id": "json", "max_bytes": 256},
+})
+def producer():
+    return {"label": "sample", "values": [19, 23]}
+
+@task(inputs={"payload": {"task": "producer", "output": "values"}})
+def consumer(payload):
+    return sum(payload)
+```
+
+```sh
+flow run dag.py --db named.sqlite --artifact-root /absolute/private/cas
+flow inspect --db named.sqlite
+flow resume dag.py --db named.sqlite --artifact-root /absolute/private/cas
+```
+
+The SDK equivalents are `flow_sdk.local.run`, `inspect`, and `resume`. The
+producer must return a dictionary with exactly the two declared keys. The
+per-slot `max_bytes` limits bound independently encoded objects (64 MiB total
+for the pair). A wrong key set, encoding error, or over-limit output has no
+successful named receipt. Native acceptance verifies the pair under one
+attempt fence and publishes both references in one transaction.
+
+`inspect` reports both artifacts and their retained codecs under
+`tasks.producer.named_outputs` without loading source or opening the artifact
+store. `resume` requires the original source and artifact root. A pending
+consumer receives only the selected slot from the original producer receipt;
+missing or corrupt selected bytes refuse before replacement workers register.
+Accepted producers are not repeated, and uncertain dispatched work stays held.
+With one worker, `--max-attempts 1` can stop after producer acceptance for an
+explicit continuation. YAML, PostgreSQL, placement, linked selection,
+database restore, and `artifact-restore` are outside this named-pair route.
+
 ### Bounded local bytes on SQLite
 
 Opt in with `--artifact-root PATH` (SDK `artifact_root=...`). Use a trusted,

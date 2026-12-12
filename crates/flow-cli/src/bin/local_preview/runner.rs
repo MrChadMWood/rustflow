@@ -49,6 +49,8 @@ mod lease;
 pub(crate) mod mapped;
 #[path = "materialize.rs"]
 mod materialize;
+#[path = "named.rs"]
+mod named;
 #[path = "object_io.rs"]
 mod object_io;
 #[cfg(feature = "operator-shared-worker")]
@@ -1258,7 +1260,7 @@ fn command() -> Result<u8> {
             expected_incarnation,
         } => {
             let input = io::stdin().lock();
-            let plan = if matches!(mode, Mode::Run | Mode::Resume) && !stop_after_attempt {
+            let plan = if matches!(mode, Mode::Run | Mode::Resume) {
                 match backend {
                     Backend::Sqlite(_) => Plan::read_ordinary_sqlite(input)?,
                     Backend::Postgres if artifact_root.is_none() => {
@@ -1276,7 +1278,8 @@ fn command() -> Result<u8> {
                 return Err(Error::Contract);
             }
             if (plan.has_objects() && artifact_root.is_none())
-                || (stop_after_attempt && (!plan.has_objects() || workers != 1 || pg_local_json))
+                || (stop_after_attempt
+                    && (!(plan.has_objects() || plan.has_named()) || workers != 1 || pg_local_json))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
                         || !plan.is_json_object_plan()
@@ -1297,7 +1300,7 @@ fn command() -> Result<u8> {
             if plan.has_deadlines() && artifact_root.is_some() {
                 return Err(Error::Contract);
             }
-            if environment.is_some() && plan.placement.is_some() {
+            if environment.is_some() && (plan.placement.is_some() || plan.has_named()) {
                 return Err(Error::Usage);
             }
             if plan.repair_source.is_some() {
@@ -1931,48 +1934,57 @@ where
                     .iter()
                     .all(|task| task.invocation.loss_policy == LossPolicy::Hold))
             .then(|| graph.input_bindings());
-            match (mode, graph.deferral_root()) {
-                (Mode::Run, _) => store.submit_local_preview_plan(
-                    &tasks,
-                    environment,
-                    &all_done,
-                    &deadlines,
-                    graph.objects.as_ref(),
-                    inputs.as_ref(),
-                )?,
-                (Mode::Resume, Some(id)) => {
-                    let sqlite = store.deferral_store()?;
-                    sqlite
-                        .verify_local_preview_deferral_plan(&tasks, &deadlines, id)
-                        .map_err(|_| Error::ResumeMismatch)?;
-                    if !sqlite.local_preview_deferral_work(id)?.has_work {
-                        return Ok(u8::from(!report_run(&store, None)?));
+            if let Some(named) = &graph.named {
+                named.bind(&mut store, mode, graph, cas.ok_or(Error::Artifact)?)?;
+            } else {
+                match (mode, graph.deferral_root()) {
+                    (Mode::Run, _) => store.submit_local_preview_plan(
+                        &tasks,
+                        environment,
+                        &all_done,
+                        &deadlines,
+                        graph.objects.as_ref(),
+                        inputs.as_ref(),
+                    )?,
+                    (Mode::Resume, Some(id)) => {
+                        let sqlite = store.sqlite()?;
+                        sqlite
+                            .verify_local_preview_deferral_plan(&tasks, &deadlines, id)
+                            .map_err(|_| Error::ResumeMismatch)?;
+                        if !sqlite.local_preview_deferral_work(id)?.has_work {
+                            return Ok(u8::from(!report_run(&store, None)?));
+                        }
                     }
+                    (Mode::Resume, None) => {
+                        let object_snapshot = store
+                            .verify_local_preview_plan(
+                                &tasks,
+                                &all_done,
+                                &deadlines,
+                                graph.objects.as_ref(),
+                                inputs.as_ref(),
+                            )
+                            .map_err(|_| Error::ResumeMismatch)?;
+                        if let Some(snapshot) = object_snapshot {
+                            preflight_objects(
+                                graph,
+                                &snapshot,
+                                cas,
+                                ObjectPreflight::NeverDispatched,
+                            )?;
+                        } else if cas.is_some() && graph.objects.is_none() {
+                            preflight_artifacts(&store.snapshot()?, graph, cas)?;
+                        }
+                        // Deadline plans are unconfigured scalar SQLite. If the
+                        // verified plan has neither ready work nor a dispatch to
+                        // supervise or recover, do not open writable connections
+                        // or register workers just to report from the reader.
+                        if !deadlines.is_empty() && !store.has_work(&BTreeSet::new())? {
+                            return Ok(u8::from(!report_run(&store, None)?));
+                        }
+                    }
+                    (Mode::LinkedResume, _) => return Err(Error::Usage),
                 }
-                (Mode::Resume, None) => {
-                    let object_snapshot = store
-                        .verify_local_preview_plan(
-                            &tasks,
-                            &all_done,
-                            &deadlines,
-                            graph.objects.as_ref(),
-                            inputs.as_ref(),
-                        )
-                        .map_err(|_| Error::ResumeMismatch)?;
-                    if let Some(snapshot) = object_snapshot {
-                        preflight_objects(graph, &snapshot, cas, ObjectPreflight::NeverDispatched)?;
-                    } else if cas.is_some() && graph.objects.is_none() {
-                        preflight_artifacts(&store.snapshot()?, graph, cas)?;
-                    }
-                    // Deadline plans are unconfigured scalar SQLite. If the
-                    // verified plan has neither ready work nor a dispatch to
-                    // supervise or recover, do not open writable connections
-                    // or register workers just to report from the reader.
-                    if !deadlines.is_empty() && !store.has_work(&BTreeSet::new())? {
-                        return Ok(u8::from(!report_run(&store, None)?));
-                    }
-                }
-                (Mode::LinkedResume, _) => return Err(Error::Usage),
             }
             Workers::Unconfigured(workers)
         }
@@ -2052,7 +2064,9 @@ where
     let deferral = graph.deferral_root();
     let renewable = S::ORDINARY_RENEWAL
         && deferral.is_none()
-        && (graph.objects.is_some() || (!configured && link.is_none() && !graph.artifacts));
+        && (graph.objects.is_some()
+            || graph.named.is_some()
+            || (!configured && link.is_none() && !graph.artifacts));
     let worker_error = run_worker_cohort(
         workers.members(),
         |worker, stop| {
@@ -2071,7 +2085,7 @@ where
         },
         |_| true,
     );
-    if (configured || graph.objects.is_some() || deferral.is_some())
+    if (configured || graph.objects.is_some() || graph.named.is_some() || deferral.is_some())
         && let Some(cause) = worker_error
     {
         // The cohort stopped on an uncertain exchange or authority failure.
@@ -2080,9 +2094,7 @@ where
     }
     if let Some(id) = deferral {
         return Ok(u8::from(!report(
-            store
-                .deferral_store()?
-                .local_preview_deferral_snapshot(id)?,
+            store.sqlite()?.local_preview_deferral_snapshot(id)?,
             None,
             store.local_preview_placement_revision()?,
         )?));
@@ -2225,6 +2237,7 @@ struct Entry<'a> {
 struct Graph<'a> {
     artifacts: bool,
     objects: Option<ObjectPlan>,
+    named: Option<named::Graph>,
     stop_after_attempt: bool,
     entries: Vec<Entry<'a>>,
     by_name: BTreeMap<&'a str, usize>,
@@ -2297,9 +2310,14 @@ impl<'a> Graph<'a> {
                 retained_objects: BTreeMap::new(),
             });
         }
+        let named = plan
+            .has_named()
+            .then(|| named::Graph::build(plan, &mut entries, &by_name))
+            .transpose()?;
         Ok(Self {
             artifacts: plan.artifacts,
             objects,
+            named,
             stop_after_attempt: false,
             entries,
             by_name,
@@ -2418,6 +2436,7 @@ impl<'a> Graph<'a> {
         Ok(Self {
             artifacts: self.artifacts,
             objects: link.objects.clone(),
+            named: None,
             stop_after_attempt: false,
             entries,
             by_name,
@@ -2664,7 +2683,7 @@ where
         id: &InvocationId,
     ) -> Result<flow_store::native_task::local_preview::DeferralWork> {
         match self {
-            Self::Standard(store) => Ok(store.deferral_store()?.local_preview_deferral_work(id)?),
+            Self::Standard(store) => Ok(store.sqlite()?.local_preview_deferral_work(id)?),
             Self::Postgres(worker) => worker.deferral_work(id),
         }
     }
@@ -2677,9 +2696,11 @@ where
         revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
         match self {
-            Self::Standard(store) => Ok(store
-                .deferral_store_mut()?
-                .claim_deferred_ordinary_preview(id, worker, child::LEASE_MS)?),
+            Self::Standard(store) => Ok(store.sqlite_mut()?.claim_deferred_ordinary_preview(
+                id,
+                worker,
+                child::LEASE_MS,
+            )?),
             Self::Postgres(store) => store.claim_continuation(id, worker, started, revision),
         }
     }
@@ -2694,7 +2715,7 @@ where
         timing.check()?;
         match self {
             Self::Standard(store) => store
-                .deferral_store_mut()?
+                .sqlite_mut()?
                 .defer_ordinary_preview(fence, delay_ms, bytes)
                 .map(|_| ())
                 .map_err(|_| Error::CompletionUnknown),
@@ -2783,10 +2804,14 @@ where
             offline_only,
         ),
     };
-    let managed = graph.objects.is_some();
+    let managed = graph.objects.is_some() || graph.named.is_some();
     let postgres = matches!(store, WorkerDb::Postgres(_));
     let renewable = control.is_some() || postgres;
     let deferral = graph.deferral_root();
+    let named_revision = graph
+        .named
+        .as_ref()
+        .map(|_| graph.entries[0].invocation.id.revision.as_str());
     let stop_on_error = revision.is_some() || managed || renewable || deferral.is_some();
     let mut exchange_error = None;
     loop {
@@ -2807,7 +2832,16 @@ where
         let deferred_graph_has_work = cut.as_ref().map(|cut| cut.has_work);
         let ready = match cut {
             Some(cut) => cut.ordinary,
-            None => store.ready()?,
+            None => match (named_revision, &store) {
+                (Some(revision), WorkerDb::Standard(store)) => {
+                    store
+                        .sqlite()?
+                        .local_named_ready(revision, MAX_TASKS)?
+                        .ready
+                }
+                (Some(_), _) => return Err(Error::Contract),
+                (None, _) => store.ready()?,
+            },
         };
         let mut ran = false;
         for id in ready.into_iter().chain(continuation.cloned()) {
@@ -2828,98 +2862,120 @@ where
                 continue;
             }
             let started = Instant::now();
-            let claimed = if continuation == Some(&id) {
-                store
-                    .claim_continuation(&id, &worker, started, revision)
-                    .map(|claim| claim.map(|(claim, bytes)| (claim, Some(bytes))))
-            } else {
-                store
-                    .claim(&id, &worker, started, revision)
-                    .map(|claim| claim.map(|claim| (claim, None)))
-            };
-            let (claim, checkpoint) = match claimed {
-                Ok(Some(claim)) => claim,
-                Ok(None) => continue,
-                Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
-                    if revision.is_some()
-                        && store.local_preview_placement_revision()? != revision =>
-                {
-                    return Ok(exchange_error);
-                }
-                Err(error) => return Err(error),
-            };
-            let phase = deferral
-                .map(|_| authored_deferral::phase(entry, &claim, checkpoint))
-                .transpose()?;
-            ran = true;
-            let prepare = |timing: Preparation<'_>| {
-                if let Some(phase) = &phase {
-                    return authored_deferral::execute(
-                        &store, python, entry, &claim, phase, timing,
-                    );
-                }
-                execute(
-                    &store,
-                    child::Launch::Direct(python),
-                    entry,
-                    &claim,
-                    timing,
-                    cas,
-                    graph.objects.as_ref(),
-                )
-            };
-            let prepare = |timing: Preparation<'_>| {
-                let result = prepare(timing)?;
-                let artifact = matches!(
-                    &result,
-                    AttemptResult::Finished(ReturnValue::Artifact(_), _)
-                );
-                Ok((result, artifact))
-            };
-            let prepared = match &store {
-                WorkerDb::Standard(_) => prepare_attempt(
+            let result = if let Some(named) = &graph.named {
+                let WorkerDb::Standard(store) = &mut store else {
+                    return Err(Error::Contract);
+                };
+                let sqlite = store.sqlite_mut()?;
+                let Some(attempt) = named.claim(sqlite, entry, &worker)? else {
+                    continue;
+                };
+                ran = true;
+                named.execute(
+                    attempt,
+                    sqlite,
                     control.as_mut(),
-                    &claim,
+                    entry,
+                    (python, cas.ok_or(Error::Artifact)?),
                     started,
-                    entry.task.deadline_at_ms,
-                    prepare,
-                ),
-                WorkerDb::Postgres(worker) => {
-                    worker.supervise(&claim, started, entry.task.deadline_at_ms, stop, prepare)
-                }
-            };
-            let result = match prepared {
-                Ok((AttemptResult::Deferred { delay_ms, bytes }, timing)) => {
-                    store.defer(&claim.fence, delay_ms, &bytes, timing)
-                }
-                Ok((result, timing)) => {
-                    let retry = if matches!(&result, AttemptResult::Retryable) {
-                        timing.check().and_then(|()| {
-                            store
-                                .record_preview_retry(&claim.fence, timing)
-                                .map_err(|error| timing.unconfirmed(error))
-                        })
-                    } else {
-                        Ok(false)
-                    };
-                    match retry {
-                        Ok(true) => Ok(()),
-                        Ok(false) => {
-                            let (value, stage, limit) = match result {
-                                AttemptResult::Finished(value, limit) => (Some(value), None, limit),
-                                AttemptResult::Failed(stage) => (None, stage, None),
-                                AttemptResult::Retryable => (None, None, None),
-                                AttemptResult::Deferred { .. } => return Err(Error::Contract),
-                            };
-                            finish(&mut store, &claim, value, stage, cas, limit, timing).map(|_| ())
-                        }
-                        Err(error) if renewable => Err(error),
-                        // Legacy callers also must not cancel an unconfirmed
-                        // retry record by invocation.
-                        Err(error) => return Err(error),
+                )
+            } else {
+                let claimed = if continuation == Some(&id) {
+                    store
+                        .claim_continuation(&id, &worker, started, revision)
+                        .map(|claim| claim.map(|(claim, bytes)| (claim, Some(bytes))))
+                } else {
+                    store
+                        .claim(&id, &worker, started, revision)
+                        .map(|claim| claim.map(|claim| (claim, None)))
+                };
+                let (claim, checkpoint) = match claimed {
+                    Ok(Some(claim)) => claim,
+                    Ok(None) => continue,
+                    Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+                        if revision.is_some()
+                            && store.local_preview_placement_revision()? != revision =>
+                    {
+                        return Ok(exchange_error);
                     }
+                    Err(error) => return Err(error),
+                };
+                let phase = deferral
+                    .map(|_| authored_deferral::phase(entry, &claim, checkpoint))
+                    .transpose()?;
+                ran = true;
+                let prepare = |timing: Preparation<'_>| {
+                    if let Some(phase) = &phase {
+                        return authored_deferral::execute(
+                            &store, python, entry, &claim, phase, timing,
+                        );
+                    }
+                    execute(
+                        &store,
+                        child::Launch::Direct(python),
+                        entry,
+                        &claim,
+                        timing,
+                        cas,
+                        graph.objects.as_ref(),
+                    )
+                };
+                let prepare = |timing: Preparation<'_>| {
+                    let result = prepare(timing)?;
+                    let artifact = matches!(
+                        &result,
+                        AttemptResult::Finished(ReturnValue::Artifact(_), _)
+                    );
+                    Ok((result, artifact))
+                };
+                let prepared = match &store {
+                    WorkerDb::Standard(_) => prepare_attempt(
+                        control.as_mut(),
+                        &claim,
+                        started,
+                        entry.task.deadline_at_ms,
+                        prepare,
+                    ),
+                    WorkerDb::Postgres(worker) => {
+                        worker.supervise(&claim, started, entry.task.deadline_at_ms, stop, prepare)
+                    }
+                };
+                match prepared {
+                    Ok((AttemptResult::Deferred { delay_ms, bytes }, timing)) => {
+                        store.defer(&claim.fence, delay_ms, &bytes, timing)
+                    }
+                    Ok((result, timing)) => {
+                        let retry = if matches!(&result, AttemptResult::Retryable) {
+                            timing.check().and_then(|()| {
+                                store
+                                    .record_preview_retry(&claim.fence, timing)
+                                    .map_err(|error| timing.unconfirmed(error))
+                            })
+                        } else {
+                            Ok(false)
+                        };
+                        match retry {
+                            Ok(true) => Ok(()),
+                            Ok(false) => {
+                                let (value, stage, limit) = match result {
+                                    AttemptResult::Finished(value, limit) => {
+                                        (Some(value), None, limit)
+                                    }
+                                    AttemptResult::Failed(stage) => (None, stage, None),
+                                    AttemptResult::Retryable => (None, None, None),
+                                    AttemptResult::Deferred { .. } => return Err(Error::Contract),
+                                };
+                                finish(&mut store, &claim, value, stage, cas, limit, timing)
+                                    .map(|_| ())
+                            }
+                            Err(error) if renewable => Err(error),
+                            // Legacy callers also must not cancel an unconfirmed
+                            // retry record by invocation.
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
             };
             if let Err(error) = result {
                 if postgres {
@@ -2964,7 +3020,13 @@ where
         if !ran {
             let has_work = match deferred_graph_has_work {
                 Some(has_work) => has_work,
-                None => store.has_work(offline_only)?,
+                None => match (named_revision, &mut store) {
+                    (Some(revision), WorkerDb::Standard(store)) => {
+                        store.sqlite()?.local_named_has_work(revision)?
+                    }
+                    (Some(_), _) => return Err(Error::Contract),
+                    (None, store) => store.has_work(offline_only)?,
+                },
             };
             if !has_work {
                 return Ok(exchange_error);
@@ -3262,6 +3324,7 @@ fn stage_and_exchange<'a>(
         inputs,
         object_io: objects.map(|_| wire::ObjectIo {
             inputs: files,
+            outputs: BTreeMap::new(),
             output: output.as_ref().map(|(_, codec)| wire::ObjectFile {
                 slot: output_slot,
                 size: None,
@@ -3455,13 +3518,24 @@ impl Publication {
         bundle: Option<&ResultBundle>,
         response: Result<flow_model::native_task::Receipt>,
     ) -> Result<()> {
+        self.confirm_exact(completion, response, || {
+            store.retains_original(completion, bundle)
+        })
+    }
+
+    fn confirm_exact(
+        self,
+        completion: &Completion,
+        response: Result<flow_model::native_task::Receipt>,
+        retained: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let error = match response {
             Ok(receipt) if receipt.completion == *completion => return Ok(()),
             Ok(_) => Error::Native,
             Err(error) => error,
         };
         let error = self.unconfirmed(error);
-        if matches!(error, Error::CompletionUnknown) && store.retains_original(completion, bundle) {
+        if matches!(error, Error::CompletionUnknown) && retained() {
             return Ok(());
         }
         // Absence, mismatch, or an unreadable store never proves that the
@@ -3732,9 +3806,18 @@ enum Outcome {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ReportReturn {
-    Scalar { value: Scalar },
-    Bytes { artifact: serde_json::Value },
-    Object { object: ReportObject },
+    Scalar {
+        value: Scalar,
+    },
+    Bytes {
+        artifact: serde_json::Value,
+    },
+    Object {
+        object: ReportObject,
+    },
+    Named {
+        named_outputs: BTreeMap<String, ReportObject>,
+    },
 }
 
 #[derive(Serialize)]
@@ -3779,6 +3862,30 @@ fn report(
             },
             // The ordinary report has no representation for a private named return.
             TaskState::NamedSucceeded { .. } => return Err(Error::Contract),
+            TaskState::StockNamedSucceeded {
+                worker,
+                bundle,
+                contract,
+            } => Outcome::Succeeded {
+                worker,
+                returned: ReportReturn::Named {
+                    named_outputs: bundle
+                        .proposal()
+                        .slots()
+                        .iter()
+                        .map(|(name, reference)| {
+                            let codec = contract.slots().get(name).ok_or(Error::Native)?.clone();
+                            Ok((
+                                name.clone(),
+                                ReportObject {
+                                    artifact: reference.to_value(),
+                                    codec,
+                                },
+                            ))
+                        })
+                        .collect::<Result<_>>()?,
+                },
+            },
             TaskState::ObjectSucceeded {
                 worker,
                 bundle,

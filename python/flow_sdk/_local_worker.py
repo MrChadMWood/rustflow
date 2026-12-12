@@ -128,20 +128,26 @@ def _object_staging(message, inputs, name, tasks, stages):
     options = tasks.get(name)
     if options is None:
         raise ValueError("worker task does not match local plan")
-    expected_inputs = {
-        parameter: tasks[producer]["output_codec"]
-        for parameter, producer in options["inputs"].items()
-        if "output_codec" in tasks[producer]
-    }
+    expected_inputs = {}
+    for parameter, producer in options["inputs"].items():
+        if parameter in options.get("input_slots", {}):
+            expected_inputs[parameter] = tasks[producer]["named_outputs"][options["input_slots"][parameter]]
+        elif "output_codec" in tasks[producer]:
+            expected_inputs[parameter] = tasks[producer]["output_codec"]
     expected_output = options.get("output_codec")
-    fields = {"inputs", "output"} if expected_output is not None else {"inputs"}
+    named = options.get("named_outputs", {})
+    fields = {"inputs"}
+    if expected_output is not None:
+        fields.add("output")
+    if named:
+        fields.add("outputs")
     if type(message) is not dict or message.keys() != fields:
         raise ValueError("invalid object worker request")
     handles = message["inputs"]
     if (
         type(handles) is not dict or handles.keys() != expected_inputs.keys()
         or len(handles) > _INPUT_LIMIT
-        or len(stages.fds) != len(handles) + (expected_output is not None)
+        or len(stages.fds) != len(handles) + (expected_output is not None) + len(named)
         or inputs.keys() & handles.keys()
         or (inputs.keys() | handles.keys()) != options["inputs"].keys()
     ):
@@ -151,6 +157,19 @@ def _object_staging(message, inputs, name, tasks, stages):
     if expected_output is not None:
         slot = len(handles)
         _local_object.handle(message["output"], expected_output, slot, stages.fds[slot], output=True)
+    if named:
+        handles = message["outputs"]
+        if type(handles) is not dict or handles.keys() != named.keys():
+            raise ValueError("named stages do not match the declared outputs")
+        identities = set()
+        for slot, output in enumerate(sorted(named)):
+            fd = stages.fds[slot]
+            _local_object.handle(handles[output], named[output], slot, fd, output=True)
+            info = os.fstat(fd)
+            identity = (info.st_dev, info.st_ino)
+            if identity in identities:
+                raise ValueError("named outputs need independent stages")
+            identities.add(identity)
     return message
 
 
@@ -625,11 +644,12 @@ def _execute(
         reply = cooperative_return(value)
         if reply is not None:
             return reply
-    if admitted_outputs is not None:
-        if type(value) is not dict or value.keys() != admitted_outputs.keys():
+    named_outputs = admitted_outputs if admitted_outputs is not None else (object_io or {}).get("outputs")
+    if named_outputs is not None:
+        if type(value) is not dict or value.keys() != named_outputs.keys():
             return {"version": 1, "status": "failed"}
         sizes = {}
-        for name, staged in sorted(admitted_outputs.items()):
+        for name, staged in sorted(named_outputs.items()):
             slot = staged["slot"]
             try:
                 result = _local_object.encode(staged, stages.open(slot, output=True), value[name])
@@ -640,7 +660,9 @@ def _execute(
             if type(result) is str:
                 return {"version": 1, "status": "object_failed", "stage": result}
             sizes[name] = result
-        return {"version": 1, "status": "object", "size": sizes}
+        if admitted_outputs is not None:
+            return {"version": 1, "status": "object", "size": sizes}
+        return {"version": 1, "status": "named_objects", "sizes": sizes}
     if object_io is not None and "output" in object_io:
         staged = object_io["output"]
         slot = staged["slot"]

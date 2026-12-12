@@ -470,7 +470,9 @@ is not the reviewed named port.
 This is **not** an installed dispatch route. The installed ordinary YAML
 frontend still accepts `{task: producer, output: result}` as a task-only
 binding with undecorated functions, and refuses named slots and `outputs`
-declarations before producing a runnable plan. The ordinary single `result`
+declarations before producing a runnable plan. The stock
+[named-pair SQLite route](../../runbooks/local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite)
+uses static Python declarations. The ordinary single `result`
 can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
 with `output_codec`. YAML lowers the normalized codec descriptor to the
 existing Python declaration and shares the ordinary object plan, dispatch,

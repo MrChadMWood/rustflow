@@ -22,6 +22,7 @@ from types import CodeType
 import warnings
 
 from ._local_object import descriptor as _codec_descriptor
+from ._local_object import MAX_BYTES as _OBJECT_BYTES
 
 __all__ = [
     "COMPLETED_EMPTY",
@@ -274,6 +275,7 @@ def task(
     assets=None,
     subsettable=False,
     output_codec=_OBJECT_OMITTED,
+    outputs=None,
     semantic_yield=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
@@ -330,6 +332,10 @@ def task(
     ``encode(value, file, version)`` and ``decode(file, version)``. Use pickle
     and custom codecs only with trusted code and object stores. A task body
     can opt into retry; codec and storage failures do not schedule retries.
+
+    For one unconfigured SQLite Python pair, declare two required JSON v1
+    ``outputs`` with separate byte limits. The scalar consumer binds its one
+    keyword as ``inputs={"value": {"task": "producer", "output": "slot"}}``.
     """
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
@@ -409,14 +415,14 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
         if (
             option not in (
                 "inputs", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
-                "assets", "subsettable", "output_codec",
+                "assets", "subsettable", "output_codec", "outputs",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
                 "@task accepts only inputs, retry, loss_policy, deadline_at_ms, after, "
-                "trigger_rule, assets, subsettable and output_codec, each at most once",
+                "trigger_rule, assets, subsettable, output_codec and outputs, each at most once",
             )
         seen.add(option)
         if option == "loss_policy":
@@ -452,9 +458,14 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
             continue
         if not isinstance(value, ast.Dict):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
-        options[option] = (
-            _task_inputs(value) if option == "inputs" else _task_retry(value)
-        )
+        if option == "inputs":
+            options["inputs"], slots = _task_inputs(value)
+            if slots:
+                options["input_slots"] = slots
+        elif option == "outputs":
+            options["named_outputs"] = _named_outputs(value)
+        else:
+            options["retry"] = _task_retry(value)
     if {"loss_policy", "retry"} <= seen:
         raise _declaration_error(node, "loss_policy and retry cannot be declared on the same task")
     if {"loss_policy", "deadline_at_ms"} <= seen:
@@ -527,24 +538,50 @@ def _task_assets(value):
 
 def _task_inputs(mapping):
     bindings = {}
+    slots = {}
     for key, value in zip(mapping.keys, mapping.values):
-        if not (
-            isinstance(key, ast.Constant)
-            and _identifier(key.value)
-            and isinstance(value, ast.Constant)
-            and _identifier(value.value)
-        ):
+        if not isinstance(key, ast.Constant) or not _identifier(key.value):
             raise _declaration_error(
                 mapping, "inputs must map parameter names to task names"
             )
         if key.value in bindings:
             raise _declaration_error(mapping, "duplicate input parameter")
-        bindings[key.value] = value.value
+        if isinstance(value, ast.Dict):
+            fields = {}
+            for field, member in zip(value.keys, value.values):
+                if (not isinstance(field, ast.Constant) or field.value not in ("task", "output")
+                        or field.value in fields or not isinstance(member, ast.Constant)
+                        or not _identifier(member.value)):
+                    raise _declaration_error(value, "named input requires literal task and output")
+                fields[field.value] = member.value
+            if fields.keys() != {"task", "output"}:
+                raise _declaration_error(value, "named input requires literal task and output")
+            bindings[key.value] = fields["task"]
+            slots[key.value] = fields["output"]
+        elif isinstance(value, ast.Constant) and _identifier(value.value):
+            bindings[key.value] = value.value
+        else:
+            raise _declaration_error(mapping, "inputs must map parameter names to task names")
         if len(bindings) > _INPUT_LIMIT:
             raise _declaration_error(
                 mapping, "at most 64 inputs per task are supported"
             )
-    return bindings
+    return bindings, slots
+
+
+def _named_outputs(mapping):
+    outputs = {}
+    for key, value in zip(mapping.keys, mapping.values):
+        if (not isinstance(key, ast.Constant) or not _identifier(key.value)
+                or key.value == "result" or key.value in outputs):
+            raise _declaration_error(mapping, "outputs needs two distinct named slots")
+        codec = _task_codec(value)
+        if codec["id"] != "json":
+            raise _declaration_error(value, "named outputs require built-in JSON v1")
+        outputs[key.value] = codec
+    if len(outputs) != 2 or sum(codec["max_bytes"] for codec in outputs.values()) > _OBJECT_BYTES:
+        raise _declaration_error(mapping, "outputs needs two required JSON slots sharing a 64 MiB budget")
+    return outputs
 
 
 def _task_retry(mapping):
@@ -782,6 +819,8 @@ def _plan(
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
+    if _has_named(tasks.values()):
+        _validate_named_pair(tasks)
     if any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
             not options.keys().isdisjoint(
@@ -1282,7 +1321,28 @@ def _task_entries(tasks):
 
 
 def _has_objects(tasks):
-    return any("output_codec" in entry for entry in tasks)
+    return any("output_codec" in entry or "named_outputs" in entry for entry in tasks)
+
+
+def _has_named(tasks):
+    return any("named_outputs" in entry or "input_slots" in entry for entry in tasks)
+
+
+def _validate_named_pair(tasks):
+    producers = [name for name, task in tasks.items() if "named_outputs" in task]
+    message = "named outputs require one producer and one scalar consumer selecting one exact slot"
+    if len(tasks) != 2 or len(producers) != 1:
+        raise ValueError(message)
+    producer = producers[0]
+    consumer, = tasks.keys() - {producer}
+    root, sink = tasks[producer], tasks[consumer]
+    if (root.keys() != {"inputs", "named_outputs"} or root["inputs"]
+            or sink.keys() != {"inputs", "input_slots"} or len(sink["inputs"]) != 1
+            or sink["inputs"].keys() != sink["input_slots"].keys()):
+        raise ValueError(message)
+    parameter, = sink["inputs"]
+    if sink["inputs"][parameter] != producer or sink["input_slots"][parameter] not in root["named_outputs"]:
+        raise ValueError(message)
 
 
 def _reject_objects(tasks):
@@ -1538,6 +1598,10 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
+    if _has_named(plan["tasks"]) and (
+        not unconfigured_object_sqlite or config is not None or yaml is not None
+    ):
+        raise ValueError("named outputs require unconfigured SQLite Python run or resume with an artifact root")
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
@@ -1586,7 +1650,13 @@ def _execution_request(
         # Keep the original plan intact; native preflight checks the proposed edit.
         plan["repair_source"] = _read_source(repair_source)
     frame = _encode(plan)
-    return _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers), frame
+    args = _execution_args(command, [*arguments, *artifact_args, *attempt_args], workers)
+    if command == "run" and not postgres and placement is None and not _has_named(plan["tasks"]):
+        report = environment()
+        if not _valid_environment(report):
+            raise LocalCommandError("cannot collect a usable launch environment report")
+        args.extend(("--environment-json", _encode(report).decode("ascii")))
+    return args, frame
 
 
 def _run_request(
@@ -1666,11 +1736,6 @@ def _run_request(
     )
     if expected_incarnation is not None:
         args.extend(("--expect-incarnation", expected_incarnation))
-    elif command == "run" and not postgres and placement is None:
-        report = environment()
-        if not _valid_environment(report):
-            raise LocalCommandError("cannot collect a usable launch environment report")
-        args.extend(("--environment-json", _encode(report).decode("ascii")))
     return args, frame
 
 
@@ -2200,6 +2265,7 @@ def _report(
     allow_placement=False,
     allow_objects=False,
     json_objects_only=False,
+    allow_named=False,
 ):
     if result.returncode not in ((0, 1) if running else (0,)):
         raise LocalCommandError(
@@ -2248,6 +2314,9 @@ def _report(
             task_fields.update(("object", "stage"))
         if linked_codecs:
             task_fields.discard("artifact")
+        if allow_named and fields == {"version", "tasks"}:
+            task_fields.add("named_outputs")
+        named = False
         deferred = False
         for name, info in tasks.items():
             if (
@@ -2279,7 +2348,7 @@ def _report(
                 raise ValueError
             if "worker" in info and type(info["worker"]) is not str:
                 raise ValueError
-            result_fields = info.keys() & {"value", "artifact", "object"}
+            result_fields = info.keys() & {"value", "artifact", "object", "named_outputs"}
             if len(result_fields) != int(status == "succeeded"):
                 raise ValueError
             if linked_codecs and status == "succeeded" and (name in linked_codecs) != ("object" in result_fields):
@@ -2300,6 +2369,18 @@ def _report(
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
                 ):
                     raise ValueError
+            if "named_outputs" in result_fields:
+                outputs = info["named_outputs"]
+                if (named or len(tasks) != 2 or info.keys() != {"status", "worker", "named_outputs"}
+                        or type(outputs) is not dict or len(outputs) != 2
+                        or any(not _identifier(slot) or slot == "result" for slot in outputs)
+                        or sum(_check_object_reference(obj, json_only=True)["max_bytes"]
+                               for obj in outputs.values()) > _OBJECT_BYTES):
+                    raise ValueError
+                if any(other.keys() & {"artifact", "object", "named_outputs"}
+                       for task, other in tasks.items() if task != name and type(other) is dict):
+                    raise ValueError
+                named = True
             if "stage" in info and (
                 status != "failed" or info.keys() != {"status", "worker", "stage"}
                 or info["stage"] not in _OBJECT_FAILURE_STAGES
@@ -2396,6 +2477,7 @@ def run(
         allow_placement=placement is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
+        allow_named=not postgres and placement is None and artifact_root is not None,
     )
 
 
@@ -2406,6 +2488,7 @@ def inspect(db=None, *, postgres=False):
     described by rerun(). Local artifact references are reported without
     opening the artifact store. Configured ordinary runs instead include their
     current placement_revision.
+    Stock SQLite named producers report their two retained ``named_outputs``.
     A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
     A waiting deferral reports its ``eligible_at_ms``, never checkpoint bytes.
     """
@@ -2417,6 +2500,7 @@ def inspect(db=None, *, postgres=False):
         allow_placement=True,
         allow_objects=True,
         json_objects_only=postgres,
+        allow_named=not postgres,
     )
 
 
@@ -3439,6 +3523,7 @@ def resume(
         allow_placement=placement is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
+        allow_named=not postgres and placement is None and artifact_root is not None,
     )
 
 

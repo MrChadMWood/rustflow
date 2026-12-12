@@ -296,7 +296,17 @@ fn run_with(
         None => stages.is_empty(),
         Some(io) => {
             io.inputs.len() <= MAX_STAGE_INPUTS
-                && stages.len() == io.inputs.len() + usize::from(io.output.is_some())
+                && stages.len()
+                    == io.inputs.len() + usize::from(io.output.is_some()) + io.outputs.len()
+                && (io.outputs.is_empty()
+                    || (io.outputs.len() == 2
+                        && io.inputs.is_empty()
+                        && io.output.is_none()
+                        && io
+                            .outputs
+                            .values()
+                            .enumerate()
+                            .all(|(slot, file)| file.slot == slot && file.size.is_none())))
                 && io.inputs.values().enumerate().all(|(slot, file)| {
                     file.slot == slot && file.size.is_some_and(|size| size <= file.codec.max_bytes)
                 })
@@ -321,6 +331,25 @@ fn run_with(
         live,
         pipe_limit,
     )?)? {
+        AttemptReply::NamedObjects(sizes) => {
+            let io = request.object_io.as_ref().ok_or(Error::Child)?;
+            if !sizes
+                .keys()
+                .map(String::as_str)
+                .eq(io.outputs.keys().copied())
+            {
+                return Err(Error::Child);
+            }
+            if sizes
+                .iter()
+                .any(|(slot, size)| *size > io.outputs[slot.as_str()].codec.max_bytes)
+            {
+                return Ok(AttemptReply::ObjectFailed(
+                    flow_model::ordinary_object::ObjectFailure::SizeLimit,
+                ));
+            }
+            Ok(AttemptReply::NamedObjects(sizes))
+        }
         AttemptReply::Object(size) => {
             let output = request
                 .object_io
@@ -337,7 +366,7 @@ fn run_with(
             if request.object_io.as_ref().is_some_and(|io| match stage {
                 flow_model::ordinary_object::ObjectFailure::Decode
                 | flow_model::ordinary_object::ObjectFailure::InputRead => !io.inputs.is_empty(),
-                _ => io.output.is_some(),
+                _ => io.output.is_some() || !io.outputs.is_empty(),
             }) =>
         {
             Ok(reply)
@@ -347,7 +376,7 @@ fn run_with(
             if request
                 .object_io
                 .as_ref()
-                .is_some_and(|io| io.output.is_some()) =>
+                .is_some_and(|io| io.output.is_some() || !io.outputs.is_empty()) =>
         {
             Err(Error::Child)
         }
@@ -855,6 +884,7 @@ mod tests {
                     inputs: BTreeMap::new(),
                     object_io: (mode == "missing-stages").then(|| super::super::wire::ObjectIo {
                         inputs: BTreeMap::new(),
+                        outputs: BTreeMap::new(),
                         output: Some(super::super::wire::ObjectFile {
                             slot: 0,
                             size: None,
@@ -954,6 +984,7 @@ def consumer(b, a):
             task: "consumer",
             inputs: BTreeMap::new(),
             object_io: Some(ObjectIo {
+                outputs: BTreeMap::new(),
                 inputs: BTreeMap::from([
                     (
                         "a",

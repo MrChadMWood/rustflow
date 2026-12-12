@@ -59,6 +59,18 @@ pub struct Task {
     pub inputs: BTreeMap<String, String>,
     #[serde(
         default,
+        deserialize_with = "unique_inputs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub input_slots: BTreeMap<String, String>,
+    #[serde(
+        default,
+        deserialize_with = "named_codecs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub named_outputs: BTreeMap<String, ObjectCodec>,
+    #[serde(
+        default,
         deserialize_with = "unique_after",
         skip_serializing_if = "Vec::is_empty"
     )]
@@ -229,9 +241,26 @@ fn present_loss_policy<'de, D: Deserializer<'de>>(
 fn unique_inputs<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<BTreeMap<String, String>, D::Error> {
-    struct Inputs;
-    impl<'de> de::Visitor<'de> for Inputs {
-        type Value = BTreeMap<String, String>;
+    unique_map(d, MAX_PREDECESSORS)
+}
+
+fn named_codecs<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, ObjectCodec>, D::Error> {
+    unique_map::<_, Object<ObjectCodec>>(d, 2).map(|map| {
+        map.into_iter()
+            .map(|(key, Object(codec))| (key, codec))
+            .collect()
+    })
+}
+
+fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    limit: usize,
+) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    struct Inputs<T>(usize, PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Inputs<T> {
+        type Value = BTreeMap<String, T>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a bounded input-binding map")
@@ -243,14 +272,14 @@ fn unique_inputs<'de, D: Deserializer<'de>>(
         ) -> std::result::Result<Self::Value, A::Error> {
             let mut inputs = BTreeMap::new();
             while let Some((key, value)) = map.next_entry()? {
-                if inputs.len() == MAX_PREDECESSORS || inputs.insert(key, value).is_some() {
+                if inputs.len() == self.0 || inputs.insert(key, value).is_some() {
                     return Err(de::Error::custom("invalid input bindings"));
                 }
             }
             Ok(inputs)
         }
     }
-    d.deserialize_map(Inputs)
+    d.deserialize_map(Inputs(limit, PhantomData))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -378,6 +407,31 @@ impl Plan {
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
         plan.validate_deferral(ordinary_execution)?;
+        if plan.has_named() {
+            if !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+                || !plan.artifacts
+                || plan.placement.is_some()
+                || plan.repair_source.is_some()
+                || plan.has_objects()
+                || plan.tasks.iter().any(|task| {
+                    task.retry.is_some()
+                        || task.deadline_at_ms.is_some()
+                        || task.loss_policy.is_some()
+                        || task.trigger_rule.is_some()
+                        || task.deferral.is_some()
+                        || !task.after.is_empty()
+                        || task.subsettable
+                        || !task.assets.is_empty()
+                })
+                || plan.requested_asset.is_some()
+                || plan.requested_assets.is_some()
+                || plan.completed_empty
+                || plan.empty_asset.is_some()
+            {
+                return Err(Error::Contract);
+            }
+            plan.named_pair()?;
+        }
         #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
             return Err(Error::Contract);
@@ -503,6 +557,49 @@ impl Plan {
 
     pub fn has_objects(&self) -> bool {
         self.tasks.iter().any(|task| task.output_codec.is_some())
+    }
+
+    pub fn has_named(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|task| !task.named_outputs.is_empty() || !task.input_slots.is_empty())
+    }
+
+    pub(super) fn named_pair(&self) -> Result<(&Task, &Task)> {
+        let [a, b] = self.tasks.as_slice() else {
+            return Err(Error::Contract);
+        };
+        let (producer, consumer) = if a.named_outputs.is_empty() {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        if producer.named_outputs.len() != 2
+            || !producer.inputs.is_empty()
+            || !producer.input_slots.is_empty()
+            || producer.named_outputs.iter().any(|(slot, codec)| {
+                !identifier(slot)
+                    || slot == "result"
+                    || codec.id != CodecId::Json
+                    || !codec.is_valid()
+            })
+            || producer
+                .named_outputs
+                .values()
+                .map(|codec| codec.max_bytes)
+                .sum::<u64>()
+                > flow_model::ordinary_object::MAX_OBJECT_BYTES
+            || !consumer.named_outputs.is_empty()
+            || consumer.input_slots.len() != 1
+            || consumer.inputs.len() != 1
+            || !consumer.input_slots.iter().all(|(parameter, slot)| {
+                consumer.inputs.get(parameter) == Some(&producer.name)
+                    && producer.named_outputs.contains_key(slot)
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok((producer, consumer))
     }
 
     pub fn is_json_object_plan(&self) -> bool {
@@ -771,6 +868,8 @@ pub struct ObjectIo<'a> {
     pub inputs: BTreeMap<&'a str, ObjectFile<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<ObjectFile<'a>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<&'a str, ObjectFile<'a>>,
 }
 
 #[derive(Serialize)]
@@ -790,6 +889,8 @@ struct Reply {
     stage: Option<ObjectFailure>,
     #[serde(default, deserialize_with = "present_size")]
     size: Option<u64>,
+    #[serde(default, deserialize_with = "present_sizes")]
+    sizes: Option<BTreeMap<String, u64>>,
     #[serde(default, deserialize_with = "present_value")]
     value: Option<WireValue>,
     #[serde(default, deserialize_with = "present_outputs")]
@@ -800,6 +901,11 @@ struct Reply {
     empty_asset: Option<String>,
 }
 
+fn present_sizes<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<BTreeMap<String, u64>>, D::Error> {
+    unique_map(d, 2).map(Some)
+}
 fn present_failure<'de, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<ObjectFailure>, D::Error> {
@@ -855,6 +961,7 @@ fn present_outputs<'de, D: Deserializer<'de>>(
 enum Status {
     Succeeded,
     Object,
+    NamedObjects,
     ObjectFailed,
     CompletedEmpty,
     Mixed,
@@ -872,6 +979,7 @@ fn present_value<'de, D: Deserializer<'de>>(
 pub enum AttemptReply {
     Succeeded(WireValue),
     Object(u64),
+    NamedObjects(BTreeMap<String, u64>),
     ObjectFailed(ObjectFailure),
     CompletedEmpty,
     Mixed {
@@ -890,6 +998,26 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AttemptReply> {
         return Err(Error::Child);
     }
     let Object(reply): Object<Reply> = serde_json::from_slice(bytes).map_err(|_| Error::Child)?;
+    if matches!(reply.status, Status::NamedObjects) || reply.sizes.is_some() {
+        return match (reply.status, reply.sizes) {
+            (Status::NamedObjects, Some(sizes))
+                if reply.version == 1
+                    && reply.stage.is_none()
+                    && reply.size.is_none()
+                    && reply.value.is_none()
+                    && reply.outputs.is_none()
+                    && reply.asset.is_none()
+                    && reply.empty_asset.is_none()
+                    && sizes.len() == 2
+                    && sizes
+                        .keys()
+                        .all(|name| identifier(name) && name != "result") =>
+            {
+                Ok(AttemptReply::NamedObjects(sizes))
+            }
+            _ => Err(Error::Child),
+        };
+    }
     match (reply.status, reply.size) {
         (Status::Object, Some(size)) => {
             return if reply.version == 1
