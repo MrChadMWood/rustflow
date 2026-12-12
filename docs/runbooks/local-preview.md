@@ -1803,8 +1803,8 @@ ACK readback to check the original batch before starting another export. Preserv
 and database after an unconfirmed enrollment or damaged object; there is no
 automatic rebind, overwrite, or cleanup.
 
-This path exports native outcome history only. PostgreSQL archive compaction,
-reclamation and joining the archive to a live catalog are outside its scope.
+This path exports native outcome history only. PostgreSQL archive compaction
+and reclamation are outside its scope.
 
 ### Read back one exact PostgreSQL history ACK
 
@@ -1834,13 +1834,53 @@ The command does not reserve or acknowledge anything. An error, including
 damaged or mismatched evidence does not prove rollback or authorize repeating
 the operation.
 
+### Inspect PostgreSQL archive objects after a catalog switch
+
+Use the [static PostgreSQL catalog exporter](../../web/catalog/README.md#attach-acknowledged-native-history-batches)
+to publish two consecutive archive-bearing generations to the same owner-controlled
+catalog destination, with no intervening publication. Both must use the same
+deployment incarnation and enrolled archive; each can select its own set of
+one to eight acknowledged batches.
+Keep the catalog export profile for the head. Run as the archive and catalog
+filesystem owner using the same dedicated Unix-socket SELECT-only login as
+the exporter:
+
+```sh
+flow history inspect-retention-postgres /srv/rustflow/catalog-reader.json /srv/rustflow/catalog
+```
+
+The head seals the previous root's exact pin under the publication lock. The
+command follows this pin from the current serving head; it does not search the
+generations directory. It verifies both roots and their selected catalog manifest
+copies, checks the original batch ACKs in one read-only PostgreSQL snapshot,
+and verifies the enrolled manifest and typed Parquet for each selection. The
+`rustflow.postgres-catalog-archive-retention/1` report lists `previous` and `head`,
+each with the `root` pin, selected `run`, and the `batch_id`, `catalog_copy`,
+and `archive.manifest` and `archive.parquet` pins for each selected batch.
+Root and catalog-copy paths are relative to the catalog destination; archive
+paths are relative to the enrolled archive.
+
+`HISTORY_POSTGRES_RETENTION_UNAVAILABLE` includes a first publication, a head
+without a qualifying immediate predecessor, crossed or damaged evidence, or
+an unavailable archive or PostgreSQL login. Inspection leaves the serving head
+unchanged. RustFlow workers and publishers can be stopped; PostgreSQL must
+still be available for this ACK check. A detached static view can verify its
+sealed manifest bytes. A detached `inspect-batch` can verify a separately
+retained pin and Parquet, without checking a live ACK or catalog switch.
+
+This is evidence for the selected acknowledged archive objects of that pair.
+It does not verify catalog pages, pending exports, actual reader access,
+complete archive coverage or a retention window, and grants no deletion
+authority.
+
 ### Inspect one detached history batch
 
 Keep the `manifest` pin (`path`, `sha256`, `size`) from an acknowledged
 `flow history export-next`, `flow history export-next-postgres`, or
 `flow history read-ack-postgres` response.
 You can also use `archive.manifest`
-from a verified previous or head root in `inspect-retention`. Save just
+from a verified previous or head root in `inspect-retention` or
+`inspect-retention-postgres`. Save just
 that pin as an owner-private JSON file (mode `0600`).
 
 Copy the pinned manifest and its referenced Parquet file into a directory

@@ -951,6 +951,15 @@ sealed generation; keep the archive and profiles outside the static
 document root. A replay has a new generation with the same original manifest
 pins; retain earlier generations for already-open views.
 
+The writer binds the immediately previous archive-bearing root from the same
+deployment and enrolled archive while holding the destination switch lock.
+The link is sealed in the successor root, with no separate publication marker
+to reconcile. Use
+[`flow history inspect-retention-postgres`](../../docs/runbooks/local-preview.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
+with the head's profile to check both sets of selected objects and their live
+ACKs in one SQL snapshot. The browser treats the link as metadata; it does
+not follow the predecessor or use it to infer reader reachability.
+
 #### Verify the installed PostgreSQL exports
 
 To reproduce the materialization, supplied-input, invocation and archive journeys with
@@ -994,13 +1003,16 @@ exact selection gives the same native cut and preserves the original
 generation. After PostgreSQL stops, detached Chromium reads both named
 inputs from the original generation and the successor over GET-only HTTP.
 
-For the archive selection, the installed history owner publishes and
-acknowledges a batch for an ordinary run. A separate SELECT-only login
-publishes the catalog. Mixed or crossed membership, pending ACK, a wrong
+For the archive selection, the installed history owner acknowledges two
+batches for an ordinary run. A separate SELECT-only login publishes the
+catalog and inspects retention across a switch to a single-batch selection.
+The report verifies the predecessor-only archive objects too. A missing ACK,
+missing or changed predecessor, or damaged predecessor-only bytes refuse
+without moving the head. Mixed or crossed membership, pending ACK, a wrong
 pin or archive locator, insufficient or owner grants, and missing or
 damaged objects leave the head unchanged. With PostgreSQL and the archive
 disconnected, Chromium reads the accepted run and verifies the exact
-manifest copy in both the original and replayed generations using only
+manifest copies selected by the original and successor generations using only
 static GETs.
 
 The `catalog_holds` test above commits an audited release from a second
@@ -1141,6 +1153,10 @@ and identity-bearing (including its namespace); not a display label or URL.
     acceptance inputs pinned at capture, not inferred from a directory
     listing. The browser displays the refs and does not fetch them. Their
     contents and the identity of their data objects belong to M5-03.
+  - Optional `postgres_archive_retention`: `{binding, run, previous}` for
+    an archive-bearing dedicated PostgreSQL export. `binding` is the
+    enrolled archive binding digest. `previous` is `null` or an exact
+    `{path, sha256, size}` pin for the immediately replaced sealed root.
   - `observation`: `null` or `{scope, as_of_cut, applied_progress,
     latest_source_turn}`. Scope has `workspace_id`, `incarnation`,
     `catalog_intent`, `source_intent`, `source_id`, and

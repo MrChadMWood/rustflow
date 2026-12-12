@@ -1,5 +1,7 @@
 //! Passive catalog selection over a single native read transaction.
 use super::*;
+#[cfg(target_os = "linux")]
+use flow_model::native_history::{ObjectPin, OutcomeBatch};
 use flow_model::{native_hold::HoldReason, protected_admission::MAX_WRITE_SCOPES};
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogSuppliedInputSelection, CatalogSuppliedInputs,
@@ -10,6 +12,9 @@ use std::collections::BTreeSet;
 mod checked;
 
 const MAX: i64 = 64;
+
+#[cfg(target_os = "linux")]
+type ArchiveSelection<'a> = (&'a str, &'a [(String, ObjectPin)]);
 
 impl PostgresTasks {
     /// Read acceptance and unresolved recovery evidence for one exact invocation
@@ -172,7 +177,7 @@ impl PostgresTasks {
         deployment: &Deployment,
         run: &str,
         archive_binding: &str,
-        batches: &[(String, flow_model::native_history::ObjectPin)],
+        batches: &[(String, ObjectPin)],
         invocations: &[InvocationId],
     ) -> Result<(CatalogAcceptedRun, Vec<Option<CatalogInvocationEvidence>>), Error> {
         validate(
@@ -200,15 +205,12 @@ impl PostgresTasks {
             .collect();
         let mut acknowledged = Vec::with_capacity(batches.len());
         for (id, manifest) in batches {
-            let batch = outbox::load_batch(&mut tx, &deployment.namespace, id)?
-                .ok_or(Rejection::Conflict)?;
+            let batch = acknowledged_catalog_batch(&mut tx, deployment, run, id, manifest)?;
             validate(
-                &batch.source == deployment
-                    && batch.manifest.as_ref() == Some(manifest)
-                    && batch
-                        .events
-                        .iter()
-                        .all(|event| !prior_commits.contains(event.event_id.as_str())),
+                batch
+                    .events
+                    .iter()
+                    .all(|event| !prior_commits.contains(event.event_id.as_str())),
             )?;
             acknowledged.push(batch);
         }
@@ -218,6 +220,55 @@ impl PostgresTasks {
         tx.commit()?;
         Ok((read, points))
     }
+
+    /// Check the exact archive selections of two previously published roots in
+    /// one SELECT-only snapshot. Does not reevaluate mutable catalog points.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn read_catalog_archive_retention(
+        client: &mut Client,
+        deployment: &Deployment,
+        binding: &str,
+        generations: [ArchiveSelection<'_>; 2],
+    ) -> Result<[Vec<OutcomeBatch>; 2], Error> {
+        validate(valid_deployment(deployment) && valid_digest(binding))?;
+        let mut tx = read_transaction(client)?;
+        pin(&mut tx, deployment)?;
+        outbox::require_archive_binding(&mut tx, deployment, binding)?;
+        let mut retained = [Vec::new(), Vec::new()];
+        for ((run, pins), batches) in generations.into_iter().zip(&mut retained) {
+            validate(
+                valid_key(run)
+                    && run != preview_materialization::RUN
+                    && (1..=MAX_CATALOG_BATCHES).contains(&pins.len())
+                    && pins.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            )?;
+            for (id, manifest) in pins {
+                batches.push(acknowledged_catalog_batch(
+                    &mut tx, deployment, run, id, manifest,
+                )?);
+            }
+        }
+        tx.commit()?;
+        Ok(retained)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn acknowledged_catalog_batch(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    run: &str,
+    id: &str,
+    manifest: &ObjectPin,
+) -> Result<OutcomeBatch, Error> {
+    let batch = outbox::load_batch(tx, &deployment.namespace, id)?.ok_or(Rejection::Conflict)?;
+    validate(
+        &batch.source == deployment
+            && batch.manifest.as_ref() == Some(manifest)
+            && batch.events.iter().all(|event| event.invocation.run == run),
+    )?;
+    Ok(batch)
 }
 
 fn export_points_at(

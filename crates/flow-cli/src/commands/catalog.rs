@@ -39,6 +39,12 @@ mod invocation_detail;
 #[cfg(target_os = "linux")]
 pub(crate) mod managed;
 mod observed;
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "the archive retention reader is installed only in flow-local"
+)]
+pub(crate) mod postgres_archive_retention;
 #[cfg(test)]
 mod postgres_fixture;
 #[cfg(all(
@@ -146,14 +152,14 @@ pub(crate) fn publish_postgres_installed(
     run: &str,
     read: CatalogAcceptedRun,
     details: Details,
-    archive: Option<ArchiveReader<'_>>,
+    archive: Option<(&str, ArchiveReader<'_>)>,
 ) -> Result<Value, Error> {
     export_with_archive_reader(
         NativeBackend::Postgres,
         destination,
         run,
         read,
-        archive,
+        archive.map(|(binding, verify)| (verify, Some(binding))),
         None,
         details,
     )
@@ -367,7 +373,9 @@ fn export_selected_with_invocations(
         destination,
         run,
         read,
-        archive.as_ref().map(|_| &verify as ArchiveReader<'_>),
+        archive
+            .as_ref()
+            .map(|_| (&verify as ArchiveReader<'_>, None)),
         observation,
         details,
     )
@@ -378,7 +386,7 @@ fn export_with_archive_reader(
     destination: &Path,
     run: &str,
     read: CatalogAcceptedRun,
-    archive: Option<ArchiveReader<'_>>,
+    archive: Option<(ArchiveReader<'_>, Option<&str>)>,
     observation: Option<observed::Capture>,
     details: Details,
 ) -> Result<Value, Error> {
@@ -387,10 +395,10 @@ fn export_with_archive_reader(
     }
     let generation = new_generation()?;
     let manifest_bytes = match archive {
-        Some(verify) => read.archives.iter().map(verify).collect::<Result<_, _>>()?,
+        Some((verify, _)) => read.archives.iter().map(verify).collect::<Result<_, _>>()?,
         None => Vec::new(),
     };
-    let projection = project_with_invocations(
+    let mut projection = project_with_invocations(
         backend,
         &generation,
         run,
@@ -399,11 +407,15 @@ fn export_with_archive_reader(
         observation,
         details,
     )?;
+    if let Some((_, Some(binding))) = archive {
+        projection.root["postgres_archive_retention"] =
+            json!({"binding":binding,"run":run,"previous":null});
+    }
     publish_projection(
         destination,
         &generation,
         projection,
-        archive.map(|verify| (verify, read.archives.as_slice())),
+        archive.map(|(verify, _)| (verify, read.archives.as_slice())),
     )
 }
 
@@ -719,6 +731,15 @@ fn prepare_root(
     // relative paths, but do not accept a symlink at the destination itself.
     let destination = fs::canonicalize(destination).map_err(|_| IO)?;
     let guard = UnregisteredGuard::acquire(&destination).map_err(|_| IO)?;
+    #[cfg(target_os = "linux")]
+    let linked_root;
+    #[cfg(target_os = "linux")]
+    let root = if root.get("postgres_archive_retention").is_some() {
+        linked_root = postgres_archive_retention::link_previous(&destination, root)?;
+        &linked_root
+    } else {
+        root
+    };
     let dir = destination.join("generations");
     match fs::create_dir(&dir) {
         Ok(()) => (),

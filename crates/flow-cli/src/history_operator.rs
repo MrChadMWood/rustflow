@@ -74,6 +74,12 @@ fn acquire(paths: Locators, deployment: &Deployment, scope: &str) -> Result<Scop
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
+    #[cfg(not(test))]
+    if let [mode, operands @ ..] = args
+        && mode == "inspect-retention-postgres"
+    {
+        return crate::catalog_publication::postgres::inspect_retention(operands);
+    }
     if let [mode, args @ ..] = args
         && matches!(
             mode.to_str(),

@@ -612,12 +612,17 @@ def main(argv=None):
         ("export-next-postgres", "resume or export one batch to the enrolled PostgreSQL archive"),
         ("read-ack-postgres", "verify one exact acknowledged PostgreSQL history batch"),
         ("inspect-retention", "verify the immediately previous and current managed roots"),
+        ("inspect-retention-postgres", "verify archive objects selected by two consecutive PostgreSQL roots"),
         ("pack", "pack 2–4 acknowledged batches in an enrolled archive"),
         ("pack-two", "pack exactly two acknowledged batches in an enrolled archive"),
     ):
         operation = history_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
-            "profile", metavar="PROFILE", help="absolute owner-private history profile"
+            "profile", metavar="PROFILE", help=(
+                "absolute owner-private PostgreSQL catalog export profile for the head"
+                if verb == "inspect-retention-postgres"
+                else "absolute owner-private history profile"
+            )
         )
         if verb in ("export-next", "export-next-postgres"):
             operation.add_argument("--limit", required=True, metavar="ROWS", help="1–256 new rows")
@@ -629,6 +634,8 @@ def main(argv=None):
             operation.add_argument(
                 "previous_root_pin", metavar="PREVIOUS_ROOT_PIN", help="absolute owner-private root pin file"
             )
+        elif verb == "inspect-retention-postgres":
+            operation.add_argument("destination", metavar="DESTINATION", help="absolute catalog destination")
         elif verb == "read-ack-postgres":
             selector = operation.add_mutually_exclusive_group(required=True)
             selector.add_argument(
@@ -892,6 +899,8 @@ def main(argv=None):
                     args.extend(("--run", options.run))
             elif options.operation == "inspect-retention":
                 args.append(options.previous_root_pin)
+            elif options.operation == "inspect-retention-postgres":
+                args.append(options.destination)
             elif options.operation == "read-ack-postgres":
                 if options.commit is not None:
                     if len(options.commit) != 1:

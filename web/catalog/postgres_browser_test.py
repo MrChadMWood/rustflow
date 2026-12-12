@@ -206,8 +206,9 @@ def check_archive(host, fixture_log):
             fresh = open_view(expected["repeat"])
             for (page, requests), root in ((old, expected["original"]), (fresh, expected["repeat"])):
                 refs = root["archives"]
-                assert len(refs) == len(batches) == 2
-                assert {ref["sha256"] for ref in refs} == batches.keys()
+                selected = batches.keys() if root == expected["original"] else {expected["head_batch"].removeprefix("sha256:")}
+                assert len(refs) == len(selected)
+                assert {ref["sha256"] for ref in refs} == selected
                 assert root["coverage"]["archive_watermark"] is None
                 expect(page.locator("#snapshot")).to_contain_text("Native: partial; archive: partial; observed: unknown")
                 page.get_by_text("Accepted archive manifest references").click()

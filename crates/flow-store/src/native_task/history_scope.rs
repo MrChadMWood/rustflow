@@ -244,6 +244,14 @@ impl UnregisteredGuard {
         Ok(guard)
     }
 
+    /// Pin an existing unregistered destination without creating a lock or
+    /// running publication or recovery.
+    pub fn inspect(destination: &Path) -> Result<Self> {
+        let guard = Self(DestinationLock::acquire(destination, false)?);
+        guard.verify()?;
+        Ok(guard)
+    }
+
     pub fn verify(&self) -> Result<()> {
         self.0.verify()?;
         if !absent(&self.0.dir, MARKER)? {

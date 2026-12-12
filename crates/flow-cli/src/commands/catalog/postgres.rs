@@ -1,5 +1,9 @@
 //! One-shot export using an owner-provisioned Unix-socket reader.
-use super::catalog::{Details, publish_postgres_installed};
+use super::catalog::{
+    Details,
+    postgres_archive_retention::{UNAVAILABLE, read_pair},
+    publish_postgres_installed,
+};
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
 use flow_model::{
     Error,
@@ -9,11 +13,13 @@ use flow_model::{
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::native_task::{
     CatalogSuppliedInputSelection, MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS,
-    history_scope::LocalHistoryArchive, local_preview::valid_preview_asset_key,
+    history_scope::{LocalHistoryArchive, UnregisteredGuard},
+    local_preview::valid_preview_asset_key,
     preview_materialization,
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -159,6 +165,13 @@ impl Profile {
             reader_role: self.reader_role.clone(),
         }
     }
+
+    fn deployment(&self) -> Deployment {
+        Deployment {
+            namespace: self.namespace.clone(),
+            incarnation: self.deployment_incarnation.clone(),
+        }
+    }
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
@@ -167,6 +180,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
     };
     let profile = Profile::load(Path::new(profile))?;
     let reader = profile.reader();
+    let deployment = profile.deployment();
     let mut invocations: Vec<_> = profile
         .invocations
         .into_iter()
@@ -187,10 +201,6 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         return Err(SELECTION);
     }
     let mut client = reader.connect("rustflow_static_catalog", SOURCE)?;
-    let deployment = Deployment {
-        namespace: profile.namespace,
-        incarnation: profile.deployment_incarnation,
-    };
     if let Some(archive) = profile.archive {
         return export_archive(
             client,
@@ -291,6 +301,57 @@ fn export_archive(
         run,
         read,
         Details::postgres(invocations, &points, None, None),
-        Some(&verify),
+        Some((&binding, &verify)),
     )
+}
+
+pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
+    let [profile, destination] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let profile = Profile::load(Path::new(profile))?;
+    let selection = profile.archive.as_ref().ok_or(UNAVAILABLE)?;
+    let destination = Path::new(destination);
+    let uid = rustix::process::geteuid().as_raw();
+    trusted_parents(&selection.root, uid).map_err(|_| UNAVAILABLE)?;
+    trusted_parents(destination, uid).map_err(|_| UNAVAILABLE)?;
+    let archive = LocalHistoryArchive::acquire(&selection.root, false).map_err(|_| UNAVAILABLE)?;
+    let guard = UnregisteredGuard::inspect(destination).map_err(|_| UNAVAILABLE)?;
+    let binding = archive.binding().map_err(|_| UNAVAILABLE)?;
+    let deployment = profile.deployment();
+    let [previous, head] = read_pair(destination, &deployment, &binding)?;
+    if head.run != profile.run
+        || !head.pins.iter().map(|(id, pin)| (id, pin)).eq(selection
+            .batches
+            .iter()
+            .map(|batch| (&batch.batch_id, &batch.manifest)))
+    {
+        return Err(UNAVAILABLE);
+    }
+    let mut client = profile
+        .reader()
+        .connect("rustflow_catalog_retention", UNAVAILABLE)?;
+    let [previous_batches, head_batches] = PostgresTasks::read_catalog_archive_retention(
+        &mut client,
+        &deployment,
+        &binding,
+        [(&previous.run, &previous.pins), (&head.run, &head.pins)],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    let verify = |batch: &OutcomeBatch| {
+        archive
+            .read_acknowledged_manifest(batch)
+            .map_err(|_| UNAVAILABLE)
+    };
+    let report = json!({
+        "format":"rustflow.postgres-catalog-archive-retention/1",
+        "verification":"selected_acknowledged_archive_objects",
+        "previous":previous.report(&previous_batches, verify)?,
+        "head":head.report(&head_batches, verify)?,
+    });
+    guard.verify().map_err(|_| UNAVAILABLE)?;
+    if archive.binding().map_err(|_| UNAVAILABLE)? != binding {
+        return Err(UNAVAILABLE);
+    }
+    Ok(report)
 }

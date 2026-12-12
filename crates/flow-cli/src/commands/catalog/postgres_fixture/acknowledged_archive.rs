@@ -255,6 +255,27 @@ fn postgres_static_acknowledged_archive() {
     let first = checked(&mut catalog(&profile));
     let head = fs::read(&head_path).unwrap();
     let first_root: Value = serde_json::from_slice(&head).unwrap();
+    let inspect = |profile: &Value| {
+        private_json(&reader_profile, profile);
+        let mut command = flow();
+        command
+            .args(["history", "inspect-retention-postgres"])
+            .arg(&reader_profile)
+            .arg(&destination);
+        command
+    };
+    let refuse_inspection = |profile: &Value, expected_head: &[u8]| {
+        let output = inspect(profile).output().unwrap();
+        assert!(
+            !output.status.success()
+                && output.stdout.is_empty()
+                && String::from_utf8_lossy(&output.stderr)
+                    .contains("HISTORY_POSTGRES_RETENTION_UNAVAILABLE"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&head_path).unwrap(), expected_head);
+    };
+    refuse_inspection(&profile, &head);
     let generations = destination.join("generations");
     let refuse = |profile: &Value| {
         let output = catalog(profile).output().unwrap();
@@ -307,18 +328,28 @@ fn postgres_static_acknowledged_archive() {
         refuse(&profile);
         fs::rename(saved, path).unwrap();
     }
-    profile["archive"]["batches"] = json!([second, original]);
+    // The successor retains a different selection. The first batch remains
+    // required by the predecessor alone.
+    let first_profile = profile.clone();
+    profile["archive"]["batches"] = json!([second]);
     let repeat = checked(&mut catalog(&profile));
     assert_ne!(repeat["generation"], first["generation"]);
     assert_eq!(
         native.history_batch(original_id).unwrap().unwrap(),
         accepted
     );
-    let second_root: Value = serde_json::from_slice(&fs::read(&head_path).unwrap()).unwrap();
-    for root in [&first_root, &second_root] {
+    let new_head = fs::read(&head_path).unwrap();
+    let second_root: Value = serde_json::from_slice(&new_head).unwrap();
+    for (root, selected) in [
+        (
+            &first_root,
+            vec![(&pin, &bytes), (&second_pin, &second_bytes)],
+        ),
+        (&second_root, vec![(&second_pin, &second_bytes)]),
+    ] {
         let copies = root["archives"].as_array().unwrap();
-        assert_eq!(copies.len(), 2);
-        for (pin, bytes) in [(&pin, &bytes), (&second_pin, &second_bytes)] {
+        assert_eq!(copies.len(), selected.len());
+        for (pin, bytes) in selected {
             let copy = copies
                 .iter()
                 .find(|copy| copy["sha256"].as_str() == pin.sha256.strip_prefix("sha256:"))
@@ -330,12 +361,108 @@ fn postgres_static_acknowledged_archive() {
             assert_eq!(copy["size"], pin.size);
         }
     }
+    let retention = checked(&mut inspect(&profile));
+    assert_eq!(
+        retention["verification"],
+        "selected_acknowledged_archive_objects"
+    );
+    assert_eq!(
+        retention["previous"]["root"],
+        second_root["postgres_archive_retention"]["previous"]
+    );
+    for (side, root, selected) in [
+        (
+            "previous",
+            &first_root,
+            vec![(&pin, &manifest), (&second_pin, &second_manifest)],
+        ),
+        ("head", &second_root, vec![(&second_pin, &second_manifest)]),
+    ] {
+        let generation = root["generation"].as_str().unwrap();
+        let pins = &retention[side];
+        assert_eq!(pins["run"], RUN);
+        let path = format!("generations/{generation}/root.json");
+        let root_bytes = fs::read(destination.join(&path)).unwrap();
+        assert_eq!(
+            pins["root"],
+            json!({
+                "path":path,"sha256":identity::blob_digest(&root_bytes),"size":root_bytes.len(),
+            })
+        );
+        let archives = pins["archives"].as_array().unwrap();
+        assert_eq!(archives.len(), selected.len());
+        for (pin, manifest) in selected {
+            let entry = archives
+                .iter()
+                .find(|a| a["batch_id"] == manifest.batch_id)
+                .unwrap();
+            assert_eq!(
+                entry["archive"],
+                json!({"manifest":pin,"parquet":manifest.parquet})
+            );
+            assert_eq!(
+                entry["catalog_copy"],
+                json!({
+                    "path":format!("generations/{generation}/manifests/{}.json", &pin.sha256[7..]),
+                    "sha256":pin.sha256, "size":pin.size,
+                })
+            );
+        }
+    }
+    refuse_inspection(&first_profile, &new_head);
+    for role in [LIMITED, "postgres"] {
+        let mut invalid = profile.clone();
+        invalid["reader_role"] = json!(role);
+        refuse_inspection(&invalid, &new_head);
+    }
+    let mut wrong_incarnation = profile.clone();
+    wrong_incarnation["deployment_incarnation"] = json!("another-incarnation");
+    refuse_inspection(&wrong_incarnation, &new_head);
+    let previous_root = destination.join(retention["previous"]["root"]["path"].as_str().unwrap());
+    let original_copy = retention["previous"]["archives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["batch_id"] == original_id)
+        .unwrap();
+    let original_copy = destination.join(original_copy["catalog_copy"]["path"].as_str().unwrap());
+    let saved = work.join("retention-saved");
+    for (path, damaged) in [
+        (previous_root, new_head.as_slice()),
+        (original_copy, second_bytes.as_slice()),
+        (manifest_path, b"bad archive manifest"),
+        (archive.join(&manifest.parquet.path), b"bad Parquet"),
+    ] {
+        fs::rename(&path, &saved).unwrap();
+        refuse_inspection(&profile, &new_head);
+        fs::write(&path, damaged).unwrap();
+        refuse_inspection(&profile, &new_head);
+        fs::rename(&saved, path).unwrap();
+    }
+    // A valid static pin and matching local objects cannot substitute for
+    // a PostgreSQL ACK. Settle the earlier pending fixture before withholding
+    // the first batch's ACK to preserve the one-pending-batch constraint.
+    checked(&mut export("1"));
+    assert_eq!(admin.execute(
+        "UPDATE flow_native_v1.history_batch SET manifest_hash=NULL, manifest_size=NULL WHERE id=$1",
+        &[&original_id],
+    ).unwrap(), 1);
+    refuse_inspection(&profile, &new_head);
+    assert_eq!(admin.execute(
+        "UPDATE flow_native_v1.history_batch SET manifest_hash=$2, manifest_size=$3 WHERE id=$1 AND manifest_hash IS NULL",
+        &[&original_id, &pin.sha256, &(pin.size as i64)],
+    ).unwrap(), 1);
+    assert_eq!(checked(&mut inspect(&profile)), retention);
+    assert_eq!(fs::read(&head_path).unwrap(), new_head);
+    assert_eq!(fs::read_dir(&generations).unwrap().count(), 2);
+    println!("CATALOG_PG_RETENTION {retention}");
     fs::rename(&archive, work.join("archive-offline")).unwrap();
     println!(
         "CATALOG_PG_ARCHIVE {}",
         json!({
             "run": RUN, "original":first_root,"repeat":second_root,
             "batches":[{"pin":pin,"manifest":manifest},{"pin":second_pin,"manifest":second_manifest}],
+            "head_batch":second_pin.sha256,
             "invocation":point,"commit":accepted.events[0].event_id,
         })
     );

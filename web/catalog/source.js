@@ -163,6 +163,7 @@ function ordinaryAncestry(run, root) {
 function rootSchema(v) {
     const fields = ["format", "generation", "mode", "native", "freshness", "coverage", "archives", "indexes", "observation"];
     if (v != null && Object.hasOwn(v, "packed_layout")) fields.push("packed_layout");
+    if (v != null && Object.hasOwn(v, "postgres_archive_retention")) fields.push("postgres_archive_retention");
     check(shape(v, ...fields)
         && v.format === FORMAT && generation(v.generation) && ["fixture", "export"].includes(v.mode));
     const {generation: gen, native: n, freshness: f, coverage: c, indexes: i} = v;
@@ -184,6 +185,22 @@ function rootSchema(v) {
         check(i[kind].every((p, k, a) => k === 0 || a[k - 1].last < p.first), "Overlapping catalog ranges");
     }
     const o = v.observation;
+    if (Object.hasOwn(v, "postgres_archive_retention")) {
+        // The pointer carries an owner-side retention witness. The static
+        // browser does not follow it or verify live acknowledgments.
+        const link = v.postgres_archive_retention;
+        const rootPin = p => shape(p, "path", "sha256", "size")
+            && typeof p.path === "string" && /^generations\/native-[0-9a-f]{32}\/root\.json$/.test(p.path)
+            && p.path !== `generations/${gen}/root.json` && digest(p.sha256)
+            && uint(p.size) && p.size > 0 && p.size <= LIMIT;
+        check(v.mode === "export" && n.cut_kind === "selected-native-sha256"
+            && !Object.hasOwn(v, "packed_layout") && o === null && c.archive === "partial"
+            && i.asset.length === 0 && i.run.length === 1
+            && shape(link, "binding", "run", "previous") && digest(link.binding) && nativeKey(link.run)
+            && i.run[0].first === link.run && i.run[0].last === link.run
+            && v.archives.length > 0 && v.archives.length <= 8
+            && nullable(rootPin, link.previous));
+    }
     if (Object.hasOwn(v, "packed_layout")) {
         check(v.mode === "export" && n.cut_kind === "selected-native-sha256"
             && archivePin(v.packed_layout, "layout-", ".json", 256 * 1024)

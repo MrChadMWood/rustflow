@@ -20,7 +20,7 @@ mod history_operator;
 mod catalog_publication {
     pub(super) mod catalog;
     #[path = "catalog/postgres.rs"]
-    pub(super) mod postgres;
+    pub(crate) mod postgres;
 }
 #[cfg(target_os = "linux")]
 #[path = "../named_operator.rs"]
