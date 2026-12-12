@@ -14,7 +14,7 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.parser import BytesParser
 from pathlib import Path
 
@@ -62,6 +62,18 @@ def cargo_test(
         completion_fixture=completion_fixture,
         allow_empty_harnesses=allow_empty_harnesses,
     )
+
+
+INSTALLED_TIMER = tuple(
+    cargo_test(case.rsplit("::", 1)[-1],
+               f"-j 2 -p flow-cli --test schedule_operator {case} -- --ignored --exact")
+    for case in (
+        "wheel_installed_schedule_timer_restart",
+        "wheel_installed_timer_launches_original_daily_root_once",
+        "ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds",
+        "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
+    )
+)
 
 
 def pg_test(name, selection, *, databases, test_args="", completion_fixture=False):
@@ -835,18 +847,8 @@ class Gate:
                 "RF_M405_INSTALLED_FLOW": str(venv / "bin/flow"),
                 "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
             }
-            for case in (
-                "wheel_installed_schedule_timer_restart",
-                "wheel_installed_timer_launches_original_daily_root_once",
-                "ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds",
-                "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
-            ):
-                name = f"{lane.name}-{case.rsplit('::', 1)[-1]}"
-                spec = Check(name, (
-                    "cargo", "test", "--offline", "--locked", "-j", "2", "-p", "flow-cli",
-                    "--test", "schedule_operator", case, "--", "--ignored", "--exact",
-                ))
-                self.check(lane.name, spec, installed)
+            for spec in INSTALLED_TIMER:
+                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), installed)
 
     def wheel_lane(self, minor, interpreter):
         lane = self.out / f"python{minor}"
@@ -1137,7 +1139,8 @@ def workspace_summary(reports):
 
 
 def inventory():
-    for phase, checks in (*NATIVE, *JOURNEYS, ("workspace", (WORKSPACE,))):
+    for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
+                          ("workspace", (WORKSPACE,))):
         for spec in checks:
             bindings = " ".join(
                 f"{key or 'RUSTFLOW_TEST_POSTGRES'}={db}" for key, db in spec.databases

@@ -159,6 +159,34 @@ class QualificationTests(unittest.TestCase):
                     )],
                 )
 
+    def test_timer_checks_pin_both_executables_from_the_same_wheel(self):
+        lane = self.root / "python3.13"
+        lane.mkdir()
+        wheel = lane / "preview.whl"
+
+        def command(argv, log, *, capture=False):
+            if capture:
+                engine = argv[0].parents[1] / "site-packages/flow_sdk/_bin/flow-local"
+                engine.parent.mkdir(parents=True)
+                engine.touch()
+                return SimpleNamespace(stdout=f"{engine}\n")
+
+        with (
+            patch.object(self.gate, "command", side_effect=command),
+            patch.object(self.gate, "check") as check,
+        ):
+            self.gate.installed_schedule_timer("/mock/python3.13", lane, wheel)
+
+        self.assertEqual(len(check.call_args_list), 4)
+        for call in check.call_args_list:
+            _, spec, env = call.args
+            self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
+            flow = Path(env["RF_M405_INSTALLED_FLOW"])
+            engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
+            self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
+            self.assertEqual(engine.relative_to(flow.parents[1]),
+                             Path("site-packages/flow_sdk/_bin/flow-local"))
+
     def test_postgres_scalar_renewal_has_one_serial_journey_with_fixture_image(self):
         spec = qualify.journey("postgres_preview", "--renewal", name="postgres-scalar-renewal")
         self.assertEqual(
