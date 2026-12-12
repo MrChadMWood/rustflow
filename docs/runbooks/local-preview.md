@@ -1317,10 +1317,10 @@ head = publish_openlineage_append(producer_dir, registration, "active.jsonl",
                                   previous_head=head)
 ```
 
-Pass the last exact publication head on every continuation. When no new LF
-fits, an incomplete trailing record is left for the next turn; with no new
-complete record the call returns the same head. A new head means one immutable
-segment is published and ready for a native `step`. Publication and native
+Pass the last exact publication head on every continuation. An incomplete
+trailing record is left for the next turn. With no new complete record and
+room left in the segment, the call returns the same head. A new head means one
+immutable segment is published and ready for a native `step`. Publication and native
 application have separate cursors; check each step before continuing. Keep the
 SDK's returned head, or recover an applied head from the turn's
 `discovery_intent` using `flow observation intent` and reading
@@ -1332,9 +1332,8 @@ not a request to start at `None`.
 Each call checks a local file of at most 1 MiB and publishes up to 16 KiB of
 complete lines. Missing files, replacement, truncation of the completed
 prefix, or edits within it refuse continuation. Use a fresh registration and
-catalog for deliberate rotation or correction. See the
-[append snapshot boundary](../development/openlineage-observation.md#owner-controlled-jsonl-append-snapshots)
-for limits and sealing.
+catalog for deliberate rotation or correction. `seal=True` requires the turn
+to reach the end of the file with new complete records and no partial tail.
 
 ```sh
 flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR"
