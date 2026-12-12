@@ -53,6 +53,8 @@ def main():
                 (
                     "wheel_installed_ordinary_hourly_drains_original_pinned_occurrences",
                     "wheel_installed_ordinary_hourly_refuses_dst_calendar_before_acceptance",
+                    "wheel_installed_ordinary_hourly_civil_gap_tie_restarts_and_drains_original_queue",
+                    "wheel_installed_ordinary_hourly_civil_fold_retains_only_the_first_instant",
                 ),
             ),
             (

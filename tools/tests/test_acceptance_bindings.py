@@ -152,6 +152,8 @@ class PublicScheduleBinding(unittest.TestCase):
                     for name in (
                         'drains_original_pinned_occurrences',
                         'refuses_dst_calendar_before_acceptance',
+                        'civil_gap_tie_restarts_and_drains_original_queue',
+                        'civil_fold_retains_only_the_first_instant',
                     ):
                         self.assertRegex(
                             hourly_source.read_text(),
