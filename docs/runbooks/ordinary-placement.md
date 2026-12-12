@@ -66,11 +66,13 @@ Both local backends can also use these rules with a
 
 ### Retain work for offline profiles
 
-For a fresh ordinary scalar Python or YAML DAG without checkpoints or assets,
-set `"retain_offline": true` at the top level of the placement file (or
+For a fresh ordinary Python or YAML DAG with scalar outputs or built-in JSON v1
+handoff, set `"retain_offline": true` at the top level of the placement file (or
 `"retain_offline": True` in the SDK dictionary). This works on SQLite and the
-dedicated local PostgreSQL socket. A task must still have a compatible
-configured profile; impossible placement is refused before creating the store.
+dedicated local PostgreSQL socket. For JSON, supply a private local
+`--artifact-root` (`artifact_root` in the SDK). Checkpoints and assets are
+outside this option. A task must still have a compatible configured profile;
+impossible placement is refused before creating the store.
 
 For example, in the placement above, set `profiles.loader.online` to `false`
 and add `"retain_offline": true`. The run retains both tasks, starts only the
@@ -84,8 +86,11 @@ To continue, use the exact source and a complete replacement file with
 every task. For the example, explicitly put `loader` online or route the
 destination group to a compatible online replacement. Omit `retain_offline`
 from the replacement. Resume uses the existing policy revision check and
-retains prior receipts. Offline declarations stay in your placement file;
-`flow discover-placement` lists only registered policy members and attempts.
+retains prior receipts. A JSON consumer receives the original accepted value
+from the same artifact root; missing or corrupt required bytes refuse
+replacement before the consumer runs. Offline declarations stay in your
+placement file; `flow discover-placement` lists only registered policy members
+and attempts.
 
 ### Explain a proposed placement before launch
 

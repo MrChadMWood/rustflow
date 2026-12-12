@@ -2349,11 +2349,13 @@ def run(
     policies; PostgreSQL supports one fixed-delay retry.
     A configured report includes the active
     placement_revision.
-    Set ``placement["retain_offline"] = True`` on a fresh scalar run without
-    checkpoints or assets to retain tasks that have only offline compatible
-    profiles. Online workers drain eligible work before reporting incomplete.
-    Resume the exact plan with a compatible online replacement and the
-    inspected placement revision, omitting ``retain_offline``.
+    Set ``placement["retain_offline"] = True`` on a fresh scalar or local
+    built-in JSON run without checkpoints or assets to retain tasks that have
+    only offline compatible profiles. Online workers drain eligible work before
+    reporting incomplete. Resume the exact plan with a compatible online
+    replacement and the inspected placement revision, omitting
+    ``retain_offline``. JSON resume requires the original accepted bytes in the
+    same artifact root.
     In a scalar Python SQLite DAG, with or without placement, one root can
     declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     Return the decoded native report, or raise LocalRunIncomplete with .report

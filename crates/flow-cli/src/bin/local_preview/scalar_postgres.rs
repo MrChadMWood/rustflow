@@ -24,6 +24,7 @@ use flow_store_postgres::{
 };
 use std::{
     cell::RefCell,
+    collections::BTreeSet,
     path::Path,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
@@ -275,8 +276,11 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn has_work(&mut self) -> Result<bool> {
-        Ok(self.commands.get_mut().preview_has_work(deadline())?)
+    pub(super) fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
+        Ok(self
+            .commands
+            .get_mut()
+            .preview_has_work_except(offline_only, deadline())?)
     }
 
     pub(super) fn claim(

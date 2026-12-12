@@ -418,7 +418,12 @@ impl Config {
         Ok(rows)
     }
 
-    pub(super) fn prepare(&self, graph: &Graph<'_>, mode: Mode) -> Result<Prepared> {
+    pub(super) fn prepare(
+        &self,
+        graph: &Graph<'_>,
+        mode: Mode,
+        placed_json: bool,
+    ) -> Result<Prepared> {
         if matches!(mode, Mode::Run) != self.expected_revision.is_none()
             || matches!(mode, Mode::LinkedResume)
         {
@@ -426,8 +431,7 @@ impl Config {
         }
         if self.retain_offline
             && (!matches!(mode, Mode::Run)
-                || graph.artifacts
-                || graph.objects.is_some()
+                || (!placed_json && (graph.artifacts || graph.objects.is_some()))
                 || graph.deferral_root().is_some()
                 || graph
                     .entries
@@ -507,7 +511,10 @@ mod tests {
     fn prepare(json: &str, mode: Mode) -> Result<Prepared> {
         let plan = plan(json);
         let graph = Graph::new(&plan)?;
-        plan.placement.as_ref().unwrap().prepare(&graph, mode)
+        plan.placement
+            .as_ref()
+            .unwrap()
+            .prepare(&graph, mode, false)
     }
 
     fn explain(
@@ -613,7 +620,7 @@ mod tests {
         .unwrap();
         let graph = Graph::new(&plan).unwrap();
         let config = plan.placement.as_ref().unwrap();
-        let launch = config.prepare(&graph, Mode::Run).unwrap();
+        let launch = config.prepare(&graph, Mode::Run, false).unwrap();
         let for_task = config.explain(&graph, Some("a"), None).unwrap();
         let for_worker = config.explain(&graph, None, Some("regular")).unwrap();
         let incompatible = json!({"task":"a","worker":"regular","online":true,"compatible":false,

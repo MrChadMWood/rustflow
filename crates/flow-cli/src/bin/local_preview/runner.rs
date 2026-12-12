@@ -182,7 +182,7 @@ impl Error {
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
-            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar run without checkpoints or assets",
+            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or local JSON run without checkpoints or assets",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is supported for ordinary scalar/control or built-in JSON run and resume on local SQLite or dedicated-socket PostgreSQL with local artifacts",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
@@ -1325,7 +1325,7 @@ fn command() -> Result<u8> {
                     {
                         return Err(Error::PlacementUnsupported);
                     }
-                    config.prepare(&graph, mode)
+                    config.prepare(&graph, mode, placed_json)
                 })
                 .transpose()?;
             match backend {
@@ -2651,8 +2651,7 @@ where
     fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
         match self {
             Self::Standard(store) => store.has_work(offline_only),
-            Self::Postgres(worker) if offline_only.is_empty() => worker.has_work(),
-            Self::Postgres(_) => Err(Error::Contract),
+            Self::Postgres(worker) => worker.has_work(offline_only),
         }
     }
 

@@ -11,7 +11,9 @@ import tempfile
 from pathlib import Path
 
 from postgres_preview import ROOT, Journey, require
-from ordinary_objects import Case, JSON_CONSUME, JSON_PRODUCE, PAYLOAD, check_placed_json
+from ordinary_objects import (
+    Case, JSON_CONSUME, JSON_PRODUCE, PAYLOAD, YamlCase, check_offline_placed_json, check_placed_json,
+)
 from preview_matrix import POSTGRES_IMAGE, POSTGRES_MAJOR, expected_postgres_major
 
 sys.path.insert(0, str(ROOT / "tools"))
@@ -50,6 +52,12 @@ def check_json(journey, wheel, image, major):
             journey.root / "json_placed", journey.flow, python, journey.flow_env("json_placed"),
             "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD,
         ), postgres=journey)
+        for db, authoring in (("json_offline", Case), ("json_offline_yaml", YamlCase)):
+            journey.sql("postgres", f"CREATE DATABASE {db}")
+            check_offline_placed_json(authoring(
+                journey.root / db, journey.flow, python, journey.flow_env(db),
+                "json", JSON_PRODUCE, JSON_CONSUME,
+            ), postgres=journey)
     return version
 
 

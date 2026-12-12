@@ -152,9 +152,12 @@ backend = {"postgres": True} if db == "--postgres" else {"db": db}
 try:
     if mode == "inspect":
         report = inspect(**backend)
-    elif mode == "placed-resume":
-        source, cas, policy = args
-        report = resume(source, **backend, artifact_root=cas, placement=json.loads(Path(policy).read_bytes()))
+    elif mode in ("placed-run", "placed-resume"):
+        source, cas, policy, *manifest = args
+        execute = run if mode == "placed-run" else resume
+        report = execute(source, **backend, artifact_root=cas,
+                         placement=json.loads(Path(policy).read_bytes()),
+                         yaml=manifest[0] if manifest else None)
     elif mode == "restore":
         task, backup, cas = args
         report = restore_artifact(task, backup, **backend, artifact_root=cas)
@@ -635,6 +638,48 @@ def restore_placed_json(case, target, blob, backup, object_result):
             "exact restore replay changed the accepted object")
 
 
+def placed_native_facts(case, postgres):
+    # Compare authority, receipts and attempts independently of lease renewal.
+    if postgres is not None:
+        def query(columns, tables):
+            return [tuple(json.loads(row)) for row in postgres.sql(
+                case.cwd.name, f"SELECT json_build_array({columns}) FROM flow_native_v1.{tables}"
+            ).splitlines()]
+
+        return (
+            query("revision, snapshot", "placement_policy ORDER BY revision"),
+            query("incarnation, logical_id", "worker ORDER BY incarnation"),
+            query("a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker",
+                  "attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker ORDER BY a.task"),
+            query("task, to_jsonb(a)", "acceptance a ORDER BY task"),
+        )
+    with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
+        history = conn.execute("SELECT revision, snapshot FROM placement_policy ORDER BY revision").fetchall()
+        workers = conn.execute("SELECT incarnation, logical_id FROM worker ORDER BY incarnation").fetchall()
+        claims = conn.execute(
+            "SELECT a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker"
+            " FROM attempt a JOIN worker w ON w.incarnation = a.worker ORDER BY a.task"
+        ).fetchall()
+        accepted = conn.execute("SELECT * FROM accepted ORDER BY task").fetchall()
+    return history, workers, claims, accepted
+
+
+def require_placed_refusal(case, label, args, error):
+    result = subprocess.run(args, cwd=case.cwd, env=case.env, capture_output=True, timeout=12)
+    require(
+        result.returncode == 2 and not result.stdout and error in result.stderr,
+        f"{label}: expected safe refusal with no report, got {result.returncode}: {result.stderr!r}",
+    )
+
+
+def require_fresh_placement(case, postgres):
+    empty = (
+        not case.db.exists() if postgres is None else
+        postgres.sql(case.cwd.name, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t"
+    )
+    require(empty and not list(case.cas.iterdir()), "refusal wrote native or CAS state")
+
+
 def check_placed_json(case, postgres=None):
     # A control-only barrier lets the producer commit while the consumer is
     # still queued. The original writer remains live during replacement.
@@ -682,52 +727,18 @@ def wait_gate():
         policy_file.write_text(json.dumps(value), encoding="utf-8")
 
     def refuse(label, args, error):
-        result = subprocess.run(args, cwd=case.cwd, env=case.env, capture_output=True, timeout=12)
-        require(
-            result.returncode == 2 and not result.stdout and error in result.stderr,
-            f"{label}: expected safe refusal with no report, got {result.returncode}: {result.stderr!r}",
-        )
+        require_placed_refusal(case, label, args, error)
 
     def native_facts():
-        # The live original fence may renew its lease independently. Compare
-        # authority, receipts and attempts without comparing lease clocks.
-        if postgres is not None:
-            def query(columns, tables):
-                return [tuple(json.loads(row)) for row in postgres.sql(
-                    database, f"SELECT json_build_array({columns}) FROM flow_native_v1.{tables}"
-                ).splitlines()]
-
-            return (
-                query("revision, snapshot", "placement_policy ORDER BY revision"),
-                query("incarnation, logical_id", "worker ORDER BY incarnation"),
-                query("a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker",
-                      "attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker ORDER BY a.task"),
-                query("task, to_jsonb(a)", "acceptance a ORDER BY task"),
-            )
-        with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
-            history = conn.execute("SELECT revision, snapshot FROM placement_policy ORDER BY revision").fetchall()
-            workers = conn.execute("SELECT incarnation, logical_id FROM worker ORDER BY incarnation").fetchall()
-            claims = conn.execute(
-                "SELECT a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker"
-                " FROM attempt a JOIN worker w ON w.incarnation = a.worker ORDER BY a.task"
-            ).fetchall()
-            accepted = conn.execute("SELECT task, commit_id, digest FROM accepted ORDER BY task").fetchall()
-        return history, workers, claims, accepted
-
-    def require_fresh():
-        empty = (
-            not case.db.exists() if postgres is None else
-            postgres.sql(database, "SELECT to_regnamespace('flow_native_v1') IS NULL").strip() == "t"
-        )
-        require(empty and not list(case.cas.iterdir()), "refusal wrote native or CAS state")
+        return placed_native_facts(case, postgres)
 
     policy("reader", qualified=False)
     refuse("unsuitable fresh reader", run, b"impossible configuration")
-    require_fresh()
+    require_fresh_placement(case, postgres)
     case.source.write_text(source.replace("output_codec='json'", "output_codec='pickle'"), encoding="utf-8")
     policy("reader")
     refuse("placed pickle", run, b"built-in JSON v1")
-    require_fresh()
+    require_fresh_placement(case, postgres)
     case.source.write_text(source, encoding="utf-8")
 
     with subprocess.Popen(run, cwd=case.cwd, env=case.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as original:
@@ -843,6 +854,107 @@ def wait_gate():
         require(native_facts() == after, "inspect changed retained PostgreSQL state")
 
 
+def check_offline_placed_json(case, postgres=None):
+    case.input.write_text(PAYLOAD, encoding="utf-8")
+    target = ["--db", case.db] if postgres is None else ["--postgres"]
+    policy_file = case.cwd / "placement.json"
+    args = [*case.authoring, *target, "--artifact-root", case.cas, "--placement", policy_file]
+    run = [case.flow, "run", *args]
+    resume = [case.flow, "resume", *args]
+    inspect = [case.flow, "inspect", *target]
+    offline = {
+        "groups": {"encode": {"tasks": ["producer"]}, "decode": {"tasks": ["consumer"]}},
+        "group_routes": {"encode": ["writer"], "decode": ["reader"]},
+        "requires": {"producer": ["encode"], "consumer": ["decode"]},
+        "profiles": {"writer": {"capabilities": ["encode"]},
+                     "reader": {"online": False, "capabilities": ["decode"]}},
+    }
+
+    def place(policy):
+        policy_file.write_text(json.dumps(policy), encoding="utf-8")
+
+    place(offline)
+    require_placed_refusal(case, "default offline refusal", run, b"offline capacity")
+    impossible = offline | {
+        "retain_offline": True,
+        "profiles": offline["profiles"] | {"reader": {"online": False}},
+    }
+    place(impossible)
+    require_placed_refusal(case, "impossible offline reader", run, b"impossible configuration")
+    require_fresh_placement(case, postgres)
+    check_effects(case.cwd, {})
+
+    place(offline | {"retain_offline": True})
+    sdk = [case.python, "-I", "-c", SDK]
+    manifests = [case.manifest] if isinstance(case, YamlCase) else []
+    sdk_args = [target[-1], case.source, case.cas, policy_file, *manifests]
+    # Exercise both launch and continuation from the installed CLI and SDK.
+    first = case.invoke("retain offline JSON consumer",
+                        [*sdk, "placed-run", *sdk_args] if postgres is not None else run, code=1)
+    require(first["placement_revision"] == 1 and first["tasks"].keys() == {"producer", "consumer"},
+            "wrong initial placement report")
+    check_nonresult(first["tasks"]["consumer"], "pending")
+    blob = check_object(first["tasks"]["producer"], "json", case.cas)
+    exact = blob.read_bytes()
+    before = placed_native_facts(case, postgres)
+    require([slot for _, slot in before[1]] == ["writer"], "offline reader was registered")
+    require([(task, epoch, revision, slot) for task, _, epoch, revision, slot, _ in before[2]]
+            == [("producer", 1, 1, "writer")], "offline reader consumed an attempt")
+    require(len(before[3]) == 1, "only the producer should have a receipt")
+    if postgres is not None:
+        epochs = postgres.sql(case.cwd.name, "SELECT task, epoch FROM flow_native_v1.invocation ORDER BY task")
+        require(epochs.splitlines() == ["consumer|0", "producer|1"], "wrong retained epochs")
+    else:
+        with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
+            epochs = conn.execute("SELECT task, epoch FROM invocation ORDER BY task").fetchall()
+        require(epochs == [("consumer", 0), ("producer", 1)], "wrong retained epochs")
+    case.bodies(consumed=False)
+
+    next_policy = offline | {
+        "expected_revision": 1,
+        "group_routes": {"encode": ["writer"], "decode": ["next_reader"]},
+        "profiles": {"writer": {"capabilities": ["encode"]},
+                     "next_reader": {"capabilities": ["decode"]}},
+    }
+    place(next_policy | {"retain_offline": True})
+    require_placed_refusal(case, "retention flag on resume", resume, b"retain_offline requires a fresh")
+    place(next_policy)
+    saved = case.cwd / "saved-object"
+    blob.rename(saved)
+    hidden = []
+    for path in (case.source, policy_file, *manifests):
+        unavailable = path.with_suffix(path.suffix + ".saved")
+        path.rename(unavailable)
+        hidden.append((path, unavailable))
+    require(case.invoke("stopped offline JSON report", inspect) == first, "stopped report changed")
+    for path, unavailable in hidden:
+        unavailable.rename(path)
+    require_placed_refusal(case, "missing retained input", resume, b"verified bytes in a trusted root")
+    require(placed_native_facts(case, postgres) == before, "missing input changed native authority")
+    blob.write_bytes(b"{" + b"!" * (len(exact) - 1))
+    blob.chmod(0o400)
+    require_placed_refusal(case, "malformed retained input", resume, b"verified bytes in a trusted root")
+    require(placed_native_facts(case, postgres) == before, "malformed input changed native authority")
+    case.bodies(consumed=False)
+    blob.unlink()
+    saved.rename(blob)
+
+    case.input.write_text("different if recomputed", encoding="utf-8")
+    finished = case.invoke("consume retained JSON with compatible replacement",
+                           resume if postgres is not None else [*sdk, "placed-resume", *sdk_args])
+    require(finished["placement_revision"] == 2, "wrong replacement revision")
+    require(finished["tasks"]["producer"] == first["tasks"]["producer"] and blob.read_bytes() == exact,
+            "replacement changed the accepted object or its bytes")
+    check_consumer(finished["tasks"]["consumer"])
+    _, workers, claims, receipts = placed_native_facts(case, postgres)
+    require("reader" not in {slot for _, slot in workers}, "offline slot entered worker history")
+    consumer, producer = claims
+    require(producer == before[2][0] and consumer[0] == "consumer" and consumer[2:5] == (1, 2, "next_reader"),
+            "replacement changed the original attempt or used an unexpected consumer fence")
+    require(len(receipts) == 2 and receipts[1] == before[3][0], "producer receipt changed")
+    case.bodies(consumed=True)
+
+
 def check_failed_output(case, stage, *, collision=None):
     failed = case.sdk_run(code=1)
     tasks = rows(failed)
@@ -931,6 +1043,10 @@ def check_journey(root, flow, python, env):
         return Case(root / name, flow, python, env, codec, produce, consume, payload)
 
     check_placed_json(case("placed-json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD))
+    check_offline_placed_json(case("placed-offline-json", "json", JSON_PRODUCE, JSON_CONSUME))
+    check_offline_placed_json(YamlCase(
+        root / "placed-offline-yaml", flow, python, env, "json", JSON_PRODUCE, JSON_CONSUME,
+    ))
 
     cases = [
         (case("json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD), "json"),

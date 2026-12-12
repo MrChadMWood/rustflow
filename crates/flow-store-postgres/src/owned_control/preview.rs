@@ -5,7 +5,7 @@ use flow_model::preview_submission::{PreviewSubmission, validate_scalar_preview_
 use flow_store::native_task::local_preview::{
     DeferralWork, MAX_TASKS, OrdinaryInputBindings, RUN, TaskSnapshot, output_contract,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
@@ -163,9 +163,19 @@ impl Control {
     }
 
     pub fn preview_has_work(&mut self, until: Instant) -> Result<bool, Error> {
+        self.preview_has_work_except(&BTreeSet::new(), until)
+    }
+
+    /// Ignore uncovered ready tasks when deciding whether to drain the cohort.
+    /// Active dispatches still require supervision or an expiry sweep.
+    pub fn preview_has_work_except(
+        &mut self,
+        uncovered: &BTreeSet<String>,
+        until: Instant,
+    ) -> Result<bool, Error> {
         self.snapshot(until, |tx, deployment| {
             local_preview::require_preview(tx, deployment)?;
-            local_preview::has_work_in(tx, deployment, &Default::default())
+            local_preview::has_work_in(tx, deployment, uncovered)
         })
     }
 
