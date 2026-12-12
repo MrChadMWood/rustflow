@@ -116,11 +116,12 @@ class PublicScheduleBinding(unittest.TestCase):
                 if acceptance_id == 'R32-E':
                     daily_source = target.with_suffix('') / 'ordinary_catchup.rs'
                     capture_source = target.with_suffix('') / 'installed_public_batch_capture.rs'
-                    capture_backfill = 'wheel_installed_schedule_backfill_batch_then_empty'
-                    self.assertRegex(
-                        capture_source.read_text(),
-                        rf'#\[ignore = "[^"]+"\]\s+fn {capture_backfill}\(\)',
-                    )
+                    capture_backfill = 'wheel_installed_schedule_backfill_'
+                    for suffix in ('batch_then_empty', 'capture_cancel_and_restore'):
+                        self.assertRegex(
+                            capture_source.read_text(),
+                            rf'#\[ignore = "[^"]+"\]\s+fn {capture_backfill}{suffix}\(\)',
+                        )
                     for name in (
                         'catchup_preserves_request_order_and_holds',
                         'evaluation_only_replays_and_launches',
@@ -173,7 +174,7 @@ class PublicScheduleBinding(unittest.TestCase):
                         '-p flow-cli --test schedule_operator wheel_installed_ordinary_hourly -- --ignored'
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
                         f'-p flow-cli --test schedule_operator installed_public_batch_capture::{capture_backfill} '
-                        '-- --ignored --exact'
+                        '-- --ignored'
                         f' && {mapped_ordered_load} --ordered-sensor "$installed_flow_local"'
                         f' && {mapped_ordered_load} --cross-run-sensor-static '
                         '"$installed_flow_local" "$detached"'
