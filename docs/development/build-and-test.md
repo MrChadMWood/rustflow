@@ -128,6 +128,11 @@ The native cache uses a child directory named for the full source commit to
 keep test binaries and intermediate build output from other cuts out of the
 run.
 
+Each installed lane also checks one-shot timer restart, original wake recovery
+after a lost reply, ordinary catch-up and scheduled empty capture. These
+journeys use the wheel's timer SDK and native queue with a fixture-supplied
+clock sample.
+
 For exact-wheel local H/I/J, add
 `--local-hij-browser /absolute/path/to/python3.14-with-playwright`. After the
 maintained matrix passes, the gate builds the ordered fixture and its native

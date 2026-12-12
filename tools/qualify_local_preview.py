@@ -815,6 +815,29 @@ class Gate:
                     ok = run(spec) and ok
         return ok
 
+    def installed_schedule_timer(self, interpreter, lane, wheel):
+        log = lane / "schedule-timer-install.log"
+        with tempfile.TemporaryDirectory(prefix="rf-timer-", dir=self.args.tmp_dir) as scratch:
+            venv = Path(scratch) / "venv"
+            self.command((interpreter, "-I", "-m", "venv", venv), log)
+            self.command(
+                (venv / "bin/python", "-I", "-m", "pip", "--isolated",
+                 "--disable-pip-version-check", "install", "--no-index", wheel),
+                log,
+            )
+            for case in (
+                "wheel_installed_schedule_timer_restart",
+                "wheel_installed_timer_launches_original_daily_root_once",
+                "ordinary_catchup::wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds",
+                "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
+            ):
+                name = f"{lane.name}-{case.rsplit('::', 1)[-1]}"
+                spec = Check(name, (
+                    "cargo", "test", "--offline", "--locked", "-j", "2", "-p", "flow-cli",
+                    "--test", "schedule_operator", case, "--", "--ignored", "--exact",
+                ))
+                self.check(lane.name, spec, {"RF_M405_INSTALLED_FLOW": str(venv / "bin/flow")})
+
     def wheel_lane(self, minor, interpreter):
         lane = self.out / f"python{minor}"
         lane.mkdir()
@@ -881,6 +904,7 @@ class Gate:
                     self.installed(interpreter, lane, wheel),
                     f"installed journeys failed for {lane.name}",
                 )
+                self.installed_schedule_timer(interpreter, lane, wheel)
         finally:
             with timed(f"{lane.name}/hash-after"):
                 for path, digest in expected:
