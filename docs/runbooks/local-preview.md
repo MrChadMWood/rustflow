@@ -322,6 +322,8 @@ consumer receives only its selected slot from the original producer receipt
 and has a separate consumer receipt. With two consumers, missing or corrupt
 bytes fail the affected consumer at `input_read` before its body runs.
 The other consumer can still succeed if its selected bytes verify.
+Restore missing bytes before resuming a pending consumer you want to run;
+restoring bytes does not retry a consumer that has already recorded failure.
 For the original single-consumer shape, missing or corrupt selected bytes
 refuse resume before replacement workers register.
 Accepted producers are not repeated, and uncertain dispatched work stays held.
