@@ -122,16 +122,17 @@ back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 (up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
 The same descriptors are available in
 [ordinary YAML](ordinary-yaml.md#pass-an-ordinary-json-result-by-name); keep
-both original authoring files for exact resume. Pickle and custom codecs use
-unconfigured SQLite, with the same private artifact root for run and resume.
+both original authoring files for exact resume. Pickle uses local SQLite with
+or without placement; custom codecs require unconfigured SQLite. Use the same
+private artifact root for run and resume.
 
 On this SQLite route, add [an explicit retry policy](ordinary-retry.md) to
 repeat a task body that raises `RetryTask`. Exact resume preserves the retry
 budget, eligibility time, and codec pins. Stage failures are not retryable,
 and an unknown worker outcome does not permit another attempt.
 
-Retries on this route do not combine with placement. Managed object plans
-do not support inactive restore, asset/materialization declarations,
+Managed object plans do not support generic inactive restore,
+asset/materialization declarations,
 `all_done`, or deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
 built-in JSON with local artifact storage on `run` and `resume`, without retry.
 Only built-in JSON plans without retry can use
@@ -256,8 +257,19 @@ fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 
 Configured JSON supports required-success graphs, including
 [ordinary YAML declarations](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
-It does not include `--max-attempts`, legacy byte artifacts, pickle, custom
-codecs, prospective object `explain`, linked execution, or shared storage.
+On local SQLite, the same placement and replacement commands support explicit
+`output_codec="pickle"` for trusted protocol-5 handoff. To let a producer
+settle while its consumer is offline, use [`retain_offline`](ordinary-placement.md#retain-work-for-offline-profiles)
+on the fresh run. Replacement must use the original files, compatible online
+profiles, and the same private artifact root. Use a compatible Python and the
+same compatible installed classes and packages on both commands. Every worker
+in a command uses its invoking Python environment; placement does not certify
+packages or make a pickle safe to decode. A missing class or failing decoder
+records a `decode` failure before the consumer body runs. PostgreSQL and
+`artifact-restore` on this route remain JSON-only.
+
+Configured managed object runs do not include `--max-attempts`, legacy byte
+artifacts, custom codecs, prospective object `explain`, linked execution, or shared storage.
 PostgreSQL placed JSON byte restoration does not restore the database.
 
 ### Bounded local bytes on SQLite

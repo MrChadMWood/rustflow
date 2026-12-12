@@ -138,9 +138,9 @@ YAML JSON is available on `run` and `resume`, with or without configured
 placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
 YAML does not support body repair or named output slots.
 
-For trusted object handoff on **unconfigured SQLite**, replace the JSON
-declaration with `output_codec: pickle` (Python protocol 5) or a descriptor
-for a custom codec:
+For trusted object handoff on **SQLite**, replace the JSON declaration with
+`output_codec: pickle` (Python protocol 5). Unconfigured SQLite also accepts
+a descriptor for a custom codec:
 
 ```yaml
     output_codec: {id: custom, version: 1, module: project.codec, max_bytes: 65536}
@@ -150,10 +150,10 @@ Install `project.codec` and any importable object classes in the worker's
 Python environment. The codec exports `encode(value, file, version)` and
 `decode(file, version)`. Pickle and custom decoding can execute code; use
 them only with trusted producers, packages, and artifact storage. The explicit
-codec applies to `result`; there is no codec fallback. Placement, PostgreSQL,
-and linked rerun remain limited to built-in JSON for managed objects.
+codec applies to `result`; there is no codec fallback. PostgreSQL and linked
+rerun remain limited to built-in JSON for managed objects.
 
-To stop after accepting just the producer in the example above, run with
+To stop after accepting just the producer on an unconfigured run, use
 `--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run
 `flow resume` as above with the original YAML, Python source, database, and
 artifact root; the producer's accepted receipt and codec descriptor are reused.
@@ -204,6 +204,10 @@ flow resume tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$CAS" \
 ```
 
 On dedicated Unix-socket PostgreSQL use `--postgres` in place of `--db`.
+On SQLite these commands also work with explicit `output_codec: pickle` in
+the same compatible trusted Python and package environment. For an offline-only
+consumer, set [`retain_offline`](ordinary-placement.md#retain-work-for-offline-profiles)
+on the fresh run and omit it from the replacement.
 Set `expected_revision` in the replacement policy to the active
 `placement_revision`. An admitted attempt keeps its original fence.
 A changed YAML file, Python file, or codec contract, missing or corrupt

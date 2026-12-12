@@ -12,7 +12,9 @@ pub(super) fn validate(
 ) -> Result<Vec<ArtifactRef>> {
     require(deployment.namespace == NAMESPACE)?;
     let plan = ordinary_object::read(conn)?.ok_or(Rejection::Conflict)?;
-    require(plan.supports_placement() && plan.revision == installed.graph_revision)?;
+    require(
+        !plan.linked && plan.objects.is_builtin_json() && plan.revision == installed.graph_revision,
+    )?;
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
             AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)

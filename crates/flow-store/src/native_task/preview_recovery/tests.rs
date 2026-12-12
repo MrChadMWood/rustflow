@@ -68,7 +68,7 @@ fn configured_json_copy_requires_terminal_receipts_and_grants_no_native_authorit
         };
         invocation.output_contract = objects.digest();
         let (_, workers) = store
-            .configure_local_json_placement(
+            .configure_local_object_placement(
                 &[PreviewSubmission {
                     invocation: &invocation,
                     predecessors: &[],

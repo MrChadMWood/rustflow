@@ -182,9 +182,9 @@ impl Error {
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
-            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or local JSON run without checkpoints or assets",
+            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run without checkpoints or assets",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement is supported for ordinary scalar/control or built-in JSON run and resume on local SQLite or dedicated-socket PostgreSQL with local artifacts",
+            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control and built-in JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
@@ -1258,13 +1258,13 @@ fn command() -> Result<u8> {
             expected_incarnation,
         } => {
             let input = io::stdin().lock();
-            let plan = if matches!(mode, Mode::Run | Mode::Resume)
-                && artifact_root.is_none()
-                && !stop_after_attempt
-            {
+            let plan = if matches!(mode, Mode::Run | Mode::Resume) && !stop_after_attempt {
                 match backend {
                     Backend::Sqlite(_) => Plan::read_ordinary_sqlite(input)?,
-                    Backend::Postgres => Plan::read_ordinary_postgres(input)?,
+                    Backend::Postgres if artifact_root.is_none() => {
+                        Plan::read_ordinary_postgres(input)?
+                    }
+                    Backend::Postgres => Plan::read(input)?,
                 }
             } else {
                 Plan::read(input)?
@@ -1318,14 +1318,16 @@ fn command() -> Result<u8> {
                 .placement
                 .as_ref()
                 .map(|config| {
-                    let placed_json = plan.is_json_object_plan()
+                    let placed_objects = plan
+                        .is_placed_object_plan(matches!(backend, Backend::Sqlite(_)))
                         && artifact_root.is_some()
                         && !stop_after_attempt;
-                    if (!placed_json && (plan.artifacts || artifact_root.is_some())) || workers != 1
+                    if (!placed_objects && (plan.artifacts || artifact_root.is_some()))
+                        || workers != 1
                     {
                         return Err(Error::PlacementUnsupported);
                     }
-                    config.prepare(&graph, mode, placed_json)
+                    config.prepare(&graph, mode, placed_objects)
                 })
                 .transpose()?;
             match backend {
@@ -1870,7 +1872,7 @@ where
                 let cut = placement
                     .expected
                     .map(|expected| -> Result<_> {
-                        let cut = store.verify_local_json_placement(
+                        let cut = store.verify_local_object_placement(
                             &tasks,
                             &placement.bindings,
                             expected,
@@ -1880,7 +1882,7 @@ where
                         Ok((expected, cut))
                     })
                     .transpose()?;
-                store.configure_local_json_placement(
+                store.configure_local_object_placement(
                     &tasks,
                     &placement.bindings,
                     cut.as_ref()

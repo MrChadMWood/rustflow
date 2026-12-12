@@ -89,7 +89,10 @@ _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix milli
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
-_PLACED_JSON_SCOPE_ERROR = "placement with --artifact-root requires ordinary run/resume with built-in JSON v1, without --max-attempts"
+_PLACED_OBJECT_SCOPE_ERROR = (
+    "SQLite placement with --artifact-root requires ordinary run/resume with built-in JSON v1 "
+    "or trusted pickle v1, without --max-attempts"
+)
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
@@ -1534,14 +1537,15 @@ def _execution_request(
     objects = _has_objects(plan["tasks"])
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
-    placed_json = placement is not None and artifact_root is not None
-    if placed_json and (
+    placed_objects = placement is not None and artifact_root is not None
+    placed_codecs = ("json",) if postgres else ("json", "pickle")
+    if placed_objects and (
         not objects or any(
-            entry.get("output_codec", {}).get("id", "json") != "json"
+            entry.get("output_codec", {}).get("id", "json") not in placed_codecs
             for entry in plan["tasks"]
         )
     ):
-        raise ValueError(_PLACED_JSON_SCOPE_ERROR)
+        raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_OBJECT_SCOPE_ERROR)
     if objects:
         if command in ("rerun", "rerun-postgres", "resume-linked"):
             if not linked_json:
@@ -1550,11 +1554,11 @@ def _execution_request(
         elif object_postgres:
             if max_attempts is not None or any(
                 entry.get("output_codec", {}).get("id", "json") != "json"
-                or ("retry" in entry and (not placed_json or len(entry["retry"]) > 1))
+                or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)
-        elif not (unconfigured_object_sqlite or placed_json):
+        elif not (unconfigured_object_sqlite or placed_objects):
             raise ValueError(_OBJECT_SCOPE_ERROR)
     attempt_args = []
     if max_attempts is not None:
@@ -1565,7 +1569,7 @@ def _execution_request(
         _reject_loss_policy(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(
-            plan["tasks"], extended_retry=placed_json and not object_postgres,
+            plan["tasks"], extended_retry=placed_objects and not object_postgres,
             scalar_postgres=unconfigured_scalar_postgres,
         )
     _reject_subsettable(plan["tasks"])
@@ -1611,7 +1615,7 @@ def _run_request(
         raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None:
         if artifact_root is not None and max_attempts is not None:
-            raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_JSON_SCOPE_ERROR)
+            raise ValueError(_PG_OBJECT_SCOPE_ERROR if postgres else _PLACED_OBJECT_SCOPE_ERROR)
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
@@ -2322,9 +2326,10 @@ def run(
     private artifact root. Normal resume needs no first-run pin.
     Pass ``yaml=PATH`` to use an ordinary YAML DAG over unadorned functions.
     YAML accepts the same explicit ``output_codec`` declarations as Python
-    with a private artifact root. Pickle and installed custom codecs require
-    trusted code and storage and are limited to ordinary unconfigured SQLite
-    run/resume. Placement and PostgreSQL managed objects use built-in JSON v1.
+    with a private artifact root. Pickle requires trusted code and storage and
+    the same compatible Python and installed packages on SQLite run/resume.
+    Installed custom codecs require unconfigured SQLite. PostgreSQL managed
+    objects use built-in JSON v1.
     ``deadline_at_ms`` requires unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
@@ -2344,17 +2349,18 @@ def run(
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
-    or local Unix-socket PostgreSQL, without max_attempts. Configured JSON
+    or local Unix-socket PostgreSQL, or trusted pickle v1 on SQLite, without
+    max_attempts. Configured objects
     permits classified retries: SQLite supports bounded fixed or exponential
     policies; PostgreSQL supports one fixed-delay retry.
     A configured report includes the active
     placement_revision.
     Set ``placement["retain_offline"] = True`` on a fresh scalar or local
-    built-in JSON run without checkpoints or assets to retain tasks that have
+    supported object run without checkpoints or assets to retain tasks that have
     only offline compatible profiles. Online workers drain eligible work before
     reporting incomplete. Resume the exact plan with a compatible online
     replacement and the inspected placement revision, omitting
-    ``retain_offline``. JSON resume requires the original accepted bytes in the
+    ``retain_offline``. Object resume requires the original accepted bytes in the
     same artifact root.
     In a scalar Python SQLite DAG, with or without placement, one root can
     declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
@@ -3379,8 +3385,9 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
-    For placed built-in JSON, use the original artifact root. Replacement
+    For placed managed objects, use the original artifact root. Replacement
     verifies required retained bytes and refuses if the task cut has changed.
+    Trusted pickle replacement requires compatible Python and installed packages.
     SQLite object plans with one worker may use ``max_attempts=1``.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;

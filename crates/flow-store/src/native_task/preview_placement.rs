@@ -49,14 +49,14 @@ impl SqliteTaskStore {
 
     /// Read the exact retained object graph and task cut for CAS byte preflight.
     /// The runner verifies that cut's required objects outside the transaction.
-    pub fn verify_local_json_placement(
+    pub fn verify_local_object_placement(
         &self,
         tasks: &[PreviewSubmission<'_>],
         bindings: &BTreeMap<String, TaskPlacement>,
         expected: i64,
         objects: &ObjectPlan,
     ) -> Result<Vec<TaskSnapshot>> {
-        let pins = json_pins(&self.deployment, tasks, objects, None)?;
+        let pins = object_pins(&self.deployment, tasks, objects, None)?;
         let placements = encode_bindings(tasks, bindings)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
@@ -65,9 +65,9 @@ impl SqliteTaskStore {
         Ok(cut)
     }
 
-    /// Install a fresh placed built-in JSON plan, or replace it only if the
+    /// Install a fresh placed built-in object plan, or replace it only if the
     /// exact task cut checked by the caller's byte preflight is still current.
-    pub fn configure_local_json_placement(
+    pub fn configure_local_object_placement(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
         bindings: &BTreeMap<String, TaskPlacement>,
@@ -76,7 +76,7 @@ impl SqliteTaskStore {
         objects: &ObjectPlan,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(i64, BTreeMap<String, String>)> {
-        let pins = json_pins(&self.deployment, tasks, objects, inputs)?;
+        let pins = object_pins(&self.deployment, tasks, objects, inputs)?;
         self.configure_preview(
             tasks,
             bindings,
@@ -198,13 +198,13 @@ struct ObjectPins<'a> {
     inputs: Option<&'a OrdinaryInputBindings>,
 }
 
-fn json_pins<'a>(
+fn object_pins<'a>(
     deployment: &Deployment,
     tasks: &[PreviewSubmission<'_>],
     objects: &ObjectPlan,
     inputs: Option<&'a OrdinaryInputBindings>,
 ) -> Result<ObjectPins<'a>> {
-    require(objects.is_builtin_json())?;
+    require(objects.supports_local_placement())?;
     let (digest, bytes) = ordinary_object::validate_request(deployment, tasks, objects)?;
     Ok(ObjectPins {
         digest,

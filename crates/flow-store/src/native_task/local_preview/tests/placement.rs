@@ -88,18 +88,18 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
     ];
     let (bindings, policy) = policy(&tasks);
     let (revision, original) = store
-        .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects, None)
+        .configure_local_object_placement(&tasks, &bindings, None, &policy, &objects, None)
         .unwrap();
     let mut old = SqliteTaskStore::open(&path).unwrap();
     let stale = store
-        .verify_local_json_placement(&tasks, &bindings, revision, &objects)
+        .verify_local_object_placement(&tasks, &bindings, revision, &objects)
         .unwrap();
     let active = old
         .claim(&a.id, &original["runner"], 60_000)
         .unwrap()
         .unwrap();
     assert!(matches!(
-        store.configure_local_json_placement(
+        store.configure_local_object_placement(
             &tasks,
             &bindings,
             Some((revision, &stale)),
@@ -116,10 +116,10 @@ fn configured_json_replacement_refuses_a_cut_changed_during_preflight() {
     );
 
     let cut = store
-        .verify_local_json_placement(&tasks, &bindings, revision, &objects)
+        .verify_local_object_placement(&tasks, &bindings, revision, &objects)
         .unwrap();
     let (replacement, workers) = store
-        .configure_local_json_placement(
+        .configure_local_object_placement(
             &tasks,
             &bindings,
             Some((revision, &cut)),
@@ -239,7 +239,7 @@ fn configured_json_ancestry_requires_the_retry_admission_history() {
     ];
     let (bindings, policy) = policy(&tasks);
     let (v1, workers) = store
-        .configure_local_json_placement(&tasks, &bindings, None, &policy, &objects, Some(&inputs))
+        .configure_local_object_placement(&tasks, &bindings, None, &policy, &objects, Some(&inputs))
         .unwrap();
     let first = store
         .claim(&root.id, &workers["runner"], 60_000)
@@ -254,10 +254,10 @@ fn configured_json_ancestry_requires_the_retry_admission_history() {
         .unwrap();
     assert!(store.record_preview_retry(&failed.fence).unwrap());
     let current = store
-        .verify_local_json_placement(&tasks, &bindings, v1, &objects)
+        .verify_local_object_placement(&tasks, &bindings, v1, &objects)
         .unwrap();
     let (v2, workers) = store
-        .configure_local_json_placement(
+        .configure_local_object_placement(
             &tasks,
             &bindings,
             Some((v1, &current)),

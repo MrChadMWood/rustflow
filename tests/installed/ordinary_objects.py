@@ -1,7 +1,7 @@
 """Exercise ordinary object passing with a composed wheel and local SQLite.
 
-This covers ordinary Python and YAML managed object handoff, with placed
-built-in JSON and unconfigured SQLite pickle and packaged custom codecs.
+This covers ordinary Python and YAML managed object handoff, including placed
+built-in JSON and trusted pickle, and unconfigured SQLite custom codecs.
 """
 
 import argparse
@@ -545,10 +545,10 @@ def check_yaml_codecs(root, flow, python, env):
         fresh.check_plan()
         placement = fresh.cwd / "placement.json"
         placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
-        for options in (
-            ["--db", fresh.db],
-            [*fresh.storage, "--placement", placement],
-        ):
+        unsupported = [["--db", fresh.db]]
+        if codec == CUSTOM:
+            unsupported.append([*fresh.storage, "--placement", placement])
+        for options in unsupported:
             require(
                 not command("unsupported managed YAML route", [flow, "run", *fresh.authoring, *options],
                             fresh.cwd, env, code=2),
@@ -735,9 +735,10 @@ def wait_gate():
     policy("reader", qualified=False)
     refuse("unsuitable fresh reader", run, b"impossible configuration")
     require_fresh_placement(case, postgres)
-    case.source.write_text(source.replace("output_codec='json'", "output_codec='pickle'"), encoding="utf-8")
+    excluded_codec = repr(CUSTOM) if postgres is None else "'pickle'"
+    case.source.write_text(source.replace("output_codec='json'", f"output_codec={excluded_codec}"), encoding="utf-8")
     policy("reader")
-    refuse("placed pickle", run, b"built-in JSON v1")
+    refuse("unsupported placed codec", run, b"built-in JSON v1")
     require_fresh_placement(case, postgres)
     case.source.write_text(source, encoding="utf-8")
 
@@ -854,8 +855,9 @@ def wait_gate():
         require(native_facts() == after, "inspect changed retained PostgreSQL state")
 
 
-def check_offline_placed_json(case, postgres=None):
-    case.input.write_text(PAYLOAD, encoding="utf-8")
+def check_offline_placed_object(case, postgres=None, *, codec="json", missing_model=None):
+    if codec == "json":
+        case.input.write_text(PAYLOAD, encoding="utf-8")
     target = ["--db", case.db] if postgres is None else ["--postgres"]
     policy_file = case.cwd / "placement.json"
     args = [*case.authoring, *target, "--artifact-root", case.cas, "--placement", policy_file]
@@ -889,13 +891,15 @@ def check_offline_placed_json(case, postgres=None):
     manifests = [case.manifest] if isinstance(case, YamlCase) else []
     sdk_args = [target[-1], case.source, case.cas, policy_file, *manifests]
     # Exercise both launch and continuation from the installed CLI and SDK.
-    first = case.invoke("retain offline JSON consumer",
+    first = case.invoke("retain offline object consumer",
                         [*sdk, "placed-run", *sdk_args] if postgres is not None else run, code=1)
     require(first["placement_revision"] == 1 and first["tasks"].keys() == {"producer", "consumer"},
             "wrong initial placement report")
     check_nonresult(first["tasks"]["consumer"], "pending")
-    blob = check_object(first["tasks"]["producer"], "json", case.cas)
+    blob = check_object(first["tasks"]["producer"], codec, case.cas)
     exact = blob.read_bytes()
+    if codec == "pickle":
+        require(exact.startswith(b"\x80\x05"), "producer did not use protocol-5 pickle")
     before = placed_native_facts(case, postgres)
     require([slot for _, slot in before[1]] == ["writer"], "offline reader was registered")
     require([(task, epoch, revision, slot) for task, _, epoch, revision, slot, _ in before[2]]
@@ -919,6 +923,17 @@ def check_offline_placed_json(case, postgres=None):
     place(next_policy | {"retain_offline": True})
     require_placed_refusal(case, "retention flag on resume", resume, b"retain_offline requires a fresh")
     place(next_policy)
+    if codec == "pickle":
+        authoring = case.manifest if manifests else case.source
+        original = authoring.read_text(encoding="utf-8")
+        old, new = ('"pickle"', '"json"') if manifests else ("'pickle'", "'json'")
+        changed = original.replace(old, new)
+        require(changed != original, "codec drift fixture did not change the declaration")
+        authoring.write_text(changed, encoding="utf-8")
+        require_placed_refusal(case, "changed retained codec", resume, b"could not confirm placement activation")
+        require(placed_native_facts(case, postgres) == before, "changed codec modified native authority")
+        authoring.write_text(original, encoding="utf-8")
+
     saved = case.cwd / "saved-object"
     blob.rename(saved)
     hidden = []
@@ -926,7 +941,7 @@ def check_offline_placed_json(case, postgres=None):
         unavailable = path.with_suffix(path.suffix + ".saved")
         path.rename(unavailable)
         hidden.append((path, unavailable))
-    require(case.invoke("stopped offline JSON report", inspect) == first, "stopped report changed")
+    require(case.invoke("stopped offline object report", inspect) == first, "stopped report changed")
     for path, unavailable in hidden:
         unavailable.rename(path)
     require_placed_refusal(case, "missing retained input", resume, b"verified bytes in a trusted root")
@@ -940,19 +955,30 @@ def check_offline_placed_json(case, postgres=None):
     saved.rename(blob)
 
     case.input.write_text("different if recomputed", encoding="utf-8")
-    finished = case.invoke("consume retained JSON with compatible replacement",
-                           resume if postgres is not None else [*sdk, "placed-resume", *sdk_args])
+    replacement = resume if postgres is not None else [*sdk, "placed-resume", *sdk_args]
+    if missing_model is None:
+        finished = case.invoke("consume retained object with compatible replacement", replacement)
+        check_consumer(finished["tasks"]["consumer"])
+    else:
+        # Remove the fixture class from this isolated worker environment;
+        # the producer's accepted bytes and original source still match.
+        hidden_model = missing_model.with_suffix(".saved")
+        missing_model.rename(hidden_model)
+        try:
+            finished = case.invoke("retained pickle class unavailable", replacement, code=1)
+            check_failure(finished["tasks"]["consumer"], "decode")
+        finally:
+            hidden_model.rename(missing_model)
     require(finished["placement_revision"] == 2, "wrong replacement revision")
     require(finished["tasks"]["producer"] == first["tasks"]["producer"] and blob.read_bytes() == exact,
             "replacement changed the accepted object or its bytes")
-    check_consumer(finished["tasks"]["consumer"])
     _, workers, claims, receipts = placed_native_facts(case, postgres)
     require("reader" not in {slot for _, slot in workers}, "offline slot entered worker history")
     consumer, producer = claims
     require(producer == before[2][0] and consumer[0] == "consumer" and consumer[2:5] == (1, 2, "next_reader"),
             "replacement changed the original attempt or used an unexpected consumer fence")
     require(len(receipts) == 2 and receipts[1] == before[3][0], "producer receipt changed")
-    case.bodies(consumed=True)
+    case.bodies(consumed=missing_model is None)
 
 
 def check_failed_output(case, stage, *, collision=None):
@@ -1043,10 +1069,24 @@ def check_journey(root, flow, python, env):
         return Case(root / name, flow, python, env, codec, produce, consume, payload)
 
     check_placed_json(case("placed-json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD))
-    check_offline_placed_json(case("placed-offline-json", "json", JSON_PRODUCE, JSON_CONSUME))
-    check_offline_placed_json(YamlCase(
+    check_offline_placed_object(case("placed-offline-json", "json", JSON_PRODUCE, JSON_CONSUME))
+    check_offline_placed_object(YamlCase(
         root / "placed-offline-yaml", flow, python, env, "json", JSON_PRODUCE, JSON_CONSUME,
     ))
+    check_offline_placed_object(
+        case("placed-offline-pickle", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME), codec="pickle",
+    )
+    check_offline_placed_object(YamlCase(
+        root / "placed-offline-pickle-yaml", flow, python, env, "pickle", PICKLE_PRODUCE, PICKLE_CONSUME,
+    ), codec="pickle")
+    purelib = command(
+        "locate isolated installed fixture", [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        root, env,
+    ).strip()
+    check_offline_placed_object(
+        case("placed-offline-pickle-missing-class", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME),
+        codec="pickle", missing_model=Path(purelib) / PROJECT / "model.py",
+    )
 
     cases = [
         (case("json", "json", JSON_PRODUCE, JSON_CONSUME, PAYLOAD), "json"),

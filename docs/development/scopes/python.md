@@ -468,8 +468,9 @@ declarations before producing a runnable plan. The ordinary single `result`
 can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
 with `output_codec`. YAML lowers the normalized codec descriptor to the
 existing Python declaration and shares the ordinary object plan, dispatch,
-artifact verification and decoding. Only unconfigured SQLite ordinary
-run/resume accepts pickle and packaged custom codecs.
+artifact verification and decoding. Ordinary local SQLite run/resume supports
+explicit trusted pickle with or without placement. Packaged custom codecs
+require unconfigured SQLite.
 
 ```sh
 cargo test --offline --locked -p flow-core -p flow-frontends \

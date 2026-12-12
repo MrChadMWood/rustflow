@@ -422,7 +422,7 @@ impl Config {
         &self,
         graph: &Graph<'_>,
         mode: Mode,
-        placed_json: bool,
+        placed_objects: bool,
     ) -> Result<Prepared> {
         if matches!(mode, Mode::Run) != self.expected_revision.is_none()
             || matches!(mode, Mode::LinkedResume)
@@ -431,7 +431,7 @@ impl Config {
         }
         if self.retain_offline
             && (!matches!(mode, Mode::Run)
-                || (!placed_json && (graph.artifacts || graph.objects.is_some()))
+                || (!placed_objects && (graph.artifacts || graph.objects.is_some()))
                 || graph.deferral_root().is_some()
                 || graph
                     .entries

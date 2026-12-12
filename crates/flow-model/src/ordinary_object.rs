@@ -57,6 +57,15 @@ impl ObjectPlan {
         self.is_valid() && self.outputs.values().all(|codec| codec.id == CodecId::Json)
     }
 
+    /// Installed SQLite placement allows only its built-in codecs.
+    pub fn supports_local_placement(&self) -> bool {
+        self.is_valid()
+            && self
+                .outputs
+                .values()
+                .all(|codec| matches!(codec.id, CodecId::Json | CodecId::Pickle))
+    }
+
     pub fn is_valid(&self) -> bool {
         (1..=64).contains(&self.outputs.len())
             && self.outputs.iter().all(|(task, codec)| {

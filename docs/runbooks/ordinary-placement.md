@@ -38,6 +38,7 @@ placement=config)` or `flow_sdk.resume("dag.py", "run.sqlite", placement=config)
 The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
 [Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
+Trusted pickle v1 handoff can also use placement on local SQLite.
 
 - A route applies recursively to its group and names alternative slots. Tasks
   without a route may use any compatible slot. Conflicting inherited routes,
@@ -66,11 +67,12 @@ Both local backends can also use these rules with a
 
 ### Retain work for offline profiles
 
-For a fresh ordinary Python or YAML DAG with scalar outputs or built-in JSON v1
-handoff, set `"retain_offline": true` at the top level of the placement file (or
-`"retain_offline": True` in the SDK dictionary). This works on SQLite and the
-dedicated local PostgreSQL socket. For JSON, supply a private local
-`--artifact-root` (`artifact_root` in the SDK). Checkpoints and assets are
+For a fresh ordinary Python or YAML DAG with scalar outputs or supported
+object handoff, set `"retain_offline": true` at the top level of the placement
+file (or `"retain_offline": True` in the SDK dictionary). This works on SQLite
+and the dedicated local PostgreSQL socket, with pickle limited to SQLite.
+For objects, supply a private local `--artifact-root` (`artifact_root` in the
+SDK). Checkpoints and assets are
 outside this option. A task must still have a compatible configured profile;
 impossible placement is refused before creating the store.
 
@@ -86,7 +88,7 @@ To continue, use the exact source and a complete replacement file with
 every task. For the example, explicitly put `loader` online or route the
 destination group to a compatible online replacement. Omit `retain_offline`
 from the replacement. Resume uses the existing policy revision check and
-retains prior receipts. A JSON consumer receives the original accepted value
+retains prior receipts. An object consumer receives the original accepted value
 from the same artifact root; missing or corrupt required bytes refuse
 replacement before the consumer runs. Offline declarations stay in your
 placement file; `flow discover-placement` lists only registered policy members

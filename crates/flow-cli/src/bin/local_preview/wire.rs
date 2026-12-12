@@ -407,7 +407,11 @@ impl Plan {
             || (plan.has_objects()
                 && (!plan.artifacts
                     || materialization
-                    || (plan.placement.is_some() && !plan.is_json_object_plan())
+                    || (plan.placement.is_some()
+                        && !plan.is_placed_object_plan(matches!(
+                            ordinary_execution,
+                            Some(OrdinaryExecution::Sqlite)
+                        )))
                     || plan.has_all_done()
                     || plan.has_deadlines()
                     || (plan.repair_source.is_some() && !allow_object_repair)
@@ -509,6 +513,17 @@ impl Plan {
                     .as_ref()
                     .is_none_or(|codec| codec.id == CodecId::Json)
             })
+    }
+
+    pub fn is_placed_object_plan(&self, sqlite: bool) -> bool {
+        if sqlite {
+            self.artifacts
+                && self
+                    .object_plan()
+                    .is_some_and(|objects| objects.supports_local_placement())
+        } else {
+            self.is_json_object_plan()
+        }
     }
 
     pub fn object_plan(&self) -> Option<ObjectPlan> {
@@ -1279,6 +1294,22 @@ mod tests {
         ] {
             assert!(read_tasks(&format!("{with_deadline},{unsupported}")).is_err());
         }
+    }
+
+    #[test]
+    fn placed_pickle_is_only_an_ordinary_sqlite_codec() {
+        let plan = r#"{
+            "version":1, "source":"...", "artifacts":true,
+            "tasks":[{"name":"a","inputs":{},"output_codec":{
+                "id":"pickle","version":1,"max_bytes":1024
+            }}],
+            "placement":{"profiles":{"local":{}}}
+        }"#;
+        assert!(Plan::read_ordinary_sqlite(plan.as_bytes()).is_ok());
+        assert!(Plan::read_ordinary_postgres(plan.as_bytes()).is_err());
+        assert!(Plan::read_linked(plan.as_bytes()).is_err());
+        let custom = plan.replace(r#""id":"pickle""#, r#""id":"custom","module":"pkg.codec""#);
+        assert!(Plan::read_ordinary_sqlite(custom.as_bytes()).is_err());
     }
 
     #[test]
