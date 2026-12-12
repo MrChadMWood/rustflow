@@ -1462,7 +1462,21 @@ previous head on rotation, and set `seal=True` only to close the generation.
 For one private append-only JSONL file, use the installed
 `publish_openlineage_append` instead of selecting the segment bytes yourself.
 Keep `active.jsonl` in the registered directory, owned by you with mode
-`0600`. Pause writes during each call:
+`0600`. Either pause writes during each snapshot or have every writer use
+`flock(LOCK_EX)` on that same file descriptor for each append, including any
+buffer flush. For example, in the running producer:
+
+```python
+from fcntl import LOCK_EX, flock
+
+with open(active_path, "ab") as stream:
+    flock(stream, LOCK_EX)
+    stream.write(chunk)
+    stream.flush()
+# Close releases the lock; the producer can keep running.
+```
+
+Take one snapshot at a time:
 
 ```python
 from flow_sdk.observations import publish_openlineage_append
@@ -1478,8 +1492,12 @@ head = publish_openlineage_append(producer_dir, registration, "active.jsonl",
 
 Pass the last exact publication head on every continuation. An incomplete
 trailing record is left for the next turn. With no new complete record and
-room left in the segment, the call returns the same head. A new head means one
-immutable segment is published and ready for a native `step`. Publication and native
+room left in the segment, the call returns the same head. If a writer holds
+the lock, the snapshot declines to wait and raises
+`ValueError("OBSERVATION_APPEND_BUSY")`: retry with the same previous head.
+The shared lock covers the bounded read and identity checks and is released
+before publication. A new head means one immutable segment is published and
+ready for a native `step`. Publication and native
 application have separate cursors; check each step before continuing. Keep the
 SDK's returned head, or recover an applied head from the turn's
 `discovery_intent` using `flow observation intent` and reading
@@ -1494,6 +1512,8 @@ or edited completed prefix refuses continuation. The owner must keep the same
 file for the generation. Use a fresh registration and
 catalog for deliberate rotation or correction. `seal=True` requires the turn
 to reach the end of the file with new complete records and no partial tail.
+Seal only after the producer's final append. Advisory locks do not constrain
+writers that ignore them; keep those writers quiescent during the call.
 
 ```sh
 flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR"

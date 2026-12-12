@@ -5,6 +5,7 @@ No secret scanning, schema download, plugin or resident service is provided.
 """
 
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -244,8 +245,12 @@ def publish_openlineage_segment(directory, registration, raw, *, locator,
 
 def publish_openlineage_append(directory, registration, source_locator, *,
                                previous_head, seal=False, maximum_bytes=_MAX_LOCAL_SEGMENT_BYTES):
-    """Snapshot one bounded append from a quiescent, private local JSONL file.
+    """Snapshot one bounded append from a private local JSONL file.
 
+    Pause writes or have every writer hold an exclusive flock on the file
+    through each append (including flushing buffered writes). A busy shared
+    snapshot lock raises OBSERVATION_APPEND_BUSY without publishing; retry with
+    the same previous head. Close the generation only after the final append.
     Supply the exact prior publication head, or None only for a fresh generation.
     Return the same head (possibly None) if there are no new complete lines.
     This is producer publication; use a native observation step for acceptance.
@@ -311,6 +316,12 @@ def _snapshot_append_source(directory_fd, name):
         if (not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
                 or before.st_mode & 0o077):
             raise ValueError("UNSAFE_OBSERVATION_SOURCE")
+        # Lock the pinned file, never its directory entry or a sidecar. Closing
+        # this descriptor releases the lock before immutable publication.
+        try:
+            fcntl.flock(source_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("OBSERVATION_APPEND_BUSY") from None
         if before.st_size > _MAX_APPEND_SOURCE_BYTES:
             raise ValueError("RESOURCE_LIMIT")
         snapshot = stream.read(before.st_size)

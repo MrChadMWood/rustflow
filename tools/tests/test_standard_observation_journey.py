@@ -10,6 +10,7 @@ import selectors
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -85,7 +86,7 @@ class StandardObservationJourney(unittest.TestCase):
         )
         self.call("init-indexed-development", intent=intent(1))
 
-    def invoke(self, action, **options):
+    def invoke(self, action, *, response_sink=None, **options):
         if INSTALLED_FLOW:
             command, operands = {
                 "init-indexed-development": ("init", ("intent",)),
@@ -102,7 +103,13 @@ class StandardObservationJourney(unittest.TestCase):
                 args.extend(value if key == "sources" and isinstance(value, tuple) else (str(value),))
             env = dict(os.environ)
             env.pop("PYTHONPATH", None)
-            result = subprocess.run(args, cwd=self.root, env=env, capture_output=True, check=False, timeout=30)
+            result = subprocess.run(
+                args, cwd=self.root, env=env,
+                stdout=subprocess.PIPE if response_sink is None else response_sink,
+                stderr=subprocess.PIPE, check=False, timeout=30,
+            )
+            if response_sink is not None:
+                return result, None
             if result.returncode:
                 self.assertEqual(result.stdout, b"")
                 self.assertRegex(result.stderr, rb"\Aflow-local: [A-Z_0-9]+\n\Z")
@@ -546,6 +553,103 @@ class StandardObservationJourney(unittest.TestCase):
         turn = self.step(6)
         self.assertEqual(turn["source_access"], "NOT_REQUIRED")
         self.assertEqual(turn["turn"]["record"]["payload"]["data"]["status"], "CLOSED")
+
+    @unittest.skipUnless(INSTALLED_FLOW, "requires the stock installed CLI and SDK")
+    def test_live_append_snapshot_while_cooperative_writer_runs(self):
+        reg = self.register("jsonl")
+        active = self.source / "active.jsonl"
+        active.touch(mode=0o600)
+        first = self.snapshot_fixture("first") + b"\r\n"
+        late = self.snapshot_fixture("late", "2025-01-01") + b"\n"
+        split = len(late) // 2
+        writer = """\
+import fcntl
+import os
+import sys
+
+with open(sys.argv[1], "ab", buffering=0) as stream:
+    for line in sys.stdin:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.write(bytes.fromhex(line))
+        os.fsync(stream.fileno())
+        print("LOCKED", flush=True)
+        assert sys.stdin.readline() == "\\n"
+        fcntl.flock(stream, fcntl.LOCK_UN)
+        print("READY", flush=True)
+"""
+
+        def publish(head, **options):
+            return publish_openlineage_append(self.source, reg, active.name,
+                                              previous_head=head, **options)
+
+        with subprocess.Popen(
+            [sys.executable, "-IB", "-c", writer, str(active)],
+            cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as producer:
+            try:
+                def signal(frame, expected):
+                    producer.stdin.write(frame + b"\n")
+                    producer.stdin.flush()
+                    with selectors.DefaultSelector() as ready:
+                        ready.register(producer.stdout, selectors.EVENT_READ)
+                        self.assertTrue(ready.select(5), "producer did not acknowledge")
+                    self.assertEqual(producer.stdout.readline(), expected + b"\n")
+
+                signal((first + late[:split]).hex().encode(), b"LOCKED")
+                signal(b"", b"READY")
+                head = publish(None)
+                first_turn = self.step(4)["turn"]["record"]["payload"]["data"]
+                self.assertEqual(first_turn["status"], "APPLIED")
+                self.assertEqual(first_turn["capture_bytes"].encode("latin1"), first)
+                self.assertEqual(publish(head), head)
+                with self.assertRaisesRegex(ValueError, "INVALID_OBSERVATION_SEAL"):
+                    publish(head, seal=True)
+
+                before = self.lineage_snapshot()
+                publication = {path.name: path.read_bytes() for path in self.source.iterdir() if path != active}
+                signal(late[split:].hex().encode(), b"LOCKED")
+                # Bound the test itself in case a regressed publisher waits.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    attempt = pool.submit(publish, head)
+                    try:
+                        with self.assertRaisesRegex(ValueError, "^OBSERVATION_APPEND_BUSY$"):
+                            attempt.result(timeout=5)
+                        self.assertEqual(
+                            {path.name: path.read_bytes() for path in self.source.iterdir() if path != active},
+                            publication,
+                        )
+                        self.assertEqual(self.lineage_snapshot(), before)
+                    finally:
+                        signal(b"", b"READY")
+
+                next_head = publish(head)
+                self.assertIsNone(producer.poll(), "snapshot required the live producer to exit")
+                self.assertEqual(next_head["publication_sequence"], "1")
+                self.assertEqual(self.segment(next_head)["source_digest"], digest(late))
+                self.assertEqual(publish(next_head), next_head)
+                with open("/dev/full", "wb") as sink:
+                    lost, _ = self.invoke("indexed-step", intent=intent(5), catalog=intent(3),
+                                          directory=self.source, response_sink=sink)
+                self.assertEqual((lost.returncode, lost.stderr), (1, b""))
+                producer.communicate(timeout=5)
+                self.assertEqual(producer.returncode, 0)
+            finally:
+                if producer.poll() is None:
+                    producer.kill()
+
+        self.source.rename(self.root / "offline-source")
+        original = self.call("intent", intent=intent(5))
+        accepted = original["record"]["payload"]["data"]
+        self.assertEqual(accepted["status"], "APPLIED")
+        self.assertEqual(accepted["capture_bytes"].encode("latin1"), late)
+        self.assertEqual(accepted["progress"]["manifest_digest"], next_head["manifest_digest"])
+        retained = self.lineage_snapshot()
+        self.assertEqual(retained["applied_progress"]["receipt"]["intent_id"], intent(5))
+        before_replay = self.inspect()
+        self.assertEqual(self.step(5), {"source_access": "NOT_REQUIRED", "turn": original})
+        self.assert_same_inspection(before_replay)
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], retained["applied_progress"])
+        self.assert_no_execution()
 
     def test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths(self):
         reg = self.register("jsonl")

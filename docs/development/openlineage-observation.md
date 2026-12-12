@@ -75,21 +75,30 @@ explicit observation source at a time.
 
 `flow_sdk.observations.publish_openlineage_append` is an alternative producer
 publisher for one local JSONL file per fresh `INDEXED_BATCHES/1` registration.
-The owner pauses appends for the call and passes the exact previous publication
-head. The SDK opens the private source by basename inside the registered
-directory, requires a singly linked regular file owned by the caller, and
-checks for changes during the bounded read. It hashes the whole previous
-completed prefix before selecting any new bytes. The file identity binds the
-directory and file device/inode coordinates and the basename; use this route
-for a stable file in an owner-controlled Btrfs directory. There is no
-concurrent-write snapshot guarantee.
+The SDK opens the private source by basename inside the registered directory
+and requires a singly linked regular file owned by the caller. Owners may
+pause appends as before or have every writer take an exclusive `flock` on
+its descriptor for that exact file through each append and buffer flush. The
+SDK makes one nonwaiting shared `flock` attempt on its opened descriptor.
+`OBSERVATION_APPEND_BUSY` publishes nothing; retry with the exact same previous
+head. The read and the existing pre/post checks remain bounded, and the reader
+closes the descriptor before publishing, so a cooperative writer can append
+again while immutable publication proceeds. The lock is advisory: writers
+that do not participate must be paused during the snapshot.
+
+The publisher hashes the whole previous completed prefix before selecting any
+new bytes. The file identity binds the directory and file device/inode
+coordinates and the basename; use a stable file in an owner-controlled Btrfs
+directory. Locking does not authorize truncation, editing, or rotation within
+the registered generation.
 
 Only bytes after the retained cursor and through an LF are published, without
 reserialization. An incomplete final frame has no retained cursor or coverage.
 A turn reads at most a 1 MiB file and publishes at most one 16 KiB segment, with
 smaller segment limits optional. If the next line reaches the turn limit
-without an LF, the call refuses. `seal=True` requires new complete bytes ending
-at the end of the file in that turn. Native ingestion still validates every
+without an LF, the call refuses. Call with `seal=True` only after the final
+append; it requires new complete bytes ending at the end of the file in that
+turn. Native ingestion still validates every
 published frame; a poisoned segment does not advance application.
 
 The append publisher stores its continuity evidence in the existing immutable
@@ -111,11 +120,15 @@ published prefix cannot be honored, needs a fresh registered generation and
 catalog; outstanding old receipts remain readable. The existing exclusive
 producer marker is used for publication; a crashed marker is not stolen.
 
-The installed append journey applies a complete CRLF record while the next
-record is partial, later applies the completed older-dated line once, and
-reads the original native receipts with the producer offline. It checks
-source/head disappearance and prefix truncation, divergence and file
-replacement, and opens passive readers while writer ownership is held.
+The installed append journeys apply a complete CRLF record while the next
+record is partial, later apply the completed older-dated line once, and
+read the original native receipts with the producer offline. The live fixture
+keeps a separate cooperative producer running, checks that an exclusive
+lock refuses the snapshot without publication, then retries after unlock.
+It loses the native step reply and recovers the original `APPLIED` turn
+by intent and replay. The quiescent fixture checks source/head disappearance
+and prefix truncation, divergence and file replacement, and opens passive
+readers while writer ownership is held.
 
 ## Occurrences, progress and projection
 
@@ -179,7 +192,7 @@ later ordinal with an older timestamp, while `intent` still returns the
 superseded facet in its original event bytes. The installed fixture also
 refuses a copied producer directory and a crossed catalog on retained-turn
 retry while preserving applied progress. These checks cover the stock local
-indexed journal. They do not qualify live mutable
+indexed journal. They do not qualify uncoordinated mutable
 tailing, the complete producer/facet or S3 matrix, the projection crash
 window, or Parquet and static catalog export.
 
