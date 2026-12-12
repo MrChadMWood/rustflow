@@ -227,7 +227,7 @@ def main(argv=None):
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
-        ("freshness", "assess one exact landing's native materialization recency"),
+        ("freshness", "assess one exact landing's recency or owner-attested event-time prefix"),
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
@@ -246,6 +246,10 @@ def main(argv=None):
             operation.add_argument("--expect-revision", type=int, required=True)
             operation.add_argument("--after", type=int, required=True)
             operation.add_argument("--through", type=int, required=True)
+            operation.add_argument("--source-attestation", metavar="FILE")
+            operation.add_argument("--attestation-sha256", metavar="SHA256")
+            operation.add_argument("--event-time-policy", metavar="FILE")
+            operation.add_argument("--policy-sha256", metavar="SHA256")
         elif verb == "pending":
             operation.add_argument("--cut", type=int, required=True)
             operation.add_argument("--after", type=int, default=0)
@@ -260,8 +264,10 @@ def main(argv=None):
             operation.add_argument("--commit", required=True)
             operation.add_argument("--materialization", required=True)
             if verb == "freshness":
-                operation.add_argument("--at-ms", type=int, required=True, help="explicit Unix-ms clock cut")
-                operation.add_argument("--max-age-ms", type=int, required=True, help="positive maximum age in ms")
+                clock = operation.add_mutually_exclusive_group(required=True)
+                clock.add_argument("--at-ms", type=int, help="explicit Unix-ms recency clock cut")
+                clock.add_argument("--at-unix-seconds", type=int, help="exact policy event-time evaluation cut")
+                operation.add_argument("--max-age-ms", type=int, help="positive maximum age in ms for recency")
     environment = commands.add_parser(
         "environment", help="show local environment diagnostics as JSON", allow_abbrev=False
     )
@@ -1127,6 +1133,13 @@ def main(argv=None):
                     str(options.expect_revision), str(options.after), str(options.through),
                     options.snapshot_sha256,
                 ))
+                proof = (options.source_attestation, options.attestation_sha256,
+                         options.event_time_policy, options.policy_sha256)
+                if any(value is not None for value in proof):
+                    if not all(proof):
+                        raise ValueError("event-time poll requires source attestation and policy files and both SHA-256 pins")
+                    args.extend((os.path.abspath(proof[0]), proof[1],
+                                 os.path.abspath(proof[2]), proof[3]))
             elif options.operation == "pending":
                 args.extend((
                     str(options.cut), str(options.after), str(options.limit),
@@ -1136,7 +1149,13 @@ def main(argv=None):
             elif options.operation in ("fetch", "freshness"):
                 args.extend((str(options.revision), options.commit, options.materialization))
                 if options.operation == "freshness":
-                    args.extend((str(options.at_ms), str(options.max_age_ms)))
+                    if options.at_ms is not None and options.max_age_ms is not None:
+                        args.extend((str(options.at_ms), str(options.max_age_ms)))
+                    elif options.at_unix_seconds is not None and options.max_age_ms is None:
+                        args[1] = "freshness-event-time"
+                        args.append(str(options.at_unix_seconds))
+                    else:
+                        raise ValueError("recency requires --at-ms and --max-age-ms; event-time uses --at-unix-seconds")
             request = args, frame
         else:  # cancel
             request = local._cancel_request(

@@ -424,21 +424,35 @@ neither stock capture route declares that deadline.
 The [source-built `asset freshness` candidate](../../formats/local-event-time-freshness-v1-candidate.md#passive-assessment)
 authenticates a genesis grant, an exact publication acceptance and member,
 and the retained prepared-Python producer. The stock wheel runs `flow-local`
-against the native task store; its capture receipts do not carry those
-operands. The format-76 source attachment is test-only. Stock event-time
-assessment is blocked on owner-authorized custody of an exact source
-attestation and immutable policy, bound to the original fenced native capture
-and its exact landing through acceptance and retained readback. Reusing the
-candidate's evaluator cannot establish that binding.
+against the native task store. Stock format 86 admits the bounded
+[`timestamped-sample-orders-v1` first-window route](../../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
+with both independent owner pins. The source snapshot and attestation go to a
+source hold; the pinned policy goes to a separate hold. Both use the normal
+local immutable CAS in owner-private roots excluded from reclamation. A held
+observation must rederive the exact landing and target the stock invocation
+before the existing fenced transaction attaches the canonical reference to the
+accepted row. The original deployment, fence, commit, window, schema,
+materialization/Result, operand digests and lengths are covered by the closure
+commitment. The database also verifies the pinned admission; the ordinary
+bundle, receipt, checkpoint, outbox and archive encodings stay the same.
 
-Stock Linux SQLite format 85 records one native Unix-millisecond clock sample in
+The stopped reader verifies the selected capture and attachment in one
+SQLite snapshot, then reopens both immutable holds. Missing or crossed
+operands fail the read. Metadata-only replay compares the original pins and
+cannot assess a missing hold, restore it or authorize a different policy.
+Custody stays with the deployment owner; there is no cleanup on an uncertain
+publication or reply. Copy/activation refuse this capture's history or a
+pending attested invocation until a supported copy can preserve both holds.
+The format-76 fixtures continue to exercise the separate candidate context.
+
+Stock Linux SQLite records one native Unix-millisecond clock sample in
 `capture_landing_clock` in the same transaction as `checkpoint::record_advance`
 for a nonempty accepted capture. An exact replay returns before sampling again.
 The table is insert-only and keyed by the original accepted commit. An inactive
 copy retains the sample; restore validation checks that only nonempty captures
 have one. The capture envelope, receipt, and checkpoint retain their original
 identity and encoding. Private test formats 76 and 77 keep their prior schemas;
-format 84 is refused by the stock opener.
+formats 84 and 85 are refused by the stock opener.
 
 [`flow capture freshness`](../../runbooks/local-preview.md#assess-one-exact-capture-landings-recency)
 selects the landing and clock in a single read-only native snapshot and shares

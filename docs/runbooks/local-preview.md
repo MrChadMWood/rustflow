@@ -788,6 +788,75 @@ the original incarnation, before activation. It makes no statement about
 source-event time, completeness, artifact availability, clock health, or
 current readiness.
 
+#### Assess one owner-attested event-time prefix
+
+A fresh Linux SQLite capture directory can accept the first nonempty
+`timestamped-sample-orders-v1` window from an owner who can attest that the
+source is complete before a stated event-time boundary. The local capture
+operator is trusted to obtain the source and policy pins from their respective
+owners. The files must be regular and owner-private. SHA-256 checks bind those
+exact bytes; they do not authenticate an upstream service or provide distinct
+OS credentials for the two owners.
+
+Prepare three canonical UTF-8 JSON files (sorted keys, no extra whitespace,
+up to 4096 bytes each). The integers in these files are whole Unix seconds,
+except `seq`, `sealed_through` and `cut`, which are all `1`:
+
+| File | Fields |
+| --- | --- |
+| Snapshot | `stream: "timestamped-sample-orders-v1"`, `sealed_through: 1`, `row` with `seq: 1`, `order` and `event_at` |
+| Source attestation | `kind: "fixture-owner-event-time-prefix-unix-seconds-v1"`, `coordinate`, `snapshot` (the exact snapshot digest), `cut: 1`, `observed_at`, `complete_before` |
+| Policy | `format: "rustflow.native-pinned-prefix-unix-seconds.v1"`, `deployment` (`namespace` and `incarnation` returned by `capture init`), `producer` (`run`, `revision`, `task`), `coordinate`, `binding`, `snapshot`, `observed_at`, `required_before`, `expires_at`, `evaluated_at` |
+
+For the policy producer, use run `local-preview-inbox-capture-v1`, task
+`poll-attested`, and revision `sha256:` plus the SHA-256 of the UTF-8 bytes
+`rustflow/empty-capture-contract/v1\0timestamped-sample-orders-v1\0` followed by
+the ASCII digit `0`. `\0` denotes a NUL byte. The coordinate is
+`asset_coordinate:sha256:` plus the SHA-256 of
+`local-preview-inbox-capture-v1\0landing\0timestamped-sample-orders-v1`; the
+binding is `asset_binding:sha256:` plus the SHA-256 of
+`local-preview-inbox-capture-v1`. Use `sha256:<hex>` for file pins.
+
+The source owner chooses `complete_before` from its knowledge of the closed
+source window. The single row's `event_at` must be strictly earlier, and
+`complete_before` cannot exceed `observed_at`. The policy owner pins the target,
+source, observation, required exclusive prefix, exclusive expiry and evaluation
+second independently. For example:
+
+```sh
+flow capture poll ./timestamped-capture timestamped-sample-orders-v1 \
+  --expect-revision 0 --after 0 --through 1 \
+  --snapshot "$snapshot" --snapshot-sha256 "$snapshot_pin" \
+  --source-attestation "$attestation" --attestation-sha256 "$attestation_pin" \
+  --event-time-policy "$policy" --policy-sha256 "$policy_pin"
+
+flow capture freshness ./timestamped-capture timestamped-sample-orders-v1 \
+  --revision 1 --commit "$commit" --materialization "$materialization" \
+  --at-unix-seconds "$evaluated_at"
+```
+
+The second command reopens the exact accepted capture and both retained holds
+with RustFlow stopped. The report shows the fixed cut, original receipt and
+materialization/Result, closure commitment, both owner pins and time bounds.
+An observable, unexpired prefix reaching the required bound returns `FRESH`;
+an observable short prefix returns `SHORT`. At or after expiry it returns
+`EXPIRED` if the testimony was observed before expiry. Testimony outside the
+evaluation window returns `UNKNOWN`. Select the evaluation second in the
+accepted policy; supplying a different second refuses. An ordinary nonempty
+capture without an attachment has no source testimony and returns `UNKNOWN`.
+An empty or crossed capture, or missing or damaged held evidence, refuses.
+Capture acceptance time, row maximum, and sequence seals do not supply a prefix.
+
+The operator keeps the immutable `event-time-source` and `event-time-policy`
+holds in the capture directory. They are excluded from reservation release,
+archive acknowledgement and artifact cleanup. Original input files and
+landing CAS are unnecessary for this read. Repeating the exact poll after
+a lost reply returns its original receipt using the exact pins alone; it
+does not open input files, renew testimony or recreate lost holds. There is
+no post-accept attachment, hold release or copy/activation for this history.
+The regular `--at-ms`/`--max-age-ms` query remains available for acceptance
+recency. This is a manual first-window route for this bounded source.
+
 The Linux preview creates a new owner-private directory with `native.sqlite`
 and `cas/` under a trusted parent on persistent local storage. Each directory
 has an independent workspace identity. Keep the

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact_verification;
+#[cfg(target_os = "linux")]
+mod capture_prefix;
 mod ddl;
 pub mod destination_inbox;
 pub mod expansion_spool;

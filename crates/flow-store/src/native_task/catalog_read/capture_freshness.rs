@@ -73,6 +73,40 @@ pub(super) fn read_capture_recency_at(
 }
 
 impl SqliteTaskStore {
+    pub(in crate::native_task) fn select_capture_landing_at(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        source: &str,
+        revision: i64,
+        commit: &str,
+    ) -> Result<(flow_model::native_task::AcceptedCaptureBatch, Receipt)> {
+        require(valid_key(source) && revision > 0 && valid_key(commit))?;
+        // Pin the deployment and history together, including on an inactive copy.
+        let same_deployment: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM deployment
+              WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![self.deployment.namespace, self.deployment.incarnation],
+            |row| row.get(0),
+        )?;
+        if !same_deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let page = checkpoint::capture_batches(
+            tx,
+            &self.deployment.namespace,
+            source,
+            revision,
+            revision - 1,
+            1,
+        )?;
+        let [batch]: [_; 1] = page.batches.try_into().map_err(|_| Rejection::Conflict)?;
+        if batch.commit != commit || batch.capture.revision() != Some(revision) {
+            return Err(Rejection::Conflict.into());
+        }
+        let receipt = self.read_catalog_capture_receipt_at(tx, &batch)?;
+        Ok((batch, receipt))
+    }
+
     /// Select one original landing and assess it at the supplied Unix-ms cut.
     /// No clock is read during evaluation. An inactive same-incarnation copy
     /// can still report the original evidence; this query grants no authority.
@@ -87,38 +121,13 @@ impl SqliteTaskStore {
     ) -> Result<CaptureFreshness> {
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
-                && valid_key(source)
-                && revision > 0
-                && valid_key(commit)
                 && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
         )?;
         let tx = self.conn.unchecked_transaction()?;
-        // Pin the deployment and history together, including on an inactive copy.
-        let same_deployment: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM deployment
-             WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
-            params![self.deployment.namespace, self.deployment.incarnation],
-            |row| row.get(0),
-        )?;
-        if !same_deployment {
-            return Err(Rejection::Stale.into());
-        }
-        let page = checkpoint::capture_batches(
-            &tx,
-            &self.deployment.namespace,
-            source,
-            revision,
-            revision - 1,
-            1,
-        )?;
-        let [batch]: [_; 1] = page.batches.try_into().map_err(|_| Rejection::Conflict)?;
-        if batch.commit != commit
-            || batch.capture.revision() != Some(revision)
-            || !matches!(&batch.materializations[..], [landing] if landing.id == materialization)
-        {
+        let (batch, receipt) = self.select_capture_landing_at(&tx, source, revision, commit)?;
+        if !matches!(&batch.materializations[..], [landing] if landing.id == materialization) {
             return Err(Rejection::Conflict.into());
         }
-        let receipt = self.read_catalog_capture_receipt_at(&tx, &batch)?;
         let recency =
             read_capture_recency_at(&tx, &receipt, CaptureRecencyPolicy { at_ms, max_age_ms })?;
         tx.commit()?;

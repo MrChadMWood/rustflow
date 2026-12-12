@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 const RULE: &str = "PINNED_SOURCE_PREFIX_V1";
 const MARKER: &str = "SOURCE_PREFIX_COMPLETE_V1";
-const MAX_UNIX_SECOND: u64 = 253_402_300_799;
+pub(crate) const MAX_UNIX_SECOND: u64 = 253_402_300_799;
 
 pub(super) fn verify_initialization(
     c: &Connection,
@@ -129,11 +129,11 @@ fn valid_snapshot(id: &str) -> bool {
 // Ordinary Python returns a JSON envelope. Inspect only its bounded marker,
 // never scan rows or decode a second unbounded representation of the data.
 #[derive(Debug, PartialEq)]
-struct Claim<'a> {
-    snapshot: &'a str,
-    coordinate: &'a str,
-    observed_at: u64,
-    complete_before: u64,
+pub(crate) struct Claim<'a> {
+    pub(crate) snapshot: &'a str,
+    pub(crate) coordinate: &'a str,
+    pub(crate) observed_at: u64,
+    pub(crate) complete_before: u64,
 }
 
 fn claim(value: &Value) -> Result<Option<Claim<'_>>, &'static str> {
@@ -193,13 +193,13 @@ fn committed(value: &Value) -> Result<i64, Error> {
         .ok_or(Error("CORRUPT_STORE"))
 }
 
-fn unknown(reason: &str) -> Value {
+pub(crate) fn unknown(reason: &str) -> Value {
     object!({"status":"UNKNOWN","reason":reason})
 }
 
 // Shared fixed-horizon rule; callers must bind the claim and policy to the
 // accepted subject before evaluating. Not an interpretation of store clocks.
-fn assess_prefix(
+pub(crate) fn assess_prefix(
     claim: &Claim<'_>,
     required_complete_before: u64,
     expires_at: u64,

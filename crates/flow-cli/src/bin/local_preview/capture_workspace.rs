@@ -1,12 +1,14 @@
 //! Installed local entry points for recording and selecting completed polls.
 use super::{Error, Result, capture, pending, trusted_parents, validate_file, write_response};
 use crate::runner::store;
+use crate::{capture_batch::CaptureBatch, private_operator_config::read_private_file};
 use flow_model::{
     identity,
     native_selection::CaptureSelectionRequest,
     native_task::{Checkpoint, EmptyCapture, TaskCommands},
 };
 use flow_runtime::orders_snapshot;
+use flow_store::native_task::capture_event_time::{self, Pins};
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use serde_json::json;
 use std::{
@@ -52,6 +54,14 @@ pub(in crate::runner) fn execute(
         mkdir.create(&root).map_err(|_| Error::DatabasePath)?;
         mkdir.create(&artifacts).map_err(|_| Error::Artifact)?;
         LocalArtifacts::initialize(&artifacts, &namespace).map_err(|_| Error::Artifact)?;
+        for hold in [
+            capture_event_time::SOURCE_HOLD,
+            capture_event_time::POLICY_HOLD,
+        ] {
+            let hold = root.join(hold);
+            mkdir.create(&hold).map_err(|_| Error::Artifact)?;
+            LocalArtifacts::initialize(&hold, &namespace).map_err(|_| Error::Artifact)?;
+        }
         let store = SqliteTaskStore::initialize(&db, &namespace)?;
         for directory in [&root, root.parent().ok_or(Error::DatabasePath)?] {
             File::open(directory)
@@ -144,6 +154,18 @@ pub(in crate::runner) fn execute(
             }))?;
             Ok(0)
         }
+        (Some("freshness-event-time"), [source, revision, commit, materialization, at]) => {
+            let report = reader.read_capture_event_time(
+                source,
+                revision.parse().map_err(|_| Error::InboxConfig)?,
+                commit,
+                materialization,
+                at.parse().map_err(|_| Error::InboxConfig)?,
+                Instant::now() + Duration::from_secs(5),
+            )?;
+            write_response(&report)?;
+            Ok(0)
+        }
         (Some("record"), [source, revision, cursor, window, schema, kind]) => {
             let poll = EmptyCapture {
                 source: source.clone(),
@@ -205,6 +227,57 @@ pub(in crate::runner) fn execute(
                 observed.capture,
                 observed.rows.map(|rows| (artifacts, rows.into_bytes())),
                 uid,
+            )
+        }
+        (
+            Some("poll"),
+            [
+                source,
+                revision,
+                after,
+                through,
+                snapshot_pin,
+                attestation_path,
+                attestation_pin,
+                policy_path,
+                policy_pin,
+            ],
+        ) if source == capture_event_time::SOURCE
+            && revision == "0"
+            && after == "0"
+            && through == "1" =>
+        {
+            let pins = Pins {
+                snapshot: snapshot_pin,
+                attestation: attestation_pin,
+                policy: policy_pin,
+            };
+            let exact = pins.capture().map_err(|_| Error::CaptureSnapshot)?;
+            let commit = capture::commit_key(&exact)?;
+            if reader.lookup(&commit)?.is_some() {
+                reader.check_capture_prefix_replay(&exact, &commit, pins)?;
+                return capture::report(&reader, &commit, 1, &exact.schema);
+            }
+            let read = |path: &std::path::Path| {
+                read_private_file(path, uid, capture_event_time::OPERAND_LIMIT as u64)
+                    .map_err(|_| Error::CaptureSnapshot)
+            };
+            let held = reader.hold_capture_prefix(
+                pins,
+                &read(&snapshot.ok_or(Error::Usage)?)?,
+                &read(&PathBuf::from(attestation_path))?,
+                &read(&PathBuf::from(policy_path))?,
+                &capture::attested_id(&exact)?,
+                &CaptureBatch::slot(source),
+                Instant::now() + Duration::from_secs(5),
+            )?;
+            let deployment = reader.deployment().clone();
+            drop(reader);
+            capture::record_attested(
+                store::open_sqlite_worker(&db, &deployment)?,
+                artifacts,
+                uid,
+                held,
             )
         }
         (

@@ -11,6 +11,7 @@ use flow_model::{
         TaskCommands,
     },
 };
+use flow_store::native_task::capture_event_time::{self, HeldCapture};
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use serde::Deserialize;
 use serde_json::json;
@@ -75,21 +76,69 @@ pub(super) fn accept(path: &Path, uid: u32) -> Result<u8> {
 }
 
 pub(super) fn record(
-    mut store: SqliteTaskStore,
+    store: SqliteTaskStore,
     capture: EmptyCapture,
     batch: Option<(PathBuf, Vec<u8>)>,
     uid: u32,
 ) -> Result<u8> {
+    record_with_prefix(store, capture, batch, uid, None)
+}
+
+pub(super) fn record_attested(
+    store: SqliteTaskStore,
+    artifacts: PathBuf,
+    uid: u32,
+    mut held: HeldCapture,
+) -> Result<u8> {
+    let rows = std::mem::take(&mut held.rows);
+    record_with_prefix(
+        store,
+        held.capture.clone(),
+        Some((artifacts, rows)),
+        uid,
+        Some(held),
+    )
+}
+
+pub(super) fn commit_key(capture: &EmptyCapture) -> Result<String> {
+    Ok(format!(
+        "{RUN}:{}",
+        capture.contract_digest().ok_or(Error::InboxConfig)?
+    ))
+}
+
+pub(super) fn attested_id(capture: &EmptyCapture) -> Result<InvocationId> {
+    Ok(InvocationId {
+        run: RUN.into(),
+        revision: capture.contract_digest().ok_or(Error::InboxConfig)?,
+        task: capture_event_time::TASK.into(),
+    })
+}
+
+fn record_with_prefix(
+    mut store: SqliteTaskStore,
+    capture: EmptyCapture,
+    batch: Option<(PathBuf, Vec<u8>)>,
+    uid: u32,
+    event_time: Option<HeldCapture>,
+) -> Result<u8> {
     let revision = capture.revision().ok_or(Error::InboxConfig)?;
     let pin = capture.contract_digest().ok_or(Error::InboxConfig)?;
-    let commit = format!("{RUN}:{pin}");
+    let commit = commit_key(&capture)?;
     let mut invocation = Invocation {
-        id: InvocationId {
-            run: RUN.into(),
-            revision: pin.clone(),
-            task: "poll".into(),
+        id: if event_time.is_some() {
+            attested_id(&capture)?
+        } else {
+            InvocationId {
+                run: RUN.into(),
+                revision: pin.clone(),
+                task: "poll".into(),
+            }
         },
-        definition: blob_digest(RUN.as_bytes()),
+        definition: event_time.as_ref().map_or_else(
+            || blob_digest(RUN.as_bytes()),
+            |held| held.pins().definition(),
+        ),
         inputs: capture.outcome_digest().ok_or(Error::InboxConfig)?,
         output_contract: pin,
         // A lost attempt is not proof of completion or authority to repeat.
@@ -150,6 +199,9 @@ pub(super) fn record(
         if !exact {
             return Err(Error::InboxConfig);
         }
+        if let Some(held) = &event_time {
+            store.check_capture_prefix_replay(&capture, &commit, held.pins())?;
+        }
         return report(&store, &commit, revision, &capture.schema);
     }
     let prepared = if let Some((root, bytes, batch)) = prepared {
@@ -184,8 +236,11 @@ pub(super) fn record(
         status: OutcomeStatus::Succeeded,
         outcome: invocation.inputs,
     };
-    let receipt = match prepared {
-        Some((cas, bundle, limit)) => store.complete_local_capture_batch(
+    let receipt = match (prepared, event_time) {
+        (Some((cas, bundle, _)), Some(held)) => {
+            store.complete_attested_capture_batch(&completion, &bundle, held, &cas, deadline)
+        }
+        (Some((cas, bundle, limit)), None) => store.complete_local_capture_batch(
             &completion,
             &bundle,
             &capture,
@@ -193,7 +248,8 @@ pub(super) fn record(
             limit,
             deadline,
         ),
-        None => store.complete_empty_capture(&completion, &capture),
+        (None, None) => store.complete_empty_capture(&completion, &capture),
+        (None, Some(_)) => return Err(Error::InboxConfig),
     }?;
     report(
         &store,
@@ -203,7 +259,12 @@ pub(super) fn record(
     )
 }
 
-fn report(store: &SqliteTaskStore, commit: &str, revision: i64, schema: &str) -> Result<u8> {
+pub(super) fn report(
+    store: &SqliteTaskStore,
+    commit: &str,
+    revision: i64,
+    schema: &str,
+) -> Result<u8> {
     let inputs: Vec<_> = store
         .materializations(commit)?
         .into_iter()

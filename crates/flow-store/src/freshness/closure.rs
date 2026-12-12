@@ -2,17 +2,18 @@
 //! fixtures. Neither writes evidence into bundle or history event bytes.
 use super::*;
 use crate::{
+    capture_prefix::{CaptureReference, POLICY, Policy, commitment, decode, encode},
     native_history::{HistoryArchive, HistoryOutbox},
     workspace::{RetentionPinAction, RetentionRoot, publication},
 };
 use flow_model::{
     Error,
     asset::content_ref,
-    identity::{canonical, is_event_id},
+    identity::is_event_id,
     native_task::{valid_digest, valid_key},
     partition::coverage::CoverageRequest,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::io::Read;
 
 #[path = "capture_attestation.rs"]
@@ -25,31 +26,11 @@ mod native_acceptance;
 pub(crate) const MAX_ATTACHMENT_BYTES: usize = 4096;
 const LIMIT: usize = MAX_ATTACHMENT_BYTES;
 const REFERENCE: &str = "rustflow.native-source-evidence.v1";
-const POLICY: &str = "rustflow.native-pinned-prefix-unix-seconds.v1";
-const ACCEPTED_CLOSURE: &str = "rustflow.native-freshness-accepted-closure.v1";
 const INVALID: Error = Error("INVALID_FRESHNESS_OPERAND");
 const NOT_BOUND: Error = Error("FRESHNESS_OPERAND_NOT_BOUND");
 const MISSING: Error = Error("MISSING_FRESHNESS_OPERAND");
 
 type Result<T> = std::result::Result<T, Error>;
-
-fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
-    canonical(
-        &serde_json::to_value(value).map_err(|_| INVALID)?,
-        crate::storage_format::limits(),
-    )
-}
-
-fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
-    if bytes.len() > LIMIT {
-        return Err(Error("RESOURCE_LIMIT"));
-    }
-    let value: T = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    if encode(&value)? != bytes {
-        return Err(INVALID);
-    }
-    Ok(value)
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,24 +59,7 @@ struct Reference {
     policy_digest: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Policy {
-    format: String,
-    deployment: Deployment,
-    producer: InvocationId,
-    coordinate: String,
-    binding: String,
-    snapshot: String,
-    observed_at: u64,
-    required_before: u64,
-    expires_at: u64,
-    evaluated_at: u64,
-}
-
-#[derive(Serialize)]
 struct AcceptedClosure<'a> {
-    format: &'static str,
     completion: &'a Completion,
     source_reference_digest: Option<&'a str>,
 }
@@ -112,7 +76,7 @@ pub(crate) struct Attachment {
 #[serde(untagged)]
 enum AttachmentReference {
     Workspace(Box<Reference>),
-    Capture(Box<capture_attestation::CaptureReference>),
+    Capture(Box<CaptureReference>),
 }
 
 /// Only the two checked custody preparations can create first-acceptance authority.
@@ -182,7 +146,7 @@ impl Attachment {
         self.capture_reference().map(|reference| &reference.capture)
     }
 
-    fn capture_reference(&self) -> Option<&capture_attestation::CaptureReference> {
+    fn capture_reference(&self) -> Option<&CaptureReference> {
         match &self.reference {
             AttachmentReference::Capture(reference) => Some(reference),
             AttachmentReference::Workspace(_) => None,
@@ -195,14 +159,13 @@ impl<'a> AcceptedClosure<'a> {
     // authenticated the exact canonical reference and its policy, if present.
     fn new(completion: &'a Completion, source_reference_digest: Option<&'a str>) -> Self {
         Self {
-            format: ACCEPTED_CLOSURE,
             completion,
             source_reference_digest,
         }
     }
 
     fn commitment(&self) -> Result<String> {
-        Ok(blob_digest(&encode(self)?))
+        commitment(self.completion, self.source_reference_digest)
     }
 
     fn require_replay(&self, committed: &str) -> Result<()> {
@@ -317,48 +280,6 @@ impl Reference {
         policy.check_target(accepted, output)?;
         let evidence = self.source.read(workspace)?;
         policy.evaluate(evidence.claim().ok_or(NOT_BOUND)?)
-    }
-}
-
-impl Policy {
-    fn check_target(&self, accepted: &Completion, output: &NativeMaterialization) -> Result<()> {
-        if self.format != POLICY
-            || self.deployment != accepted.fence.deployment
-            || self.producer != accepted.fence.invocation
-            || self.coordinate != output.coordinate
-            || self.binding != output.binding
-            || !valid_digest(&self.snapshot)
-            || self.required_before >= self.expires_at
-            || [self.observed_at, self.expires_at, self.evaluated_at]
-                .iter()
-                .any(|n| *n > super::super::super::MAX_UNIX_SECOND)
-        {
-            return Err(NOT_BOUND);
-        }
-        Ok(())
-    }
-
-    fn evaluate(&self, claim: Claim<'_>) -> Result<Value> {
-        if claim.observed_at != self.observed_at
-            || claim.coordinate != self.coordinate
-            || claim.snapshot != self.snapshot
-            || claim.complete_before > claim.observed_at
-        {
-            return Err(NOT_BOUND);
-        }
-        Ok(
-            match assess_prefix(
-                &claim,
-                self.required_before,
-                self.expires_at,
-                self.evaluated_at,
-            ) {
-                Ok((status, reaches_horizon)) => {
-                    object!({"status":status,"reaches_horizon":reaches_horizon})
-                }
-                Err(reason) => unknown(reason),
-            },
-        )
     }
 }
 

@@ -1,5 +1,4 @@
--- Fresh format 76 in Linux unit tests only. Ordinary acceptance is still
--- allowed; the extension is either exactly v1 evidence or SQL NULL.
+-- Linux accepted closure. Ordinary acceptance keeps the two columns NULL.
 ALTER TABLE accepted ADD COLUMN freshness_v1_reference BLOB
     CHECK (freshness_v1_reference IS NULL OR
         (length(freshness_v1_reference) BETWEEN 1 AND 4096

@@ -70,6 +70,8 @@ mod local_named_input;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use local_named_input::{LocalNamedConsumer, LocalNamedInput, LocalNamedOriginConsumer};
+#[cfg(target_os = "linux")]
+pub mod capture_event_time;
 mod checkpoint;
 mod consumption;
 pub use consumption::CombinedConsumptionHold;
@@ -167,7 +169,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 85;
+const ORDINARY_FORMAT_VERSION: i32 = 86;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -224,7 +226,9 @@ impl NativeSchema {
             #[cfg(all(test, target_os = "linux"))]
             Self::FreshnessFixture => {
                 conn.execute_batch(SCHEMA)?;
-                conn.execute_batch(include_str!("native_task/freshness_fixture.sql"))?;
+                conn.execute_batch(include_str!(
+                    "native_task/capture_event_time/attachment.sql"
+                ))?;
             }
             #[cfg(all(
                 target_os = "linux",
@@ -254,6 +258,9 @@ fn install_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(&schema)?;
         conn.execute_batch(ordinary_inputs::SCHEMA)?;
         conn.execute_batch(checkpoint::LANDING_CLOCK_SCHEMA)?;
+        conn.execute_batch(include_str!(
+            "native_task/capture_event_time/attachment.sql"
+        ))?;
     }
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
@@ -314,7 +321,7 @@ type Result<T> = std::result::Result<T, CommandError>;
 pub struct SqliteTaskStore {
     conn: Connection,
     deployment: Deployment,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     schema: NativeSchema,
 }
 
@@ -408,7 +415,7 @@ impl SqliteTaskStore {
         Ok(Self {
             conn,
             deployment,
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             schema: _schema,
         })
     }

@@ -37,6 +37,8 @@ impl SqliteTaskStore {
             .transaction_with_behavior(TransactionBehavior::Deferred)?;
         #[cfg(target_os = "linux")]
         super::ordinary_deferral::refuse_present(&snapshot)?;
+        #[cfg(target_os = "linux")]
+        super::capture_event_time::refuse_restore(&snapshot)?;
         let active: bool = snapshot.query_row(
             "SELECT active FROM deployment WHERE singleton = 1",
             [],
@@ -363,6 +365,7 @@ fn validate_history_at(
     #[cfg(target_os = "linux")]
     if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == FORMAT_VERSION
     {
+        super::capture_event_time::refuse_restore(conn)?;
         super::checkpoint::validate_landing_clocks(conn)?;
     }
     super::write_scope::validate_history(conn)?;

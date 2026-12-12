@@ -517,10 +517,12 @@ the holds but cannot first-accept, add or omit an attachment, or satisfy custody
 Acknowledging the exact original manifest and Parquet batch cannot replace
 either hold or authorize release.
 
-This fixture only admits the first nonempty window of its test source. It does
-not designate production source or policy owners, publish a retention or
-reclamation interface, or enable a stock, installed, scheduled or shared
-capture freshness route.
+This fixture admits the first nonempty window of its test source. The stock
+[owner-attested capture route](../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
+reuses this prefix proof and the normal local CAS for custody, with a stock
+native attachment. The format-76 transaction and independent custody harness
+remain private. Neither route provides scheduled or shared event-time readiness
+or reclamation.
 
 ```sh
 FRESHNESS_KEEP_CAPTURE_ATTESTATION=1 cargo test --offline --locked -j1 -p flow-store --lib \

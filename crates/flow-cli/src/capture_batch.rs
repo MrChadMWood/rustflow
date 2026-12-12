@@ -11,7 +11,7 @@ use flow_model::{
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 
-pub(crate) const LANDING_OWNER: &str = "local-preview-inbox-capture-v1";
+pub(crate) use flow_store::native_task::capture_event_time::RUN as LANDING_OWNER;
 
 pub(crate) struct CaptureBatch {
     pub artifact: ArtifactRef,
@@ -21,12 +21,7 @@ pub(crate) struct CaptureBatch {
 
 impl CaptureBatch {
     pub(crate) fn new(namespace: &str, source: &str, artifact: ArtifactRef) -> Result<Self, Error> {
-        let landing = blob_digest(format!("{LANDING_OWNER}\0landing\0{source}").as_bytes());
-        let slot = EmptyOutputSlot {
-            coordinate: format!("asset_coordinate:{landing}"),
-            binding: format!("asset_binding:{}", blob_digest(LANDING_OWNER.as_bytes())),
-            asset: format!("landing:{landing}"),
-        };
+        let slot = Self::slot(source);
         let outputs = MaterializedOutputContract::new(vec![slot.clone()])?;
         let bundle = ResultBundle::new(
             namespace,
@@ -45,6 +40,15 @@ impl CaptureBatch {
             outputs,
             bundle,
         })
+    }
+
+    pub(crate) fn slot(source: &str) -> EmptyOutputSlot {
+        let landing = blob_digest(format!("{LANDING_OWNER}\0landing\0{source}").as_bytes());
+        EmptyOutputSlot {
+            coordinate: format!("asset_coordinate:{landing}"),
+            binding: format!("asset_binding:{}", blob_digest(LANDING_OWNER.as_bytes())),
+            asset: format!("landing:{landing}"),
+        }
     }
 
     pub(crate) fn matches_retained(

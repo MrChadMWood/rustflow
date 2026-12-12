@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from local_preview import ROOT, command, db_snapshot, require
@@ -15,10 +16,15 @@ from ordinary_rerun import install
 
 SOURCE = "orders"
 CAPTURE_RUN = "local-preview-inbox-capture-v1"
+TIMESTAMPED_SOURCE = "timestamped-sample-orders-v1"
 
 
 def digest(data):
     return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def record_options(expected, *poll, cursor, window, schema):
@@ -170,6 +176,16 @@ class Capture:
             "--materialization", materialization or batch["materializations"][0],
             "--at-ms", str(at_ms),
             "--max-age-ms", str(max_age_ms),
+            code=code,
+        )
+
+    def event_time(self, batch, evaluated_at, *, source=None, materialization=None, code=0):
+        return self.invoke(
+            "freshness", source or self.source,
+            "--revision", str(batch["revision"]),
+            "--commit", batch["commit"],
+            "--materialization", materialization or batch["materializations"][0],
+            "--at-unix-seconds", str(evaluated_at),
             code=code,
         )
 
@@ -683,6 +699,171 @@ def typed_capture_journey(root, flow, env):
         (root / f"{name}.json").unlink()
     require(capture.freshness(first_batch, deadline) == expired, "offline evidence changed")
     require(capture.snapshot() == retained[0], "freshness read changed SQLite")
+    no_attestation = capture.event_time(first_batch, accepted_ms // 1000)
+    require(no_attestation["freshness"]["assessment"] == {
+        "status": "UNKNOWN", "reason": "NO_ACCEPTED_SOURCE_ATTESTATION",
+    } and no_attestation["evidence"]["closure_commitment"] is None,
+        "ordinary accepted capture was interpreted as event-time testimony")
+    capture.event_time(empty, accepted_ms // 1000, materialization=first_batch["materializations"][0], code=2)
+
+
+def event_time_journey(root, flow, env):
+    capture = Capture(root, flow, env, "timestamped-capture", TIMESTAMPED_SOURCE)
+    initialized = capture.invoke("init")
+    deployment = {name: initialized[name] for name in ("namespace", "incarnation")}
+    source_owner = root / "timestamped-source-owner"
+    policy_owner = root / "timestamped-policy-owner"
+    for directory in (source_owner, policy_owner):
+        directory.mkdir(mode=0o700)
+
+    def provision(path, value):
+        path.touch(mode=0o600, exist_ok=False)
+        body = canonical(value)
+        path.write_bytes(body)
+        return digest(body)
+
+    # This source owner owns the whole one-row append stream and explicitly
+    # closes its first time window. The policy owner sets its horizon
+    # before that closure and never reads the attestation's complete-before.
+    row = {"seq": 1, "order": "A-17", "event_at": int(time.time())}
+    required_before = row["event_at"] + 1
+    snapshot = source_owner / "snapshot.json"
+    snapshot_pin = provision(snapshot, {"stream": TIMESTAMPED_SOURCE, "sealed_through": 1, "row": row})
+    coordinate = "asset_coordinate:" + digest(
+        f"{CAPTURE_RUN}\0landing\0{TIMESTAMPED_SOURCE}".encode()
+    )
+    binding = "asset_binding:" + digest(CAPTURE_RUN.encode())
+    capture_pin = digest(f"rustflow/empty-capture-contract/v1\0{TIMESTAMPED_SOURCE}\0{0}".encode())
+    commit = f"{CAPTURE_RUN}:{capture_pin}"
+    time.sleep(1)
+    observed_at = int(time.time())
+    require(observed_at >= required_before, "the source owner has not closed the first window")
+    evaluated_at = observed_at + 1
+    prefix = source_owner / "prefix.json"
+    prefix_pin = provision(prefix, {
+        "kind": "fixture-owner-event-time-prefix-unix-seconds-v1",
+        "coordinate": coordinate, "snapshot": snapshot_pin, "cut": 1,
+        "observed_at": observed_at, "complete_before": observed_at,
+    })
+    policy = {
+        "format": "rustflow.native-pinned-prefix-unix-seconds.v1",
+        "deployment": deployment,
+        "producer": {"run": CAPTURE_RUN, "revision": capture_pin, "task": "poll-attested"},
+        "coordinate": coordinate, "binding": binding, "snapshot": snapshot_pin,
+        "observed_at": observed_at, "required_before": required_before,
+        "expires_at": evaluated_at + 60, "evaluated_at": evaluated_at,
+    }
+    policy_file = policy_owner / "policy.json"
+    policy_pin = provision(policy_file, policy)
+    other_policy = policy_owner / "other-policy.json"
+    other_policy_pin = provision(other_policy, {**policy, "required_before": observed_at + 1})
+    crossed_policy = policy_owner / "crossed-policy.json"
+    crossed_policy_pin = provision(crossed_policy, {**policy, "binding": coordinate})
+    poll = (
+        TIMESTAMPED_SOURCE, "--snapshot", snapshot, "--snapshot-sha256", snapshot_pin,
+        "--expect-revision", "0", "--after", "0", "--through", "1",
+    )
+    attestation = ("--source-attestation", prefix, "--attestation-sha256", prefix_pin)
+    policy_args = ("--event-time-policy", policy_file, "--policy-sha256", policy_pin)
+    arguments = (*poll, *attestation, *policy_args)
+
+    pristine = capture.snapshot()
+    capture.invoke("poll", *poll, code=2)
+    capture.invoke("poll", *poll, *attestation, code=2)
+    capture.invoke("poll", *poll, *attestation, "--event-time-policy", policy_file,
+                   "--policy-sha256", other_policy_pin, code=2)
+    capture.invoke("poll", *poll, *attestation, "--event-time-policy", crossed_policy,
+                   "--policy-sha256", crossed_policy_pin, code=2)
+    capture.checkpoint(0, None)
+    require(capture.snapshot() == pristine, "refused proof changed the native store")
+
+    # Lose the acknowledgement of real installed acceptance. Recovery starts
+    # from the exact derived commit and owner pins; it doesn't repeat the poll.
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "wb") as broken_reply:
+        lost = subprocess.run(
+            [flow, "capture", "poll", capture.workspace, *arguments],
+            cwd=root, env=env, stdout=broken_reply, stderr=subprocess.PIPE,
+            timeout=120, check=False,
+        )
+    require(lost.returncode != 0, "broken reply unexpectedly acknowledged attested capture")
+    cursor = digest(f"{TIMESTAMPED_SOURCE}\0{1}".encode())
+    capture.checkpoint(1, cursor)
+    accepted = capture.invoke("poll", *arguments)
+    require(accepted["commit"] == commit and accepted["revision"] == 1, "wrong original capture")
+    report = capture.event_time(accepted, evaluated_at)
+    evidence = report["evidence"]
+    require(
+        report["basis"] == "owner_attested_event_time_prefix" and report["evaluated_at"] == evaluated_at
+        and report["freshness"] == {
+            "assessment": {"status": "FRESH", "reaches_horizon": True},
+            "snapshot_sha256": snapshot_pin, "attestation_sha256": prefix_pin,
+            "policy_sha256": policy_pin, "observed_at": observed_at, "complete_before": observed_at,
+            "required_before": required_before, "expires_at": policy["expires_at"],
+        }
+        and evidence["cursor"] == cursor and evidence["revision"] == "1"
+        and evidence["receipt"]["completion"]["commit"] == commit
+        and evidence["receipt"]["completion"]["fence"]["deployment"] == deployment
+        and evidence["receipt"]["completion"]["fence"]["invocation"] == policy["producer"]
+        and evidence["materialization"] == accepted["materializations"][0]
+        and evidence["closure_commitment"].startswith("sha256:"),
+        "accepted source/policy/fence did not produce the exact event-time proof",
+    )
+    recency = capture.freshness(accepted, 0)
+    require(recency["basis"] == "native_materialization_recency" and recency["status"] == "unknown",
+            "event-time attachment changed native recency")
+    capture.fetch(1, commit, evidence["materialization"], expected_bytes=canonical([row]))
+    capture.event_time(accepted, evaluated_at + 1, code=2)
+    capture.event_time({**accepted, "revision": 2}, evaluated_at, code=2)
+    capture.event_time(accepted, evaluated_at, source=SOURCE, code=2)
+    capture.event_time(accepted, evaluated_at, materialization="materialization:" + digest(b"other"), code=2)
+    capture.invoke("poll", *poll, *attestation, "--event-time-policy", other_policy,
+                   "--policy-sha256", other_policy_pin, code=2)
+    raw = root / "timestamped-landing.json"
+    raw.write_bytes(canonical([row]))
+    raw_record = record_options(
+        0, "--batch", raw, cursor=cursor, window=evidence["window"], schema=evidence["schema"]
+    )
+    capture.invoke("record", TIMESTAMPED_SOURCE, *raw_record, code=2)
+
+    # An original ordinary capture of the same bytes and window cannot later
+    # acquire an attachment, even with policy pinned to its own deployment.
+    ordinary = Capture(root, flow, env, "ordinary-timestamped-capture", TIMESTAMPED_SOURCE)
+    ordinary_id = ordinary.invoke("init")
+    ordinary_outcome = ordinary.invoke("record", TIMESTAMPED_SOURCE, *raw_record)
+    ordinary_policy = policy_owner / "ordinary-policy.json"
+    ordinary_pin = provision(ordinary_policy, {
+        **policy, "deployment": {name: ordinary_id[name] for name in deployment},
+    })
+    ordinary_state = ordinary.snapshot()
+    ordinary.invoke("poll", *poll, *attestation, "--event-time-policy", ordinary_policy,
+                    "--policy-sha256", ordinary_pin, code=2)
+    require(ordinary.event_time(ordinary_outcome, evaluated_at)["freshness"]["assessment"] == {
+        "status": "UNKNOWN", "reason": "NO_ACCEPTED_SOURCE_ATTESTATION",
+    } and ordinary.snapshot() == ordinary_state, "proof was attached after ordinary acceptance")
+
+    # A later empty poll does not supply testimony or change the original cut.
+    later = capture.invoke("record", TIMESTAMPED_SOURCE, *record_options(
+        1, "--empty", cursor=digest(b"next"), window=digest(b"later"), schema=evidence["schema"]
+    ))
+    capture.event_time(later, evaluated_at, materialization=evidence["materialization"], code=2)
+    export_capture_history(capture, deployment, (commit, later["commit"]))
+    require(capture.event_time(accepted, evaluated_at) == report, "archive ACK changed the source proof")
+    retained = capture.snapshot()
+    for path in (snapshot, prefix, policy_file):
+        path.unlink()
+    (capture.workspace / "cas").rename(root / "parked-timestamped-landing")
+    require(capture.event_time(accepted, evaluated_at) == report, "stopped proof used producer or landing bytes")
+    for name in ("event-time-source", "event-time-policy"):
+        hold = capture.workspace / name
+        parked = root / f"parked-{name}"
+        hold.rename(parked)
+        capture.event_time(accepted, evaluated_at, code=2)
+        require(capture.invoke("poll", *arguments) == accepted, "exact replay required hold bytes")
+        parked.rename(hold)
+    require(capture.event_time(accepted, evaluated_at) == report, "original holds changed")
+    require(capture.snapshot() == retained, "stopped queries or replay changed native history")
 
 
 def main():
@@ -707,6 +888,7 @@ def main():
             flow, _ = install(root, wheel, env)
             capture_journey(root, flow, env)
             typed_capture_journey(root, flow, env)
+            event_time_journey(root, flow, env)
     except (
         AssertionError,
         KeyError,

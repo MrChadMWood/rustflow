@@ -142,7 +142,7 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
     conn.execute_batch(ordinary_inputs::SCHEMA).unwrap();
     conn.pragma_update(None, "application_id", APPLICATION_ID)
         .unwrap();
-    for marker in [84, ORDINARY_FORMAT_VERSION] {
+    for marker in [84, 85, ORDINARY_FORMAT_VERSION] {
         conn.pragma_update(None, "user_version", marker).unwrap();
         assert!(matches!(
             SqliteTaskStore::open_read_only(&clockless),

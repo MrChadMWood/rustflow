@@ -262,7 +262,7 @@ fn freshness_fixture_schema_isolated_from_configured_native_formats() {
                 |row| row.get::<_, i64>(0)
             )
             .unwrap(),
-        0
+        2
     );
     let mut candidate =
         SqliteTaskStore::initialize_freshness_fixture(&fixture, "test-namespace").unwrap();

@@ -1,78 +1,16 @@
 //! One timestamped capture source, under the same trusted local fixture UID
 //! as the format-76 custody test. Not a public source or policy registry.
 use super::*;
-use crate::{path::Root, protected_publication::directory::directory};
-use flow_model::native_task::{Checkpoint, EmptyCapture, Rejection};
+use crate::{
+    capture_prefix::{
+        ATTESTATION, Attestation, CAPTURE_REFERENCE, CaptureReference, READER, Row, STREAM,
+        Snapshot, observe_attested,
+    },
+    path::Root,
+    protected_publication::directory::directory,
+};
+use flow_model::native_task::{Checkpoint, Rejection};
 use std::{io::Write, os::unix::fs::OpenOptionsExt};
-
-const STREAM: &str = "timestamped-sample-orders-v1";
-const READER: &[u8] = b"fixture-timestamped-source-reader-v1";
-const ATTESTATION: &str = "fixture-owner-event-time-prefix-unix-seconds-v1";
-const CAPTURE_REFERENCE: &str = "rustflow.native-capture-source-evidence.v1";
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Row {
-    seq: u64,
-    order: String,
-    event_at: u64,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    stream: String,
-    sealed_through: u64,
-    row: Row,
-}
-
-// Strictly separate from the sequence seal and the landing rows. The issuance
-// path knows that its small append-only source is closed through an event-time
-// boundary. Readers cannot derive that fact from any timestamp in the export.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Attestation {
-    kind: String,
-    coordinate: String,
-    snapshot: String,
-    cut: i64,
-    observed_at: u64,
-    complete_before: u64,
-}
-
-fn cursor(seq: u64) -> String {
-    blob_digest(format!("{STREAM}\0{seq}").as_bytes())
-}
-
-impl Snapshot {
-    fn observe(&self, pin: &str, head: &Checkpoint) -> Result<(EmptyCapture, Vec<u8>)> {
-        let through =
-            u64::try_from(head.revision.checked_add(1).ok_or(INVALID)?).map_err(|_| INVALID)?;
-        if through == 0
-            || self.stream != STREAM
-            || self.sealed_through != through
-            || self.row.seq != through
-            || head.cursor != (through > 1).then(|| cursor(through - 1))
-        {
-            return Err(NOT_BOUND);
-        }
-        Ok((
-            EmptyCapture {
-                source: STREAM.into(),
-                expected_revision: head.revision,
-                next_cursor: cursor(through),
-                // This exact window includes the entire timestamped export.
-                window: blob_digest(&encode(&(READER, STREAM, through - 1, through, pin))?),
-                schema: blob_digest(&encode(&[
-                    ["seq", "uint64"],
-                    ["order", "string"],
-                    ["event_at", "unix_seconds"],
-                ])?),
-            },
-            encode(&[&self.row])?,
-        ))
-    }
-}
 
 // Bounded, independently pinned roots, provisioned by the two fixture
 // authorities. The parser is not an issuer; neither digest comes from a task
@@ -95,64 +33,7 @@ impl Held<'_> {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CaptureReference {
-    format: String,
-    pub(super) accepted: Completion,
-    #[serde(with = "CaptureWindow")]
-    pub(super) capture: EmptyCapture,
-    coordinate: String,
-    binding: String,
-    subject: CheckSubject,
-    attestation_digest: String,
-    policy_digest: String,
-}
-
-// Keep this encoding private rather than giving the native command a new wire form.
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "EmptyCapture", deny_unknown_fields)]
-struct CaptureWindow {
-    source: String,
-    expected_revision: i64,
-    next_cursor: String,
-    window: String,
-    schema: String,
-}
-
 impl CaptureReference {
-    pub(super) fn validate(&self) -> Result<()> {
-        if self.format != CAPTURE_REFERENCE
-            || self.capture.source != STREAM
-            || self.capture.revision() != Some(1)
-            || !valid_digest(&self.attestation_digest)
-            || !valid_digest(&self.policy_digest)
-        {
-            return Err(INVALID);
-        }
-        self.subject.validate()
-    }
-
-    pub(super) fn check_target(
-        &self,
-        completion: &Completion,
-        output: &NativeMaterialization,
-        capture: &EmptyCapture,
-    ) -> Result<()> {
-        if self.accepted != *completion
-            || completion.status != OutcomeStatus::Succeeded
-            || output.commit != completion.commit
-            || self.capture != *capture
-            || self.coordinate != output.coordinate
-            || self.binding != output.binding
-            || self.subject != output.check_subject()
-            || completion.fence.invocation.revision != capture.window
-        {
-            return Err(NOT_BOUND);
-        }
-        Ok(())
-    }
-
     fn assess(
         &self,
         output: &NativeMaterialization,
@@ -161,30 +42,24 @@ impl CaptureReference {
     ) -> Result<Value> {
         self.validate()?;
         self.check_target(&self.accepted, output, &self.capture)?;
-        if self.attestation_digest != source.pin || self.policy_digest != policy.pin {
+        if self.attestation_digest != source.pin
+            || self.policy_digest != policy.pin
+            || self.accepted.fence.invocation.revision != self.capture.window
+        {
             return Err(NOT_BOUND);
         }
         let attestation: Attestation = decode(&source.read("prefix.json", source.pin)?)?;
         let policy: Policy = decode(&policy.read("policy.json", policy.pin)?)?;
-        if self.capture.revision() != Some(attestation.cut) || attestation.kind != ATTESTATION {
-            return Err(NOT_BOUND);
-        }
         policy.check_target(&self.accepted, output)?;
         let snapshot: Snapshot = decode(&source.read("snapshot.json", &attestation.snapshot)?)?;
-        let (capture, rows) = snapshot.observe(&attestation.snapshot, &Checkpoint::default())?;
+        let (capture, rows, assessment) = observe_attested(&attestation, &snapshot, &policy)?;
         if self.capture != capture
             || output.artifact.blob_digest() != blob_digest(&rows)
             || output.artifact.byte_count() != rows.len() as u64
-            || snapshot.row.event_at >= attestation.complete_before
         {
             return Err(NOT_BOUND);
         }
-        policy.evaluate(Claim {
-            snapshot: &attestation.snapshot,
-            coordinate: &attestation.coordinate,
-            observed_at: attestation.observed_at,
-            complete_before: attestation.complete_before,
-        })
+        Ok(assessment)
     }
 
     fn prepare(

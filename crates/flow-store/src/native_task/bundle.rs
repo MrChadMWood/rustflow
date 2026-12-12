@@ -26,6 +26,8 @@ pub(super) struct LocalEvidence<'a> {
     verified: bool,
     #[cfg(target_os = "linux")]
     preview_check: Option<&'a PreviewCheckAuthority<'a>>,
+    #[cfg(target_os = "linux")]
+    capture_prefix: Option<&'a super::capture_event_time::Attachment>,
     freshness: Option<FreshnessEvidence<'a>>,
     #[cfg(all(test, target_os = "linux"))]
     sensor: Option<SensorEvidence<'a>>,
@@ -37,9 +39,21 @@ impl From<bool> for LocalEvidence<'_> {
             verified,
             #[cfg(target_os = "linux")]
             preview_check: None,
+            #[cfg(target_os = "linux")]
+            capture_prefix: None,
             freshness: None,
             #[cfg(all(test, target_os = "linux"))]
             sensor: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> From<&'a super::capture_event_time::Attachment> for LocalEvidence<'a> {
+    fn from(attachment: &'a super::capture_event_time::Attachment) -> Self {
+        Self {
+            capture_prefix: Some(attachment),
+            ..true.into()
         }
     }
 }
@@ -60,6 +74,7 @@ impl<'a> From<FreshnessEvidence<'a>> for LocalEvidence<'a> {
         Self {
             verified: true,
             preview_check: None,
+            capture_prefix: None,
             freshness: Some(freshness),
             sensor: None,
         }
@@ -72,6 +87,7 @@ impl<'a> From<SensorEvidence<'a>> for LocalEvidence<'a> {
         Self {
             verified: true,
             preview_check: None,
+            capture_prefix: None,
             freshness: None,
             sensor: Some(sensor),
         }
@@ -373,6 +389,8 @@ impl SqliteTaskStore {
             verified: local_artifact,
             #[cfg(target_os = "linux")]
             preview_check,
+            #[cfg(target_os = "linux")]
+            capture_prefix,
             freshness,
             #[cfg(all(test, target_os = "linux"))]
             sensor,
@@ -387,6 +405,18 @@ impl SqliteTaskStore {
         let retain_landing_clock = true;
         #[cfg(not(all(test, target_os = "linux")))]
         let _ = freshness;
+        #[cfg(target_os = "linux")]
+        let stock = matches!(self.schema, super::NativeSchema::Configured);
+        #[cfg(target_os = "linux")]
+        require(
+            capture_prefix.is_none()
+                || (stock
+                    && capture.is_some()
+                    && confirmation.is_none()
+                    && named.is_none()
+                    && private.is_none()
+                    && preview_check.is_none()),
+        )?;
         #[cfg(all(test, target_os = "linux"))]
         require(
             (freshness.is_none()
@@ -417,6 +447,10 @@ impl SqliteTaskStore {
             let bytes = bundle.map(ResultBundle::canonical_bytes).or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
             let consumed = confirmation.map(|value| value.canonical_json());
             let fence = &completion.fence;
+            #[cfg(target_os = "linux")]
+            if stock && super::capture_event_time::selected(&fence.invocation) != capture_prefix.is_some() {
+                return Err(Rejection::Conflict.into());
+            }
             #[cfg(target_os = "linux")]
             if (fence.invocation.run == PREVIEW_CHECK_RUN) != preview_check.is_some() {
                 return Err(Rejection::Conflict.into());
@@ -470,6 +504,15 @@ impl SqliteTaskStore {
                 // their absence); a digest-only acceptance cannot later gain a bundle.
                 if &receipt.completion != completion {
                     return Err(Rejection::Conflict.into());
+                }
+                #[cfg(target_os = "linux")]
+                if stock && (capture.is_some() || capture_prefix.is_some()) {
+                    let retained = super::capture_event_time::read_attachment(tx, &completion.commit)?;
+                    if retained.as_ref().map(|(bytes, digest)| (bytes.as_slice(), digest.as_str()))
+                        != capture_prefix.map(|attachment| (attachment.bytes.as_slice(), attachment.commitment.as_str()))
+                    {
+                        return Err(Rejection::Conflict.into());
+                    }
                 }
                 #[cfg(all(test, target_os = "linux"))]
                 if freshness_fixture {
@@ -640,6 +683,11 @@ impl SqliteTaskStore {
                 evidence.stage_fresh(tx, deployment, completion, bundle.ok_or(Rejection::Invalid)?)?;
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
+            #[cfg(target_os = "linux")]
+            if let Some(attachment) = capture_prefix {
+                attachment.check(tx, completion, bundle.ok_or(Rejection::Invalid)?, capture.ok_or(Rejection::Invalid)?)?;
+                active_deadline(tx, deployment, fence, now(tx)?)?;
+            }
             // The accepted-row insert also appends the outbox event via the schema
             // trigger. Rollback leaves neither observable.
             macro_rules! insert_accepted {
@@ -654,15 +702,21 @@ impl SqliteTaskStore {
                     )
                 };
             }
+            #[cfg(target_os = "linux")]
+            let fields = capture_prefix.map(|value| (value.bytes.as_slice(), value.commitment.as_str()));
             #[cfg(all(test, target_os = "linux"))]
-            let inserted = if let Some(evidence) = &freshness {
+            let fields = fields.or_else(|| freshness.as_ref().map(|evidence| {
                 let attachment = evidence.attachment();
+                (attachment.bytes(), attachment.commitment())
+            }));
+            #[cfg(target_os = "linux")]
+            let inserted = if let Some((bytes, commitment)) = fields {
                 insert_accepted!(", freshness_v1_reference, freshness_v1_commitment", ", ?15, ?16",
-                    attachment.bytes(), attachment.commitment())
+                    bytes, commitment)
             } else {
                 insert_accepted!("", "")
             };
-            #[cfg(not(all(test, target_os = "linux")))]
+            #[cfg(not(target_os = "linux"))]
             let inserted = insert_accepted!("", "");
             inserted?;
             #[cfg(all(test, target_os = "linux"))]
