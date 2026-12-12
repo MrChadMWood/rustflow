@@ -49,6 +49,27 @@ workers actually committed outcomes, without inferring simultaneous execution
 from shared assignment. The two workers still run on one host; this does not
 measure a shared deployment or tail latency.
 
+### Recorded local JSON worker comparison
+
+The `9b9b2ffe` driver ran the exact maintained `a41b75f3` CPython 3.14.7 wheel
+(SQLite format 84, dedicated PostgreSQL 16.4). Both backends used synchronous
+local commits on the same Btrfs backing filesystem. There were five fresh
+runs per combination, with normal host caches:
+
+| Backend | Body time per task | One worker, median | Two workers, median |
+|---|---:|---:|---:|
+| SQLite | 5 ms | 774 ms | 604 ms |
+| SQLite | 150 ms | 1,737 ms | 1,072 ms |
+| PostgreSQL | 5 ms | 1,742 ms | 1,529 ms |
+| PostgreSQL | 150 ms | 2,729 ms | 2,040 ms |
+
+Both worker slots committed accepted outcomes in all 20 two-worker runs.
+Every run, completed resume, and source-free inspection preserved the expected
+results and exact first-attempt receipts. For this graph, a second local worker
+reduced fresh-run time most clearly when the task bodies had more time to do
+independent work. The samples do not establish simultaneous execution,
+production capacity, or a scaling curve.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
