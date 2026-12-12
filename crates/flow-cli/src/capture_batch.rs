@@ -10,7 +10,6 @@ use flow_model::{
 use flow_store::native_task::{CommandError, SqliteTaskStore};
 
 pub(crate) use flow_model::result_bundle::stock_capture_landing_slot;
-pub(crate) use flow_store::native_task::capture_event_time::RUN as LANDING_OWNER;
 
 pub(crate) struct CaptureBatch {
     pub artifact: ArtifactRef,

@@ -1,14 +1,14 @@
 //! Private handoff of a *completed* bounded poll from a trusted operator.
 //! This route does not execute a source query or attest a destination effect.
 use super::{Error, Result, read_private_json, trusted_parents, validate_file, write_response};
-use crate::capture_batch::{CaptureBatch, LANDING_OWNER as RUN};
+use crate::capture_batch::CaptureBatch;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_task::{
         Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        STOCK_MANUAL_ORDERS_POLL, TaskCommands,
+        STOCK_INBOX_CAPTURE_RUN as RUN, STOCK_MANUAL_ORDERS_POLL, TaskCommands,
     },
 };
 use flow_runtime::orders_snapshot;
