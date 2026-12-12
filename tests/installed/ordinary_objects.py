@@ -1,8 +1,7 @@
 """Exercise ordinary object passing with a composed wheel and local SQLite.
 
-This covers the default Python return and argument paths and one configured
-built-in JSON journey, not scientific packages, PostgreSQL/shared storage,
-checkpoint re-entry, named outputs, YAML, or assets/materializations.
+This covers ordinary Python and YAML managed object handoff, with placed
+built-in JSON and unconfigured SQLite pickle and packaged custom codecs.
 """
 
 import argparse
@@ -161,8 +160,9 @@ try:
         report = restore_artifact(task, backup, **backend, artifact_root=cas)
     else:
         assert mode == "run"
-        source, cas = args
-        report = run(source, db, workers=1, artifact_root=cas)
+        source, cas, *manifest = args
+        authoring = {"yaml": manifest[0]} if manifest else {}
+        report = run(source, db, workers=1, artifact_root=cas, **authoring)
 except LocalRunIncomplete as exc:
     print(json.dumps(exc.report))
     sys.exit(1)
@@ -324,6 +324,7 @@ class Case:
         self.source.write_text(
             DAG.format(codec=codec, produce=produce, consume=consume), encoding="utf-8"
         )
+        self.authoring = [self.source]
         self.input = cwd / "input.txt"
         self.input.write_text(payload, encoding="utf-8")
         self.db = cwd / "run.sqlite"
@@ -340,7 +341,7 @@ class Case:
             [
                 self.flow,
                 mode,
-                self.source,
+                *self.authoring,
                 *self.storage,
                 "--workers",
                 "1",
@@ -353,7 +354,7 @@ class Case:
     def resume(self, *, code=0):
         return self.invoke(
             "fresh CLI resume",
-            [self.flow, "resume", self.source, *self.storage, "--workers", "1"],
+            [self.flow, "resume", *self.authoring, *self.storage, "--workers", "1"],
             code=code,
         )
 
@@ -393,8 +394,9 @@ class Case:
         require("repr" not in self.probes(), "runner or inspector invoked repr")
 
 
-def check_resume(case, codec, *, failure=None):
-    stopped = case.stop()
+def check_resume(case, codec, *, failure=None, stopped=None):
+    if stopped is None:
+        stopped = case.stop()
     first = rows(stopped)
     blob = check_object(first["producer"], codec, case.cas)
     check_nonresult(first["consumer"], "pending")
@@ -425,7 +427,7 @@ def check_resume(case, codec, *, failure=None):
     )
     case.bodies(consumed=not failure)
     if failure:
-        check_failure(final["consumer"], failure)
+        check_failure(final["consumer"], "decode" if failure == "missing_decoder" else failure)
         require(
             end_receipts.keys() == {"producer"},
             "failed consumer got an accepted result",
@@ -443,6 +445,145 @@ def check_resume(case, codec, *, failure=None):
         )
     case.inspect(finished)
     return finished
+
+
+class YamlCase(Case):
+    def __init__(self, cwd, flow, python, env, codec, produce, consume):
+        super().__init__(cwd, flow, python, env, codec, produce, consume)
+        self.decorated = cwd / "decorated.py"
+        self.source.rename(self.decorated)
+        source = self.decorated.read_text(encoding="utf-8")
+        self.source.write_text(
+            "".join(
+                line for line in source.splitlines(keepends=True)
+                if not line.startswith(("@task(", "from flow_sdk.local import task"))
+            ),
+            encoding="utf-8",
+        )
+        self.manifest = cwd / "dag.yaml"
+        self.manifest.write_text(
+            f"""\
+schema_version: 1
+dag_id: ordinary_objects
+producers:
+  producer:
+    callable: tasks.producer
+    output_codec: {json.dumps(codec)}
+  consumer:
+    callable: tasks.consumer
+    inputs: {{value: {{task: producer, output: result}}}}
+""",
+            encoding="utf-8",
+        )
+        self.authoring.extend(("--yaml", self.manifest))
+
+    def sdk_run(self, *, code=0):
+        return self.invoke(
+            "YAML SDK run",
+            [self.python, "-I", "-c", SDK, "run", self.db, self.source, self.cas, self.manifest],
+            code=code,
+        )
+
+    def check_plan(self):
+        expected = self.invoke("Python object plan", [self.flow, "plan", self.decorated])
+        require(
+            self.invoke("YAML object plan", [self.flow, "plan", *self.authoring, "--json"]) == expected,
+            "YAML and Python plan contracts differ",
+        )
+        self.decorated.unlink()
+        self.bodies_unstarted()
+
+    def bodies_unstarted(self):
+        check_effects(self.cwd, {})
+        require(not self.probes(), "planning or refusal imported a codec or model")
+        require(not list(self.cwd.glob("run.sqlite*")) and not list(self.cas.iterdir()),
+                "planning or refusal created SQLite or CAS state")
+
+    def check_drift(self, stopped, codec):
+        before = db_snapshot(self.db, ignore_empty_wal=True)
+        probes = self.probes()
+        blob = check_object(rows(stopped)["producer"], codec, self.cas)
+        data = blob.read_bytes()
+        manifest = self.manifest.read_bytes()
+        descriptor = json.dumps(codec).encode()
+        changed_codec = {**codec, "max_bytes": 2048} if codec == CUSTOM else "json"
+        for changed in (
+            manifest + b"\n# semantically identical, different authoring bytes\n",
+            manifest.replace(descriptor, json.dumps(changed_codec).encode()),
+        ):
+            self.manifest.write_bytes(changed)
+            require(
+                not command(
+                    "changed YAML manifest or codec",
+                    [self.flow, "resume", *self.authoring, *self.storage],
+                    self.cwd, self.env, code=2,
+                ),
+                "mismatched resume emitted a run report",
+            )
+            require(db_snapshot(self.db, ignore_empty_wal=True) == before
+                    and self.probes() == probes and blob.read_bytes() == data,
+                    "mismatched resume changed the retained run or staged object")
+            self.bodies(consumed=False)
+        self.manifest.write_bytes(manifest)
+
+
+def check_yaml_codecs(root, flow, python, env):
+    completed = []
+    missing = []
+    for name, codec, produce, consume in (
+        ("pickle", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME),
+        ("custom", CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME),
+    ):
+        prefix = f"yaml-{name}"
+        def case(suffix):
+            return YamlCase(root / f"{prefix}-{suffix}", flow, python, env, codec, produce, consume)
+
+        fresh = case("fresh")
+        fresh.check_plan()
+        placement = fresh.cwd / "placement.json"
+        placement.write_text('{"profiles":{"local":{}}}', encoding="utf-8")
+        for options in (
+            ["--db", fresh.db],
+            [*fresh.storage, "--placement", placement],
+        ):
+            require(
+                not command("unsupported managed YAML route", [flow, "run", *fresh.authoring, *options],
+                            fresh.cwd, env, code=2),
+                "unsupported route emitted a run report",
+            )
+            fresh.bodies_unstarted()
+        report = fresh.sdk_run()
+        check_object(rows(report)["producer"], codec, fresh.cas)
+        check_consumer(rows(report)["consumer"])
+        require(facts(fresh.db)[3].keys() == {"producer", "consumer"}, "fresh YAML run lost a receipt")
+        fresh.bodies(consumed=True)
+        completed.append((fresh, report))
+
+        exact = case("exact")
+        stopped = exact.stop()
+        exact.check_drift(stopped, codec)
+        report = check_resume(exact, codec, stopped=stopped)
+        probes = exact.probes()
+        receipts = facts(exact.db)
+        require(exact.resume() == report and exact.probes() == probes and facts(exact.db) == receipts,
+                "reopening the completed YAML run repeated work or replaced a receipt")
+        if codec == CUSTOM:
+            for journey in (fresh, exact):
+                probes = journey.probes()
+                require(probes.get("encode") == probes.get("decode") == b"hit\n",
+                        "YAML custom handoff did not invoke the installed codec exactly once")
+        completed.append((exact, report))
+        unavailable = case("missing-decoder")
+        missing.append((unavailable, codec, unavailable.stop()))
+
+    for failure in ("input_read", "decode"):
+        failed = YamlCase(root / f"yaml-custom-{failure}", flow, python, env,
+                          CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+        report = check_resume(failed, CUSTOM, failure=failure)
+        if failure == "input_read":
+            require("decode" not in failed.probes(), "missing bytes reached the decoder")
+        completed.append((failed, report))
+    return completed, missing
 
 
 def restore_placed_json(case, target, blob, backup, object_result):
@@ -881,6 +1022,8 @@ def check_journey(root, flow, python, env):
         require(not con.execute("SELECT 1 FROM preview_retry_failure").fetchall(),
                 "unknown outcome gained a retry")
 
+    yaml_completed, missing_decoders = check_yaml_codecs(root, flow, python, env)
+
     # Also prove passive inspection works with neither code nor object data
     # available, not merely with the same decoders already installed.
     command("uninstall fixture", [python, *PIP, "uninstall", "-y", PROJECT], root, env)
@@ -901,6 +1044,19 @@ def check_journey(root, flow, python, env):
         journey.inspect(report)
         require(not journey.cas.exists(), "inspect recreated the unavailable CAS")
         journey.bodies(consumed=True)
+    for journey, codec, stopped in missing_decoders:
+        probes = journey.probes()
+        report = check_resume(journey, codec, failure="missing_decoder", stopped=stopped)
+        require(journey.probes() == probes, "missing decoder ran fixture code")
+        yaml_completed.append((journey, report))
+    for journey, report in yaml_completed:
+        journey.source.unlink()
+        journey.manifest.unlink()
+        journey.decorated.unlink(missing_ok=True)
+        journey.cas.rename(journey.cwd / "unavailable-cas")
+        journey.inspect(report)
+        require(not journey.cas.exists(), "inspect recreated the unavailable YAML CAS")
+        journey.bodies(consumed=rows(report)["consumer"]["status"] == "succeeded")
 
 
 def main():

@@ -974,8 +974,6 @@ def _yaml_projection(report, raw, digest):
                 codec = _codec_descriptor(entry["output_codec"], normalized=True)
             except ValueError:
                 raise invalid from None
-            if codec["id"] != "json":
-                raise invalid
             tasks[name]["output_codec"] = codec
         if "deferral" in entry:
             if entry["deferral"] != "checkpoint_v1":
@@ -2320,9 +2318,11 @@ def run(
     selects the exact deployment from ``provision_postgres``. Use the same
     private artifact root. Normal resume needs no first-run pin.
     Pass ``yaml=PATH`` to use an ordinary YAML DAG over unadorned functions.
-    YAML can explicitly declare built-in JSON v1 ``output_codec`` with a
-    private artifact root, with or without placement. ``deadline_at_ms``
-    requires unconfigured scalar execution.
+    YAML accepts the same explicit ``output_codec`` declarations as Python
+    with a private artifact root. Pickle and installed custom codecs require
+    trusted code and storage and are limited to ordinary unconfigured SQLite
+    run/resume. Placement and PostgreSQL managed objects use built-in JSON v1.
+    ``deadline_at_ms`` requires unconfigured scalar execution.
     To resume, keep both original files.
     On either backend, pass an existing private artifact_root on persistent
     local storage to let tasks return bytes up to 2 KiB. The successful
@@ -3379,7 +3379,7 @@ def resume(
     require the original local CAS bytes for pending consumers.
     For an ordinary YAML run, pass the implementation file as source
     and the manifest as ``yaml=PATH``. Both must match the original bytes.
-    For YAML JSON, pass the original artifact root as well. If placed, pass
+    For YAML managed objects, pass the original artifact root as well. If placed, pass
     the complete replacement policy with the current expected revision.
     For YAML checkpoint deferral, pass the exact original manifest and source.
 

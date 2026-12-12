@@ -5,7 +5,7 @@ use crate::{
     typed_scalar::{Budget, Scalar},
 };
 use flow_model::identity::blob_digest;
-use flow_model::ordinary_object::{CodecId, DEFAULT_OBJECT_BYTES, ObjectCodec};
+use flow_model::ordinary_object::{CodecId, DEFAULT_OBJECT_BYTES, MAX_OBJECT_BYTES, ObjectCodec};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,7 +28,7 @@ pub(crate) enum Projection<'a> {
 /// A producer `name` must declare `callable: tasks.name`. Inputs use
 /// `{task: upstream, output: result}`. Control dependencies wait for success
 /// by default; a control-only task may opt into `all_done`.
-/// An explicit `output_codec` may select built-in JSON v1 for `result`.
+/// An explicit `output_codec` may select a managed codec for `result`.
 /// One scalar root may declare `deferral: checkpoint_v1`.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
@@ -176,34 +176,59 @@ pub(crate) fn deadline_at_ms(node: &Node) -> Result<i64, Error> {
 
 pub(crate) fn output_codec(node: &Node) -> Result<Value, Error> {
     let invalid = |node| asset_authoring::fail(node, "YAML_INVALID_OUTPUT_CODEC");
+    let fields = match &node.kind {
+        Kind::Map(_) => Some(asset_authoring::fields(
+            node,
+            &["id", "version", "max_bytes", "module"],
+            &["id"],
+        )?),
+        Kind::Scalar(Scalar::Text(_)) => None,
+        _ => return Err(invalid(node)),
+    };
+    let id = fields.as_ref().map_or(node, |fields| &fields["id"].node);
+    let codec_id = match &id.kind {
+        Kind::Scalar(Scalar::Text(name)) => match name.as_str() {
+            "json" => CodecId::Json,
+            "pickle" => CodecId::Pickle,
+            "custom" if fields.is_some() => CodecId::Custom,
+            _ => return Err(invalid(id)),
+        },
+        _ => return Err(invalid(id)),
+    };
     let mut codec = ObjectCodec {
-        id: CodecId::Json,
+        id: codec_id,
         version: 1,
         max_bytes: DEFAULT_OBJECT_BYTES,
         module: None,
     };
-    if !matches!(&node.kind, Kind::Scalar(Scalar::Text(id)) if id == "json") {
-        if !matches!(node.kind, Kind::Map(_)) {
-            return Err(invalid(node));
-        }
-        let fields = asset_authoring::fields(node, &["id", "version", "max_bytes"], &["id"])?;
-        let id = &fields["id"].node;
-        if !matches!(&id.kind, Kind::Scalar(Scalar::Text(id)) if id == "json") {
-            return Err(invalid(id));
-        }
-        if let Some(version) = fields.get("version")
-            && !matches!(&version.node.kind, Kind::Scalar(Scalar::Int(n)) if n == "1")
-        {
-            return Err(invalid(&version.node));
+    if let Some(fields) = &fields {
+        if let Some(version) = fields.get("version") {
+            let Kind::Scalar(Scalar::Int(n)) = &version.node.kind else {
+                return Err(invalid(&version.node));
+            };
+            codec.version = n.parse().map_err(|_| invalid(&version.node))?;
+            if codec.version == 0 || (codec.id != CodecId::Custom && codec.version != 1) {
+                return Err(invalid(&version.node));
+            }
         }
         if let Some(max_bytes) = fields.get("max_bytes") {
             let Kind::Scalar(Scalar::Int(n)) = &max_bytes.node.kind else {
                 return Err(invalid(&max_bytes.node));
             };
             codec.max_bytes = n.parse().map_err(|_| invalid(&max_bytes.node))?;
-            if !codec.is_valid() {
+            if !(1..=MAX_OBJECT_BYTES).contains(&codec.max_bytes) {
                 return Err(invalid(&max_bytes.node));
             }
+        }
+        let module = fields.get("module");
+        if let Some(module) = module {
+            let Kind::Scalar(Scalar::Text(name)) = &module.node.kind else {
+                return Err(invalid(&module.node));
+            };
+            codec.module = Some(name.clone());
+        }
+        if !codec.is_valid() {
+            return Err(invalid(module.map_or(id, |field| &field.node)));
         }
     }
     serde_json::to_value(codec).map_err(|_| asset_authoring::fail(node, "INVALID_FRONTEND_REPORT"))

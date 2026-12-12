@@ -80,26 +80,45 @@ fn projects_checkpoint_only_on_an_ordinary_scalar_root() {
 }
 
 #[test]
-fn projects_only_explicit_builtin_json_for_the_ordinary_result() {
+fn projects_explicit_managed_codecs_for_the_ordinary_result() {
     use flow_model::ordinary_object::DEFAULT_OBJECT_BYTES;
 
     let source = format!(
-        "{HEADER}  seed: {{callable: tasks.seed, output_codec: json}}\n\
-         {}\n",
-        "  step: {callable: tasks.step, output_codec: {id: json, version: 1, max_bytes: 4096}, \
-         inputs: {data: {task: seed, output: result}}}"
+        "{HEADER}{}",
+        concat!(
+            "  seed: {callable: tasks.seed, output_codec: json}\n",
+            "  step: {callable: tasks.step, output_codec: {id: json, version: 1, max_bytes: 4096}, ",
+            "inputs: {data: {task: seed, output: result}}}\n",
+            "  saved: {callable: tasks.saved, output_codec: pickle}\n",
+            "  pack: {callable: tasks.pack, output_codec: {id: custom, version: 2, module: project.codec}}\n",
+        )
     );
     let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
     assert_eq!(
         report["tasks"],
         json!([
+            {"name":"pack","inputs":{},"output_codec":{"id":"custom","version":2,"max_bytes":DEFAULT_OBJECT_BYTES,"module":"project.codec"}},
+            {"name":"saved","inputs":{},"output_codec":{"id":"pickle","version":1,"max_bytes":DEFAULT_OBJECT_BYTES}},
             {"name":"seed","inputs":{},"output_codec":{"id":"json","version":1,"max_bytes":DEFAULT_OBJECT_BYTES}},
             {"name":"step","inputs":{"data":"seed"},"output_codec":{"id":"json","version":1,"max_bytes":4096}},
         ])
     );
     for (declaration, field, token) in [
-        ("pickle", "", "pickle"),
+        ("custom", "", "custom"),
         ("{id: custom}", "/id", "custom"),
+        (
+            "{id: custom, version: 0, module: my_codec}",
+            "/version",
+            "0",
+        ),
+        (
+            "{id: custom, version: 4294967296, module: my_codec}",
+            "/version",
+            "4294967296",
+        ),
+        ("{id: custom, module: my-codec}", "/module", "my-codec"),
+        ("{id: pickle, module: my_codec}", "/module", "my_codec"),
+        ("{id: pickle, version: 2}", "/version", "2"),
         ("{id: json, version: 2}", "/version", "2"),
         ("{id: json, max_bytes: 0}", "/max_bytes", "0"),
         ("{id: json, max_bytes: '4096'}", "/max_bytes", "'4096'"),

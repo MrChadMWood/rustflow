@@ -140,7 +140,7 @@ def check_scope(case):
         ).strip()
         assert case.snapshot() == before and not list(case.cas.iterdir())
         case.effects()
-    for codec in ("pickle", "{id: custom, module: should_not_import}", "{id: json, version: 2}"):
+    for codec in ("{id: custom}", "{id: pickle, module: should_not_import}", "{id: json, version: 2}"):
         case.manifest.write_text(
             MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}", codec),
             encoding="utf-8",
@@ -148,6 +148,18 @@ def check_scope(case):
         assert not case.cli("unsupported codec", "run", *case.execution, code=2).strip()
         assert case.snapshot() == before and not list(case.cas.iterdir())
         case.effects()
+    if case.pg:
+        for codec in ("pickle", "{id: custom, module: should_not_import}"):
+            case.manifest.write_text(
+                MANIFEST.replace("{id: json, version: 1, max_bytes: 1048576}", codec),
+                encoding="utf-8",
+            )
+            assert not case.cli(
+                "PostgreSQL refuses non-JSON codecs", "run", *case.execution,
+                code=2, error="requires built-in JSON v1",
+            ).strip()
+            assert case.snapshot() == before and not list(case.cas.iterdir())
+            case.effects()
     case.manifest.write_text(MANIFEST, encoding="utf-8")
 
 

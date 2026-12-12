@@ -97,7 +97,7 @@ legacy bounded bytes and managed files are adapted at the transport and storage
 boundaries. The legacy bytes adapter remains until its installed uses can be
 covered by this mechanism; it does not define a second object lifecycle.
 
-First cut: unconfigured ordinary Python SQLite `run`/exact `resume` with an
+Unconfigured ordinary Python and YAML SQLite `run`/exact `resume` use an
 explicit private `--artifact-root`. `--workers 1 --max-attempts 1` lets the
 runner stop cleanly after one claimed attempt, then exact `resume` continues
 pending work without recreating a producer. Verify structured and packaged object
@@ -108,7 +108,7 @@ retries. An exact `RetryTask` from an opted-in body uses the existing native
 ordinary retry authority with the same retained codec plan; acceptance and
 unknown outcomes retain the same fences and holds. Linked JSON rerun does not
 support retry declarations. Shared access, broader configured codec support,
-checkpoints, deadlines, named outputs, YAML choices, required scientific
+checkpoints, deadlines, named outputs, required scientific
 fixture qualification, and resource/asset composition remain release obligations.
 
 The local PostgreSQL route supports **ordinary Python runs and exact source
@@ -465,11 +465,11 @@ This is **not** an installed dispatch route. The installed ordinary YAML
 frontend still accepts `{task: producer, output: result}` as a task-only
 binding with undecorated functions, and refuses named slots and `outputs`
 declarations before producing a runnable plan. The ordinary single `result`
-can opt into [built-in JSON v1](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
-with `output_codec`. The native YAML projection lowers the normalized codec
-descriptor to the existing Python declaration, and both stores use the same
-object plan, dispatch, artifact verification, and decoder as Python-authored
-ordinary runs.
+can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
+with `output_codec`. YAML lowers the normalized codec descriptor to the
+existing Python declaration and shares the ordinary object plan, dispatch,
+artifact verification and decoding. Only unconfigured SQLite ordinary
+run/resume accepts pickle and packaged custom codecs.
 
 ```sh
 cargo test --offline --locked -p flow-core -p flow-frontends \

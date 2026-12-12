@@ -120,6 +120,10 @@ in the worker environment. Pickle and custom decoders execute trusted code;
 never use them with untrusted producers or artifact stores. No codec falls
 back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 (up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
+The same descriptors are available in
+[ordinary YAML](ordinary-yaml.md#pass-an-ordinary-json-result-by-name); keep
+both original authoring files for exact resume. Pickle and custom codecs use
+unconfigured SQLite, with the same private artifact root for run and resume.
 
 On this SQLite route, add [an explicit retry policy](ordinary-retry.md) to
 repeat a task body that raises `RetryTask`. Exact resume preserves the retry
@@ -127,7 +131,7 @@ budget, eligibility time, and codec pins. Stage failures are not retryable,
 and an unknown worker outcome does not permit another attempt.
 
 Retries on this route do not combine with placement. Managed object plans
-do not support YAML, inactive restore, asset/materialization declarations,
+do not support inactive restore, asset/materialization declarations,
 `all_done`, or deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
 built-in JSON with local artifact storage on `run` and `resume`, without retry.
 Only built-in JSON plans without retry can use

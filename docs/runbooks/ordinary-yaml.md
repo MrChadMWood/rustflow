@@ -136,7 +136,31 @@ corrupt required blob prevents the consumer body from running.
 
 YAML JSON is available on `run` and `resume`, with or without configured
 placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
-YAML does not support body repair, named output slots, pickle, or custom codecs.
+YAML does not support body repair or named output slots.
+
+For trusted object handoff on **unconfigured SQLite**, replace the JSON
+declaration with `output_codec: pickle` (Python protocol 5) or a descriptor
+for a custom codec:
+
+```yaml
+    output_codec: {id: custom, version: 1, module: project.codec, max_bytes: 65536}
+```
+
+Install `project.codec` and any importable object classes in the worker's
+Python environment. The codec exports `encode(value, file, version)` and
+`decode(file, version)`. Pickle and custom decoding can execute code; use
+them only with trusted producers, packages, and artifact storage. The explicit
+codec applies to `result`; there is no codec fallback. Placement, PostgreSQL,
+and linked rerun remain limited to built-in JSON for managed objects.
+
+To stop after accepting just the producer in the example above, run with
+`--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run
+`flow resume` as above with the original YAML, Python source, database, and
+artifact root; the producer's accepted receipt and codec descriptor are reused.
+Manifest edits (including descriptor changes) are refused. A missing decoder
+module, missing class, or decoder exception yields a `decode` failure before
+the consumer body runs. `flow inspect --db run.sqlite` reads retained metadata
+without loading either source file, the codec package, or object bytes.
 
 ### Explain and configure placement
 
