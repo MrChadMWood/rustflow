@@ -15,8 +15,9 @@ SELECT EXISTS (
                     (i.run, i.revision, p.value) AND a.succeeded = 1)))
     UNION ALL SELECT 1 FROM attempt a JOIN invocation i USING (run, revision, task)
         WHERE a.dispatch_gate IS NOT NULL OR (a.placement_revision IS NOT NULL) != ?1
-           OR (a.epoch < i.epoch AND a.state != CASE i.retry_safe
-                    WHEN 1 THEN 'expired' ELSE 'retry_failed' END)
+           OR (a.epoch < i.epoch AND a.state != CASE
+                    WHEN ?2 AND a.epoch = 1 AND a.state = 'deferred' THEN 'deferred'
+                    WHEN i.retry_safe = 1 THEN 'expired' ELSE 'retry_failed' END)
            OR (a.state = 'dispatch' AND a.deployment != (SELECT incarnation FROM deployment))
            OR EXISTS (SELECT 1 FROM attempt prior
                JOIN deployment_history h ON h.incarnation = prior.deployment

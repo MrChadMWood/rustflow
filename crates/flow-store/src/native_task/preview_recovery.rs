@@ -16,6 +16,7 @@ use crate::native_artifacts::LocalArtifacts;
 use flow_model::artifact_ref::ArtifactRef;
 use std::{io, time::Instant};
 
+mod checkpoint_history;
 mod placed_json;
 
 impl SqliteTaskStore {
@@ -75,6 +76,9 @@ impl SqliteTaskStore {
                     Err(error) => return Err(CommandError::Io(error)),
                 }
             }
+            if ordinary_deferral::present(copy)? {
+                return checkpoint_history::stage(copy, &source.deployment);
+            }
             Ok(source.deployment.clone())
         })
     }
@@ -104,6 +108,7 @@ impl SqliteTaskStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        ordinary_deferral::refuse_present(&tx)?;
         if super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
@@ -171,6 +176,10 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<Ar
     restore::validate_schema(conn)?;
     if super::named_returns::local_graph(conn)? {
         return Err(Rejection::Conflict.into());
+    }
+    if ordinary_deferral::present(conn)? {
+        checkpoint_history::read(conn, deployment)?;
+        return Ok(Vec::new());
     }
     if let Some((installed, head)) = super::preview_placement::mode(conn)? {
         return placed_json::validate(conn, deployment, &installed, head);
@@ -327,14 +336,23 @@ fn read_ordinary_graph(
     conn: &Connection,
     placed: bool,
 ) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
-    let invalid: bool = conn.query_row(include_str!("preview_recovery.sql"), [placed], |row| {
-        row.get(0)
-    })?;
+    check_ordinary_graph(conn, placed, false)?;
+    SqliteTaskStore::read_local_preview(conn)
+}
+
+fn check_ordinary_graph(conn: &Connection, placed: bool, checkpoint: bool) -> Result<()> {
+    let invalid: bool = conn.query_row(
+        include_str!("preview_recovery.sql"),
+        params![placed, checkpoint],
+        |row| row.get(0),
+    )?;
     if invalid {
         return Err(CommandError::Format);
     }
-    SqliteTaskStore::read_local_preview(conn)
+    Ok(())
 }
+
+pub(super) use checkpoint_history::read as read_checkpoint_history;
 
 #[cfg(test)]
 mod tests;

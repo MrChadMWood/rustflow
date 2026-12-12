@@ -276,7 +276,7 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None, None, None)
+    validate_history_at(conn, None, None, None, false)
 }
 
 /// Used only by the selective SQLite preview route after classifying its
@@ -287,14 +287,14 @@ pub(super) fn validate_ordered_preview_history(
     deployment: &Deployment,
     check: Option<&InvocationId>,
 ) -> Result<()> {
-    validate_history_at(conn, Some(deployment), check, None)
+    validate_history_at(conn, Some(deployment), check, None, false)
 }
 
 pub(super) fn validate_checked_capture_preview_history(
     conn: &Connection,
     check: &InvocationId,
 ) -> Result<()> {
-    validate_history_at(conn, None, Some(check), None)
+    validate_history_at(conn, None, Some(check), None, false)
 }
 
 /// The passive placed-JSON path has already checked the ordinary preview
@@ -303,7 +303,13 @@ pub(super) fn validate_placed_json_history(
     conn: &Connection,
     plan: &ordinary_object::RetainedPlan,
 ) -> Result<()> {
-    validate_history_at(conn, None, None, Some(plan))
+    validate_history_at(conn, None, None, Some(plan), false)
+}
+
+/// The passive preview has checked its settled scalar projection and prefix.
+#[cfg(target_os = "linux")]
+pub(super) fn validate_checkpoint_preview_history(conn: &Connection) -> Result<()> {
+    validate_history_at(conn, None, None, None, true)
 }
 
 fn validate_history_at(
@@ -311,9 +317,12 @@ fn validate_history_at(
     ordered: Option<&Deployment>,
     check: Option<&InvocationId>,
     placed_json: Option<&ordinary_object::RetainedPlan>,
+    checkpoint_preview: bool,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
-    super::ordinary_deferral::refuse_present(conn)?;
+    if !checkpoint_preview {
+        super::ordinary_deferral::refuse_present(conn)?;
+    }
     if (ordered.is_none() && super::ordered_consumption::present(conn)?)
         || super::executable_origin::present(conn)?
         || (placed_json.is_none() && predecessors::object_graph(conn)?)
@@ -364,7 +373,10 @@ fn validate_history_at(
         require(deployment.namespace == namespace)?;
         super::ordered_consumption::validate_settled_history(conn, deployment, check)?;
     }
-    if let Some(plan) = placed_json {
+    if checkpoint_preview {
+        // The checkpoint projection already checked ordinary inputs, attempt
+        // prefix and results; generic retry recovery does not consume deferrals.
+    } else if let Some(plan) = placed_json {
         super::preview_retry::validate_history(conn, &namespace, Some(plan))?;
     } else if predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {
@@ -383,7 +395,9 @@ fn validate_history_at(
     }
     super::worker_checkpoint::validate_history(conn, &namespace)?;
     super::preview_rerun_target::validate_history(conn)?;
-    super::local_preview::environment::read(conn, &namespace)?;
+    if !checkpoint_preview {
+        super::local_preview::environment::read(conn, &namespace)?;
+    }
     super::hold::validate_history(conn, &namespace)?;
     super::held_resolution::validate_history(conn, &namespace)?;
     super::protected::validate_history(conn, &namespace)?;

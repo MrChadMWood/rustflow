@@ -207,6 +207,19 @@ pub(super) fn wake(
     Ok(read(tx, deployment, &invocation)?.map(|r| r.ack.eligible_at_ms))
 }
 
+pub(super) fn require_continued(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    id: &InvocationId,
+) -> Result<(), Error> {
+    let invocation = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+    validate(
+        invocation.epoch == 2
+            && invocation.state == "complete"
+            && read(tx, deployment, &invocation)?.is_some(),
+    )
+}
+
 #[cfg(all(unix, feature = "unix-control"))]
 pub(super) fn work(
     tx: &mut impl TransactionSql,
@@ -304,8 +317,11 @@ fn read(
     }
     if tx
         .query_opt(
-            "SELECT 1 FROM flow_native_v1.local_preview_v1
-         WHERE singleton AND incarnation=$1 AND NOT linked AND NOT ordinary_inputs_sealed",
+            "SELECT 1 FROM flow_native_v1.local_preview_v1 p
+             JOIN flow_native_v1.deployment d USING (singleton, incarnation)
+             WHERE singleton AND NOT linked AND NOT ordinary_inputs_sealed AND
+               (incarnation=$1 OR (NOT d.active AND EXISTS (
+                  SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id=$1)))",
             &[&deployment.incarnation],
         )?
         .is_none()

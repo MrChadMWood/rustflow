@@ -33,7 +33,8 @@ SELECT ($2::boolean OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_policy
    AND NOT EXISTS (
        SELECT 1 FROM flow_native_v1.invocation i
        WHERE i.task !~ '^[a-zA-Z_][a-zA-Z0-9_]{0,63}$'
-          OR i.epoch > 2 OR (i.epoch > 1 AND i.ordinary_retry_delay_ms IS NULL)
+          OR i.epoch > 2 OR (i.epoch > 1 AND i.ordinary_retry_delay_ms IS NULL
+                             AND NOT ($3::boolean AND i.checkpoint_v1))
           OR array_ndims(i.predecessors) > 1 OR array_lower(i.predecessors, 1) <> 1
           OR (NOT $1::boolean AND i.state = 'active'))
    AND NOT EXISTS (

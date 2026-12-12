@@ -5,10 +5,12 @@ SELECT NOT EXISTS (
     SELECT 1 FROM flow_native_v1.invocation i
     LEFT JOIN flow_native_v1.attempt a USING (run, revision, task)
     LEFT JOIN flow_native_v1.acceptance c USING (run, revision, task)
-    GROUP BY i.run, i.revision, i.task, i.epoch, i.state, i.retry_safe, c.attempt
+    GROUP BY i.run, i.revision, i.task, i.epoch, i.state, i.retry_safe, i.checkpoint_v1, c.attempt
     HAVING count(a.id) <> i.epoch OR coalesce(max(a.epoch), 0) <> i.epoch
-       OR (NOT i.retry_safe AND ((i.epoch > 1 AND i.ordinary_retry_delay_ms IS NULL) OR bool_or(a.state = 'expired')))
-       OR bool_or(a.epoch < i.epoch AND a.state NOT IN ('expired', 'retry_scheduled'))
+       OR (NOT i.retry_safe AND ((i.epoch > 1 AND i.ordinary_retry_delay_ms IS NULL
+                AND NOT ($2::boolean AND i.checkpoint_v1)) OR bool_or(a.state = 'expired')))
+       OR bool_or(a.epoch < i.epoch AND a.state NOT IN ('expired', 'retry_scheduled')
+                AND NOT ($2::boolean AND i.checkpoint_v1 AND a.epoch = 1 AND a.state = 'deferred'))
        OR NOT CASE i.state
            WHEN 'ready' THEN i.epoch = 0 OR (i.retry_safe AND bool_or(a.epoch = i.epoch AND a.state = 'expired'))
            WHEN 'retry_waiting' THEN coalesce(bool_or(a.epoch = i.epoch AND a.state = 'retry_scheduled'), false)

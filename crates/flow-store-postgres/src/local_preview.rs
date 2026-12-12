@@ -34,10 +34,23 @@ impl PostgresTasks {
     pub fn inspect_local_preview(client: &mut Client) -> Result<PreviewInspection, Error> {
         let mut tx = read_transaction(client)?;
         require_preview_server(&mut tx)?;
-        let (deployment, _) = preview_identity(&mut tx)?;
+        let (deployment, active) = preview_identity(&mut tx)?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
-        ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?;
-        let tasks = read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?;
+        #[cfg(target_os = "linux")]
+        let checkpoint = !active && ordinary_deferral::has_evidence(&mut tx)?;
+        #[cfg(not(target_os = "linux"))]
+        let checkpoint = false;
+        let tasks = if checkpoint {
+            #[cfg(target_os = "linux")]
+            {
+                recovery::read_checkpoint_history(&mut tx, &deployment, active)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(Error::UnsupportedFormat);
+        } else {
+            ordinary_inputs::read(&mut tx, &deployment, objects.as_ref())?;
+            read_tasks_with_objects(&mut tx, &deployment, None, objects.as_ref())?
+        };
         if tasks.is_empty() {
             return Err(Error::Invariant);
         }

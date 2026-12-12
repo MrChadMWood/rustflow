@@ -126,8 +126,26 @@ pub(super) fn validate_task_history(
     tx: &mut Transaction<'_>,
     copied: &Deployment,
 ) -> Result<(), Error> {
+    validate_task_history_in(tx, copied, false)
+}
+
+pub(super) fn validate_checkpoint_preview_history(
+    tx: &mut Transaction<'_>,
+    copied: &Deployment,
+) -> Result<(), Error> {
+    validate_task_history_in(tx, copied, true)
+}
+
+fn validate_task_history_in(
+    tx: &mut Transaction<'_>,
+    copied: &Deployment,
+    checkpoint_preview: bool,
+) -> Result<(), Error> {
     if !tx
-        .query_one(include_str!("restore.sql"), &[&copied.incarnation])?
+        .query_one(
+            include_str!("restore.sql"),
+            &[&copied.incarnation, &checkpoint_preview],
+        )?
         .try_get::<_, bool>(0)?
     {
         return Err(Error::Invariant);

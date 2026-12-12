@@ -475,6 +475,9 @@ producers:
                     self.assertIsNone(runner.poll())
                     self.assertLess(time.monotonic(), until)
                     time.sleep(0.005)
+                [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
+                with self.assertRaises(local.LocalCommandError):
+                    local.recovery_deactivate(incarnation, self.db)
                 runner.kill()
                 self.assertLess(runner.wait(timeout=5), 0)
             finally:
@@ -489,6 +492,8 @@ producers:
                          [(1, "deferred"), (2, "held")])
         self.assertEqual(self.read("SELECT task FROM accepted"), [("z_independent",)])
         self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_deactivate(incarnation, self.db)
 
     def test_yaml_exact_pins_and_one_continuation_with_and_without_placement(self):
         for placed in (False, True):
@@ -539,6 +544,60 @@ producers:
                                  [(1, "deferred"), (2, "accepted")])
                 self.assertEqual(self.read("SELECT * FROM ordinary_deferral"), journal)
                 self.assertEqual(self.read("SELECT 1 FROM preview_retry_failure"), [])
+                self.check_passive_copy(final, path)
+
+    def check_passive_copy(self, report, placement):
+        source_db = self.db
+        target = self.db.with_suffix(".restored")
+        retained = self.authority()
+        environment = self.read("SELECT * FROM preview_environment")
+        if placement is not None:
+            admissions = self.placed_attempts()
+        old = local.recovery_status(source_db)["incarnation"]
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_copy(source_db, target, old)
+        self.assertFalse(target.exists())
+        local.recovery_deactivate(old, source_db)
+        staged = local.recovery_copy(source_db, target, old)
+        fresh = staged["incarnation"]
+        self.assertFalse(staged["active"])
+        self.assertNotEqual(fresh, old)
+        self.assertEqual(staged["source_incarnation"], old)
+        self.assertEqual(local.recovery_status(source_db)["incarnation"], old)
+        self.assertEqual(self.authority(), retained)
+
+        self.db = target
+        self.assertEqual(self.authority(), retained)
+        self.assertEqual(self.read("SELECT * FROM preview_environment"), environment)
+        self.assertEqual(self.read("SELECT incarnation FROM deployment_history ORDER BY sequence"),
+                         [(old,), (fresh,)])
+        if placement is not None:
+            self.assertEqual(self.placed_attempts(), admissions)
+        self.cli("resume", 2, placement=placement)
+        self.source.unlink()
+        self.manifest.unlink()
+        if placement is not None:
+            placement.unlink()
+        self.assertEqual(self.cli("inspect", 0), report)
+        self.assertEqual(local.recovery_validate(fresh, target), local.recovery_status(target))
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_validate(old, target)
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_activate(fresh, target)
+        self.assertEqual(self.read("SELECT active FROM deployment"), [(0,)])
+        self.assertEqual(self.authority(), retained)
+
+        self.edit_retained("UPDATE ordinary_deferral SET checkpoint=x'7b7d'",
+                           "ordinary_deferral_no_update")
+        self.cli("inspect", 2)
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_validate(fresh, target)
+        self.db = source_db
+        self.edit_retained("DELETE FROM ordinary_deferral", "ordinary_deferral_no_delete")
+        absent = target.with_suffix(".damaged")
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_copy(source_db, absent, old)
+        self.assertFalse(absent.exists())
 
     def test_yaml_checkpoint_authoring_is_passive_and_refuses_unsupported_variants(self):
         self.author_yaml(placed=True)
@@ -671,15 +730,19 @@ producers:
         self.author(delay=900)
         first = self.incomplete(local.run, self.source, self.db)
         self.assertEqual(first["poll"]["status"], "deferred")
-        self.assertEqual(local.cancel("poll", self.db)["disposition"], "cancelled_before_dispatch")
+        [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_deactivate(incarnation, self.db)
         wait_for(first["poll"]["eligible_at_ms"])
+        with self.assertRaises(local.LocalCommandError):
+            local.recovery_deactivate(incarnation, self.db)
+        self.assertEqual(local.cancel("poll", self.db)["disposition"], "cancelled_before_dispatch")
         self.assertEqual(self.cli("inspect", 0)["poll"], {"status": "cancelled"})
         self.assertEqual(self.cli("resume", 1)["poll"], {"status": "cancelled"})
         self.assertEqual(self.read("SELECT epoch, state FROM attempt WHERE task='poll'"),
                          [(1, "deferred")])
         self.assertEqual(self.read("SELECT checkpoint FROM ordinary_deferral"), [(_CHECKPOINT,)])
         before = self.authority()
-        [(incarnation,)] = self.read("SELECT incarnation FROM deployment")
         with self.assertRaises(local.LocalCommandError):
             local.recovery_deactivate(incarnation, self.db)
         self.assertEqual(self.read("SELECT active FROM deployment"), [(1,)])

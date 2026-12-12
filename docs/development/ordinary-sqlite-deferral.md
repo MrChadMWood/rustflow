@@ -26,14 +26,16 @@ An uncertain dispatch remains held; cooperative return does not attest to
 external effects or capture a Python stack.
 
 This route uses one or two workers with the existing bounded scalar exchange.
-It excludes YAML, managed objects/artifacts, named and asset work, non-default
+It excludes managed objects/artifacts, named and asset work, non-default
 trigger rules, loss-policy opt-ins and linked rerun. Configured SQLite placement
 has the narrower [replacement contract](../runbooks/ordinary-resume.md#resume-an-authored-checkpoint).
 `flow cancel poll --db poll.sqlite` cancels a waiting continuation without
 rewriting its ended attempt; cancellation during a dispatch follows the ordinary
-hold path. Database recovery conservatively refuses retained deferral evidence,
-including settled or cancelled segments. Reopening the original database after
-runner exit is ordinary resume, not restore or authority activation.
+hold path. [Passive recovery](../runbooks/ordinary-recovery.md#passive-copy-of-a-settled-scalar-checkpoint)
+checks the original closed prefix and continuation receipt in the native read
+snapshot. It gives the inactive copy a fresh incarnation without rewriting
+either attempt or its placement revision. Reopening the original database
+after runner exit is ordinary resume.
 
 ## Native boundary
 
@@ -75,11 +77,13 @@ On a dedicated PostgreSQL 16+ Unix-socket database, one ordinary scalar
 Python root may use the same authored contract, with or without configured
 placement. A placed continuation uses the current admitted policy and exact
 placement revision; the checkpoint retains its original writer and policy.
-Classified retry, RetrySafe replacement, YAML, artifacts, linked rerun and
-restore are outside this PostgreSQL route. Absolute cutoffs are supported on
+Classified retry, RetrySafe replacement, artifacts and linked rerun are
+outside this PostgreSQL route. Absolute cutoffs are supported on
 the unconfigured path. Use one or two local workers.
 The existing PostgreSQL worker checkpoint pins a versioned S3 object for
 RetrySafe replacement and does not participate in cooperative deferral.
+Passive restore of a settled authored checkpoint stages the operator's offline
+load with a new inactive identity while keeping the original admissions.
 
 The bounded acceptance owner locks the active deployment, placement head,
 invocation and active attempt, then samples the database clock. It commits the

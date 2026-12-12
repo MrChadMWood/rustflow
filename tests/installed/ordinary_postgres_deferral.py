@@ -11,6 +11,7 @@ from time import monotonic, sleep, time_ns
 import tempfile
 
 from local_preview import ROOT, require
+from ordinary_recovery import copy_postgres
 from ordinary_resume import lose_runner
 from postgres_preview import Journey, _hold_worker_commit_ready
 from preview_matrix import POSTGRES_IMAGE
@@ -131,6 +132,17 @@ producers:
     def sql(self, statement):
         return self.pg.sql(self.db, statement).strip()
 
+    def recovery(self, action, expected=None, *, db=None, code=0):
+        args = [self.pg.flow, f"recovery-{action}", "--postgres"]
+        if expected is not None:
+            args.extend(("--expect-incarnation", expected))
+        output = self.pg.command(action, args, cwd=self.cwd, env=self.pg.flow_env(db or self.db),
+                                 code=code)
+        if code == 2:
+            assert not output
+            return None
+        return json.loads(output)
+
     def checkpoint(self):
         return json.loads(self.sql("""
             SELECT json_build_array(attempt, deferred_at_ms, delay_ms, eligible_at_ms,
@@ -169,6 +181,8 @@ def check_reopen(pg, *, yaml=False):
     assert first["dependent"] == {"status": "pending"}
     assert first["z_independent"]["value"] is False
     native_before = pg.snapshot(case.db)
+    old = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
+    case.recovery("deactivate", old, code=2)
     hidden = case.source.with_suffix(".hidden")
     case.source.rename(hidden)
     assert case.call("inspect") == first
@@ -187,6 +201,7 @@ def check_reopen(pg, *, yaml=False):
         case.manifest.write_text(manifest)
     assert pg.snapshot(case.db) == native_before
     wait_for(evidence[3])
+    case.recovery("deactivate", old, code=2)
     with ThreadPoolExecutor(max_workers=2) as contenders:
         reports = list(contenders.map(lambda _: case.call("resume"), range(2)))
     assert reports[0] == reports[1]
@@ -206,6 +221,8 @@ def check_reopen(pg, *, yaml=False):
     case.sql("ALTER TABLE flow_native_v1.invocation RENAME CONSTRAINT invocation_state_v4 TO invocation_state_v3")
     case.call("inspect", 2)
     case.call("resume", 2)
+    case.sql("ALTER TABLE flow_native_v1.invocation RENAME CONSTRAINT invocation_state_v3 TO invocation_state_v4")
+    check_passive_copy(case, reports[0])
 
 
 def check_committed_reply_loss(pg):
@@ -233,6 +250,8 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     def before_loss():
         [first, active] = case.attempts()
         assert first == writer and active[3:] == [case.cutoff, "active", None, None]
+        inc = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
+        case.recovery("deactivate", inc, code=2)
 
     lose_runner(case.args("resume"), case.cwd, case.env, pg.flow, before_loss, held_task="poll")
     wait_for(case.cutoff)
@@ -245,6 +264,8 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     assert stopped[3:] == [case.cutoff, "held", None, None]
     assert case.checkpoint() == evidence
     assert (case.cwd / "poll.effect").read_bytes() == b"once\n"
+    inc = case.sql("SELECT incarnation FROM flow_native_v1.deployment")
+    case.recovery("deactivate", inc, code=2)
 
     missed = Case(pg, "checkpoint_missed_cutoff", delay=700, budget=2200, yaml=yaml)
     missed.call("run", 1)
@@ -265,7 +286,7 @@ def check_loss_cutoff_and_cancel(pg, *, yaml=False):
     inc = waiting.sql("SELECT incarnation FROM flow_native_v1.deployment")
     waiting.sql("UPDATE flow_native_v1.deployment SET active=false")
     before = pg.snapshot(waiting.db)
-    for verb in ("recovery-validate", "recovery-activate"):
+    for verb in ("recovery-copy", "recovery-validate", "recovery-activate"):
         pg.command("restore refused", [pg.flow, verb, "--postgres", "--expect-incarnation", inc],
                    cwd=waiting.cwd, env=waiting.env, code=2)
     assert pg.snapshot(waiting.db) == before
@@ -406,7 +427,54 @@ def check_placed(pg, *, yaml=False):
     place("last", expected=3)
     assert case.call("resume") == finished["tasks"]
     assert case.attempts() == [first, successor] and case.checkpoint() == evidence
+    check_passive_copy(case, finished["tasks"])
     print("placed checkpoint: exact lost ACK readback, early replacement, two competing claims, one continuation")
+
+
+def check_passive_copy(case, report):
+    pg = case.pg
+    target = f"{case.db}_copy"
+
+    def retained(db):
+        dump = pg.admin(db, "pg_dump", "--data-only", "--no-owner", "--no-privileges",
+                        *[f"--exclude-table=flow_native_v1.{table}" for table in
+                          ("deployment", "deployment_incarnation", "local_preview_v1")])
+        return tuple(line for line in dump.splitlines()
+                     if not line.startswith(("\\restrict ", "\\unrestrict ")))
+
+    old = case.recovery("status")["incarnation"]
+    case.recovery("copy", old, code=2)
+    native = retained(case.db)
+    case.recovery("deactivate", old)
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    copy_postgres(pg, case.db, target)
+    staged = case.recovery("copy", old, db=target)
+    fresh = staged["incarnation"]
+    assert not staged["active"] and fresh != old and staged["source_incarnation"] == old
+    assert case.recovery("status")["incarnation"] == old
+    assert retained(case.db) == retained(target) == native
+    assert sorted(pg.sql(target, "SELECT id FROM flow_native_v1.deployment_incarnation").split()) == sorted((old, fresh))
+    case.call("resume", 2, env=pg.flow_env(target))
+    for path in (case.source, case.manifest, case.placement):
+        if path is not None:
+            path.unlink()
+    pg.sql("postgres", f"ALTER DATABASE {target} SET default_transaction_read_only = on")
+    assert case.call("inspect", env=pg.flow_env(target)) == report
+    assert case.recovery("validate", fresh, db=target) == case.recovery("status", db=target)
+    case.recovery("validate", old, db=target, code=2)
+    pg.sql("postgres", f"ALTER DATABASE {target} RESET default_transaction_read_only")
+    case.recovery("activate", fresh, db=target, code=2)
+    case.recovery("copy", fresh, db=target, code=2)
+    assert not case.recovery("status", db=target)["active"]
+    assert retained(target) == native
+
+    pg.sql(target, """
+        ALTER TABLE flow_native_v1.ordinary_deferral DISABLE TRIGGER protect_checkpoint_bytes;
+        UPDATE flow_native_v1.ordinary_deferral SET checkpoint = '\\x7b7d';
+        ALTER TABLE flow_native_v1.ordinary_deferral ENABLE TRIGGER protect_checkpoint_bytes;
+    """)
+    case.call("inspect", 2, env=pg.flow_env(target))
+    case.recovery("validate", fresh, db=target, code=2)
 
 
 def main():

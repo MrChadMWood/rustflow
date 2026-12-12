@@ -3139,8 +3139,11 @@ def _recovery(
         if not _native_key(expected_incarnation):
             raise ValueError("expected_incarnation must be a valid deployment identity")
         args.extend(("--expect-incarnation", expected_incarnation))
-    if command == "recovery-copy":
+    copy = command == "recovery-copy"
+    if copy and not postgres:
         args.extend(("--target-db", _db_path(target_db, "--target-db")))
+    if copy and postgres and (target_db is not None or artifact_root is not None):
+        raise ValueError("PostgreSQL recovery-copy stages an already loaded scalar checkpoint copy")
     if artifact_root is not None:
         root = _absolute_path(
             artifact_root,
@@ -3162,9 +3165,13 @@ def _recovery(
         )
     try:
         report = _decode(result.stdout)
+        rekeyed_copy = copy and isinstance(report, dict) and "source_incarnation" in report
+        fields = {"version", "namespace", "incarnation", "active"}
+        if rekeyed_copy:
+            fields.add("source_incarnation")
         if (
             not _version_one(report)
-            or report.keys() != {"version", "namespace", "incarnation", "active"}
+            or report.keys() != fields
             or not _native_key(report["namespace"])
             or not _native_key(report["incarnation"])
             or type(report["active"]) is not bool
@@ -3173,8 +3180,15 @@ def _recovery(
         if activate:
             if not report["active"] or report["incarnation"] == expected_incarnation:
                 raise ValueError
+        elif rekeyed_copy:
+            if (
+                report["active"]
+                or report["source_incarnation"] != expected_incarnation
+                or report["incarnation"] == expected_incarnation
+            ):
+                raise ValueError
         elif not status:
-            if report["active"] or report["incarnation"] != expected_incarnation:
+            if report["active"] or report["incarnation"] != expected_incarnation or (copy and postgres):
                 raise ValueError
     except (ValueError, RecursionError):
         raise LocalCommandError(
@@ -3198,15 +3212,20 @@ def recovery_deactivate(expected_incarnation, db=None, *, postgres=False):
     )
 
 
-def recovery_copy(db, target_db, expected_incarnation, *, artifact_root=None):
-    """Copy the expected inactive SQLite deployment to a fresh, inactive target.
+def recovery_copy(db=None, target_db=None, expected_incarnation=None, *, postgres=False,
+                  artifact_root=None):
+    """Copy inactive SQLite metadata or stage an already loaded PostgreSQL checkpoint copy.
 
-    The optional absolute artifact_root is for validation, not copying bytes.
+    SQLite requires a fresh target path; the optional artifact root is for
+    validation. For PostgreSQL, point the socket configuration at the
+    quarantined copy, and pass no database path, target path or artifact root.
+    A settled checkpoint copy stays inactive under a fresh incarnation.
     An unusable acknowledgement does not establish non-commit. Never retry blindly.
     """
     return _recovery(
         "recovery-copy",
         db,
+        postgres=postgres,
         target_db=target_db,
         expected_incarnation=expected_incarnation,
         artifact_root=artifact_root,

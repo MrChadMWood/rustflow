@@ -14,7 +14,7 @@ _CONFIG_TYPES = {"bool": bool, "int": int, "str": str}
 _RECOVERY_HELP = {
     "recovery-status": "read the deployment namespace, incarnation and active state",
     "recovery-deactivate": "deactivate the expected deployment",
-    "recovery-copy": "copy an inactive SQLite deployment to a fresh inactive database",
+    "recovery-copy": "copy inactive SQLite metadata or stage an offline PostgreSQL checkpoint copy",
     "recovery-validate": "validate the expected inactive deployment",
     "recovery-activate": "activate the expected inactive deployment under a fresh incarnation",
 }
@@ -121,6 +121,7 @@ def _recover(options):
             options.db,
             options.target_db,
             options.expect_incarnation,
+            postgres=options.postgres,
             artifact_root=options.artifact_root,
         )
     if command == "recovery-deactivate":
@@ -563,15 +564,11 @@ def main(argv=None):
     )
     for verb, help_text in _RECOVERY_HELP.items():
         recovery = commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        _add_backend(recovery, db_help="existing SQLite database")
         if verb == "recovery-copy":
             recovery.add_argument(
-                "--db", metavar="PATH", required=True, help="inactive source SQLite database"
+                "--target-db", metavar="PATH", help="fresh target path (SQLite only)"
             )
-            recovery.add_argument(
-                "--target-db", metavar="PATH", required=True, help="fresh target SQLite path"
-            )
-        else:
-            _add_backend(recovery, db_help="existing SQLite database")
         if verb != "recovery-status":
             recovery.add_argument(
                 "--expect-incarnation",
@@ -857,6 +854,11 @@ def main(argv=None):
             print(json.dumps(report, separators=(",", ":")))
             return 0
         if options.command in _RECOVERY_HELP:
+            if options.command == "recovery-copy" and (
+                (options.target_db is not None) == options.postgres
+                or (options.postgres and options.artifact_root is not None)
+            ):
+                parser.error("invalid recovery-copy arguments")
             print(json.dumps(_recover(options), separators=(",", ":")))
             return 0
         if options.command == "artifact-restore":

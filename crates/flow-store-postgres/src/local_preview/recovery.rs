@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod checkpoint_history;
 mod linked_json;
 mod placed_json;
 mod scalar_cutoff;
@@ -28,18 +29,22 @@ struct Preview {
     placed: Option<i64>,
     cutoff: bool,
     linked_json: bool,
+    checkpoint: bool,
 }
 
 impl Preview {
     fn passive_only(&self) -> bool {
-        self.placed.is_some() || self.cutoff || self.linked_json
+        self.placed.is_some() || self.cutoff || self.linked_json || self.checkpoint
     }
 
     fn validate_history(
         &self,
         tx: &mut Transaction<'_>,
     ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
-        if let Some(head) = self.placed {
+        if self.checkpoint {
+            checkpoint_history::read(tx, &self.deployment, self.active)?;
+            Ok(BTreeMap::new())
+        } else if let Some(head) = self.placed {
             placed_json::validate_settled(tx, &self.deployment, head)
         } else if self.cutoff {
             scalar_cutoff::validate_settled(tx, &self.deployment)?;
@@ -53,6 +58,25 @@ impl Preview {
 }
 
 impl PostgresTasks {
+    /// Give a quarantined, already-inactive offline checkpoint copy a fresh
+    /// identity. The caller must connect to the loaded copy, never the source.
+    pub fn stage_local_preview_checkpoint_copy(
+        client: &mut Client,
+        expected: &str,
+    ) -> Result<Deployment, Error> {
+        let mut tx = transaction(client)?;
+        let preview = lock_preview(&mut tx, expected)?;
+        require_inactive(&preview.deployment, expected, preview.active)?;
+        if !preview.checkpoint {
+            return Err(Error::UnsupportedFormat);
+        }
+        preview.validate_history(&mut tx)?;
+        let fresh = rekey_preview(&mut tx, preview.deployment, false)?;
+        checkpoint_history::read(&mut tx, &fresh, false)?;
+        tx.commit()?;
+        Ok(fresh)
+    }
+
     /// Report the exact identity and active bit. For passive-only routes this
     /// checks the settled metadata, without reading the artifact root.
     pub fn local_preview_recovery_status(client: &mut Client) -> Result<(Deployment, bool), Error> {
@@ -135,36 +159,45 @@ impl PostgresTasks {
         // The deployment lock excludes native writers through commit. CAS
         // durability/immutability is a separate operator-owned boundary.
         verify_objects(recovery_history(&mut tx, &copied, false)?, cas)?;
-        let incarnation: String = tx
-            .query_one("SELECT pg_catalog.gen_random_uuid()::text", &[])?
-            .try_get(0)?;
-        if tx.execute(
-            "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ($1)
-             ON CONFLICT DO NOTHING",
-            &[&incarnation],
-        )? != 1
-            || tx.execute(
-                "UPDATE flow_native_v1.local_preview_v1 SET incarnation = $1
-                 WHERE singleton AND incarnation = $2",
-                &[&incarnation, &copied.incarnation],
-            )? != 1
-            || tx.execute(
-                "UPDATE flow_native_v1.deployment SET incarnation = $1, active = true
-                 WHERE singleton AND NOT active AND incarnation = $2",
-                &[&incarnation, &copied.incarnation],
-            )? != 1
-        {
-            return Err(Rejection::Conflict.into());
-        }
-        let fresh = Deployment {
-            incarnation,
-            ..copied
-        };
+        let fresh = rekey_preview(&mut tx, copied, true)?;
         // Also exclude an accidental collision with a linked parent identity.
         rerun_target::read_validated_link(&mut tx)?;
         tx.commit()?;
         Ok(fresh)
     }
+}
+
+fn rekey_preview(
+    tx: &mut Transaction<'_>,
+    copied: Deployment,
+    activate: bool,
+) -> Result<Deployment, Error> {
+    let incarnation: String = tx
+        .query_one("SELECT pg_catalog.gen_random_uuid()::text", &[])?
+        .try_get(0)?;
+    if tx.execute(
+        "INSERT INTO flow_native_v1.deployment_incarnation (id)
+             SELECT $1 WHERE $2 OR (SELECT count(*) FROM flow_native_v1.deployment_incarnation) = 1
+             ON CONFLICT DO NOTHING",
+        &[&incarnation, &activate],
+    )? != 1
+        || tx.execute(
+            "UPDATE flow_native_v1.local_preview_v1 SET incarnation = $1
+                 WHERE singleton AND incarnation = $2",
+            &[&incarnation, &copied.incarnation],
+        )? != 1
+        || tx.execute(
+            "UPDATE flow_native_v1.deployment SET incarnation = $1, active = $3
+                 WHERE singleton AND NOT active AND incarnation = $2",
+            &[&incarnation, &copied.incarnation, &activate],
+        )? != 1
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(Deployment {
+        incarnation,
+        ..copied
+    })
 }
 
 fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
@@ -175,11 +208,12 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         .preview_revision()
         .map_err(|_| Error::UnsupportedFormat)?;
     let cutoff = has_cutoff_evidence(tx)?;
-    if ordinary_deferral::has_evidence(tx)?
-        || outbox::local_history_bound(tx)?
+    let checkpoint = ordinary_deferral::has_evidence(tx)?;
+    if outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
+        || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
     {
         return Err(Error::UnsupportedFormat);
     }
@@ -194,6 +228,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         placed,
         cutoff,
         linked_json,
+        checkpoint,
     })
 }
 
@@ -229,7 +264,7 @@ fn recovery_history(
     active: bool,
 ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
     if !tx
-        .query_one(include_str!("recovery.sql"), &[&active, &false])?
+        .query_one(include_str!("recovery.sql"), &[&active, &false, &false])?
         .try_get::<_, bool>(0)?
     {
         return Err(Error::Invariant);
@@ -262,6 +297,8 @@ fn recovery_history(
     }
     Ok(refs)
 }
+
+pub(super) use checkpoint_history::read as read_checkpoint_history;
 
 fn remember(refs: &mut BTreeMap<String, ArtifactRef>, reference: ArtifactRef) -> Result<(), Error> {
     if refs

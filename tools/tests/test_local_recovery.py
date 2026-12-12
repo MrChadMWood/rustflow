@@ -37,6 +37,12 @@ class LocalRecovery(unittest.TestCase):
             cli = [*cli, "--expect-incarnation", _OLD]
             native = [*native, "--expect-incarnation", _OLD]
             self._check_request("deactivate", cli, native, _INACTIVE, _OLD, **selector)
+            if postgres:
+                self._check_request(
+                    "copy", cli, native,
+                    {**_INACTIVE, "incarnation": _NEW, "source_incarnation": _OLD},
+                    expected_incarnation=_OLD, **selector,
+                )
             for verb, report in (("validate", _INACTIVE), ("activate", _ACTIVE)):
                 self._check_request(verb, cli, native, report, _OLD, **selector)
                 root = ["--artifact-root", str(_ROOT)]

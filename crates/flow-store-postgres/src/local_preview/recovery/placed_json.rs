@@ -13,7 +13,7 @@ pub(super) fn validate_settled(
         return Err(Error::UnsupportedFormat);
     }
     validate(
-        tx.query_one(include_str!("../recovery.sql"), &[&false, &true])?
+        tx.query_one(include_str!("../recovery.sql"), &[&false, &true, &false])?
             .try_get(0)?
             && tx
                 .query_one(include_str!("placed_json.sql"), &[&deployment.incarnation])?
@@ -35,7 +35,7 @@ pub(super) fn validate_settled(
     Ok(references)
 }
 
-fn validate_admissions(
+pub(super) fn validate_admissions(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     tasks: &BTreeSet<String>,

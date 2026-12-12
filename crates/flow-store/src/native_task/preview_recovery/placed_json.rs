@@ -48,7 +48,7 @@ pub(super) fn validate(
     Ok(references)
 }
 
-fn validate_admissions(
+pub(super) fn validate_admissions(
     conn: &Connection,
     deployment: &Deployment,
     tasks: &BTreeSet<String>,

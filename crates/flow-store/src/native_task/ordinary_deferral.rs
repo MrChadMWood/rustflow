@@ -277,20 +277,23 @@ pub(super) fn bound(tx: &Connection, id: &InvocationId) -> Result<bool> {
 }
 
 pub(super) fn refuse_present(tx: &Connection) -> Result<()> {
-    if !enabled(tx)? {
-        return Ok(());
+    if present(tx)? {
+        return Err(Rejection::Conflict.into());
     }
-    let present: bool = tx.query_row(
+    Ok(())
+}
+
+pub(super) fn present(tx: &Connection) -> Result<bool> {
+    if !enabled(tx)? {
+        return Ok(false);
+    }
+    Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM ordinary_deferral)
                 OR EXISTS (SELECT 1 FROM attempt WHERE state = 'deferred')
                 OR EXISTS (SELECT 1 FROM placed_deferral_root)",
         [],
         |r| r.get(0),
-    )?;
-    if present {
-        return Err(Rejection::Conflict.into());
-    }
-    Ok(())
+    )?)
 }
 
 pub(super) fn read(

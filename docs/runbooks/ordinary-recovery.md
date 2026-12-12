@@ -5,7 +5,8 @@ local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
 targets and bounded local artifacts. Settled configured JSON graphs support
 passive copy and validation on SQLite and passive validation of an offline
 dump/load on local PostgreSQL. Settled unconfigured linked JSON also supports
-passive PostgreSQL validation. Remote workers, S3, high availability
+passive PostgreSQL validation. Settled scalar checkpoints support inactive
+copies under fresh incarnations on both stores. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -217,6 +218,50 @@ are needed. The original target and its copy stay inactive.
 Unlinked unconfigured JSON, archive-enrolled databases, and shared storage
 are outside this route.
 
+## Passive copy of a settled scalar checkpoint
+
+This route supports one ordinary scalar `checkpoint_v1` root authored in
+Python or YAML, with or without configured placement. Its first attempt must
+have ended in one retained checkpoint and its second attempt must have an
+accepted receipt. Every other task must have an accepted receipt or have been
+cancelled before its first dispatch. Live, waiting (including due), held,
+cancelled continuations, incomplete, or damaged checkpoint histories refuse.
+Graphs that actually used a classified retry are outside this copy route.
+
+Stop the runner. On the source, get the incarnation with `recovery-status`
+and use it as `$old` for `recovery-deactivate`. For SQLite, copy from the
+inactive source into a fresh target path:
+
+```sh
+flow recovery-deactivate --db original.sqlite --expect-incarnation "$old"
+flow recovery-copy --db original.sqlite --target-db retained.sqlite \
+  --expect-incarnation "$old"
+# Set fresh to the incarnation returned by recovery-copy.
+flow recovery-validate --db retained.sqlite --expect-incarnation "$fresh"
+flow inspect --db retained.sqlite
+```
+
+For dedicated Unix-socket PostgreSQL, deactivate the source with `--postgres`,
+then dump and load it into an empty, quarantined database as described above.
+Set `RUSTFLOW_POSTGRES_DSN` to the **loaded copy** before staging it. In this
+form, `recovery-copy` stages the existing load in place; it does not transfer
+data or take a `--target-db` argument.
+
+```sh
+flow recovery-copy --postgres --expect-incarnation "$old"
+# Set fresh to the incarnation returned by recovery-copy.
+flow recovery-validate --postgres --expect-incarnation "$fresh"
+flow inspect --postgres
+```
+
+The copy report includes `source_incarnation` and the fresh inactive
+`incarnation`. Read-only validation and inspection need no source, YAML
+manifest, placement file or artifact store. Both attempts, the checkpoint,
+the original receipt and any admitted placement revisions remain attributed
+to the original deployment. `recovery-activate` and `resume` refuse the copy.
+An accepted continuation establishes a native outcome; it does not attest
+that an external operation finished or that a prior process stopped.
+
 ## Artifacts and continuation
 
 When the run opted in to local bytes, add `--artifact-root /absolute/private/cas`
@@ -248,6 +293,9 @@ python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --
 python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
+python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
+python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 --yaml --placed
 python3 -B tests/installed/ordinary_renewal.py /absolute/path/to/preview.whl --retry-safe-loss
 ```
 

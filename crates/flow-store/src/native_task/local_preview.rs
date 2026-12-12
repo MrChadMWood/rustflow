@@ -248,6 +248,15 @@ impl SqliteTaskStore {
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
+        if ordinary_deferral::present(&tx)?
+            && tx.query_row("SELECT NOT active FROM deployment", [], |row| {
+                row.get::<_, bool>(0)
+            })?
+        {
+            let tasks = super::preview_recovery::read_checkpoint_history(&tx, &self.deployment)?;
+            tx.commit()?;
+            return Ok(tasks);
+        }
         let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, None)), now(&tx)?)?;
         if tasks.is_empty() {
             return Err(CommandError::Format);

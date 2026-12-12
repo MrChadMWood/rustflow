@@ -118,6 +118,16 @@ pub(in crate::native_task) fn read(
     conn: &Connection,
     namespace: &str,
 ) -> Result<Option<PreviewEnvironment>> {
+    read_with_graph(conn, namespace, None)
+}
+
+/// Compare an environment pin to the checkpoint projection already verified
+/// in this snapshot. Other callers still verify the unconfigured graph here.
+pub(in crate::native_task) fn read_with_graph(
+    conn: &Connection,
+    namespace: &str,
+    verified_graph: Option<(&str, usize)>,
+) -> Result<Option<PreviewEnvironment>> {
     let mut stmt = conn.prepare(
         "SELECT singleton, CASE WHEN length(CAST(graph_revision AS BLOB)) = 71 THEN graph_revision END,
                 task_count, CASE WHEN length(CAST(report AS BLOB)) BETWEEN 1 AND ?1 THEN report END
@@ -151,11 +161,13 @@ pub(in crate::native_task) fn read(
     )? {
         return Err(CommandError::Format);
     }
-    let (graph_revision, tasks) = read_unconfigured_graph(conn)?;
-    if graph_revision.as_deref() != Some(revision)
-        || tasks.len() != task_count as usize
-        || rows.next()?.is_some()
-    {
+    let matches_graph = if let Some((graph_revision, count)) = verified_graph {
+        graph_revision == revision && count == task_count as usize
+    } else {
+        let (graph_revision, tasks) = read_unconfigured_graph(conn)?;
+        graph_revision.as_deref() == Some(revision) && tasks.len() == task_count as usize
+    };
+    if !matches_graph || rows.next()?.is_some() {
         return Err(CommandError::Format);
     }
     Ok(Some(report))

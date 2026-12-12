@@ -58,9 +58,7 @@ impl Request {
                 Some("--db") if backend.is_none() => {
                     backend = Some(Backend::Sqlite(value()?.into()))
                 }
-                Some("--postgres") if backend.is_none() && !matches!(op, Operation::Copy) => {
-                    backend = Some(Backend::Postgres)
-                }
+                Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
                 Some("--expect-incarnation")
                     if expected.is_none() && !matches!(op, Operation::Status) =>
                 {
@@ -87,13 +85,17 @@ impl Request {
                 _ => return Err(Error::Usage),
             }
         }
-        if (!matches!(op, Operation::Status) && expected.is_none())
-            || (matches!(op, Operation::Copy) && target.is_none())
-        {
+        let backend = backend.ok_or(Error::Usage)?;
+        let invalid_copy = matches!(op, Operation::Copy)
+            && match &backend {
+                Backend::Sqlite(_) => target.is_none(),
+                Backend::Postgres => target.is_some() || root.is_some(),
+            };
+        if (!matches!(op, Operation::Status) && expected.is_none()) || invalid_copy {
             return Err(Error::Usage);
         }
         Ok(Self {
-            backend: backend.ok_or(Error::Usage)?,
+            backend,
             expected,
             target,
             root,
@@ -107,6 +109,8 @@ struct Report {
     namespace: String,
     incarnation: String,
     active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_incarnation: Option<String>,
 }
 
 pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result<u8> {
@@ -176,6 +180,10 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
                     .map_err(|_| Error::Recovery)?,
                 _ => {
                     let deployment = match op {
+                        Operation::Copy => PostgresTasks::stage_local_preview_checkpoint_copy(
+                            &mut client,
+                            expected,
+                        ),
                         Operation::Deactivate => {
                             PostgresTasks::deactivate_local_preview(&mut client, expected)
                         }
@@ -204,6 +212,8 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
     write_response(&Report {
         version: 1,
         namespace,
+        source_incarnation: (matches!(op, Operation::Copy) && incarnation != expected)
+            .then(|| expected.to_owned()),
         incarnation,
         active,
     })?;
