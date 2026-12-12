@@ -147,6 +147,28 @@ the launch (including PostgreSQL schema creation), but exclude creation
 of the empty database. They do not isolate dispatch and commit, and the
 two widths are different graphs, not a bound on graph size or throughput.
 
+### Installed ordinary plan task-count boundary
+
+The exact `2a593c9d` wheels each ran a 64-task, four-layer ordinary
+JSON graph with four inputs per non-root task, 4–16 KiB generated
+payloads, 5 ms body sleeps, and two local worker slots. The fixture
+used SQLite format 85 or dedicated-socket PostgreSQL 16.4. Both slots
+accepted outcomes in every run; completed resume and source-free inspection
+preserved all 64 original receipts. Adding a 65th task, while keeping the
+source below 64 KiB, refused before the first body and left SQLite, SQL and
+CAS state unchanged.
+
+Single-run launch-to-report samples, in milliseconds:
+
+| CPython | SQLite | PostgreSQL |
+| --- | ---: | ---: |
+| 3.13.15 | 3,961 | 4,811 |
+| 3.14.7 | 4,095 | 4,790 |
+
+These verify the plan-count boundary for the exercised graph. They do not
+measure a latency distribution or qualify other payload, fan-in, or
+shared deployment limits.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
