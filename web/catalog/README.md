@@ -234,7 +234,8 @@ transaction.
 
 **Optional landing recency:** Add `"capture_recency": {"at_ms": 1797062400000,
 "max_age_ms": 3600000}` to the owner-private cross-run profile above when using
-`flow catalog export-capture` in a stock format-85 SQLite workspace. Supply the
+`flow catalog export-capture` in a stock SQLite workspace matching the installed
+wheel's format. Supply the
 operator's chosen UTC Unix-millisecond cut and a positive maximum age in
 milliseconds as JSON integers. This option measures the **original accepted
 landing already pinned by the profile**. Its clock sample, receipt, confirmed
