@@ -1627,7 +1627,7 @@ def _execution_request(
     if _has_named(plan["tasks"]) and (not unconfigured_object_sqlite or config is not None):
         raise ValueError("named outputs require unconfigured SQLite run or resume with an artifact root")
     if yaml is not None and objects != (artifact_root is not None):
-        raise ValueError("YAML requires --artifact-root exactly when output_codec or outputs is declared")
+        raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
     placed_codecs = ("json",) if postgres else _BUILTIN_OBJECT_CODECS
     if placed_objects and (

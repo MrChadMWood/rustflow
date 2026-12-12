@@ -66,11 +66,16 @@ producers:
 SDK_EXECUTE = """\
 import json
 import sys
-from flow_sdk.local import resume, run
+from flow_sdk.local import LocalRunIncomplete, resume, run
 action, source, db, root, *manifest = sys.argv[1:]
 execute = {"run": run, "resume": resume}[action]
-print(json.dumps(execute(source, db, artifact_root=root, workers=2,
-                         yaml=manifest[0] if manifest else None)))
+options = {"max_attempts": 1} if action == "run" else {"workers": 2}
+try:
+    report = execute(source, db, artifact_root=root, yaml=manifest[0] if manifest else None, **options)
+except LocalRunIncomplete as exc:
+    print(json.dumps(exc.report))
+    sys.exit(exc.returncode)
+print(json.dumps(report))
 """
 
 
@@ -204,12 +209,23 @@ def check(root, flow, python, env, mode, *, yaml=False):
             "resume changed accepted work")
     check_effects(root, {"producer": 1, "consumer": 1})
     if yaml:
+        decorated = root / "decorated.py"
+        decorated.write_text(DAG, encoding="utf-8")
+        require(invoke("YAML plan", [flow, "plan", *authoring, "--json"])
+                == invoke("equivalent Python plan", [flow, "plan", decorated]),
+                "installed authoring paths produced different task declarations")
         (root / "mode").write_text("ok", encoding="utf-8")
         sdk_db = root / "sdk.sqlite"
-        sdk_report = invoke("installed YAML SDK run", [*sdk, "run", source, sdk_db, cas, manifest])
-        require(sdk_report["tasks"]["consumer"]["value"] == 42
+        sdk_report = invoke("installed YAML SDK run", [*sdk, "run", source, sdk_db, cas, manifest], code=1)
+        require(sdk_report["tasks"]["consumer"] == {"status": "pending"}
                 and sdk_report["tasks"]["producer"]["named_outputs"].keys() == outputs.keys(),
-                "installed YAML SDK did not run the named pair")
+                "installed YAML SDK run did not stop after accepting the pair")
+        (root / "mode").unlink()
+        cli_report = invoke("CLI continuation of SDK run", [flow, "resume", *authoring,
+                            "--db", sdk_db, "--artifact-root", cas])
+        require(cli_report["tasks"]["consumer"]["value"] == 42
+                and cli_report["tasks"]["producer"] == sdk_report["tasks"]["producer"],
+                "CLI continuation did not deliver the SDK run's accepted slot")
         check_effects(root, {"producer": 2, "consumer": 2})
         manifest.unlink()
     source.unlink()
