@@ -59,9 +59,33 @@ Both local backends can also use these rules with a
   two profiles may be online; a configuration can list up to 32 total. Before
   opening a database for the command, the runner checks the complete DAG. If no
   configured profile can execute a task, it reports **impossible configuration**;
-  if only offline profiles could execute it, it reports **offline capacity**.
+  if only offline profiles could execute it, it refuses by default with
+  **offline capacity**.
   This is a check against the proposed local cohort, not a persistent heartbeat
   or distributed liveness service.
+
+### Retain work for offline profiles
+
+For a fresh ordinary scalar Python or YAML DAG without checkpoints or assets,
+set `"retain_offline": true` at the top level of the placement file (or
+`"retain_offline": True` in the SDK dictionary). This works on SQLite and the
+dedicated local PostgreSQL socket. A task must still have a compatible
+configured profile; impossible placement is refused before creating the store.
+
+For example, in the placement above, set `profiles.loader.online` to `false`
+and add `"retain_offline": true`. The run retains both tasks, starts only the
+reader, and runs `extract` if its inputs are ready. `load` stays `pending`
+without an attempt. The command returns the incomplete report with exit status
+1 (`LocalRunIncomplete.report` in the SDK). An entirely offline compatible
+cohort retains the run without registering any workers.
+
+To continue, use the exact source and a complete replacement file with
+`expected_revision` from `flow inspect` and compatible **online** coverage for
+every task. For the example, explicitly put `loader` online or route the
+destination group to a compatible online replacement. Omit `retain_offline`
+from the replacement. Resume uses the existing policy revision check and
+retains prior receipts. Offline declarations stay in your placement file;
+`flow discover-placement` lists only registered policy members and attempts.
 
 ### Explain a proposed placement before launch
 

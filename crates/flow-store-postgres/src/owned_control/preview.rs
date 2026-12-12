@@ -165,7 +165,7 @@ impl Control {
     pub fn preview_has_work(&mut self, until: Instant) -> Result<bool, Error> {
         self.snapshot(until, |tx, deployment| {
             local_preview::require_preview(tx, deployment)?;
-            local_preview::has_work_in(tx, deployment)
+            local_preview::has_work_in(tx, deployment, &Default::default())
         })
     }
 

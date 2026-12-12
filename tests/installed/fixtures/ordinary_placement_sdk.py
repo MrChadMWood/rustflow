@@ -4,11 +4,14 @@ import json
 import sys
 from pathlib import Path
 
-from flow_sdk.local import discover_placement, explain, inspect, inspect_placement, resume, run
+from flow_sdk.local import (
+    LocalRunIncomplete, discover_placement, explain, inspect, inspect_placement, resume, run,
+)
 
 
 action, source, config, store, manifest, *selector = sys.argv[1:]
 backend = {"postgres": True} if store == "--postgres" else {"db": store}
+code = 0
 if action == "discover":
     [task] = selector
     found = discover_placement(task, **backend)
@@ -23,9 +26,14 @@ else:
         direction, name = selector
         report = explain(source, placement=placement, yaml=manifest or None, **{direction: name})
     else:
-        report = {"run": run, "resume": resume}[action](
-            source, placement=placement, yaml=manifest or None, **backend
-        )
+        try:
+            report = {"run": run, "resume": resume}[action](
+                source, placement=placement, yaml=manifest or None, **backend
+            )
+        except LocalRunIncomplete as incomplete:
+            report = incomplete.report
+            code = 1
         if report != inspect(**backend):
             raise AssertionError("SDK inspect did not reopen the accepted placement report")
 print(json.dumps(report))
+raise SystemExit(code)

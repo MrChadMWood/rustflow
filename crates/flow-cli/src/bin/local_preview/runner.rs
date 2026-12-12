@@ -123,6 +123,7 @@ pub(crate) enum Error {
     PlacementConflict,
     PlacementImpossible(String),
     PlacementOffline(String),
+    PlacementRetentionUnsupported,
     PlacementDenied(PlacementDenial),
     PlacementUnsupported,
     PlacementNotConfigured,
@@ -181,6 +182,7 @@ impl Error {
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
+            Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar run without checkpoints or assets",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is supported for ordinary scalar/control or built-in JSON run and resume on local SQLite or dedicated-socket PostgreSQL with local artifacts",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
@@ -1915,7 +1917,7 @@ where
                     eligible: placement.eligible.remove(&slot).expect("checked slot"),
                 })
                 .collect();
-            Workers::Configured(revision, cohort)
+            Workers::Configured(revision, cohort, placement.offline_only)
         }
         Launch::Unconfigured(workers, environment) => {
             let inputs: Option<OrdinaryInputBindings> = (all_done.is_empty()
@@ -1962,7 +1964,7 @@ where
                     // verified plan has neither ready work nor a dispatch to
                     // supervise or recover, do not open writable connections
                     // or register workers just to report from the reader.
-                    if !deadlines.is_empty() && !store.has_work()? {
+                    if !deadlines.is_empty() && !store.has_work(&BTreeSet::new())? {
                         return Ok(u8::from(!report_run(&store, None)?));
                     }
                 }
@@ -1994,16 +1996,16 @@ impl<'a> Launch<'a> {
 
 enum Workers {
     Unconfigured(usize),
-    Configured(i64, Vec<CohortMember>),
+    Configured(i64, Vec<CohortMember>, BTreeSet<String>),
 }
 
 impl Workers {
     fn members(&self) -> Vec<Worker<'_>> {
         match self {
             Self::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect(),
-            Self::Configured(revision, members) => members
+            Self::Configured(revision, members, offline_only) => members
                 .iter()
-                .map(|member| Worker::Configured(*revision, member))
+                .map(|member| Worker::Configured(*revision, member, offline_only))
                 .collect(),
         }
     }
@@ -2016,7 +2018,7 @@ struct CohortMember {
 
 enum Worker<'a> {
     Unconfigured(usize),
-    Configured(i64, &'a CohortMember),
+    Configured(i64, &'a CohortMember, &'a BTreeSet<String>),
 }
 
 struct StopOnUnwind<'a>(&'a AtomicBool);
@@ -2107,7 +2109,7 @@ fn run_postgres_placed(
     graph: &Graph<'_>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
-    let Workers::Configured(_, members) = &workers else {
+    let Workers::Configured(_, members, _) = &workers else {
         return Err(Error::Contract);
     };
     let cohort =
@@ -2646,10 +2648,11 @@ where
         }
     }
 
-    fn has_work(&mut self) -> Result<bool> {
+    fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
         match self {
-            Self::Standard(store) => store.has_work(),
-            Self::Postgres(worker) => worker.has_work(),
+            Self::Standard(store) => store.has_work(offline_only),
+            Self::Postgres(worker) if offline_only.is_empty() => worker.has_work(),
+            Self::Postgres(_) => Err(Error::Contract),
         }
     }
 
@@ -2762,15 +2765,20 @@ fn work<S: PreviewStore + Send>(
 where
     Error: From<S::Error>,
 {
-    let (revision, worker, eligible) = match worker {
+    let no_exclusions = BTreeSet::new();
+    let (revision, worker, eligible, offline_only) = match worker {
         Worker::Unconfigured(index) => (
             None,
             store.register_worker(&format!("local-worker-{index}"))?,
             None,
+            &no_exclusions,
         ),
-        Worker::Configured(revision, member) => {
-            (Some(revision), member.id.clone(), Some(&member.eligible))
-        }
+        Worker::Configured(revision, member, offline_only) => (
+            Some(revision),
+            member.id.clone(),
+            Some(&member.eligible),
+            offline_only,
+        ),
     };
     let managed = graph.objects.is_some();
     let postgres = matches!(store, WorkerDb::Postgres(_));
@@ -2953,7 +2961,7 @@ where
         if !ran {
             let has_work = match deferred_graph_has_work {
                 Some(has_work) => has_work,
-                None => store.has_work()?,
+                None => store.has_work(offline_only)?,
             };
             if !has_work {
                 return Ok(exchange_error);

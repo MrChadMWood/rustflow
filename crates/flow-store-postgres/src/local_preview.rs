@@ -166,7 +166,17 @@ impl PostgresTasks {
     /// Work is natively ready or has a dispatch still active in native state,
     /// even when its deadline has passed. Check against one validated snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool, Error> {
-        self.inspect_preview(|tx| has_work_in(tx, &self.deployment))
+        self.local_preview_has_work_except(&BTreeSet::new())
+    }
+
+    /// Whether to keep draining a local cohort, ignoring ready tasks for
+    /// which the cohort has no compatible member. Still supervise dispatches.
+    #[doc(hidden)]
+    pub fn local_preview_has_work_except(
+        &self,
+        uncovered: &BTreeSet<String>,
+    ) -> Result<bool, Error> {
+        self.inspect_preview(|tx| has_work_in(tx, &self.deployment, uncovered))
     }
 
     /// Read exact retained results without changing expired claims or otherwise
@@ -309,6 +319,7 @@ pub(super) fn validate_scalar_cutoff_result(
 pub(super) fn has_work_in(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
+    uncovered: &BTreeSet<String>,
 ) -> Result<bool, Error> {
     read_tasks(tx, deployment, None)?;
     // Keep another sweep available if a dispatch expires after the expiry scan.
@@ -319,9 +330,10 @@ pub(super) fn has_work_in(
         )?
         .try_get(0)?;
     Ok(active
-        || !ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
+        || ready_page(tx, include_str!("ready.sql"), None, MAX_TASKS)?
             .ready
-            .is_empty())
+            .iter()
+            .any(|id| !uncovered.contains(&id.task)))
 }
 
 pub(super) fn snapshot_in(

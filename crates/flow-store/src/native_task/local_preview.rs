@@ -15,7 +15,7 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Reserved per-file namespace; each fresh database has its own incarnation.
 pub const NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
@@ -213,7 +213,14 @@ impl SqliteTaskStore {
     /// Ready work (including a due retry), or a dispatch
     /// that may finish or still needs expiry recovery, in one read snapshot.
     pub fn local_preview_has_work(&self) -> Result<bool> {
-        self.preview_has_work(None)
+        self.local_preview_has_work_except(&BTreeSet::new())
+    }
+
+    /// Whether to keep draining a local cohort. Uncovered ready tasks do not
+    /// keep it running; all active dispatches still need a completion or sweep.
+    #[doc(hidden)]
+    pub fn local_preview_has_work_except(&self, uncovered: &BTreeSet<String>) -> Result<bool> {
+        self.preview_has_work(None, uncovered)
     }
 
     #[doc(hidden)]
@@ -229,16 +236,21 @@ impl SqliteTaskStore {
     #[doc(hidden)]
     pub fn local_named_has_work(&self, revision: &str) -> Result<bool> {
         require(valid_digest(revision))?;
-        self.preview_has_work(Some(revision))
+        self.preview_has_work(Some(revision), &BTreeSet::new())
     }
 
-    fn preview_has_work(&self, private_revision: Option<&str>) -> Result<bool> {
+    fn preview_has_work(
+        &self,
+        private_revision: Option<&str>,
+        uncovered: &BTreeSet<String>,
+    ) -> Result<bool> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         Self::read_local_preview(&tx)?;
         let page = ready_page_scoped(&tx, ORDINARY_READY_SQL, None, MAX_TASKS, private_revision)?;
-        let active = !page.ready.is_empty() || has_dispatch(&tx)?;
+        let active =
+            page.ready.iter().any(|id| !uncovered.contains(&id.task)) || has_dispatch(&tx)?;
         tx.commit()?;
         Ok(active)
     }

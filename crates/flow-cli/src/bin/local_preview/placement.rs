@@ -32,6 +32,8 @@ pub(super) mod runtime_requirement;
 pub(super) struct Config {
     #[serde(default, deserialize_with = "positive_revision")]
     expected_revision: Option<i64>,
+    #[serde(default)]
+    retain_offline: bool,
     #[serde(default, deserialize_with = "object_map")]
     groups: BTreeMap<String, Group>,
     #[serde(default, deserialize_with = "unique_map")]
@@ -161,6 +163,7 @@ pub(super) struct Prepared {
     pub bindings: BTreeMap<String, TaskPlacement>,
     pub snapshot: PolicySnapshot,
     pub eligible: BTreeMap<String, BTreeSet<String>>,
+    pub offline_only: BTreeSet<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -421,6 +424,18 @@ impl Config {
         {
             return Err(Error::PlacementConfig);
         }
+        if self.retain_offline
+            && (!matches!(mode, Mode::Run)
+                || graph.artifacts
+                || graph.objects.is_some()
+                || graph.deferral_root().is_some()
+                || graph
+                    .entries
+                    .iter()
+                    .any(|entry| !entry.task.assets.is_empty()))
+        {
+            return Err(Error::PlacementRetentionUnsupported);
+        }
         let compiled = self.compile(graph)?;
         let candidates = compiled.candidates()?;
         let mut bindings = BTreeMap::new();
@@ -430,7 +445,7 @@ impl Config {
             .filter(|(_, p)| p.online)
             .map(|(slot, _)| (slot.clone(), BTreeSet::new()))
             .collect::<BTreeMap<_, _>>();
-        let mut offline = None;
+        let mut offline_only = BTreeSet::new();
         for definition in &compiled.definitions {
             let name = &definition.task;
             let (binding, required) = self.task_placement(definition)?;
@@ -450,12 +465,14 @@ impl Config {
                 return Err(Error::PlacementImpossible(name.clone()));
             }
             if !live {
-                offline.get_or_insert_with(|| name.clone());
+                offline_only.insert(name.clone());
             }
             bindings.insert(name.clone(), binding);
         }
-        if let Some(name) = offline {
-            return Err(Error::PlacementOffline(name));
+        if !self.retain_offline
+            && let Some(name) = offline_only.first()
+        {
+            return Err(Error::PlacementOffline(name.clone()));
         }
         let mut snapshot = compiled.snapshot;
         snapshot
@@ -466,6 +483,7 @@ impl Config {
             bindings,
             snapshot,
             eligible,
+            offline_only,
         })
     }
 }
@@ -558,6 +576,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(explain(&offline, None, Some("special")).unwrap()).unwrap(),
             json!([{"task":"a","worker":"special","online":false,"compatible":true,"reasons":[]}])
+        );
+        let opt_in = |config: &str| config.replacen('{', r#"{"retain_offline":true,"#, 1);
+        let retained = prepare(&opt_in(&offline), Mode::Run).unwrap();
+        assert_eq!(retained.offline_only, BTreeSet::from(["a".to_owned()]));
+        assert!(retained.eligible["regular"].is_empty());
+        assert!(!retained.snapshot.workers.contains_key("special"));
+        assert!(
+            matches!(prepare(&opt_in(&impossible), Mode::Run), Err(Error::PlacementImpossible(task)) if task == "a")
         );
 
         let json = config(r#""capabilities":["exact"]"#);

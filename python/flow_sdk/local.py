@@ -1235,9 +1235,12 @@ def _check_placement(placement, command):
         raise ValueError("placement is supported only with run, resume and explain")
     if not fields(
         placement,
-        {"expected_revision", "groups", "group_routes", "requires", "profiles"},
+        {"expected_revision", "groups", "group_routes", "requires", "profiles",
+         "retain_offline"},
     ):
         raise ValueError("placement must be an object with only supported fields")
+    if type(placement.get("retain_offline", False)) is not bool:
+        raise ValueError("placement retain_offline must be a boolean")
     if command == "resume":
         if not _positive_i64(placement.get("expected_revision")):
             raise ValueError(
@@ -2346,6 +2349,11 @@ def run(
     policies; PostgreSQL supports one fixed-delay retry.
     A configured report includes the active
     placement_revision.
+    Set ``placement["retain_offline"] = True`` on a fresh scalar run without
+    checkpoints or assets to retain tasks that have only offline compatible
+    profiles. Online workers drain eligible work before reporting incomplete.
+    Resume the exact plan with a compatible online replacement and the
+    inspected placement revision, omitting ``retain_offline``.
     In a scalar Python SQLite DAG, with or without placement, one root can
     declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
     Return the decoded native report, or raise LocalRunIncomplete with .report

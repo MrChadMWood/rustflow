@@ -14,7 +14,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from time import monotonic, sleep
 
-from local_preview import FIXTURES, ROOT, check_report, db_snapshot, require
+from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, db_snapshot, require
 from ordinary_resume import wait_for
 from ordinary_rerun import install
 from postgres_preview import Journey
@@ -413,6 +413,12 @@ def check_cli(case):
         case.set_policy(policy(unavailable=variant))
         case.run(variant, case.cli("run"), codes=(2,), error=diagnostic)
         assert_preflight()
+    case.set_policy(policy(unavailable="impossible") | {"retain_offline": True})
+    case.run(
+        "offline opt-in with impossible placement",
+        case.cli("run"), codes=(2,), error="impossible configuration",
+    )
+    assert_preflight()
 
     if not case.pg:
         artifacts = case.cwd / "artifacts"
@@ -873,6 +879,100 @@ def check_sdk(case):
     require(retained == initial, "SDK resume changed accepted claims")
 
 
+def check_offline_retention(case, *, all_offline=False):
+    offline = policy(unavailable="offline")
+    accepted = () if all_offline else ("d_peer",)
+    if all_offline:
+        offline["profiles"]["peer"]["online"] = False
+    case.set_policy(offline | {"retain_offline": True})
+    first_run = case.sdk("run") if case.pg else case.cli("run")
+    output = case.run("retain offline work", first_run, codes=(1,))
+    report = json.loads(output)
+    require(report.pop("placement_revision") == 1, "wrong initial policy revision")
+    check_report(json.dumps(report), {
+        task: ("succeeded", value) if task in accepted else ("pending", NO_VALUE)
+        for task, value in VALUES.items()
+    })
+    case.effects(accepted)
+    initial_attempts = case.attempts()
+    require(
+        [row[0] for row in initial_attempts] == list(accepted),
+        "an offline task consumed an attempt",
+    )
+    require(
+        case.rows(f"SELECT logical_id FROM {case.schema}worker") ==
+        ([] if all_offline else [("peer",)]),
+        "an offline profile was registered",
+    )
+    rows = case.rows(
+        f"SELECT task, epoch FROM {case.schema}invocation ORDER BY task"
+    )
+    require(
+        {task: int(epoch) for task, epoch in rows}
+        == {task: int(task in accepted) for task in VALUES},
+        "offline waiting consumed an epoch",
+    )
+    receipt_table = f"{case.schema}acceptance" if case.pg else "accepted"
+    receipt_sql = f"SELECT commit_id FROM {receipt_table} WHERE task = 'd_peer'"
+    peer_receipt = case.rows(receipt_sql)
+    require(len(peer_receipt) == len(accepted), "incorrect independent receipt count")
+
+    before = case.snapshot()
+    original_source = case.source.with_suffix(".saved")
+    case.source.rename(original_source)
+    require(json.loads(case.inspect()) == json.loads(output), "stopped report changed")
+    blocked = json.loads(discover(case, "c_capped"))
+    require(
+        blocked["placement_revision"] == 1 and blocked["attempts"] == []
+        and [worker["worker_slot"] for worker in blocked["current_workers"]]
+        == ([] if all_offline else ["peer"]),
+        "discovery confused offline profiles with admissions",
+    )
+    original_source.rename(case.source)
+
+    imports = case.imports.read_bytes() if case.imports.exists() else None
+    case.run(
+        "resume without replacement",
+        [case.journey.flow, "resume", case.source, *case.storage],
+        codes=(2,),
+    )
+    replacement = policy(replacement=True)
+    for proposed, message in (
+        (offline | {"expected_revision": 1}, "offline capacity"),
+        (replacement | {"retain_offline": True}, "retain_offline requires a fresh"),
+        (replacement | {"expected_revision": 2}, "could not confirm placement activation"),
+    ):
+        case.set_policy(proposed)
+        case.run("refuse replacement", case.cli("resume"), codes=(2,), error=message)
+        require(case.snapshot() == before, "refused resume changed retained state")
+    require(
+        (case.imports.read_bytes() if case.imports.exists() else None) == imports,
+        "stopped reads or refused resume imported task code",
+    )
+    case.effects(accepted)
+
+    case.release.touch()
+    case.set_policy(replacement)
+    resume = case.cli("resume") if case.pg else case.sdk("resume")
+    claims = successful(
+        case, case.run("resume with compatible replacement", resume), 2,
+        dict.fromkeys(("a_held", "b_routed", "c_capped"), "replacement")
+        | dict.fromkeys(("d_peer", "e_joined"), "peer"),
+        {task: 1 if task in accepted else 2 for task in VALUES},
+    )
+    if accepted:
+        require(claims["d_peer"] == initial_attempts[0], "resume replaced peer's fence")
+        require(case.rows(receipt_sql) == peer_receipt, "resume changed peer's receipt")
+    found = json.loads(discover(case, "c_capped"))
+    require(
+        found["invocation"] == blocked["invocation"]
+        and found["definition"] == blocked["definition"]
+        and len(found["attempts"]) == 1
+        and found["attempts"][0]["placement_revision"] == 2,
+        "replacement did not admit the exact retained invocation under revision 2",
+    )
+
+
 def check_worker_loss(case):
     (case.cwd / "lose-child").touch()
     case.set_policy(policy())
@@ -893,6 +993,8 @@ def check_worker_loss(case):
 def check_cases(journey, postgres):
     check_cli(Case(journey, "placement_cli", postgres))
     check_sdk(Case(journey, "placement_sdk", postgres))
+    check_offline_retention(Case(journey, "placement_offline", postgres))
+    check_offline_retention(Case(journey, "placement_all_offline", postgres), all_offline=True)
     check_worker_loss(Case(journey, "placement_loss", postgres))
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))

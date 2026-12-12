@@ -24,7 +24,7 @@ use postgres::{
     config::{Host, SslMode, SslNegotiation},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -118,7 +118,7 @@ pub(super) trait PreviewStore: TaskCommands {
         object_limit: Option<u64>,
         deadline: Instant,
     ) -> Result<Receipt>;
-    fn has_work(&self) -> Result<bool>;
+    fn has_work(&self, offline_only: &BTreeSet<String>) -> Result<bool>;
     fn snapshot(&self) -> Result<Vec<TaskSnapshot>>;
 }
 
@@ -228,8 +228,8 @@ macro_rules! impl_preview_store {
                 <$store>::complete_bundle(self, completion, bundle).map_err(Into::into)
             }
 
-            fn has_work(&self) -> Result<bool> {
-                self.local_preview_has_work().map_err(Into::into)
+            fn has_work(&self, offline_only: &BTreeSet<String>) -> Result<bool> {
+                self.local_preview_has_work_except(offline_only).map_err(Into::into)
             }
 
             fn complete_artifact(
