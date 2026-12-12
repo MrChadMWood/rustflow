@@ -32,6 +32,8 @@ def main():
                     "wheel_installed_ordinary_daily_sparse_backfill_reopens_exact_members",
                     "wheel_installed_ordinary_daily_sparse_backfill_skip_replays_and_drains",
                     "wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch",
+                    "wheel_installed_ordinary_daily_backfill_cancel_competes_with_launch",
+                    "wheel_installed_ordinary_daily_backfill_cancel_rolls_back_conflicts_and_replays",
                 ),
             ),
             (
@@ -55,6 +57,7 @@ def main():
                     "wheel_installed_ordinary_hourly_refuses_dst_calendar_before_acceptance",
                     "wheel_installed_ordinary_hourly_civil_gap_tie_restarts_and_drains_original_queue",
                     "wheel_installed_ordinary_hourly_civil_fold_retains_only_the_first_instant",
+                    "wheel_installed_ordinary_hourly_civil_backfill_cancel_preserves_unselected_hour",
                 ),
             ),
             (

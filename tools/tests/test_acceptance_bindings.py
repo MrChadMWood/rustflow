@@ -127,6 +127,8 @@ class PublicScheduleBinding(unittest.TestCase):
                         'pending_recovers_selectors_after_reply_loss',
                         'skip_competes_with_admission',
                         'skip_preserves_original_and_drains',
+                        'backfill_cancel_competes_with_launch',
+                        'backfill_cancel_rolls_back_conflicts_and_replays',
                     ):
                         self.assertRegex(
                             daily_source.read_text(),
@@ -154,6 +156,7 @@ class PublicScheduleBinding(unittest.TestCase):
                         'refuses_dst_calendar_before_acceptance',
                         'civil_gap_tie_restarts_and_drains_original_queue',
                         'civil_fold_retains_only_the_first_instant',
+                        'civil_backfill_cancel_preserves_unselected_hour',
                     ):
                         self.assertRegex(
                             hourly_source.read_text(),
