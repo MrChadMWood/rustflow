@@ -94,7 +94,6 @@ class PublicScheduleBinding(unittest.TestCase):
         manual = 'wheel_installed_public_manual_schedule_handoff'
         timer = 'wheel_installed_schedule_timer_restart'
         installed_flow = 'RF_M405_INSTALLED_FLOW="${FLOW:?set FLOW to the exact wheel-installed console script}" '
-        timer_python = 'RF_M405_TIMER_PYTHON="${PYTHON:?set PYTHON to absolute CPython 3.13+}" '
         mapped_ordered_load = (
             'unshare --user --map-root-user --map-auto --mount --propagation private '
             '--pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles '
@@ -104,7 +103,7 @@ class PublicScheduleBinding(unittest.TestCase):
             ('R32-E', manual, installed_flow, 2),
             ('R32-P10', manual, installed_flow, 2),
             ('R32-P11', manual, installed_flow, 2),
-            ('R32-S16', timer, installed_flow + timer_python, 1),
+            ('R32-S16', timer, installed_flow, 1),
         ):
             with self.subTest(acceptance_id=acceptance_id):
                 binding = registered[acceptance_id]
@@ -167,9 +166,13 @@ class PublicScheduleBinding(unittest.TestCase):
                     )
                 if acceptance_id == 'R32-S16':
                     catchup = 'wheel_installed_ordinary_daily_catchup_preserves_request_order_and_holds'
+                    lost_reply = 'wheel_installed_timer_launches_original_daily_root_once'
                     catchup_source = target.with_suffix('') / 'ordinary_catchup.rs'
                     self.assertRegex(catchup_source.read_text(), rf'#\[ignore = "[^"]+"\]\s+fn {catchup}\(\)')
+                    self.assertRegex(source, rf'#\[ignore = "[^"]+"\]\s+fn {lost_reply}\(\)')
                     expected += (
+                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
+                        f'-p flow-cli --test schedule_operator {lost_reply} -- --ignored --exact'
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 1 '
                         f'-p flow-cli --test schedule_operator ordinary_catchup::{catchup} -- --ignored --exact'
                     )
