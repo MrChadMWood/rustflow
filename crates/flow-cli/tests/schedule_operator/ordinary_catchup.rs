@@ -1,4 +1,7 @@
 //! Stock multi-day Python catch-up, with a separate immutable handoff per step.
+#[path = "ordinary_hourly.rs"]
+mod hourly;
+
 use super::*;
 use flow_core::schedule::{PendingScheduleOccurrence, ScheduleAdmission};
 use flow_store::schedule_wake::{OccurrenceCommand, WakeInput, WakeProgress, prepare_wake};

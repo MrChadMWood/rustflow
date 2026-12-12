@@ -49,6 +49,13 @@ def main():
                 ),
             ),
             (
+                "wheel_installed_ordinary_hourly",
+                (
+                    "wheel_installed_ordinary_hourly_drains_original_pinned_occurrences",
+                    "wheel_installed_ordinary_hourly_refuses_dst_calendar_before_acceptance",
+                ),
+            ),
+            (
                 "wheel_installed_public_schedule_batch_then_empty",
                 ("wheel_installed_public_schedule_batch_then_empty",),
             ),

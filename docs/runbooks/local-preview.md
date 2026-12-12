@@ -1135,6 +1135,46 @@ receipt or skip.
 Weekly and monthly modes are for stock ordinary scalar SQLite tasks. Typed
 capture and PostgreSQL schedules remain daily on their existing routes.
 
+#### Schedule an ordinary SQLite task hourly in UTC
+
+For the same `ordinary_root` profile and stock scalar Python task, replace
+`first_day`, `last_day`, and `second_of_day` with an inclusive range of
+**UTC epoch hours** (hours since 1970-01-01T00:00:00Z) and a second of the hour:
+
+```json
+{
+  "cadence": {"kind":"hourly"},
+  "first_hour": 23,
+  "last_hour": 27,
+  "second_of_hour": 90
+}
+```
+
+The range can span at most 16 hours. `second_of_hour` is `0`–`3599`; the
+example starts at 23:01:30 UTC on 1 January 1970 and continues across
+midnight. Supply pinned UTC TZif bytes (for example, from `Etc/UTC`) and
+a proven horizon covering all five hour slots. Nonzero offsets and DST
+rules that change the offset are refused. Keep the exact target pins from
+`provision-task`. In a manual wake profile use `page_hours` in place of
+`page_days`, `after_revision: 0`, and an `evaluation_limit` at least the
+number of hours in the profile.
+
+`wake-once --evaluate-only` retains requests without admitting a run.
+`pending` lists exact original evaluation IDs, request keys and `hour`
+selectors. `inspect-hour PROFILE EVALUATION_ID EPOCH_HOUR` reports one
+retained decision, including a missed deadline, which has no request to
+launch. The cutoff is inclusive; a previously queued occurrence stays
+pending until admitted or explicitly skipped. Normal `wake-once` and
+`launch-task` use the same exact owner handoff as the day-based route.
+
+For backfill, pass `EVALUATION_ID:EPOCH_HOUR` to `backfill-select` and
+the selected epoch hour to `backfill-launch` or `backfill-skip`. The
+sealed file and `backfill-inspect` use `hour` in place of `day`. Keep the
+same profile and selection pin to reopen an original receipt or skip after
+a lost reply. Admission still waits for earlier pending work on that
+trigger and for the previously admitted root to settle. Hourly is a
+finite manual Linux SQLite ordinary-root route.
+
 #### Backfill one exact stock orders capture
 
 The same selection commands also support one retained request from a

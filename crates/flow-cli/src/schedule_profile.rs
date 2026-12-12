@@ -1,7 +1,8 @@
 //! Shared parser for the owner-private v1 schedule profile.
 use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_core::schedule::{
-    CivilCadence, DailyCivilSchedule, DailyCivilSpec, MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
+    CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlyUtcSpec,
+    MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
 };
 use flow_model::{
     Error, Limits,
@@ -30,9 +31,12 @@ pub(crate) struct Config {
     namespace: String,
     incarnation: String,
     pub(super) trigger: String,
-    first_day: i64,
-    last_day: i64,
-    second_of_day: u32,
+    first_day: Option<i64>,
+    last_day: Option<i64>,
+    second_of_day: Option<u32>,
+    first_hour: Option<i64>,
+    last_hour: Option<i64>,
+    second_of_hour: Option<u32>,
     max_lateness_seconds: u32,
     #[serde(default)]
     cadence: CivilCadence,
@@ -61,7 +65,8 @@ pub(crate) struct OrdinaryRoot {
 #[serde(deny_unknown_fields)]
 pub(super) struct Wake {
     pub(super) observed_utc: i64,
-    pub(super) page_days: usize,
+    page_days: Option<usize>,
+    page_hours: Option<usize>,
     pub(super) after_revision: i64,
     pub(super) evaluation_limit: u32,
     // Optional for manual callers; a one-shot owner pins the revision at
@@ -101,13 +106,22 @@ impl Orders {
 }
 
 impl Wake {
-    pub(super) fn is_valid(&self) -> bool {
-        (1..=MAX_TRIGGER_REQUESTS).contains(&self.page_days)
-            && self.after_revision >= 0
-            && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&self.evaluation_limit)
-            && self
+    pub(super) fn page_periods(&self, hourly: bool) -> Result<usize, Error> {
+        let periods = match (hourly, self.page_days, self.page_hours) {
+            (true, None, Some(hours)) => hours,
+            (false, Some(days), None) => days,
+            _ => return Err(INVALID),
+        };
+        if !(1..=MAX_TRIGGER_REQUESTS).contains(&periods)
+            || self.after_revision < 0
+            || !(1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&self.evaluation_limit)
+            || self
                 .expected_cursor_revision
-                .is_none_or(|revision| revision >= 0)
+                .is_some_and(|revision| revision < 0)
+        {
+            return Err(INVALID);
+        }
+        Ok(periods)
     }
 }
 
@@ -118,6 +132,7 @@ impl Config {
 
     pub(super) fn read(path: &Path, uid: u32) -> Result<Self, Error> {
         let config: Self = read_private_config(path, uid, MAX_CONFIG).map_err(|_| INVALID)?;
+        let (first, last, _) = config.range()?;
         if config.version != 1
             || !valid_key(&config.namespace)
             || !valid_key(&config.incarnation)
@@ -131,9 +146,9 @@ impl Config {
                 config.orders().is_some()
                     || !root.plan.is_absolute()
                     || !root.retained_inputs.is_absolute()
-                    || !config.ordinary_discovery_covers_range()
+                    || !config.ordinary_discovery_covers_range(first, last)
             })
-            || (config.request_key().is_some() && config.first_day != config.last_day)
+            || (config.request_key().is_some() && first != last)
             || (config.empty_orders.is_some() && config.batch_orders.is_some())
             || config
                 .empty_orders
@@ -152,14 +167,35 @@ impl Config {
         Ok(config)
     }
 
-    fn ordinary_discovery_covers_range(&self) -> bool {
-        let days = i128::from(self.last_day) - i128::from(self.first_day) + 1;
-        (1..=i128::from(MAX_SCHEDULE_DISCOVERY_EVALUATIONS)).contains(&days)
+    pub(super) fn hourly(&self) -> bool {
+        self.cadence == CivilCadence::Hourly
+    }
+
+    fn range(&self) -> Result<(i64, i64, u32), Error> {
+        let days = (self.first_day, self.last_day, self.second_of_day);
+        let hours = (self.first_hour, self.last_hour, self.second_of_hour);
+        let empty = (None, None, None);
+        let selected = if self.hourly() && days == empty {
+            hours
+        } else if !self.hourly() && hours == empty {
+            days
+        } else {
+            return Err(INVALID);
+        };
+        let (Some(first), Some(last), Some(second)) = selected else {
+            return Err(INVALID);
+        };
+        Ok((first, last, second))
+    }
+
+    fn ordinary_discovery_covers_range(&self, first: i64, last: i64) -> bool {
+        let periods = i128::from(last) - i128::from(first) + 1;
+        (1..=i128::from(MAX_SCHEDULE_DISCOVERY_EVALUATIONS)).contains(&periods)
             && self.wake.as_ref().is_none_or(|wake| {
-                // Each accepted page covers at least one day. The full
+                // Each accepted page covers at least one period. The full
                 // bounded scan must see the oldest pending page, even if
-                // earlier wakes each settled only one day.
-                wake.after_revision == 0 && i128::from(wake.evaluation_limit) >= days
+                // earlier wakes each settled only one period.
+                wake.after_revision == 0 && i128::from(wake.evaluation_limit) >= periods
             })
     }
 
@@ -225,20 +261,37 @@ impl Config {
                 output_contract: self.output_contract.clone().ok_or(INVALID)?,
             }
         };
-        let schedule = DailyCivilSchedule::with_cadence(
-            &self.trigger,
-            DailyCivilSpec {
-                first_day: self.first_day,
-                last_day: self.last_day,
-                second_of_day: self.second_of_day,
-                max_lateness_seconds: self.max_lateness_seconds,
-            },
-            self.cadence,
-            calendar,
-            &target,
-            LIMITS,
-            charge,
-        )?;
+        let (first, last, second) = self.range()?;
+        let schedule = if self.hourly() {
+            DailyCivilSchedule::hourly_utc(
+                &self.trigger,
+                HourlyUtcSpec {
+                    first_hour: first,
+                    last_hour: last,
+                    second_of_hour: second,
+                    max_lateness_seconds: self.max_lateness_seconds,
+                },
+                calendar,
+                &target,
+                LIMITS,
+                charge,
+            )?
+        } else {
+            DailyCivilSchedule::with_cadence(
+                &self.trigger,
+                DailyCivilSpec {
+                    first_day: first,
+                    last_day: last,
+                    second_of_day: second,
+                    max_lateness_seconds: self.max_lateness_seconds,
+                },
+                self.cadence,
+                calendar,
+                &target,
+                LIMITS,
+                charge,
+            )?
+        };
         if let Some(key) = self.request_key() {
             schedule.occurrence_request(key, charge)?;
         }

@@ -1,4 +1,4 @@
-# Bounded daily civil occurrence preparation
+# Bounded civil occurrence preparation
 
 The installed [sparse ordinary daily backfill](../runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
 seals up to four exact request members in an owner-retained selection file.
@@ -33,6 +33,22 @@ month, original receipt/skip, competing claim, gap, fold and cutoff checks:
 ```sh
 RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_monthly -- --ignored
+```
+
+The [ordinary hourly UTC slice](../runbooks/local-preview.md#schedule-an-ordinary-sqlite-task-hourly-in-utc)
+uses the same cursor, retained evaluation and native admission. Its pin uses
+the distinct `rustflow/hourly-utc-schedule/v1` domain; the period encoded in its
+cursor is an epoch hour instead of an epoch day. Hourly requires pinned
+zero-offset rules, even outside the selected horizon. In a typical spring
+gap the conservative settlement of a nonexistent label can tie the next
+hour's real tick; the existing cursor requires strictly increasing settlement
+times. With UTC the labels, UTC instants and chronological admission order
+agree. The installed fixture checks bounded pages, deadline equality, original
+pins through lost replies, oldest-first launch, and refusal of a DST calendar:
+
+```sh
+RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
+  -p flow-cli --test schedule_operator wheel_installed_ordinary_hourly -- --ignored
 ```
 
 `flow_core::schedule::DailyCivilSchedule` prepares native trigger evidence for

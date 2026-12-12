@@ -715,15 +715,16 @@ def main(argv=None):
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("inspect-day", "read one civil day's decision from an exact ordinary schedule evaluation"),
-        ("pending", "page through retained queued ordinary daily occurrences"),
-        ("skip-task", "permanently skip one queued ordinary daily occurrence"),
+        ("inspect-hour", "read one UTC hour's decision from an exact ordinary schedule evaluation"),
+        ("pending", "page through retained queued ordinary occurrences"),
+        ("skip-task", "permanently skip one queued ordinary occurrence"),
         ("resolve", "read exact results from the original handoff"),
         ("launch-task", "claim and execute the exact admitted ordinary root once"),
         ("resolve-task", "read the exact ordinary root receipt or recovery hold"),
         ("backfill-select", "seal exact retained ordinary or stock orders capture occurrences"),
-        ("backfill-inspect", "read a sealed daily selection and its original occurrence results"),
-        ("backfill-launch", "admit and launch one selected daily occurrence"),
-        ("backfill-skip", "permanently skip one selected ordinary daily occurrence before admission"),
+        ("backfill-inspect", "read a sealed selection and its original occurrence results"),
+        ("backfill-launch", "admit and launch one selected occurrence"),
+        ("backfill-skip", "permanently skip one selected ordinary occurrence before admission"),
     ):
         operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
@@ -732,9 +733,11 @@ def main(argv=None):
         if verb in ("inspect", "launch-task", "resolve-task", "skip-task"):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
             operation.add_argument("request_key", metavar="REQUEST_KEY")
-        elif verb == "inspect-day":
+        elif verb in ("inspect-day", "inspect-hour"):
             operation.add_argument("evaluation_id", metavar="EVALUATION_ID")
-            operation.add_argument("day", metavar="EPOCH_DAY", type=int)
+            operation.add_argument(
+                "period", metavar="EPOCH_HOUR" if verb == "inspect-hour" else "EPOCH_DAY", type=int,
+            )
         elif verb == "pending":
             operation.add_argument("--after", default="", help="next cursor from the same schedule")
             operation.add_argument("--limit", type=int, default=16, help="evaluation revisions (1–16)")
@@ -744,12 +747,12 @@ def main(argv=None):
                 help="retain a pinned ordinary or stock orders evaluation without admitting a run",
             )
         elif verb == "backfill-select":
-            operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY", nargs="+")
+            operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY_OR_HOUR", nargs="+")
         elif verb in ("backfill-inspect", "backfill-launch", "backfill-skip"):
             operation.add_argument("selection", metavar="SELECTION", type=os.path.abspath)
             operation.add_argument("pin", metavar="SELECTION_PIN")
             if verb != "backfill-inspect":
-                operation.add_argument("day", metavar="EPOCH_DAY", type=int)
+                operation.add_argument("period", metavar="EPOCH_DAY_OR_HOUR", type=int)
         if verb in ("skip-task", "backfill-skip"):
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
@@ -1017,8 +1020,8 @@ def main(argv=None):
             args = ["__daily_schedule_operator", options.operation, options.profile]
             if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
                 args.extend((options.evaluation_id, options.request_key))
-            elif options.operation == "inspect-day":
-                args.extend((options.evaluation_id, str(options.day)))
+            elif options.operation in ("inspect-day", "inspect-hour"):
+                args.extend((options.evaluation_id, str(options.period)))
             elif options.operation == "pending":
                 args.extend((options.after, str(options.limit)))
             elif options.operation == "wake-once" and options.evaluate_only:
@@ -1028,7 +1031,7 @@ def main(argv=None):
             elif options.operation in ("backfill-inspect", "backfill-launch", "backfill-skip"):
                 args.extend((options.selection, options.pin))
                 if options.operation != "backfill-inspect":
-                    args.append(str(options.day))
+                    args.append(str(options.period))
             if options.operation in ("provision-task", "launch-task", "backfill-launch"):
                 args.extend(local._python_args())
             if options.operation in ("skip-task", "backfill-skip"):

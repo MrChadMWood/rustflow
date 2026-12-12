@@ -59,13 +59,13 @@ mod scheduled_batch;
 pub(super) mod scheduled_capture;
 
 impl SqliteTaskStore {
-    /// Resolve one exact member of a stock civil selection. Off-cadence days,
-    /// missed deadlines and civil gaps have no request.
+    /// Resolve one exact member by civil epoch day or UTC epoch hour, as
+    /// appropriate for this registered cadence. Non-request decisions refuse.
     pub fn inspect_daily_backfill_member(
         &self,
         schedule: &DailyCivilSchedule<'_>,
         evaluation_id: &str,
-        day: i64,
+        period: i64,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<(PendingScheduleOccurrence, i64)> {
         use flow_core::schedule::TickDecision;
@@ -80,13 +80,13 @@ impl SqliteTaskStore {
         let trigger = schedule.trigger();
         let evaluation = read_evaluation(&tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
         let TickDecision::Request { due_utc } = schedule
-            .verify_day(&evaluation, day, charge)
+            .verify_period(&evaluation, period, charge)
             .map_err(CommandError::Schedule)?
         else {
             return Err(Rejection::Conflict.into());
         };
         let key = schedule
-            .day_request_key(day)
+            .period_request_key(period)
             .map_err(CommandError::Schedule)?;
         let request = evaluation
             .requests

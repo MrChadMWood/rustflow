@@ -22,7 +22,7 @@ use flow_store::{
 };
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
 pub(crate) use schedule_profile::Config;
-use schedule_profile::{INVALID, Wake};
+use schedule_profile::INVALID;
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
@@ -41,9 +41,10 @@ enum Operation<'a> {
         evaluation_id: &'a str,
         request_key: &'a str,
     },
-    InspectDay {
+    InspectPeriod {
         evaluation_id: &'a str,
-        day: i64,
+        period: i64,
+        hourly: bool,
     },
     Pending {
         after: &'a str,
@@ -62,6 +63,7 @@ impl Operation<'_> {
             && matches!(
                 self,
                 Self::Pending { .. }
+                    | Self::InspectPeriod { hourly: true, .. }
                     | Self::Resolve(None)
                     | Self::Wake {
                         evaluate_only: true
@@ -124,16 +126,23 @@ pub(crate) fn execute_with_cut(
                 .ok_or(Error("INVALID_ARGUMENTS"))?;
             (Operation::Pending { after, limit }, path)
         }
-        [mode, path, evaluation_id, day] if mode == "inspect-day" => {
+        [mode, path, evaluation_id, period] if mode == "inspect-day" || mode == "inspect-hour" => {
             let evaluation_id = evaluation_id
                 .to_str()
                 .filter(|key| valid_key(key))
                 .ok_or(Error("INVALID_ARGUMENTS"))?;
-            let day = day
+            let period = period
                 .to_str()
                 .and_then(|day| day.parse().ok())
                 .ok_or(Error("INVALID_ARGUMENTS"))?;
-            (Operation::InspectDay { evaluation_id, day }, path)
+            (
+                Operation::InspectPeriod {
+                    evaluation_id,
+                    period,
+                    hourly: mode == "inspect-hour",
+                },
+                path,
+            )
         }
         [mode, path, evaluation_id, request_key] if mode == "inspect" => {
             let evaluation_id = evaluation_id
@@ -184,7 +193,7 @@ pub(crate) fn provision_root(config: Config, cut: CatalogTaskCut) -> Result<Valu
     execute_operation(config, Operation::ProvisionRoot, Some(cut))
 }
 
-/// Shared owner operation for direct and selection-scoped ordinary daily skips.
+/// Shared owner operation for direct and selection-scoped ordinary skips.
 pub(crate) fn skip_ordinary_occurrence(
     config: &Config,
     schedule: &DailyCivilSchedule<'_>,
@@ -230,8 +239,14 @@ fn execute_operation(
     let uid = rustix::process::geteuid().as_raw();
     let request_key = config.request_key();
     let pending = matches!(operation, Operation::Pending { .. });
-    if (wake && !config.wake.as_ref().is_some_and(Wake::is_valid))
-        || (matches!(operation, Operation::Provision { .. }) && request_key.is_none())
+    let hourly = config.hourly();
+    let wake_input = if wake {
+        let input = config.wake.as_ref().ok_or(INVALID)?;
+        Some((input, input.page_periods(hourly)?))
+    } else {
+        None
+    };
+    if (matches!(operation, Operation::Provision { .. }) && request_key.is_none())
         || (pending && config.orders().is_some())
         || (!operation.uses_pinned_cut(&config)
             && config.ordinary_root.is_some() != ordinary_cut.is_some())
@@ -283,7 +298,7 @@ fn execute_operation(
     }
     if matches!(
         operation,
-        Operation::Inspect { .. } | Operation::InspectDay { .. } | Operation::Pending { .. }
+        Operation::Inspect { .. } | Operation::InspectPeriod { .. } | Operation::Pending { .. }
     ) {
         let store = SqliteTaskStore::open_read_only(&config.native_db)
             .map_err(|_| Error("DAILY_OPERATOR_STORE_OPEN"))?;
@@ -291,13 +306,32 @@ fn execute_operation(
             return Err(INVALID);
         }
         if let Operation::Pending { after, limit } = operation {
-            return pending_page(&store, &schedule, after, limit, &mut meter);
+            return pending_page(
+                &store,
+                &schedule,
+                period_field(hourly),
+                after,
+                limit,
+                &mut meter,
+            );
         }
-        if let Operation::InspectDay { evaluation_id, day } = operation {
-            if config.ordinary_root.is_none() {
+        if let Operation::InspectPeriod {
+            evaluation_id,
+            period,
+            hourly: inspect_hour,
+        } = operation
+        {
+            if config.ordinary_root.is_none() || inspect_hour != hourly {
                 return Err(INVALID);
             }
-            return inspect_day(&store, &schedule, evaluation_id, day, &mut meter);
+            return inspect_period(
+                &store,
+                &schedule,
+                evaluation_id,
+                period_field(hourly),
+                period,
+                &mut meter,
+            );
         }
         let Operation::Inspect {
             evaluation_id,
@@ -388,7 +422,7 @@ fn execute_operation(
         None
     };
     let mut capture_receipt = None;
-    let mut data = if !wake {
+    let mut data = if wake_input.is_none() {
         let admitted = if let Some(typed) = &typed {
             typed.lookup(&files, &deployment, &schedule, &store, &mut meter)
         } else {
@@ -413,7 +447,7 @@ fn execute_operation(
             })),
         })
     } else {
-        let input = config.wake.as_ref().ok_or(INVALID)?;
+        let (input, page_periods) = wake_input.ok_or(INVALID)?;
         let cursor = store
             .trigger_cursor(schedule.trigger())
             .map_err(|_| Error("DAILY_OPERATOR_CURSOR_READ"))?;
@@ -423,7 +457,7 @@ fn execute_operation(
         {
             return Err(Error("DAILY_OPERATOR_STALE_CURSOR"));
         }
-        let page = schedule.prepare(&cursor, input.observed_utc, input.page_days, &mut meter)?;
+        let page = schedule.prepare(&cursor, input.observed_utc, page_periods, &mut meter)?;
         let id = match &page {
             ScheduleWake::Prepared(page) => Some(page.evaluation.id.as_str()),
             // Without a page there is no native compare-and-accept. A pinned
@@ -441,7 +475,7 @@ fn execute_operation(
             WakeInput {
                 original_cursor: &cursor,
                 observed_utc: input.observed_utc,
-                page_days: input.page_days,
+                page_days: page_periods,
                 evaluation_id: id,
             },
             &mut meter,
@@ -516,9 +550,14 @@ fn execute_operation(
     Ok(data)
 }
 
+pub(super) fn period_field(hourly: bool) -> &'static str {
+    if hourly { "hour" } else { "day" }
+}
+
 fn pending_page(
     store: &SqliteTaskStore,
     schedule: &DailyCivilSchedule<'_>,
+    period_field: &str,
     after: &str,
     limit: u32,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
@@ -549,8 +588,8 @@ fn pending_page(
         .occurrences
         .into_iter()
         .map(|row| {
-            let day = schedule.occurrence_day(&row.request.key)?;
-            Ok(json!({"evaluation_id":row.evaluation_id, "request_key":row.request.key, "day":day}))
+            let period = schedule.occurrence_period(&row.request.key)?;
+            Ok(json!({"evaluation_id":row.evaluation_id, "request_key":row.request.key, (period_field):period}))
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(json!({
@@ -559,11 +598,12 @@ fn pending_page(
     }))
 }
 
-fn inspect_day(
+fn inspect_period(
     store: &SqliteTaskStore,
     schedule: &DailyCivilSchedule<'_>,
     evaluation_id: &str,
-    day: i64,
+    period_field: &str,
+    period: i64,
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<Value, Error> {
     let Some(evaluation) = store
@@ -572,7 +612,7 @@ fn inspect_day(
     else {
         return Ok(resolution(None));
     };
-    let decision = match schedule.verify_day(&evaluation, day, charge)? {
+    let decision = match schedule.verify_period(&evaluation, period, charge)? {
         TickDecision::CivilGap { settled_utc } => {
             json!({"kind":"civil_gap", "settled_utc":settled_utc})
         }
@@ -583,7 +623,8 @@ fn inspect_day(
             json!({"kind":"not_scheduled", "settled_utc":settled_utc})
         }
         TickDecision::Request { due_utc } => {
-            let request = schedule.occurrence_request(&schedule.day_request_key(day)?, charge)?;
+            let request =
+                schedule.occurrence_request(&schedule.period_request_key(period)?, charge)?;
             let occurrence = PendingScheduleOccurrence {
                 evaluation_id: evaluation_id.into(),
                 request,
@@ -604,7 +645,7 @@ fn inspect_day(
         }
     };
     Ok(resolution(Some(
-        json!({"evaluation_id":evaluation_id, "day":day, "decision":decision}),
+        json!({"evaluation_id":evaluation_id, (period_field):period, "decision":decision}),
     )))
 }
 

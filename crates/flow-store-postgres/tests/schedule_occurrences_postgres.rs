@@ -997,7 +997,7 @@ fn schedule_restarts_replays_and_finishes_without_runnable_work() {
     let mut expected = winner.requests.clone();
     for day in (2 + if winner == &wakes[0] { 3 } else { 4 })..=7 {
         let next = page(&planner, &cursor, 1);
-        assert_eq!(next.first_day, day);
+        assert_eq!(next.first_period, day);
         assert_eq!(
             next.decisions,
             [TickDecision::Request {

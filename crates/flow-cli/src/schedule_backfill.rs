@@ -1,10 +1,12 @@
-//! Bounded selections over the existing stock daily queue.
+//! Bounded selections over the existing stock schedule queue.
 use super::{BINDING, NATIVE, read_evidence, read_profile, read_result, read_root, run};
 use crate::{
     private_operator_config::read_private_config,
-    schedule_operator::{orders_capture::Prepared, skip_ordinary_occurrence},
+    schedule_operator::{orders_capture::Prepared, period_field, skip_ordinary_occurrence},
 };
-use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission};
+use flow_core::schedule::{
+    CivilCadence, DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission,
+};
 use flow_model::{
     Error,
     identity::blob_digest,
@@ -20,9 +22,11 @@ use std::{ffi::OsString, path::Path};
 
 const MAX_MEMBERS: usize = 4;
 const FORMAT: &str = "rustflow/ordinary-daily-backfill/v1";
+const HOURLY_FORMAT: &str = "rustflow/ordinary-hourly-backfill/v1";
 const CAPTURE_FORMAT: &str = "rustflow/orders-capture-daily-backfill/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_SELECTION");
 const NOT_SELECTED: Error = Error("DAILY_BACKFILL_DAY_NOT_SELECTED");
+const HOUR_NOT_SELECTED: Error = Error("HOURLY_BACKFILL_HOUR_NOT_SELECTED");
 
 enum Action<'a> {
     Launch(&'a Path),
@@ -50,10 +54,23 @@ struct Selection {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Member {
-    day: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    day: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hour: Option<i64>,
     evaluation_id: String,
     request_key: String,
     due_utc: i64,
+}
+
+impl Member {
+    fn period(&self, hourly: bool) -> Result<i64, Error> {
+        match (hourly, self.day, self.hour) {
+            (false, Some(day), None) => Ok(day),
+            (true, None, Some(hour)) => Ok(hour),
+            _ => Err(INVALID),
+        }
+    }
 }
 
 impl Selection {
@@ -61,14 +78,17 @@ impl Selection {
         Ok(blob_digest(&serde_json::to_vec(self).map_err(|_| INVALID)?))
     }
 
-    fn check_order(&self) -> Result<(), Error> {
-        if !(1..=MAX_MEMBERS).contains(&self.members.len())
-            || !self
-                .members
-                .windows(2)
-                .all(|pair| pair[0].day < pair[1].day)
-        {
+    fn check_order(&self, hourly: bool) -> Result<(), Error> {
+        if !(1..=MAX_MEMBERS).contains(&self.members.len()) {
             return Err(INVALID);
+        }
+        let mut previous = None;
+        for member in &self.members {
+            let period = member.period(hourly)?;
+            if previous.is_some_and(|prior| prior >= period) {
+                return Err(INVALID);
+            }
+            previous = Some(period);
         }
         Ok(())
     }
@@ -78,11 +98,11 @@ fn point(
     store: &SqliteTaskStore,
     schedule: &DailyCivilSchedule<'_>,
     evaluation: &str,
-    day: i64,
+    period: i64,
     meter: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(PendingScheduleOccurrence, i64), Error> {
     store
-        .inspect_daily_backfill_member(schedule, evaluation, day, meter)
+        .inspect_daily_backfill_member(schedule, evaluation, period, meter)
         .map_err(|_| INVALID)
 }
 
@@ -101,11 +121,6 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         (None, None) if config.ordinary_root.is_some() && config.has_target_pins() => (None, None),
         _ => return Err(INVALID),
     };
-    let format = if capture.is_some() {
-        CAPTURE_FORMAT
-    } else {
-        FORMAT
-    };
     let uid = rustix::process::geteuid().as_raw();
     config.validate_database(uid)?;
     let mut budget = 1_000_000usize;
@@ -115,13 +130,21 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     };
     let calendar = config.calendar(&mut meter)?;
     let schedule = config.schedule(&calendar, cut, &mut meter)?;
+    let hourly = schedule.cadence() == CivilCadence::Hourly;
+    let period_field = period_field(hourly);
+    let format = match (hourly, capture.is_some()) {
+        (true, false) => HOURLY_FORMAT,
+        (false, true) => CAPTURE_FORMAT,
+        (false, false) => FORMAT,
+        (true, true) => return Err(INVALID),
+    };
     let db = &config.native_db;
     let reader = SqliteTaskStore::open_read_only(db).map_err(|_| NATIVE)?;
     if reader.deployment() != &deployment {
         return Err(BINDING);
     }
-    let exact_member = |evaluation: &str, day, meter: &mut _| {
-        let (occurrence, due_utc) = point(&reader, &schedule, evaluation, day, meter)?;
+    let exact_member = |evaluation: &str, period, meter: &mut _| {
+        let (occurrence, due_utc) = point(&reader, &schedule, evaluation, period, meter)?;
         if capture
             .as_ref()
             .is_some_and(|(_, key, _)| *key != occurrence.request.key)
@@ -136,20 +159,21 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         }
         let mut members = Vec::with_capacity(operands.len());
         for operand in operands {
-            let (evaluation, day) = operand
+            let (evaluation, period) = operand
                 .to_str()
                 .and_then(|selector| selector.rsplit_once(':'))
                 .ok_or(INVALID)?;
-            let day = day.parse().map_err(|_| INVALID)?;
-            let (occurrence, due_utc) = exact_member(evaluation, day, &mut meter)?;
+            let period = period.parse().map_err(|_| INVALID)?;
+            let (occurrence, due_utc) = exact_member(evaluation, period, &mut meter)?;
             members.push(Member {
-                day,
+                day: (!hourly).then_some(period),
+                hour: hourly.then_some(period),
                 evaluation_id: occurrence.evaluation_id,
                 request_key: occurrence.request.key,
                 due_utc,
             });
         }
-        members.sort_unstable_by_key(|member| member.day);
+        members.sort_unstable_by_key(|member| (member.day, member.hour));
         let selection = Selection {
             format: format.into(),
             deployment,
@@ -158,7 +182,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             catalog_cut_digest: schedule.target_digest().into(),
             members,
         };
-        selection.check_order()?;
+        selection.check_order(hourly)?;
         return Ok(json!(SelectionFile {
             pin: selection.pin()?,
             selection
@@ -166,10 +190,10 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     }
     let (path, pin, selected_action) = match operands {
         [path, pin] if mode == "backfill-inspect" => (path, pin, None),
-        [path, pin, day, flag, value] => {
-            let day = day
+        [path, pin, period, flag, value] => {
+            let period = period
                 .to_str()
-                .and_then(|day| day.parse::<i64>().ok())
+                .and_then(|period| period.parse::<i64>().ok())
                 .ok_or(INVALID)?;
             let action = match mode.to_str() {
                 Some("backfill-launch") if flag == "--python" => Action::Launch(Path::new(value)),
@@ -178,14 +202,14 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
                 }
                 _ => return Err(INVALID),
             };
-            (path, pin, Some((day, action)))
+            (path, pin, Some((period, action)))
         }
         _ => return Err(INVALID),
     };
     let sealed: SelectionFile =
         read_private_config(Path::new(path), uid, 8192).map_err(|_| INVALID)?;
     let selection = &sealed.selection;
-    selection.check_order()?;
+    selection.check_order(hourly)?;
     if pin.to_str() != Some(sealed.pin.as_str())
         || sealed.pin != selection.pin()?
         || selection.format != format
@@ -198,31 +222,36 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     }
     let mut exact = Vec::with_capacity(selection.members.len());
     for member in &selection.members {
-        let (occurrence, due_utc) = exact_member(&member.evaluation_id, member.day, &mut meter)?;
+        let period = member.period(hourly)?;
+        let (occurrence, due_utc) = exact_member(&member.evaluation_id, period, &mut meter)?;
         if occurrence.request.key != member.request_key || due_utc != member.due_utc {
             return Err(INVALID);
         }
-        exact.push((member.day, occurrence));
+        exact.push((period, occurrence));
     }
-    let Some((day, action)) = selected_action else {
+    let Some((period, action)) = selected_action else {
         let progress = exact
             .iter()
-            .map(|(day, occurrence)| {
+            .map(|(period, occurrence)| {
                 let execution = if let Some((_, _, typed)) = &capture {
                     capture_progress(typed, &reader, &schedule, occurrence)?
                         .unwrap_or_else(not_observed_admitted)
                 } else {
                     progress(&reader, &schedule, occurrence)?
                 };
-                Ok(json!({"day":day, "execution":execution}))
+                Ok(json!({(period_field):period, "execution":execution}))
             })
             .collect::<Result<Vec<_>, Error>>()?;
         return Ok(json!({"pin":sealed.pin, "selection":selection, "progress":progress}));
     };
     let (_, occurrence) = exact
         .into_iter()
-        .find(|(member, _)| *member == day)
-        .ok_or(NOT_SELECTED)?;
+        .find(|(member, _)| *member == period)
+        .ok_or(if hourly {
+            HOUR_NOT_SELECTED
+        } else {
+            NOT_SELECTED
+        })?;
     let python = match action {
         Action::Launch(python) => python,
         Action::Skip(reason) => {
@@ -238,7 +267,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
                 &mut meter,
             )?;
             return Ok(
-                json!({"status":"skipped", "invocation":null, "pin":sealed.pin, "day":day,
+                json!({"status":"skipped", "invocation":null, "pin":sealed.pin, (period_field):period,
                 "evaluation_id":occurrence.evaluation_id, "request_key":occurrence.request.key,
                 "reason":reason}),
             );

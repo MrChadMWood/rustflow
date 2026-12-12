@@ -21,6 +21,7 @@ pub struct OffsetInterval {
 pub struct PinnedCalendar {
     contract_id: String,
     source_digest: String,
+    fixed_utc: bool,
     intervals: Vec<OffsetInterval>,
     local_start: i64,
     local_end: i64,
@@ -380,6 +381,7 @@ impl PinnedCalendar {
         Ok(Self {
             contract_id,
             source_digest,
+            fixed_utc: min_offset == 0 && max_offset == 0,
             intervals,
             local_start,
             local_end,
@@ -389,6 +391,12 @@ impl PinnedCalendar {
     }
     pub fn contract_id(&self) -> &str {
         &self.contract_id
+    }
+
+    /// The pinned offset rules are UTC, even outside the selected horizon.
+    /// A season with zero offset in a changing timezone is not fixed UTC.
+    pub fn is_fixed_utc(&self) -> bool {
+        self.fixed_utc
     }
     pub fn source_digest(&self) -> &str {
         &self.source_digest

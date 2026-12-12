@@ -461,7 +461,7 @@ fn bounded_downtime_drains_explicit_misses_then_one_current_tick() {
                 })
                 .unwrap(),
         );
-        assert_eq!(plan.first_day, next);
+        assert_eq!(plan.first_period, next);
         assert_eq!(
             plan.decisions.len(),
             ((last_day - next + 1) as usize).min(MAX_TRIGGER_REQUESTS)
@@ -2352,7 +2352,7 @@ fn native_sqlite_is_the_only_progress_boundary_and_replay_keeps_exact_intents() 
     let mut store = SqliteTaskStore::open(&path).unwrap();
     assert_eq!(store.trigger_cursor("daily").unwrap(), progress);
     let last = page(prepare(&progress, late, 1));
-    assert_eq!(last.first_day, 4);
+    assert_eq!(last.first_period, 4);
     assert_eq!(
         last.decisions,
         [TickDecision::Request {
