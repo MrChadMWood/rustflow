@@ -166,6 +166,28 @@ function showCrossRunDelivery(parent, point) {
     showInvocations(section, {points: [point.held]});
 }
 
+function showIndependentDelivery(parent, point) {
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", "Independent ordered deliveries");
+    add(section, "h3", "Independent ordered deliveries");
+    const source = add(section, "dl", "");
+    field(source, "Original producer run", point.producer_run);
+    field(source, "Source schema", point.source_schema);
+    for (const [label, delivery] of [["Unresolved", point.held], ["Confirmed", point.confirmed]]) {
+        const title = `${delivery.scope.target} — ${label}`;
+        const destination = add(section, "section", "");
+        destination.setAttribute("aria-label", title);
+        add(destination, "h4", title);
+        const pins = add(destination, "dl", "");
+        field(pins, "Consumer", delivery.scope.consumer);
+        field(pins, "Target incarnation", delivery.scope.target_incarnation);
+        field(pins, "Scope generation", delivery.scope.generation);
+        field(pins, "Reader digest", delivery.reader);
+        showConsumption(destination, delivery.consumption);
+        if (label === "Unresolved") showInvocations(destination, {points: [point.hold]});
+    }
+}
+
 function showReconciledSensor(parent, v) {
     const section = add(parent, "section", "");
     section.setAttribute("aria-label", "Reconciled sensor snapshot");
@@ -448,6 +470,7 @@ async function start() {
                 if (v.ordinary_ancestry) showOrdinaryAncestry(detail, v.ordinary_ancestry);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 if (v.ordered_pass) showOrderedPass(detail, v.ordered_pass);
+                if (v.independent_delivery) showIndependentDelivery(detail, v.independent_delivery);
                 showCaptureWindow(detail, v.capture_window);
                 showCrossRunDelivery(detail, v.cross_run_delivery);
                 if (v.capture_window?.bound_check)

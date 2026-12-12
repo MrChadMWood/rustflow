@@ -46,10 +46,10 @@ pub use catalog_read::{
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
     CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExactCheckSelection, CatalogExportCaptureDelivery, CatalogExportConsumption,
-    CatalogExportExactCheck, CatalogInvocationEvidence, CatalogOrderedPass,
-    CatalogOrderedPassSelection, CatalogRecoveryHold, CatalogSuppliedInputSelection,
-    CatalogSuppliedInputs, CatalogVersionCheckEvidence, CatalogVersionCheckPoint,
-    MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
+    CatalogExportExactCheck, CatalogIndependentDelivery, CatalogInvocationEvidence,
+    CatalogOrderedPass, CatalogOrderedPassSelection, CatalogRecoveryHold,
+    CatalogSuppliedInputSelection, CatalogSuppliedInputs, CatalogVersionCheckEvidence,
+    CatalogVersionCheckPoint, MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
 };
 #[cfg(target_os = "linux")]
 mod local_named_attempt;

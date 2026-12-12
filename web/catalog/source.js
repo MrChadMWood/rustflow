@@ -323,6 +323,15 @@ function consumptionEvidence(v, root) {
             v.retained_confirmation);
 }
 
+async function consumptionScope(scope, root) {
+    if (!(shape(scope, "consumer", "target", "target_incarnation", "generation", "digest")
+        && [scope.consumer, scope.target, scope.target_incarnation].every(nativeKey)
+        && decimal(scope.generation) && scope.generation !== "0" && digest(scope.digest))) return false;
+    const bytes = new TextEncoder().encode(["rustflow/consumption-scope/v1", root.native.workspace,
+        scope.consumer, scope.target, scope.target_incarnation, scope.generation].join("\0"));
+    return scope.digest === `sha256:${await sha256(bytes)}`;
+}
+
 // One source cut with two separate native selectors. No inference from run
 // status, asset partitions, pending absence, or a newer/older generation.
 async function captureWindow(v, root) {
@@ -349,10 +358,6 @@ async function captureWindow(v, root) {
         && nonnegativeI64(p.after) && cmpDecimal(p.after, cut) <= 0 && uint(p.limit) && p.limit >= 1 && p.limit <= 32
         && nullable(n => positiveI64(n) && cmpDecimal(p.after, n) < 0 && cmpDecimal(n, cut) < 0, p.next_after)
         && list(p.batches, p.limit, batch))) return false;
-    const scope = p.scope;
-    if (!(shape(scope, "consumer", "target", "target_incarnation", "generation", "digest")
-        && [scope.consumer, scope.target, scope.target_incarnation].every(nativeKey)
-        && decimal(scope.generation) && scope.generation !== "0" && digest(scope.digest))) return false;
     const {batch: older} = original;
     const inputs = new Map();
     const commits = new Set([empty.commit]);
@@ -379,9 +384,7 @@ async function captureWindow(v, root) {
         gapIndex = input.index;
         return true;
     })) return false;
-    const bytes = new TextEncoder().encode(["rustflow/consumption-scope/v1", root.native.workspace,
-        scope.consumer, scope.target, scope.target_incarnation, scope.generation].join("\0"));
-    return scope.digest === `sha256:${await sha256(bytes)}`;
+    return consumptionScope(p.scope, root);
 }
 
 function captureCheck(c, confirmation) {
@@ -444,6 +447,29 @@ function crossRunDelivery(v, run, root, confirmation, window) {
         && confirmation.producer_commit === original.commit
         && confirmation.materialization === original.materializations[0]
         && window.pending.batches.some(b => b.commit === v.held_producer_commit);
+}
+
+async function independentDelivery(v, run, root) {
+    if (!(shape(v, "format", "producer_run", "source_schema", "confirmed", "held", "hold")
+        && v.format === "rustflow.catalog-independent-delivery/1"
+        && nativeKey(v.producer_run) && digest(v.source_schema))) return false;
+    for (const point of [v.held, v.confirmed]) {
+        if (!(shape(point, "reader", "scope", "consumption") && digest(point.reader)
+            && consumptionEvidence(point.consumption, root) && await consumptionScope(point.scope, root)
+            && point.scope.digest === point.consumption.scope_digest)) return false;
+    }
+    const {held, confirmed, hold} = v;
+    const a = held.consumption, b = confirmed.consumption;
+    const id = a.consumer_invocation;
+    return ["source", "source_revision_cut", "producer_commit", "materialization", "binding", "coordinate"]
+        .every(key => a[key] === b[key])
+        && held.reader !== confirmed.reader && held.scope.target !== confirmed.scope.target
+        && ["scope_digest", "input_selection_digest", "operation"].every(key => a[key] !== b[key])
+        && id.run !== run && b.consumer_invocation.run === run
+        && a.retained_confirmation === null && b.retained_confirmation !== null
+        && invocationPoint(hold, id.run, root) && hold.found && hold.accepted === null
+        && hold.recovery_hold?.kind === "scoped"
+        && hold.invocation.revision === id.revision && hold.invocation.task === id.task;
 }
 
 const jsonDigest = async value => `sha256:${await sha256(new TextEncoder().encode(JSON.stringify(value)))}`;
@@ -622,6 +648,7 @@ export async function openCatalog() {
             const hasConsumptionEvidence = runField("consumption_evidence");
             const hasCaptureWindow = runField("capture_window");
             const hasCrossRunDelivery = runField("cross_run_delivery");
+            const hasIndependentDelivery = runField("independent_delivery");
             const hasCaptureLineage = runField("capture_lineage");
             const hasReconciledSensor = runField("reconciled_sensor");
             const hasOrderedPass = runField("ordered_pass");
@@ -634,6 +661,7 @@ export async function openCatalog() {
             if (hasConsumptionEvidence) fields.push("consumption_evidence");
             if (hasCaptureWindow) fields.push("capture_window");
             if (hasCrossRunDelivery) fields.push("cross_run_delivery");
+            if (hasIndependentDelivery) fields.push("independent_delivery");
             if (hasCaptureLineage) fields.push("capture_lineage");
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             if (hasOrderedPass) fields.push("ordered_pass");
@@ -680,6 +708,8 @@ export async function openCatalog() {
             if (hasOrderedPass) check(hasConsumptionEvidence && !hasCaptureWindow && !hasCrossRunDelivery
                 && !hasInvocationEvidence && !hasCaptureLineage && !hasReconciledSensor
                 && orderedPass(v.ordered_pass, v.consumption_evidence, id, root), "Invalid ordered PASS detail");
+            if (hasIndependentDelivery) check(fields.length === 7
+                && await independentDelivery(v.independent_delivery, id, root), "Invalid independent delivery detail");
             return v;
         },
     });

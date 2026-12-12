@@ -10,7 +10,7 @@ use flow_model::{
 };
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindow, CatalogCaptureWindowCheckSelection,
-    CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
+    CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection, CatalogConsumptionPoint,
     CatalogCrossRunCaptureDeliverySelection, CatalogExactCheckSelection,
     CatalogExportCaptureDelivery, CatalogOrderedPassSelection, CommandError, SqliteTaskStore,
     history_scope::{CatalogCapturePublication, CatalogRequest, ScopeGuard},
@@ -223,6 +223,54 @@ fn publish_delivery(
         None,
         None,
         details,
+    )
+}
+
+fn publish_independent(
+    db: &Path,
+    destination: &Path,
+    run: &str,
+    pins: &CatalogCaptureWindowDeliverySelection<'_>,
+) -> Result<Value, Error> {
+    let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    let (read, point) = store
+        .read_catalog_independent_delivery(run, pins)
+        .map_err(|_| UNAVAILABLE)?;
+    drop(store);
+    let delivery = |point: &CatalogConsumptionPoint, reader: &str| -> Result<Value, Error> {
+        let request = point.requested.capture.as_request();
+        let evidence = exact_consumption::project(point)?;
+        Ok(json!({
+            "reader": reader,
+            "scope": Scope {
+                consumer: request.consumer.into(),
+                target: request.target.into(),
+                target_incarnation: request.target_incarnation.into(),
+                generation: request.generation.to_string(),
+                digest: evidence["scope_digest"].as_str().ok_or(UNAVAILABLE)?.into(),
+            },
+            "consumption": evidence,
+        }))
+    };
+    let independent_delivery = json!({
+        "format": "rustflow.catalog-independent-delivery/1",
+        "producer_run": point.confirmed.producer_receipt.completion.fence.invocation.run,
+        "source_schema": point.source_schema,
+        "confirmed": delivery(&point.confirmed, &point.confirmed_reader)?,
+        "held": delivery(&point.held, &point.held_reader)?,
+        "hold": invocation_detail::project_point(&point.hold.invocation, Some(&point.hold)),
+    });
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        destination,
+        run,
+        read,
+        None,
+        None,
+        Details {
+            independent_delivery: Some(independent_delivery),
+            ..Details::default()
+        },
     )
 }
 

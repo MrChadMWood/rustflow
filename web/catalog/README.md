@@ -373,6 +373,60 @@ sealed root, its referenced generation and the four matching frontend files.
 No RustFlow process, database, CAS, destination or selection file is needed on
 the static host.
 
+### Export independent ordered deliveries of the same source input
+
+For the Linux SQLite ordered sensor route, an owner can select one unresolved
+destination and one confirmed destination in a single `flow catalog
+export-capture` publication. Both must have original ungated strict sensor
+admissions for the same initial accepted batch, with the same source revision
+cut and singleton materialization. The destinations, scopes, selected readers,
+and operations must differ. Use the confirmed consumer's run for `CONSUMER_RUN`
+and set the following fields in the owner-private profile:
+
+| Field | Exact operand |
+| --- | --- |
+| `format` | `rustflow.catalog-independent-delivery-pins/1` |
+| `workspace`, `incarnation`, `run` | Native deployment identity and confirmed consumer run. |
+| `producer_run`, `held_run` | Original producer run and unresolved consumer run. |
+| `confirmed`, `held` | Each has `revision`, `task`, `operation`, `producer_commit`, and `recipe` as above. Supply the two original exact recipe **strings**, one per destination. |
+| `confirmation_commit` | Original accepted native confirmation commit in `run`. |
+| `held_attempt`, `hold_generation` | Original unresolved native attempt and its positive integer reservation generation. |
+
+The exporter verifies both recipes and admissions, the common producer receipt,
+the exact native confirmation, and the unresolved scoped hold in one read-only
+SQLite transaction. Missing or crossed evidence refuses publication without
+switching the current root. In the browser, **Independent ordered deliveries**
+shows the two selections, including their separate reader, scope and operation
+identities, and the original hold or retained confirmation. The hold leaves
+external effects unknown. Retained confirmation describes only the selected
+input in its own destination scope; the publisher does not contact either
+destination or establish independent destination finality. This selection does
+not include a second input, a completed-empty or backlog page, checks,
+lineage, or archive coverage.
+
+The focused installed fixture uses the stock public capture backfill, two
+independently provisioned consumer scopes, and a lost acknowledgement after
+the first destination commits. It verifies both consumers' exact native
+evidence, publishes after the destinations and CAS are taken offline, and
+detaches only the sealed static members after all native processes have exited.
+The browser test loads the predecessor, switches the served root, and verifies
+that the open view still reads the sealed old pages while a fresh view sees the
+paired evidence. Both views use only GETs.
+
+```sh
+cargo build --offline --locked -p flow-runtime --example orders_merge_operator
+cargo test --offline --locked -p flow-runtime --test local_merge_binding --no-run
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- \
+  python3 -B -m tools.tests.orders_merge_split_roles \
+  "$fixture" "$sidecar" --two-ordered-consumers-static "$installed_flow" "$detached"
+"$browser_python" -B web/catalog/independent_delivery_browser_test.py "$detached/catalog"
+```
+
+Use the printed `local_merge_binding` executable, the built `orders_merge_operator`,
+the absolute `flow` from a wheel installed from the same cut, a fresh absolute
+detached output path, and Python with Playwright and Chromium.
+
 ### Read checks for one exact native version
 
 For retained SQLite native materializations with known acceptance identities,

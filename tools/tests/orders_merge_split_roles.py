@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
-def sealed_cross_run_members(catalog, *, managed_generation=None):
+def sealed_cross_run_members(catalog, *, managed_generation=None, with_predecessor=False):
     # Select only the sealed run pages, manifest copies and matching frontend. Never copy
     # the publisher's tree wholesale, its lock, or any native input.
     check(__debug__, "the detached fixture requires enabled Python assertions")
@@ -45,7 +45,8 @@ def sealed_cross_run_members(catalog, *, managed_generation=None):
     check(root["indexes"]["asset"] == root["indexes"]["observed"] == [], "unexpected indexes")
     files = {"catalog-v1.json": raw, sealed: raw}
 
-    def page(reference, kind):
+    def page(reference, kind, root):
+        gen = root["generation"]
         digest = reference["sha256"]
         check(re.fullmatch(r"[0-9a-f]{64}", digest), "invalid member digest")
         name = f"generations/{gen}/pages/{digest}.json"
@@ -64,10 +65,14 @@ def sealed_cross_run_members(catalog, *, managed_generation=None):
         files[name] = data
         return value["data"]
 
-    [index] = root["indexes"]["run"]
-    [row] = page(index["ref"], "index")
-    detail = page(row["detail"], "detail")
-    check(index["first"] == index["last"] == row["id"] == detail["id"], "unexpected run")
+    def run_detail(root):
+        [index] = root["indexes"]["run"]
+        [row] = page(index["ref"], "index", root)
+        detail = page(row["detail"], "detail", root)
+        check(index["first"] == index["last"] == row["id"] == detail["id"], "unexpected run")
+        return detail
+
+    detail = run_detail(root)
     if managed_generation:
         [reference] = root["archives"]
         digest = reference["sha256"]
@@ -87,6 +92,21 @@ def sealed_cross_run_members(catalog, *, managed_generation=None):
         check(files[name] == (source / name).read_bytes(), f"frontend mismatch: {name}")
     check(read(".rustflow-history.lock") == b"", "unexpected publication lock")
     dirs = {"generations", f"generations/{gen}", f"generations/{gen}/pages"}
+    if with_predecessor:
+        [previous] = {path.name for path in (catalog / "generations").iterdir()} - {gen}
+        check(re.fullmatch(r"native-[0-9a-f]{32}", previous), "invalid predecessor generation")
+        previous_dir = f"generations/{previous}"
+        path = f"{previous_dir}/root.json"
+        files[path] = read(path)
+        predecessor = json.loads(files[path])
+        check(predecessor["generation"] == previous and not predecessor["archives"],
+              "invalid predecessor root")
+        check(predecessor["indexes"]["asset"] == predecessor["indexes"]["observed"] == [],
+              "unexpected predecessor indexes")
+        old = run_detail(predecessor)
+        check(old["id"] == detail["id"] and "independent_delivery" not in old
+              and "independent_delivery" in detail, "unexpected old or new delivery detail")
+        dirs.update((previous_dir, f"{previous_dir}/pages"))
     if not managed_generation:
         check(
             {path.relative_to(catalog).as_posix() for path in catalog.rglob("*")}
@@ -201,7 +221,9 @@ def run(detached):
     daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
     checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
-    two_consumers = len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers"
+    independent = len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-consumers-static"
+    two_consumers = independent or (len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers")
+    detached_catalog = cross_run_static or independent
     exact_pass = pass_catalog or (len(sys.argv) == 5 and sys.argv[3] == "--exact-pass-sensor")
     ordered_sensor = (
         daily_policy or sensor_race or checked_ordered or exact_pass or two_consumers
@@ -216,6 +238,7 @@ def run(detached):
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
         "| [--ordered-sensor | --checked-ordered-sensor | --exact-pass-sensor] FLOW_LOCAL "
         "| --two-ordered-consumers FLOW (or FLOW_LOCAL for the direct-daily control) "
+        "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static "
@@ -238,14 +261,14 @@ def run(detached):
             browser_python.is_absolute() and browser_python.is_file(),
             "expected absolute browser Python",
         )
-    if cross_run_static:
+    if detached_catalog:
         host = Path(sys.argv[5])
         check(
             host.is_absolute() and host.parent.resolve(strict=True) == host.parent
             and not os.path.lexists(host),
             "expected a fresh absolute detached output path below a canonical directory",
         )
-    if static or cross_run_static:
+    if static or detached_catalog:
         links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"]))
         check(
             [link["ifname"] for link in links] == ["lo"],
@@ -290,6 +313,7 @@ def run(detached):
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
         public_flow = (pass_catalog or two_consumers) and Path(sys.argv[4]).name == "flow"
+        check(not independent or public_flow, "the independent view requires the installed flow console")
         if public_flow:
             flow = Path(sys.argv[4])
             check(flow.is_absolute() and flow.is_file(), "expected the installed flow console")
@@ -315,7 +339,7 @@ def run(detached):
             catalog = root / "reconciled-static/catalog"
             catalog.parent.mkdir(mode=0o700)
             catalog.mkdir(mode=0o700)
-        if cross_run_static:
+        if detached_catalog:
             catalog = root / "cross-run/catalog"
             catalog.parent.mkdir(mode=0o700)
             catalog.mkdir(mode=0o700)
@@ -398,6 +422,8 @@ def run(detached):
         if cross_run_static:
             name = "RUSTFLOW_TEST_ORDERED_PASS_CATALOG" if pass_catalog else "RUSTFLOW_TEST_CROSS_RUN_CATALOG"
             env[name] = "/cross-run/catalog"
+        if independent:
+            env["RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG"] = "/cross-run/catalog"
         if public_flow and pass_catalog:
             env["RUSTFLOW_TEST_ORDERED_PASS_CONSOLE"] = "/installed-flow"
         if public_flow and two_consumers:
@@ -430,14 +456,16 @@ def run(detached):
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(catalog / name, out)
             removed = root.parent
-        if cross_run_static:
+        if detached_catalog:
             check(
                 {p.name for p in (root / "proc").iterdir() if p.name.isdecimal()} == {"1"},
                 "native process survived the cross-run fixture",
             )
             check(not list((root / "tmp").iterdir()), "native cross-run workspace survived cleanup")
             generation = "ordered-pass" if pass_catalog else "checked-successor" if managed_capture else None
-            files = sealed_cross_run_members(catalog, managed_generation=generation)
+            files = sealed_cross_run_members(
+                catalog, managed_generation=generation, with_predecessor=independent,
+            )
             removed = root.parent
 
     if static:
@@ -449,7 +477,7 @@ def run(detached):
             timeout=60,
             check=True,
         )
-    if cross_run_static:
+    if detached_catalog:
         check(not os.path.lexists(removed), "native fixture scratch survived cleanup")
         host.mkdir(mode=0o700)
         for name, data in files.items():

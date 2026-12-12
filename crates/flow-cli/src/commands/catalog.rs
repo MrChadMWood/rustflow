@@ -320,6 +320,7 @@ pub(crate) struct Details {
     #[cfg(target_os = "linux")]
     capture_window: Option<capture_window::Projection>,
     cross_run_delivery: Option<Value>,
+    independent_delivery: Option<Value>,
     capture_lineage: Option<Value>,
     supplied_inputs: Option<CatalogSuppliedInputs>,
     ordinary_ancestry: Option<OrdinaryAncestry>,
@@ -518,6 +519,13 @@ fn project_with_invocations(
         );
         run_detail["cross_run_delivery"] = point;
     }
+    let independent_delivery = details.independent_delivery.is_some();
+    if let Some(point) = details.independent_delivery {
+        run_detail["status"] = json!(
+            "Retained accepted tasks and two exact ordered deliveries; overall run state not evaluated"
+        );
+        run_detail["independent_delivery"] = point;
+    }
     if let Some(point) = details.capture_lineage {
         run_detail["capture_lineage"] = point;
     }
@@ -615,6 +623,8 @@ fn project_with_invocations(
             "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
         } else if exact_capture_window {
             "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."
+        } else if independent_delivery {
+            "One exact accepted source input and two independently scoped ordered deliveries. Independent destination finality, backlog, checks and general lineage not evaluated."
         } else if supplied_inputs.is_some() {
             "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
         } else if exact_ancestry {
@@ -636,7 +646,12 @@ fn project_with_invocations(
         } else {
             "No observation join."
         },
-        scope = if exact_check || exact_consumption || exact_capture_window || exact_ancestry {
+        scope = if exact_check
+            || exact_consumption
+            || exact_capture_window
+            || exact_ancestry
+            || independent_delivery
+        {
             ""
         } else {
             " and explicitly selected unpartitioned materializations"

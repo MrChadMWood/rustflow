@@ -94,9 +94,8 @@ pub struct CatalogCaptureWindowCheck {
     pub check: CatalogVersionCheckEvidence,
 }
 
-/// Select a confirmed delivery and a distinct held delivery in the same
-/// consumer run and scope. Their original source cuts need not be the
-/// completed-empty revision.
+/// Exact confirmation and hold pins. The read route determines which
+/// relationships between runs, scopes, and source cuts are required.
 #[doc(hidden)]
 pub struct CatalogCaptureWindowDeliverySelection<'a> {
     pub producer_run: &'a str,
@@ -124,7 +123,100 @@ pub type CatalogExportCaptureDelivery = (
     CatalogInvocationEvidence,
 );
 
+#[doc(hidden)]
+pub struct CatalogIndependentDelivery {
+    pub confirmed: CatalogConsumptionPoint,
+    pub held: CatalogConsumptionPoint,
+    pub hold: CatalogInvocationEvidence,
+    pub source_schema: String,
+    pub confirmed_reader: String,
+    pub held_reader: String,
+}
+
 impl SqliteTaskStore {
+    /// Read only the held and confirmed initial deliveries at one native cut.
+    /// The two exact recipes bind their own scope, reader, and operation.
+    #[doc(hidden)]
+    pub fn read_catalog_independent_delivery(
+        &self,
+        run: &str,
+        pins: &CatalogCaptureWindowDeliverySelection<'_>,
+    ) -> Result<(CatalogAcceptedRun, CatalogIndependentDelivery)> {
+        let (confirmed, held) = (pins.confirmed, pins.held);
+        let held_id = &held.consumer_invocation;
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && valid_key(pins.producer_run)
+                && valid_key(pins.confirmation_commit)
+                && valid_key(pins.held_attempt)
+                && pins.hold_generation > 0
+                && confirmed.consumer_invocation.run == run
+                && held_id.run != run
+                && ![run, held_id.run.as_str()].contains(&preview_materialization::RUN)
+                && confirmed.operation != held.operation
+                && confirmed.capture.as_request().cut == held.capture.as_request().cut
+                && confirmed.capture.as_request().target != held.capture.as_request().target,
+        )?;
+        let (read, _, selected) =
+            self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
+                let (confirmation, confirmed_plan) =
+                    self.read_catalog_consumption_plan_at(tx, confirmed)?;
+                let (unresolved, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
+                let CatalogConsumptionEvidence::Confirmed(accepted) = &confirmation.evidence else {
+                    return Err(Rejection::Conflict.into());
+                };
+                let ([original], [held_input]) = (confirmed_plan.batches(), held_plan.batches())
+                else {
+                    return Err(CommandError::Format);
+                };
+                require(
+                    confirmation.producer_receipt == unresolved.producer_receipt
+                        && confirmation
+                            .producer_receipt
+                            .completion
+                            .fence
+                            .invocation
+                            .run
+                            == pins.producer_run
+                        && original.batch == held_input.batch
+                        && original.reader != held_input.reader
+                        && confirmed_plan.scope() != held_plan.scope()
+                        && accepted.consumer_receipt.completion.commit == pins.confirmation_commit,
+                )?;
+                require_run_receipt(read, &accepted.consumer_receipt)?;
+                let origin = InitialBoundary {
+                    revision: original
+                        .batch
+                        .capture
+                        .revision()
+                        .ok_or(CommandError::Format)?,
+                    commit: &original.batch.commit,
+                };
+                for (point, plan) in [(confirmed, &confirmed_plan), (held, &held_plan)] {
+                    ordered_consumption::verify_catalog_sensor_admission(
+                        tx,
+                        &self.deployment,
+                        &point.consumer_invocation,
+                        &point.capture,
+                        plan.scope(),
+                        origin,
+                        true,
+                    )?;
+                }
+                let hold =
+                    self.read_catalog_delivery_hold(tx, read, pins, &unresolved, &held_plan)?;
+                Ok(CatalogIndependentDelivery {
+                    confirmed: confirmation,
+                    held: unresolved,
+                    hold,
+                    source_schema: original.batch.capture.schema.clone(),
+                    confirmed_reader: original.reader.clone(),
+                    held_reader: held_input.reader.clone(),
+                })
+            })?;
+        Ok((read, selected))
+    }
+
     /// Read a single settled initial PASS-gated delivery, its original
     /// admission, and the exact accepted check in the same native snapshot.
     pub(in crate::native_task) fn read_catalog_ordered_pass(
@@ -305,11 +397,6 @@ impl SqliteTaskStore {
                 let mut window = self.read_catalog_capture_window_at(tx, pins, pending)?;
                 let (confirmation, _) = self.read_catalog_consumption_plan_at(tx, confirmed)?;
                 let (held_point, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
-                let hold = consumption::read_held(tx, held_id, &self.deployment.namespace)?
-                    .ok_or(Rejection::Conflict)?;
-                let expected_intent =
-                    ProtectedConsumptionIntent::for_selection(&held_plan, &held.operation)
-                        .map_err(CommandError::Selection)?;
                 let CatalogConsumptionEvidence::Confirmed(accepted) = &confirmation.evidence else {
                     return Err(Rejection::Conflict.into());
                 };
@@ -329,12 +416,8 @@ impl SqliteTaskStore {
                     || original.batch.materializations.as_slice()
                         != std::slice::from_ref(&confirmation.materialization)
                     || held_point.materialization.id == confirmation.materialization.id
-                    || held_point.evidence != CatalogConsumptionEvidence::Unknown
-                    || hold.intent != expected_intent
-                    || hold.intent.scope() != accepted.confirmation.scope()
-                    || hold.intent.scope() != window.pending.selection.scope()
-                    || hold.hold.summary.attempt != delivery.held_attempt
-                    || hold.hold.summary.generation != delivery.hold_generation
+                    || held_plan.scope() != accepted.confirmation.scope()
+                    || held_plan.scope() != window.pending.selection.scope()
                     || !window.pending.selection.batches().iter().any(|batch| {
                         batch.batch.commit == held.producer_commit
                             && batch
@@ -346,18 +429,8 @@ impl SqliteTaskStore {
                     return Err(Rejection::Conflict.into());
                 }
                 require_run_receipt(read, &accepted.consumer_receipt)?;
-                let point = self
-                    .read_catalog_invocation_at(tx, held_id, read.captured_at)?
-                    .ok_or(CommandError::Format)?;
-                if point.accepted.is_some()
-                    || point.recovery_hold != Some(CatalogRecoveryHold::Scoped(hold.hold))
-                    || read
-                        .tasks
-                        .iter()
-                        .any(|task| &task.receipt.completion.fence.invocation == held_id)
-                {
-                    return Err(CommandError::Format);
-                }
+                let point =
+                    self.read_catalog_delivery_hold(tx, read, delivery, &held_point, &held_plan)?;
                 if held_id.run != run && original.batch.capture.expected_revision == 0 {
                     let producer =
                         read_invocation(tx, &window.producer_receipt.completion.fence.invocation)?
@@ -391,6 +464,41 @@ impl SqliteTaskStore {
                 Ok((window, confirmation, point))
             })?;
         Ok((read, window, confirmation, point))
+    }
+
+    fn read_catalog_delivery_hold(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        read: &CatalogAcceptedRun,
+        pins: &CatalogCaptureWindowDeliverySelection<'_>,
+        held: &CatalogConsumptionPoint,
+        plan: &CaptureSelection,
+    ) -> Result<CatalogInvocationEvidence> {
+        let id = &pins.held.consumer_invocation;
+        let hold = consumption::read_held(tx, id, &self.deployment.namespace)?
+            .ok_or(Rejection::Conflict)?;
+        let intent = ProtectedConsumptionIntent::for_selection(plan, &pins.held.operation)
+            .map_err(CommandError::Selection)?;
+        if held.evidence != CatalogConsumptionEvidence::Unknown
+            || hold.intent != intent
+            || hold.hold.summary.attempt != pins.held_attempt
+            || hold.hold.summary.generation != pins.hold_generation
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let point = self
+            .read_catalog_invocation_at(tx, id, read.captured_at)?
+            .ok_or(CommandError::Format)?;
+        if point.accepted.is_some()
+            || point.recovery_hold != Some(CatalogRecoveryHold::Scoped(hold.hold))
+            || read
+                .tasks
+                .iter()
+                .any(|task| &task.receipt.completion.fence.invocation == id)
+        {
+            return Err(CommandError::Format);
+        }
+        Ok(point)
     }
 
     /// Join the exact original capture and its selected evaluator on one

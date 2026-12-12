@@ -31,6 +31,7 @@ const CHECK_FORMAT: &str = "rustflow.catalog-capture-window-check-pins/1";
 const DELIVERY_FORMAT: &str = "rustflow.catalog-capture-window-delivery-pins/1";
 const CROSS_RUN_DELIVERY_FORMAT: &str = "rustflow.catalog-cross-run-capture-window-delivery-pins/1";
 const ORDERED_PASS_FORMAT: &str = "rustflow.catalog-ordered-pass-pins/1";
+const INDEPENDENT_FORMAT: &str = "rustflow.catalog-independent-delivery-pins/1";
 const MAX_BYTES: u64 = 48 * 1024;
 
 #[derive(Deserialize)]
@@ -106,6 +107,52 @@ struct OrderedPassPins {
     confirmation_commit: String,
     evaluation_commit: String,
     sensor_evaluation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndependentPins {
+    format: String,
+    workspace: String,
+    incarnation: String,
+    run: String,
+    producer_run: String,
+    held_run: String,
+    confirmed: Consumer,
+    held: Consumer,
+    confirmation_commit: String,
+    held_attempt: String,
+    hold_generation: i64,
+}
+
+impl IndependentPins {
+    fn export(self, db: &Path, destination: &Path, run: &str) -> Result<Value, Error> {
+        if self.format != INDEPENDENT_FORMAT
+            || self.run != run
+            || ![&self.workspace, &self.incarnation]
+                .into_iter()
+                .all(|key| valid_key(key))
+        {
+            return Err(INVALID);
+        }
+        let deployment = Deployment {
+            namespace: self.workspace,
+            incarnation: self.incarnation,
+        };
+        super::publish_independent(
+            db,
+            destination,
+            run,
+            &CatalogCaptureWindowDeliverySelection {
+                producer_run: &self.producer_run,
+                confirmed: &self.confirmed.selection(&deployment, run)?,
+                confirmation_commit: &self.confirmation_commit,
+                held: &self.held.selection(&deployment, &self.held_run)?,
+                held_attempt: &self.held_attempt,
+                hold_generation: self.hold_generation,
+            },
+        )
+    }
 }
 
 impl OrderedPassPins {
@@ -300,6 +347,12 @@ fn export(
         && let Ok(pins) = serde_json::from_slice::<OrderedPassPins>(&raw)
     {
         return pins.publish(&raw, guard, request);
+    }
+    if let Publisher::Unregistered(destination) = &publisher
+        && format == DELIVERY_FORMAT
+        && let Ok(pins) = serde_json::from_slice::<IndependentPins>(&raw)
+    {
+        return pins.export(db, destination, run);
     }
     let pins: Pins = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
     let format = match pins.format.as_str() {

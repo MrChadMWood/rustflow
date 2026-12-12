@@ -93,11 +93,19 @@ pub(crate) fn check(engine: &Path) {
     for day in 1..=3 {
         assert!(!private.join(format!("orders-{day}.json")).exists());
     }
-    let readers = [
-        (first.schema.clone(), blob_digest(b"P1 reader")),
-        (third.schema.clone(), blob_digest(b"P3 reader")),
-    ]
-    .into();
+    let readers = ["a", "b"].map(|role| {
+        [
+            (
+                first.schema.clone(),
+                blob_digest(format!("P1 reader {role}").as_bytes()),
+            ),
+            (
+                third.schema.clone(),
+                blob_digest(format!("P3 reader {role}").as_bytes()),
+            ),
+        ]
+        .into()
+    });
     let policy = blob_digest(b"strict previous nonempty orders capture");
     let store = SqliteTaskStore::open_read_only(&native).unwrap();
     let deployment = store.deployment().clone();
@@ -148,13 +156,13 @@ pub(crate) fn check(engine: &Path) {
             .unwrap()
     };
     let [a, b] = [
-        ("merge-a", "warehouse-a", "ordered-capture-sensor:orders-a"),
-        ("merge-b", "warehouse-b", "ordered-capture-sensor:orders-b"),
-    ].map(|(consumer, target, trigger)| {
+        ("merge-a", "warehouse-a", "ordered-capture-sensor:orders-a", &readers[0]),
+        ("merge-b", "warehouse-b", "ordered-capture-sensor:orders-b", &readers[1]),
+    ].map(|(consumer, target, trigger, readers)| {
         let request = CaptureSelectionRequest {
             consumer, target, target_incarnation: "warehouse-v1", generation: NonZeroU64::MIN,
             policy: &policy, source: STREAM, cut: 3, after: 0, limit: 2,
-            readers: &readers, exact_inputs: None,
+            readers, exact_inputs: None,
         };
         let scope = ConsumptionScope::new(
             namespace, consumer, target, request.target_incarnation, request.generation,
@@ -329,7 +337,10 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(a.pending(&stopped, cut), captures);
         assert!(b.pending(&stopped, cut).is_empty());
     }
-    assert_eq!(stopped.inspect_held_consumption(&a_id).unwrap(), Some(held));
+    assert_eq!(
+        stopped.inspect_held_consumption(&a_id).unwrap().as_ref(),
+        Some(&held)
+    );
     assert_eq!(stopped.trigger_cursor(&a.trigger).unwrap().revision, 1);
     assert_eq!(stopped.trigger_cursor(&b.trigger).unwrap().revision, 2);
     assert!(
@@ -340,7 +351,7 @@ pub(crate) fn check(engine: &Path) {
     );
     for (((input, receipt), confirmation), intent) in [input1, input3]
         .into_iter()
-        .zip([b_receipt1, b_receipt3])
+        .zip([&b_receipt1, &b_receipt3])
         .zip(b_confirmations)
         .zip(&b.intent)
     {
@@ -359,7 +370,151 @@ pub(crate) fn check(engine: &Path) {
             stopped
                 .read_consumed_input_confirmation(&b.scope, input)
                 .unwrap(),
-            Some((receipt, confirmation)),
+            Some((receipt.clone(), confirmation)),
+        );
+    }
+    if let Some(catalog) = std::env::var_os("RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG") {
+        let catalog = PathBuf::from(catalog);
+        let console = console
+            .as_ref()
+            .expect("requires the installed public console");
+        let producer = stopped.lookup(&p1.commit).unwrap().unwrap();
+        drop(stopped);
+        let b_id = &b_receipt1.completion.fence.invocation;
+        let catalog_command = |operation: &str| {
+            let mut command = command_as(
+                Path::new("/daily-venv/bin/python"),
+                &private,
+                Some(OPERATOR),
+            );
+            command
+                .args(["-I", "-B"])
+                .arg(console)
+                .args(["catalog", operation])
+                .arg(&native)
+                .arg(&catalog)
+                .arg(&b_id.run)
+                .stdin(Stdio::null());
+            command
+        };
+        let old = json_reply(catalog_command("export-sqlite").output().unwrap());
+        let active = catalog.join("catalog-v1.json");
+        let old_bytes = fs::read(&active).unwrap();
+        let old_root = catalog.join(format!(
+            "generations/{}/root.json",
+            old["generation"].as_str().unwrap()
+        ));
+        let selection = |consumer: &Consumer<'_>, id: &InvocationId| {
+            json!({
+                "revision": id.revision, "task": id.task, "operation": consumer.intent[0].operation(),
+                "producer_commit": p1.commit, "recipe": consumer.dispatch[0]["exact_selection"],
+            })
+        };
+        let pins = json!({
+            "format": "rustflow.catalog-independent-delivery-pins/1",
+            "workspace": namespace, "incarnation": deployment.incarnation, "run": b_id.run,
+            "producer_run": producer.completion.fence.invocation.run, "held_run": a_id.run,
+            "confirmed": selection(&b, b_id), "held": selection(&a, &a_id),
+            "confirmation_commit": b_receipt1.completion.commit,
+            "held_attempt": held.hold.summary.attempt, "hold_generation": held.hold.summary.generation,
+        });
+        let profile = private.join("independent-delivery.json");
+        let export = |pins: &Value| {
+            write_config(&profile, pins);
+            assign_role(&profile, OPERATOR);
+            catalog_command("export-capture")
+                .arg("--pins")
+                .arg(&profile)
+                .output()
+                .unwrap()
+        };
+        let mut missing = pins.clone();
+        missing.as_object_mut().unwrap().remove("held");
+        refused(export(&missing), "INVALID_CATALOG_CAPTURE_WINDOW_PINS");
+        assert_eq!(fs::read(&active).unwrap(), old_bytes);
+        let published = json_reply(export(&pins));
+        assert_ne!(published["generation"], old["generation"]);
+        let head = fs::read(&active).unwrap();
+        assert_eq!(fs::read(old_root).unwrap(), old_bytes);
+
+        let read_json =
+            |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+        let index = read_json(
+            &catalog.join(
+                read_json(&active)["indexes"]["run"][0]["ref"]["path"]
+                    .as_str()
+                    .unwrap(),
+            ),
+        );
+        let detail = read_json(&catalog.join(index["data"][0]["detail"]["path"].as_str().unwrap()));
+        let point = &detail["data"]["independent_delivery"];
+        assert_eq!(point["producer_run"], pins["producer_run"]);
+        assert_eq!(point["source_schema"], first.schema);
+        for (role, consumer, id) in [("held", &a, &a_id), ("confirmed", &b, b_id)] {
+            let delivery = &point[role];
+            let selected = &delivery["consumption"];
+            assert_eq!(delivery["scope"]["target"], consumer.request.target);
+            assert_eq!(delivery["scope"]["digest"], consumer.scope.digest());
+            assert_eq!(delivery["reader"], consumer.request.readers[&first.schema]);
+            assert_eq!(selected["source"], STREAM);
+            assert_eq!(selected["source_revision_cut"], "3");
+            assert_eq!(selected["producer_commit"], p1.commit);
+            assert_eq!(selected["materialization"], *input1);
+            assert_eq!(selected["consumer_invocation"], json!(id));
+            assert_eq!(selected["operation"], consumer.intent[0].operation());
+            assert_eq!(
+                selected["input_selection_digest"],
+                consumer.intent[0].selection_digest()
+            );
+        }
+        assert!(point["held"]["consumption"]["retained_confirmation"].is_null());
+        assert_eq!(
+            point["confirmed"]["consumption"]["retained_confirmation"],
+            json!({
+                "commit": b_receipt1.completion.commit, "outcome_digest": b_receipt1.completion.outcome,
+            })
+        );
+        assert!(point["hold"]["accepted"].is_null());
+        assert_eq!(point["hold"]["invocation"], json!(a_id));
+        assert_eq!(point["hold"]["recovery_hold"]["kind"], "scoped");
+        assert_eq!(
+            point["hold"]["recovery_hold"]["attempt"],
+            held.hold.summary.attempt
+        );
+        assert_eq!(
+            point["hold"]["recovery_hold"]["reservation_generation"],
+            held.hold.summary.generation.to_string()
+        );
+
+        let crossed_reader = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            readers: b.request.readers,
+            exact_inputs: Some(std::slice::from_ref(input1)),
+            ..a.request
+        })
+        .unwrap();
+        for crossed in [
+            ("held", "recipe", pins["confirmed"]["recipe"].clone()),
+            ("held", "recipe", json!(crossed_reader.canonical_json())),
+            ("held", "operation", pins["confirmed"]["operation"].clone()),
+            ("held", "producer_commit", json!(p3.commit)),
+        ] {
+            let mut wrong = pins.clone();
+            wrong[crossed.0][crossed.1] = crossed.2;
+            refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+        }
+        for (key, value) in [
+            ("held_attempt", json!("missing-attempt")),
+            ("hold_generation", json!(held.hold.summary.generation + 1)),
+            ("held_run", json!("missing-run")),
+            ("confirmation_commit", json!(b_receipt3.completion.commit)),
+        ] {
+            let mut wrong = pins.clone();
+            wrong[key] = value;
+            refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+        }
+        assert_eq!(fs::read(&active).unwrap(), head);
+        eprintln!(
+            "Independent delivery publication retained the original scoped hold and exact confirmation; crossed and missing pins preserved the serving head"
         );
     }
     let source_route = if console.is_some() {
