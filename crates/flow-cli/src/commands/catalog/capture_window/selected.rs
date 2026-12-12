@@ -2,7 +2,7 @@ use super::super::{
     Details, NativeBackend, exact_check, exact_consumption, export_selected_with_invocations,
     invocation_detail, managed, project_with_invocations,
 };
-use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Scope};
+use super::{Batch, CompletedEmpty, Gap, Original, Pending, Projection, Recency, Scope};
 use flow_model::{
     Error,
     native_consumption::ConsumptionScope,
@@ -116,6 +116,23 @@ fn project(
     let [original] = point.original.batches() else {
         return Err(UNAVAILABLE);
     };
+    let capture_recency = point
+        .recency
+        .map(|recency| {
+            let [landing] = original.batch.materializations.as_slice() else {
+                return Err(UNAVAILABLE);
+            };
+            Ok(Recency {
+                commit: original.batch.commit.clone(),
+                materialization: landing.id.clone(),
+                at_ms: recency.at_ms.to_string(),
+                max_age_ms: recency.max_age_ms.to_string(),
+                accepted_ms: recency.accepted_ms.to_string(),
+                fresh_until_ms: recency.fresh_until_ms.to_string(),
+                status: recency.status,
+            })
+        })
+        .transpose()?;
     let page = &point.pending.selection;
     let scope = ConsumptionScope::new(
         &read.deployment.namespace,
@@ -142,6 +159,7 @@ fn project(
         source: empty.source.clone(),
         source_revision_cut: empty.revision().ok_or(UNAVAILABLE)?.to_string(),
         bound_check: point.bound_check,
+        capture_recency,
         original: Original {
             batch: batch(original)?,
             outcome_digest: point.producer_receipt.completion.outcome,

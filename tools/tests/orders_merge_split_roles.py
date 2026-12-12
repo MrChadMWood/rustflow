@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
-def sealed_cross_run_members(catalog, *, managed_generation=None, with_predecessor=False):
+def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_detail=None):
     # Select only the sealed run pages, manifest copies and matching frontend. Never copy
     # the publisher's tree wholesale, its lock, or any native input.
     check(__debug__, "the detached fixture requires enabled Python assertions")
@@ -92,7 +92,7 @@ def sealed_cross_run_members(catalog, *, managed_generation=None, with_predecess
         check(files[name] == (source / name).read_bytes(), f"frontend mismatch: {name}")
     check(read(".rustflow-history.lock") == b"", "unexpected publication lock")
     dirs = {"generations", f"generations/{gen}", f"generations/{gen}/pages"}
-    if with_predecessor:
+    if predecessor_detail:
         [previous] = {path.name for path in (catalog / "generations").iterdir()} - {gen}
         check(re.fullmatch(r"native-[0-9a-f]{32}", previous), "invalid predecessor generation")
         previous_dir = f"generations/{previous}"
@@ -104,8 +104,12 @@ def sealed_cross_run_members(catalog, *, managed_generation=None, with_predecess
         check(predecessor["indexes"]["asset"] == predecessor["indexes"]["observed"] == [],
               "unexpected predecessor indexes")
         old = run_detail(predecessor)
-        check(old["id"] == detail["id"] and "independent_delivery" not in old
-              and "independent_delivery" in detail, "unexpected old or new delivery detail")
+        old_point, new_point = (
+            (item.get("capture_window", {}) if predecessor_detail == "capture_recency" else item)
+            for item in (old, detail)
+        )
+        check(old["id"] == detail["id"] and predecessor_detail not in old_point
+              and predecessor_detail in new_point, "unexpected old or new delivery detail")
         dirs.update((previous_dir, f"{previous_dir}/pages"))
     if not managed_generation:
         check(
@@ -214,8 +218,9 @@ def run(detached):
     ]
     pass_catalog = len(sys.argv) == 6 and sys.argv[3] == "--exact-pass-static"
     managed_capture = len(sys.argv) == 6 and sys.argv[3] == "--checked-ordered-archive-static"
+    recency = len(sys.argv) == 6 and sys.argv[3] == "--capture-recency-static"
     checked_catalog = managed_capture or (len(sys.argv) == 6 and sys.argv[3] == "--checked-ordered-static")
-    cross_run_sensor = checked_catalog or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static")
+    cross_run_sensor = recency or checked_catalog or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-sensor-static")
     cross_run_static = pass_catalog or cross_run_sensor or (len(sys.argv) == 6 and sys.argv[3] == "--cross-run-static")
     cross_run = cross_run_static or (len(sys.argv) == 5 and sys.argv[3] == "--cross-run-hold")
     daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
@@ -243,6 +248,7 @@ def run(detached):
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static "
         "| --checked-ordered-archive-static] FLOW_LOCAL FRESH_OUTPUT_DIR "
+        "| --capture-recency-static FLOW FRESH_OUTPUT_DIR "
         "| --exact-pass-static FLOW FRESH_OUTPUT_DIR], "
         "or the built flow_store unit test and --sensor-association "
         "or [--sensor-runtime | --sensor-pass-runtime] SIDECAR HELD_LOOKUP, "
@@ -312,8 +318,8 @@ def run(detached):
             stage(root, Path(sys.argv[4]), "sensor-held-lookup")
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
-        public_flow = (pass_catalog or two_consumers) and Path(sys.argv[4]).name == "flow"
-        check(not independent or public_flow, "the independent view requires the installed flow console")
+        public_flow = (pass_catalog or two_consumers or recency) and Path(sys.argv[4]).name == "flow"
+        check(not (independent or recency) or public_flow, "the view requires the installed flow console")
         if public_flow:
             flow = Path(sys.argv[4])
             check(flow.is_absolute() and flow.is_file(), "expected the installed flow console")
@@ -428,6 +434,8 @@ def run(detached):
             env["RUSTFLOW_TEST_ORDERED_PASS_CONSOLE"] = "/installed-flow"
         if public_flow and two_consumers:
             env["RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE"] = "/installed-flow"
+        if recency:
+            env["RUSTFLOW_TEST_CAPTURE_RECENCY_CONSOLE"] = "/installed-flow"
         subprocess.run(
             [
                 "/fixture", "--ignored", "--exact", test, "--nocapture",
@@ -463,9 +471,8 @@ def run(detached):
             )
             check(not list((root / "tmp").iterdir()), "native cross-run workspace survived cleanup")
             generation = "ordered-pass" if pass_catalog else "checked-successor" if managed_capture else None
-            files = sealed_cross_run_members(
-                catalog, managed_generation=generation, with_predecessor=independent,
-            )
+            predecessor = "independent_delivery" if independent else "capture_recency" if recency else None
+            files = sealed_cross_run_members(catalog, managed_generation=generation, predecessor_detail=predecessor)
             removed = root.parent
 
     if static:

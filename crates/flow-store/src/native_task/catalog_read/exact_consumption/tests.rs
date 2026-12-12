@@ -373,6 +373,8 @@ fn consumption_journey(cross_run: bool) {
                         delivery: CatalogCaptureWindowDeliverySelection { ..*delivery },
                         empty_run: EMPTY_RUN,
                         held_producer_run: SIBLING_RUN,
+                        #[cfg(target_os = "linux")]
+                        recency: None,
                     },
                 )
             } else {
@@ -427,6 +429,8 @@ fn consumption_journey(cross_run: bool) {
                         delivery: CatalogCaptureWindowDeliverySelection { ..delivery },
                         empty_run,
                         held_producer_run,
+                        #[cfg(target_os = "linux")]
+                        recency: None,
                     },
                 ),
                 Err(CommandError::Rejected(Rejection::Conflict))

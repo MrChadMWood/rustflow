@@ -262,6 +262,22 @@ function showCaptureWindow(parent, point) {
     field(original, "Original outcome digest", point.original.outcome_digest);
     field(original, "Exact input selection digest", point.original.selection_digest);
     add(section, "p", "Only the exact selected input from this original batch is shown.");
+    if (point.capture_recency) {
+        const recency = point.capture_recency;
+        const title = "Native materialization recency";
+        const evidence = add(section, "section", "");
+        evidence.setAttribute("aria-label", title);
+        add(evidence, "h4", title);
+        const values = add(evidence, "dl", "");
+        field(values, "Status at recorded cut", recency.status);
+        field(values, "Clock cut (Unix ms)", recency.at_ms);
+        field(values, "Accepted (Unix ms)", recency.accepted_ms);
+        field(values, "Maximum age (ms)", recency.max_age_ms);
+        field(values, "Fresh until (Unix ms, exclusive)", recency.fresh_until_ms);
+        field(values, "Capture commit", recency.commit);
+        field(values, "Materialization", recency.materialization);
+        add(evidence, "p", "The stored assessment applies to the original landing at this cut. It does not measure source event time or completeness.");
+    }
 
     add(section, "h4", "Completed-empty poll");
     const empty = add(section, "dl", "");

@@ -2410,12 +2410,31 @@ fn check_pair_with_policy(
                     },
                 });
                 drop(store);
+                let console = std::env::var_os("RUSTFLOW_TEST_CAPTURE_RECENCY_CONSOLE");
+                let owner_console = || {
+                    let mut command = command_as(
+                        Path::new("/daily-venv/bin/python"),
+                        &private,
+                        Some(OPERATOR),
+                    );
+                    command.args(["-I", "-B"]).arg(console.as_ref().unwrap());
+                    command
+                };
                 let profile = private.join("cross-run-pins.json");
                 let export = |catalog: &Path, profile_pins: &Value| {
                     write_config(&profile, profile_pins);
                     assign_role(&profile, OPERATOR);
-                    command_as(capture_engine.unwrap(), &private, Some(OPERATOR))
-                        .arg("__catalog_export_capture")
+                    let mut command = if console.is_some() {
+                        let mut command = owner_console();
+                        command.args(["catalog", "export-capture"]);
+                        command
+                    } else {
+                        let mut command =
+                            command_as(capture_engine.unwrap(), &private, Some(OPERATOR));
+                        command.arg("__catalog_export_capture");
+                        command
+                    };
+                    command
                         .arg(&native)
                         .arg(catalog)
                         .args([original.id.run.as_str(), "--pins"])
@@ -2699,7 +2718,119 @@ fn check_pair_with_policy(
                         &pins,
                     );
                 }
-                Some((active, seal))
+                if console.is_some() {
+                    let materialization = &original.intent.inputs()[0];
+                    let recency = json_reply(
+                        owner_console()
+                            .args(["capture", "freshness"])
+                            .arg(&workspace)
+                            .arg(source)
+                            .args([
+                                "--revision",
+                                "1",
+                                "--commit",
+                                &first_commit,
+                                "--materialization",
+                                materialization,
+                                "--at-ms",
+                                "0",
+                                "--max-age-ms",
+                                "3600000",
+                            ])
+                            .output()
+                            .unwrap(),
+                    );
+                    let accepted = recency["evidence"]["accepted_ms"].as_str().unwrap();
+                    let deadline = accepted.parse::<i64>().unwrap() + 3_600_000;
+                    let with_policy = |at_ms, max_age_ms| {
+                        let mut selected = pins.clone();
+                        selected["capture_recency"] =
+                            json!({"at_ms":at_ms, "max_age_ms":max_age_ms});
+                        selected
+                    };
+                    let alternate = private.join("recency-control");
+                    fs::create_dir(&alternate).unwrap();
+                    assign_role(&alternate, OPERATOR);
+                    for (cut, status) in [(0, "unknown"), (deadline - 1, "fresh")] {
+                        json_reply(export(&alternate, &with_policy(cut, 3_600_000)));
+                        let root = fs::read(alternate.join("catalog-v1.json")).unwrap();
+                        let point =
+                            &run_detail(&alternate, &root)["capture_window"]["capture_recency"];
+                        assert_eq!(point["status"], status);
+                        assert_eq!(point["accepted_ms"], accepted);
+                        assert_eq!(point["fresh_until_ms"], deadline.to_string());
+                    }
+                    let selected = with_policy(deadline, 3_600_000);
+                    let mut crossed = selected.clone();
+                    crossed["materialization"] = json!(successor.intent.inputs()[0]);
+                    refused(
+                        export(&catalog, &crossed),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
+                    refused(
+                        export(&catalog, &with_policy(deadline, i64::MAX)),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
+                    let mut malformed = selected.clone();
+                    malformed["capture_recency"]["at_ms"] = json!(1.5);
+                    refused(
+                        export(&catalog, &malformed),
+                        "INVALID_CATALOG_CAPTURE_WINDOW_PINS",
+                    );
+                    assert_eq!(fs::read(&active).unwrap(), seal);
+
+                    let writer = Connection::open(&native).unwrap();
+                    let trigger = writer.query_row(
+                        "SELECT sql FROM sqlite_schema WHERE name='capture_landing_clock_delete'",
+                        [], |row| row.get::<_, String>(0),
+                    ).unwrap();
+                    writer
+                        .execute_batch("DROP TRIGGER capture_landing_clock_delete")
+                        .unwrap();
+                    assert_eq!(
+                        writer
+                            .execute(
+                                "DELETE FROM capture_landing_clock WHERE commit_id=?1",
+                                [&first_commit]
+                            )
+                            .unwrap(),
+                        1
+                    );
+                    writer.execute_batch(&trigger).unwrap();
+                    refused(
+                        export(&catalog, &selected),
+                        "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+                    );
+                    assert_eq!(fs::read(&active).unwrap(), seal);
+                    writer
+                        .execute(
+                            "INSERT INTO capture_landing_clock VALUES (?1, ?2)",
+                            params![first_commit, accepted.parse::<i64>().unwrap()],
+                        )
+                        .unwrap();
+                    drop(writer);
+
+                    json_reply(export(&catalog, &selected));
+                    let current = fs::read(&active).unwrap();
+                    let point =
+                        &run_detail(&catalog, &current)["capture_window"]["capture_recency"];
+                    assert_eq!(
+                        *point,
+                        json!({
+                            "basis":"native_materialization_recency", "status":"stale",
+                            "commit":first_commit, "materialization":materialization, "at_ms":deadline.to_string(),
+                            "accepted_ms":accepted, "fresh_until_ms":deadline.to_string(), "max_age_ms":"3600000",
+                        })
+                    );
+                    assert!(
+                        run_detail(&catalog, &seal)["capture_window"]
+                            .get("capture_recency")
+                            .is_none()
+                    );
+                    Some((active, current))
+                } else {
+                    Some((active, seal))
+                }
             } else {
                 None
             };

@@ -29,6 +29,8 @@ pub struct CatalogCaptureWindow {
     /// scheduled orders batch in the cross-run join.
     pub initial_orders_definitions: Option<(String, String)>,
     pub bound_check: Option<CatalogBoundCaptureCheck>,
+    #[cfg(target_os = "linux")]
+    pub recency: Option<CaptureRecency>,
     pub completed_empty: EmptyCapture,
     pub empty_receipt: Receipt,
     /// Bounds and policy of this page, not independent projector inputs.
@@ -113,6 +115,8 @@ pub struct CatalogCrossRunCaptureDeliverySelection<'a> {
     pub delivery: CatalogCaptureWindowDeliverySelection<'a>,
     pub empty_run: &'a str,
     pub held_producer_run: &'a str,
+    #[cfg(target_os = "linux")]
+    pub recency: Option<CaptureRecencyPolicy>,
 }
 
 #[doc(hidden)]
@@ -317,8 +321,13 @@ impl SqliteTaskStore {
             run,
             pins,
             pending,
-            delivery,
-            [delivery.producer_run; 3],
+            &CatalogCrossRunCaptureDeliverySelection {
+                delivery: CatalogCaptureWindowDeliverySelection { ..*delivery },
+                empty_run: delivery.producer_run,
+                held_producer_run: delivery.producer_run,
+                #[cfg(target_os = "linux")]
+                recency: None,
+            },
             &[],
         )
     }
@@ -345,18 +354,7 @@ impl SqliteTaskStore {
         batches: &[String],
     ) -> Result<CatalogExportCaptureDelivery> {
         require(selection.delivery.held.consumer_invocation.run != run)?;
-        self.read_capture_delivery(
-            run,
-            pins,
-            pending,
-            &selection.delivery,
-            [
-                selection.delivery.producer_run,
-                selection.empty_run,
-                selection.held_producer_run,
-            ],
-            batches,
-        )
+        self.read_capture_delivery(run, pins, pending, selection, batches)
     }
 
     fn read_capture_delivery(
@@ -364,12 +362,19 @@ impl SqliteTaskStore {
         run: &str,
         pins: &CatalogCaptureWindowSelection<'_>,
         pending: &CaptureSelectionRequest<'_>,
-        delivery: &CatalogCaptureWindowDeliverySelection<'_>,
-        producer_runs: [&str; 3],
+        selection: &CatalogCrossRunCaptureDeliverySelection<'_>,
         batches: &[String],
     ) -> Result<CatalogExportCaptureDelivery> {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         validate_window(pins, pending)?;
+        let delivery = &selection.delivery;
+        let producer_runs = [
+            delivery.producer_run,
+            selection.empty_run,
+            selection.held_producer_run,
+        ];
+        #[cfg(target_os = "linux")]
+        require(selection.recency.is_none() || batches.is_empty())?;
         let (confirmed, held) = (delivery.confirmed, delivery.held);
         let held_id = &held.consumer_invocation;
         require(
@@ -429,6 +434,14 @@ impl SqliteTaskStore {
                     return Err(Rejection::Conflict.into());
                 }
                 require_run_receipt(read, &accepted.consumer_receipt)?;
+                #[cfg(target_os = "linux")]
+                if let Some(policy) = selection.recency {
+                    window.recency = Some(capture_freshness::read_capture_recency_at(
+                        tx,
+                        &window.producer_receipt,
+                        policy,
+                    )?);
+                }
                 let point =
                     self.read_catalog_delivery_hold(tx, read, delivery, &held_point, &held_plan)?;
                 if held_id.run != run && original.batch.capture.expected_revision == 0 {
@@ -599,6 +612,8 @@ impl SqliteTaskStore {
             producer_receipt,
             initial_orders_definitions: None,
             bound_check: None,
+            #[cfg(target_os = "linux")]
+            recency: None,
             completed_empty,
             empty_receipt,
             pending_after: pending.after,

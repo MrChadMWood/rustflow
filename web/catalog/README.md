@@ -232,13 +232,23 @@ in its own evidence section, together with the producer run pins. The
 capture window, confirmed receipt, and hold all come from the same SQLite
 transaction.
 
-**Capture freshness:** The catalog's “Native freshness” describes the age of
-the exported SQLite read, not the age of the selected landing materialization.
-The later completed-empty receipt proves only completion of that poll; the
-earlier landing remains the same version. To assess its native materialization
-recency in a stock format-85 workspace, use the owner-only `flow capture
-freshness` query with the exact landing pins and an explicit clock cut and
-maximum age. This assessment is separate from the detached catalog.
+**Optional landing recency:** Add `"capture_recency": {"at_ms": 1797062400000,
+"max_age_ms": 3600000}` to the owner-private cross-run profile above when using
+`flow catalog export-capture` in a stock format-85 SQLite workspace. Supply the
+operator's chosen UTC Unix-millisecond cut and a positive maximum age in
+milliseconds as JSON integers. This option measures the **original accepted
+landing already pinned by the profile**. Its clock sample, receipt, confirmed
+delivery, hold and later empty poll all come from the same native read. The
+empty poll has no landing of its own and does not renew the older landing.
+
+The sealed page shows the recorded cut, policy, acceptance clock, exclusive
+deadline, and `unknown` (cut before acceptance), `fresh` (cut before deadline),
+or `stale` (at or after deadline). The browser displays the stored verdict.
+“Native freshness” in the catalog header still describes the age of the
+exported read. Neither field establishes source event-time completeness or
+current readiness. Missing or crossed evidence, invalid operands and deadline
+overflow refuse before switching the serving head. Managed publication and
+other pin formats do not take this option.
 
 For an initial confirmed `sample-orders-v1` scheduled batch with v1 columns,
 the cross-run profile can also include:
@@ -335,6 +345,13 @@ launcher transfers only verified static files after native scratch and processes
 are gone; Chromium verifies the exact scheduled-producer and sensor-trigger
 consumer identities and the original source-to-landing projection over
 GET-only HTTP.
+
+To exercise recency on the same fixture, pass `--capture-recency-static
+"$installed_flow" "$detached"` instead of `--cross-run-sensor-static` (use
+the wheel's public `flow` console here). Browse with
+`--published-capture-recency "$detached/catalog"`. The fixture checks the
+fresh and expired boundaries, refusal without a head switch, and a browser
+tab pinned to the preceding generation while a new tab sees the assessment.
 
 For the stock Linux SQLite format-80 route with an accepted scheduled landing
 check already bound to the ordered scope, use `--checked-ordered-static`

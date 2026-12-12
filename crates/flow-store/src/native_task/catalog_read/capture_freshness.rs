@@ -19,6 +19,59 @@ pub struct CaptureFreshness {
     pub status: CaptureFreshnessStatus,
 }
 
+#[derive(Clone, Copy)]
+pub struct CaptureRecencyPolicy {
+    pub at_ms: i64,
+    pub max_age_ms: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CaptureRecency {
+    pub at_ms: i64,
+    pub max_age_ms: i64,
+    pub accepted_ms: i64,
+    pub fresh_until_ms: i64,
+    pub status: CaptureFreshnessStatus,
+}
+
+/// Evaluate the original producer receipt already verified in this snapshot.
+pub(super) fn read_capture_recency_at(
+    tx: &rusqlite::Transaction<'_>,
+    receipt: &Receipt,
+    policy: CaptureRecencyPolicy,
+) -> Result<CaptureRecency> {
+    let CaptureRecencyPolicy { at_ms, max_age_ms } = policy;
+    require(at_ms >= 0 && max_age_ms > 0)?;
+    let accepted_ms: i64 = tx
+        .query_row(
+            "SELECT accepted_ms FROM capture_landing_clock WHERE commit_id = ?1",
+            [&receipt.completion.commit],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    if accepted_ms <= 0 {
+        return Err(CommandError::Format);
+    }
+    let fresh_until_ms = accepted_ms
+        .checked_add(max_age_ms)
+        .ok_or(Rejection::Invalid)?;
+    let status = if at_ms < accepted_ms {
+        CaptureFreshnessStatus::Unknown
+    } else if at_ms < fresh_until_ms {
+        CaptureFreshnessStatus::Fresh
+    } else {
+        CaptureFreshnessStatus::Stale
+    };
+    Ok(CaptureRecency {
+        at_ms,
+        max_age_ms,
+        accepted_ms,
+        fresh_until_ms,
+        status,
+    })
+}
+
 impl SqliteTaskStore {
     /// Select one original landing and assess it at the supplied Unix-ms cut.
     /// No clock is read during evaluation. An inactive same-incarnation copy
@@ -37,9 +90,7 @@ impl SqliteTaskStore {
                 && valid_key(source)
                 && revision > 0
                 && valid_key(commit)
-                && flow_model::asset::content_ref(materialization, "materialization").is_ok()
-                && at_ms >= 0
-                && max_age_ms > 0,
+                && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
         )?;
         let tx = self.conn.unchecked_transaction()?;
         // Pin the deployment and history together, including on an inactive copy.
@@ -68,34 +119,15 @@ impl SqliteTaskStore {
             return Err(Rejection::Conflict.into());
         }
         let receipt = self.read_catalog_capture_receipt_at(&tx, &batch)?;
-        let accepted_ms: i64 = tx
-            .query_row(
-                "SELECT accepted_ms FROM capture_landing_clock WHERE commit_id = ?1",
-                [commit],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(CommandError::Format)?;
-        if accepted_ms <= 0 {
-            return Err(CommandError::Format);
-        }
-        let fresh_until_ms = accepted_ms
-            .checked_add(max_age_ms)
-            .ok_or(Rejection::Invalid)?;
-        let status = if at_ms < accepted_ms {
-            CaptureFreshnessStatus::Unknown
-        } else if at_ms < fresh_until_ms {
-            CaptureFreshnessStatus::Fresh
-        } else {
-            CaptureFreshnessStatus::Stale
-        };
+        let recency =
+            read_capture_recency_at(&tx, &receipt, CaptureRecencyPolicy { at_ms, max_age_ms })?;
         tx.commit()?;
         Ok(CaptureFreshness {
             capture: batch.capture,
             receipt,
-            accepted_ms,
-            fresh_until_ms,
-            status,
+            accepted_ms: recency.accepted_ms,
+            fresh_until_ms: recency.fresh_until_ms,
+            status: recency.status,
         })
     }
 }

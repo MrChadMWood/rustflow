@@ -1,6 +1,6 @@
 //! Optional passive run-detail projection for native catalog publication.
 //! Never deserialize a publication candidate or call the native writer.
-use flow_store::native_task::CatalogBoundCaptureCheck;
+use flow_store::native_task::{CaptureFreshnessStatus, CatalogBoundCaptureCheck};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -13,6 +13,20 @@ pub(super) struct Projection {
     pending: Pending,
     #[serde(skip_serializing_if = "Option::is_none")]
     bound_check: Option<CatalogBoundCaptureCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_recency: Option<Recency>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "basis", rename = "native_materialization_recency")]
+struct Recency {
+    commit: String,
+    materialization: String,
+    at_ms: String,
+    max_age_ms: String,
+    accepted_ms: String,
+    fresh_until_ms: String,
+    status: CaptureFreshnessStatus,
 }
 
 #[derive(Serialize)]

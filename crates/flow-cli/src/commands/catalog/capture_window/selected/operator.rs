@@ -13,7 +13,7 @@ use flow_model::{
     native_task::{Deployment, InvocationId, valid_digest, valid_key},
 };
 use flow_store::native_task::{
-    CatalogCaptureWindowDeliverySelection, CatalogConsumptionSelection,
+    CaptureRecencyPolicy, CatalogCaptureWindowDeliverySelection, CatalogConsumptionSelection,
     CatalogOrderedPassSelection,
     history_scope::{CatalogRequest, ScopeGuard},
 };
@@ -61,6 +61,15 @@ struct Pins {
     target_observation_db: Option<PathBuf>,
     #[serde(default, deserialize_with = "present")]
     transform_declaration: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    capture_recency: Option<RecencyPins>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecencyPins {
+    at_ms: i64,
+    max_age_ms: i64,
 }
 
 // Distinguish an omitted field from a present null, which neither variant
@@ -361,6 +370,9 @@ fn export(
         _ => return Err(INVALID),
     };
     if pins.run != run
+        || (pins.capture_recency.is_some()
+            && (format != CROSS_RUN_DELIVERY_FORMAT
+                || !matches!(publisher, Publisher::Unregistered(_))))
         || (pins.source_observation.is_some() && format != CROSS_RUN_DELIVERY_FORMAT)
         || (pins.target_observation_db.is_some() && pins.source_observation.is_none())
         || (pins.transform_declaration.is_some() && pins.target_observation_db.is_none())
@@ -465,6 +477,10 @@ fn export(
                     delivery,
                     empty_run,
                     held_producer_run,
+                    recency: pins.capture_recency.map(|pins| CaptureRecencyPolicy {
+                        at_ms: pins.at_ms,
+                        max_age_ms: pins.max_age_ms,
+                    }),
                 },
                 source_observation: pins.source_observation.as_ref(),
                 target_observation_db: pins.target_observation_db.as_deref(),

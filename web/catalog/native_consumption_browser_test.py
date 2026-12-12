@@ -18,8 +18,9 @@ POINT = "Exact consumption evidence"
 FRONTEND = {"index.html", "catalog.js", "source.js", "catalog.css"}
 
 
-def read_generation(directory, *, publisher_lock, archived=False):
-    root_bytes = (directory / "catalog-v1.json").read_bytes()
+def read_generation(directory, *, publisher_lock, archived=False, sealed=None, sibling=None):
+    root_path = f"generations/{sealed}/root.json" if sealed else "catalog-v1.json"
+    root_bytes = (directory / root_path).read_bytes()
     root = json.loads(root_bytes)
     generation = root["generation"]
     assert root_bytes == (directory / "generations" / generation / "root.json").read_bytes()
@@ -63,7 +64,11 @@ def read_generation(directory, *, publisher_lock, archived=False):
         assert (directory / ".rustflow-history.lock").stat().st_size == 0
     files = list(directory.rglob("*"))
     assert not any(path.is_symlink() for path in files)
-    assert {path.relative_to(directory).as_posix() for path in files if path.is_file()} == expected
+    sibling_path = directory / "generations" / sibling if sibling else None
+    assert {
+        path.relative_to(directory).as_posix() for path in files
+        if path.is_file() and (not sibling_path or not path.is_relative_to(sibling_path))
+    } == expected
     return root, detail, paths
 
 
@@ -125,8 +130,13 @@ def check_generation(directory, pins, case):
 
 
 def browse(browser, url, run, root, point, paths, *,
-           mixed=False, credential_probe=True, joined=None, cross_run=False, ordered_pass=None):
+           mixed=False, credential_probe=True, joined=None, cross_run=False, ordered_pass=None,
+           after_open=None, recency=None):
     page = browser.new_page()
+    if recency:
+        # The selected cut is expired even when the browser reads a moment
+        # that would have been fresh on the same policy.
+        page.add_init_script(f"Date.now = () => {int(recency['accepted_ms'])};")
     reads = []
     manifests = [ref["path"] for ref in root["archives"]]
     allowed = {url + path for path in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css", *paths, *manifests)}
@@ -147,6 +157,8 @@ def browse(browser, url, run, root, point, paths, *,
     try:
         page.goto(url)
         expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
+        if after_open:
+            after_open()
         page.get_by_label("Collection").select_option("run")
         page.get_by_label("Exact ID").fill(run)
         page.get_by_role("button", name="Find").click()
@@ -158,6 +170,20 @@ def browse(browser, url, run, root, point, paths, *,
             expect(page.get_by_role("region", name="Owner-required PASS")).to_have_count(0)
         else:
             expect(page.locator("#status")).to_have_text(f'Showing run {run} in generation {root["generation"]}.')
+            capture_recency = page.get_by_role("region", name="Native materialization recency")
+            if recency:
+                for label, key in (
+                    ("Status at recorded cut", "status"), ("Clock cut (Unix ms)", "at_ms"),
+                    ("Accepted (Unix ms)", "accepted_ms"), ("Maximum age (ms)", "max_age_ms"),
+                    ("Fresh until (Unix ms, exclusive)", "fresh_until_ms"),
+                    ("Capture commit", "commit"), ("Materialization", "materialization"),
+                ):
+                    expect(capture_recency.locator(f"dt:text-is('{label}') + dd")).to_have_text(recency[key])
+                expect(capture_recency.get_by_role("button")).to_have_count(0)
+                expect(capture_recency.get_by_role("link")).to_have_count(0)
+                expect(page.get_by_role("region", name="Exact source capture window")).to_contain_text("Completed-empty")
+            else:
+                expect(capture_recency).to_have_count(0)
             expect(evidence.get_by_role("button")).to_have_count(0)
             expect(evidence).to_contain_text("Retained native evidence only; independent destination finality was not checked.")
 
@@ -531,7 +557,46 @@ def browse_ordered_pass(directory):
     print("Ordered owner PASS: exact native confirmation and gate over detached GET-only HTTP.")
 
 
+def browse_capture_recency(directory):
+    head_bytes = (directory / "catalog-v1.json").read_bytes()
+    head_id = json.loads(head_bytes)["generation"]
+    [old_id] = {path.name for path in (directory / "generations").iterdir()} - {head_id}
+    old, old_detail, old_paths = read_generation(directory, publisher_lock=False, sealed=old_id, sibling=head_id)
+    head, detail, paths = read_generation(directory, publisher_lock=False, sibling=old_id)
+    window = detail["capture_window"]
+    recency = window["capture_recency"]
+    point = detail["consumption_evidence"]
+    assert old_detail["capture_window"] == {k: v for k, v in window.items() if k != "capture_recency"}
+    assert recency["materialization"] == point["materialization"]
+    assert recency["commit"] == point["producer_commit"]
+    assert recency["status"] == "stale" and recency["at_ms"] == recency["fresh_until_ms"]
+    assert int(window["original"]["batch"]["revision"]) < int(window["source_revision_cut"])
+    assert window["completed_empty"]["landing_materialization"] is None
+    with tempfile.TemporaryDirectory(prefix="rf-stopped-recency-") as temp:
+        catalog = Path(temp) / "catalog"
+        shutil.copytree(directory, catalog)
+        active = catalog / "catalog-v1.json"
+        active.write_bytes((catalog / "generations" / old_id / "root.json").read_bytes())
+
+        def switch():
+            staged = catalog.parent / "new-root.json"
+            staged.write_bytes(head_bytes)
+            os.replace(staged, active)
+
+        with sync_playwright() as pw, server(temp) as url:
+            browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+            try:
+                browse(browser, url, old_detail["id"], old, point, old_paths, after_open=switch)
+                browse(browser, url, detail["id"], head, point, paths, recency=recency)
+            finally:
+                browser.close()
+    print("GET-only capture recency at the recorded cut and sealed predecessor: PASS")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--published-capture-recency":
+        browse_capture_recency(Path(sys.argv[2]).resolve(strict=True))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--published-exact-pass":
         browse_ordered_pass(Path(sys.argv[2]).resolve(strict=True))
         return

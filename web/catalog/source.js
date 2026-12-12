@@ -342,7 +342,8 @@ async function captureWindow(v, root) {
     if (!(root.mode === "export" && root.native.cut_kind === "selected-native-sha256"
         && nativeKey(root.native.workspace) && nativeKey(root.native.incarnation)
         && shape(v, "format", "source", "source_revision_cut", "original", "completed_empty", "pending",
-            ...(Object.hasOwn(v, "bound_check") ? ["bound_check"] : []))
+            ...(Object.hasOwn(v, "bound_check") ? ["bound_check"] : []),
+            ...(Object.hasOwn(v, "capture_recency") ? ["capture_recency"] : []))
         && v.format === "rustflow.catalog-capture-window/1"
         && nativeKey(v.source) && positiveI64(v.source_revision_cut))) return false;
     const {source_revision_cut: cut, original, completed_empty: empty, pending: p} = v;
@@ -385,6 +386,18 @@ async function captureWindow(v, root) {
         return true;
     })) return false;
     return consumptionScope(p.scope, root);
+}
+
+function captureRecency(v, batch) {
+    if (!(shape(v, "basis", "commit", "materialization", "at_ms", "max_age_ms",
+        "accepted_ms", "fresh_until_ms", "status") && v.basis === "native_materialization_recency"
+        && v.commit === batch.commit && v.materialization === batch.materializations[0]
+        && nonnegativeI64(v.at_ms) && [v.max_age_ms, v.accepted_ms, v.fresh_until_ms].every(positiveI64)))
+        return false;
+    const [at, age, accepted, deadline] = [v.at_ms, v.max_age_ms, v.accepted_ms, v.fresh_until_ms].map(BigInt);
+    // Check the sealed values agree; the assessment never uses a browser clock.
+    return deadline === accepted + age
+        && v.status === (at < accepted ? "unknown" : at < deadline ? "fresh" : "stale");
 }
 
 function captureCheck(c, confirmation) {
@@ -699,6 +712,8 @@ export async function openCatalog() {
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
             if (hasCrossRunDelivery) check(hasCaptureWindow && hasConsumptionEvidence && !hasInvocationEvidence
                 && crossRunDelivery(v.cross_run_delivery, id, root, v.consumption_evidence, v.capture_window));
+            if (hasCaptureWindow && Object.hasOwn(v.capture_window, "capture_recency")) check(hasCrossRunDelivery
+                && captureRecency(v.capture_window.capture_recency, v.capture_window.original.batch));
             if (hasCaptureWindow && Object.hasOwn(v.capture_window, "bound_check")) check(hasCrossRunDelivery
                 && boundCaptureCheck(v.capture_window.bound_check, v.capture_window, v.consumption_evidence, v.cross_run_delivery));
             if (hasCaptureLineage) check(hasCrossRunDelivery

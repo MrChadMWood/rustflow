@@ -9,7 +9,9 @@ use flow_model::{
 #[cfg(target_os = "linux")]
 mod capture_freshness;
 #[cfg(target_os = "linux")]
-pub use capture_freshness::{CaptureFreshness, CaptureFreshnessStatus};
+pub use capture_freshness::{
+    CaptureFreshness, CaptureFreshnessStatus, CaptureRecency, CaptureRecencyPolicy,
+};
 mod capture_window;
 pub use capture_window::{
     CatalogBoundCaptureCheck, CatalogCaptureWindow, CatalogCaptureWindowCheck,
