@@ -333,8 +333,8 @@ def task(
     and custom codecs only with trusted code and object stores. A task body
     can opt into retry; codec and storage failures do not schedule retries.
 
-    For one unconfigured SQLite Python pair, declare two required JSON v1
-    ``outputs`` with separate byte limits. The scalar consumer binds its one
+    On unconfigured SQLite, declare two required JSON v1 ``outputs`` with
+    separate byte limits. Each of up to two scalar consumers binds its one
     keyword as ``inputs={"value": {"task": "producer", "output": "slot"}}``.
     """
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
@@ -820,7 +820,7 @@ def _plan(
     if not tasks:
         raise ValueError("local source needs at least one @task function")
     if _has_named(tasks.values()):
-        _validate_named_pair(tasks)
+        _validate_named_graph(tasks)
     if any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
             not options.keys().isdisjoint(
@@ -1354,21 +1354,23 @@ def _has_named(tasks):
     return any("named_outputs" in entry or "input_slots" in entry for entry in tasks)
 
 
-def _validate_named_pair(tasks):
+def _validate_named_graph(tasks):
     producers = [name for name, task in tasks.items() if "named_outputs" in task]
-    message = "named outputs require one producer and one scalar consumer selecting one exact slot"
-    if len(tasks) != 2 or len(producers) != 1:
+    message = "named outputs require one producer and one or two scalar consumers each selecting one exact slot"
+    if not 2 <= len(tasks) <= 3 or len(producers) != 1:
         raise ValueError(message)
     producer = producers[0]
-    consumer, = tasks.keys() - {producer}
-    root, sink = tasks[producer], tasks[consumer]
-    if (root.keys() != {"inputs", "named_outputs"} or root["inputs"]
-            or sink.keys() != {"inputs", "input_slots"} or len(sink["inputs"]) != 1
-            or sink["inputs"].keys() != sink["input_slots"].keys()):
+    root = tasks[producer]
+    if root.keys() != {"inputs", "named_outputs"} or root["inputs"]:
         raise ValueError(message)
-    parameter, = sink["inputs"]
-    if sink["inputs"][parameter] != producer or sink["input_slots"][parameter] not in root["named_outputs"]:
-        raise ValueError(message)
+    for consumer in tasks.keys() - {producer}:
+        sink = tasks[consumer]
+        if (sink.keys() != {"inputs", "input_slots"} or len(sink["inputs"]) != 1
+                or sink["inputs"].keys() != sink["input_slots"].keys()):
+            raise ValueError(message)
+        parameter, = sink["inputs"]
+        if sink["inputs"][parameter] != producer or sink["input_slots"][parameter] not in root["named_outputs"]:
+            raise ValueError(message)
 
 
 def _reject_objects(tasks):
@@ -2398,7 +2400,7 @@ def _report(
                     raise ValueError
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
-                if (named or len(tasks) != 2 or info.keys() != {"status", "worker", "named_outputs"}
+                if (named or not 2 <= len(tasks) <= 3 or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)
                         or sum(_check_object_reference(obj, json_only=True)["max_bytes"]

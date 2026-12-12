@@ -735,7 +735,7 @@ impl SqliteTaskStore {
                 .filter(|task| task.predecessors.is_empty())
                 .collect();
             if roots.len() != 1
-                || !(1..=2).contains(&tasks.len())
+                || !(1..=if stock_named.is_some() { 3 } else { 2 }).contains(&tasks.len())
                 || tasks.iter().any(|task| {
                     !task.predecessors.is_empty()
                         && task.predecessors.as_slice() != [roots[0].name.as_str()]

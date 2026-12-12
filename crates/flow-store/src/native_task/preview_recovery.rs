@@ -198,7 +198,7 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Previe
             .map(|reference| PreviewEvidence::Artifacts(vec![reference]));
     }
     if super::named_returns::local_graph(conn)? {
-        return validate_stock_named_pair(conn, deployment).map(PreviewEvidence::Artifacts);
+        return validate_stock_named_graph(conn, deployment).map(PreviewEvidence::Artifacts);
     }
     if super::capture_event_time::present(conn)? {
         let proof = super::capture_event_time::read_recovery_history(conn, deployment)?;
@@ -278,28 +278,24 @@ fn validate_existing_preview(
     Ok(references)
 }
 
-fn validate_stock_named_pair(
+fn validate_stock_named_graph(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<Vec<ArtifactRef>> {
     require(deployment.namespace == NAMESPACE && preview_retry::unconfigured_route(conn)?)?;
     let (_, tasks) = SqliteTaskStore::read_local_preview(conn)?;
-    let [first, second] = tasks.as_slice() else {
-        return Err(Rejection::Conflict.into());
-    };
-    let (producer, consumer) = if first.predecessors.is_empty() {
-        (first, second)
-    } else {
-        (second, first)
-    };
     // StockNamedSucceeded requires the sealed plan, a complete pinned bundle,
-    // and verification of the retained consumer link when a receipt exists.
+    // and verification of each retained consumer link when a receipt exists.
+    let producer = tasks
+        .iter()
+        .find(|row| row.predecessors.is_empty())
+        .ok_or(Rejection::Conflict)?;
     let TaskState::StockNamedSucceeded { bundle, .. } = &producer.state else {
         return Err(Rejection::Conflict.into());
     };
-    require(
-        matches!(&consumer.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary()),
-    )?;
+    require(tasks.iter().filter(|row| row.name != producer.name).all(|row|
+        matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
+    ))?;
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
             AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)

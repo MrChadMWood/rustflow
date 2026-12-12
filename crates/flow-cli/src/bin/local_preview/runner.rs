@@ -2926,11 +2926,8 @@ where
             if stop_on_error && stop.load(Ordering::Relaxed) {
                 return Ok(exchange_error);
             }
-            let entry = graph
-                .by_name
-                .get(id.task.as_str())
-                .map(|&i| &graph.entries[i])
-                .ok_or(Error::Native)?;
+            let &index = graph.by_name.get(id.task.as_str()).ok_or(Error::Native)?;
+            let entry = &graph.entries[index];
             if id != entry.invocation.id {
                 return Err(Error::Native);
             }
@@ -2945,7 +2942,7 @@ where
                     return Err(Error::Contract);
                 };
                 let sqlite = store.sqlite_mut()?;
-                let Some(attempt) = named.claim(sqlite, entry, &worker)? else {
+                let Some(attempt) = named.claim(sqlite, index, entry, &worker)? else {
                     continue;
                 };
                 ran = true;

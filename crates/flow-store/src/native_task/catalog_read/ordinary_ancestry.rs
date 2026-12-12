@@ -110,14 +110,15 @@ impl SqliteTaskStore {
                     task: task.into(),
                 };
                 if let Some(named) = named {
-                    require(head.is_none() && task == named.consumer)?;
+                    require(head.is_none())?;
+                    let binding = named.consumers.get(task).ok_or(Rejection::Conflict)?;
                     // The stock snapshot checked the immutable slot pin and
                     // the exact consumer link against the original receipt.
                     let bindings = BTreeMap::from([
                         (named.producer.clone(), BTreeMap::new()),
                         (
-                            named.consumer.clone(),
-                            BTreeMap::from([(named.parameter.clone(), named.producer.clone())]),
+                            task.into(),
+                            BTreeMap::from([(binding.parameter.clone(), named.producer.clone())]),
                         ),
                     ]);
                     OrdinaryAncestry::project_cut(
@@ -300,7 +301,9 @@ impl OrdinaryAncestry {
                             "target"
                         }
                     }),
-                    upstream_slot: named.map(|plan| plan.slot.clone()),
+                    upstream_slot: named
+                        .and_then(|plan| plan.consumers.get(name))
+                        .map(|binding| binding.slot.clone()),
                 });
             }
             nodes.push(OrdinaryNode {
@@ -338,7 +341,7 @@ fn succeeded(row: &TaskSnapshot, named: Option<&StockNamed>) -> bool {
         return if row.name == plan.producer {
             matches!(row.state, TaskState::StockNamedSucceeded { .. })
         } else {
-            row.name == plan.consumer
+            plan.consumers.contains_key(&row.name)
                 && matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
         };
     }

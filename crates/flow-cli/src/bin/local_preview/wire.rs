@@ -430,7 +430,7 @@ impl Plan {
             {
                 return Err(Error::Contract);
             }
-            plan.named_pair()?;
+            plan.named_graph()?;
         }
         #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {
@@ -565,14 +565,16 @@ impl Plan {
             .any(|task| !task.named_outputs.is_empty() || !task.input_slots.is_empty())
     }
 
-    pub(super) fn named_pair(&self) -> Result<(&Task, &Task)> {
-        let [a, b] = self.tasks.as_slice() else {
+    pub(super) fn named_graph(&self) -> Result<(&Task, Vec<&Task>)> {
+        if !(2..=3).contains(&self.tasks.len()) {
             return Err(Error::Contract);
-        };
-        let (producer, consumer) = if a.named_outputs.is_empty() {
-            (b, a)
-        } else {
-            (a, b)
+        }
+        let (producers, consumers): (Vec<_>, Vec<_>) = self
+            .tasks
+            .iter()
+            .partition(|task| !task.named_outputs.is_empty());
+        let [producer] = producers.as_slice() else {
+            return Err(Error::Contract);
         };
         if producer.named_outputs.len() != 2
             || !producer.inputs.is_empty()
@@ -589,17 +591,18 @@ impl Plan {
                 .map(|codec| codec.max_bytes)
                 .sum::<u64>()
                 > flow_model::ordinary_object::MAX_OBJECT_BYTES
-            || !consumer.named_outputs.is_empty()
-            || consumer.input_slots.len() != 1
-            || consumer.inputs.len() != 1
-            || !consumer.input_slots.iter().all(|(parameter, slot)| {
-                consumer.inputs.get(parameter) == Some(&producer.name)
-                    && producer.named_outputs.contains_key(slot)
+            || consumers.iter().any(|consumer| {
+                consumer.input_slots.len() != 1
+                    || consumer.inputs.len() != 1
+                    || !consumer.input_slots.iter().all(|(parameter, slot)| {
+                        consumer.inputs.get(parameter) == Some(&producer.name)
+                            && producer.named_outputs.contains_key(slot)
+                    })
             })
         {
             return Err(Error::Contract);
         }
-        Ok((producer, consumer))
+        Ok((producer, consumers))
     }
 
     pub fn is_json_object_plan(&self) -> bool {

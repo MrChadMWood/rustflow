@@ -280,7 +280,8 @@ PostgreSQL placed JSON byte restoration does not restore the database.
 ### Pass one slot from two named JSON outputs on SQLite
 
 An unconfigured local SQLite Python run can have one producer with two
-required named JSON v1 outputs and one scalar consumer of exactly one slot:
+required named JSON v1 outputs and one or two scalar consumers. Each
+consumer selects one exact slot:
 
 ```python
 from flow_sdk.local import task
@@ -295,6 +296,10 @@ def producer():
 @task(inputs={"payload": {"task": "producer", "output": "values"}})
 def consumer(payload):
     return sum(payload)
+
+@task(inputs={"label": {"task": "producer", "output": "label"}})
+def label_length(label):
+    return len(label)
 ```
 
 ```sh
@@ -312,19 +317,23 @@ attempt fence and publishes both references in one transaction.
 
 `inspect` reports both artifacts and their retained codecs under
 `tasks.producer.named_outputs` without loading source or opening the artifact
-store. `resume` requires the original source and artifact root. A pending
-consumer receives only the selected slot from the original producer receipt;
-missing or corrupt selected bytes refuse before replacement workers register.
+store. `resume` requires the original source and artifact root. Each pending
+consumer receives only its selected slot from the original producer receipt
+and has a separate consumer receipt. With two consumers, missing or corrupt
+bytes fail the affected consumer at `input_read` before its body runs.
+The other consumer can still succeed if its selected bytes verify.
+For the original single-consumer shape, missing or corrupt selected bytes
+refuse resume before replacement workers register.
 Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
 explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs)
 uses the same format and requires both exact original authoring files on resume.
-After both tasks succeed, SQLite supports
+After the producer and all consumers succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 PostgreSQL, placement, linked selection, and recovery activation are outside
-this named-pair route.
+this named-output route.
 
 ### Bounded local bytes on SQLite
 
@@ -1991,11 +2000,12 @@ revision. The output gives each task's attempt, commit and outcome digest.
 the query does not traverse their ancestry. Separate named inputs can point
 to the same upstream task.
 
-For the [stock SQLite named pair](#pass-one-slot-from-two-named-json-outputs-on-sqlite)
+For the [stock SQLite named-output graph](#pass-one-slot-from-two-named-json-outputs-on-sqlite)
 authored in Python or YAML, select the **consumer's exact successful attempt**
 on the original deployment. The graph contains the original consumer and
 producer attempt, commit, and outcome identifiers. Its one edge names the
-consumer parameter in `input` and the producer slot in `upstream_slot`:
+consumer parameter in `input` and the producer slot in `upstream_slot`.
+With two consumers, each query follows only the selected consumer's receipt:
 
 ```json
 {"consumer":"consumer","input":"payload","upstream":"producer","upstream_slot":"values"}

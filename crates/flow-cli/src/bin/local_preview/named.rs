@@ -1,4 +1,4 @@
-//! The stock named-pair adapter to the ordinary worker's claim/lease loop.
+//! The stock named-output adapter to the ordinary worker's claim/lease loop.
 use super::{Entry, Error, Mode, Plan, Preparation, PreviewStore, Result, child, object_io, wire};
 use flow_model::{
     Limits,
@@ -19,9 +19,8 @@ use wire::{AttemptReply, ObjectFile, ObjectIo, Request, WireValue};
 
 pub(super) struct Graph {
     producer: usize,
-    consumer: usize,
+    consumers: BTreeMap<usize, LocalNamedInput>,
     contract: NamedReturnContract,
-    input: LocalNamedInput,
 }
 
 impl Graph {
@@ -30,9 +29,8 @@ impl Graph {
         entries: &mut [Entry<'_>],
         by_name: &BTreeMap<&str, usize>,
     ) -> Result<Self> {
-        let (root, sink) = plan.named_pair()?;
+        let (root, sinks) = plan.named_graph()?;
         let producer = by_name[root.name.as_str()];
-        let consumer = by_name[sink.name.as_str()];
         let id = &entries[producer].invocation.id;
         let owner = TaskOwner::new(
             &format!("definition:{}", id.revision),
@@ -48,16 +46,21 @@ impl Graph {
         let contract =
             NamedReturnContract::new(owner, root.named_outputs.clone().into_iter().collect())
                 .map_err(|_| Error::Contract)?;
-        let (parameter, slot) = sink.input_slots.first_key_value().ok_or(Error::Contract)?;
-        let input = LocalNamedInput::new(parameter, id, &contract, slot)?;
         entries[producer].invocation.output_contract = contract.digest();
-        entries[consumer].invocation.inputs = input.digest();
-        entries[consumer].invocation.output_contract = super::output_contract();
+        let mut consumers = BTreeMap::new();
+        for sink in sinks {
+            let consumer = by_name[sink.name.as_str()];
+            let (parameter, slot) = sink.input_slots.first_key_value().ok_or(Error::Contract)?;
+            let input =
+                LocalNamedInput::new(parameter, &entries[producer].invocation.id, &contract, slot)?;
+            entries[consumer].invocation.inputs = input.digest();
+            entries[consumer].invocation.output_contract = super::output_contract();
+            consumers.insert(consumer, input);
+        }
         Ok(Self {
             producer,
-            consumer,
+            consumers,
             contract,
-            input,
         })
     }
 
@@ -69,30 +72,39 @@ impl Graph {
         cas: &LocalArtifacts,
     ) -> Result<()> {
         let producer = &graph.entries[self.producer].invocation;
-        let consumer = &graph.entries[self.consumer].invocation;
+        let dependencies: Vec<_> = self
+            .consumers
+            .iter()
+            .map(|(&index, input)| (&graph.entries[index].invocation, input))
+            .collect();
         match mode {
-            Mode::Run => store.sqlite_mut()?.submit_stock_named_dependency(
+            Mode::Run => store.sqlite_mut()?.submit_stock_named_dependencies(
                 producer,
                 &self.contract,
-                consumer,
-                &self.input,
+                &dependencies,
             )?,
             Mode::Resume => {
                 let cut = store
                     .sqlite()?
-                    .verify_stock_named_dependency(producer, &self.contract, consumer, &self.input)
+                    .verify_stock_named_dependencies(producer, &self.contract, &dependencies)
                     .map_err(|_| Error::ResumeMismatch)?;
-                if cut.iter().any(|row| {
-                    row.name == consumer.id.task && matches!(row.state, TaskState::Queued)
-                }) && let Some(bundle) = cut.iter().find_map(|row| match &row.state {
-                    TaskState::StockNamedSucceeded { bundle, .. }
-                        if row.name == producer.id.task =>
-                    {
-                        Some(bundle)
-                    }
-                    _ => None,
-                }) {
-                    let slot = self.input.slot();
+                // Keep the original pair's pre-dispatch refusal. With two
+                // consumers, stage and settle each exact input under its
+                // own claim so a bad slot cannot block the sibling.
+                if let [(consumer, input)] = dependencies.as_slice()
+                    && cut.iter().any(|row| {
+                        row.name == consumer.id.task && matches!(row.state, TaskState::Queued)
+                    })
+                    && let Some(bundle) = cut.iter().find_map(|row| match &row.state {
+                        TaskState::StockNamedSucceeded { bundle, .. }
+                            if row.name == producer.id.task =>
+                        {
+                            Some(bundle)
+                        }
+                        _ => None,
+                    })
+                {
+                    let slot = input.slot();
                     let reference = bundle.proposal().slots().get(slot).ok_or(Error::Native)?;
                     cas.copy_verified(
                         reference,
@@ -111,10 +123,11 @@ impl Graph {
     pub(super) fn claim(
         &self,
         store: &mut SqliteTaskStore,
+        index: usize,
         entry: &Entry<'_>,
         worker: &str,
     ) -> Result<Option<Attempt>> {
-        if entry.invocation.id == *self.input.producer() {
+        if index == self.producer {
             Ok(store
                 .claim_stock_named_producer(
                     &entry.invocation,
@@ -127,7 +140,7 @@ impl Graph {
             Ok(store
                 .claim_stock_named_consumer(
                     &entry.invocation,
-                    &self.input,
+                    self.consumers.get(&index).ok_or(Error::Native)?,
                     worker,
                     child::LEASE_MS,
                 )?
@@ -195,7 +208,7 @@ impl Graph {
                         return Ok((Outcome::Failed(Some(ObjectFailure::InputRead)), false));
                     };
                     let inputs = BTreeMap::from([(
-                        self.input.parameter(),
+                        attempt.parameter(),
                         ObjectFile {
                             slot: 0,
                             size: Some(reference.byte_count()),

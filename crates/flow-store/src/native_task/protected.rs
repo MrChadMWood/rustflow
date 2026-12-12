@@ -281,7 +281,8 @@ impl SqliteTaskStore {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::LocalNamed { invocation: expected, contract, stock } => {
                     if !private || !super::named_returns::is_local(tx, id)? || epoch != 0 || protected.is_some() || expected_consumption.is_some()
-                        || &invocation != *expected || !(1..=2).contains(&SqliteTaskStore::read_local_preview(tx)?.1.len())
+                        || &invocation != *expected
+                        || !(1..=if *stock { 3 } else { 2 }).contains(&SqliteTaskStore::read_local_preview(tx)?.1.len())
                         || super::named_returns::read_contract(tx, id)?.as_ref() != Some(*contract) {
                         return Err(Rejection::Conflict.into());
                     }
@@ -295,12 +296,12 @@ impl SqliteTaskStore {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::NamedConsumer { invocation: expected, input, stock, .. } => {
                     if !private || super::named_returns::is_local(tx, id)? || epoch != 0 || &invocation != *expected
-                        || SqliteTaskStore::read_local_preview(tx)?.1.len() != 2 {
+                        || !(2..=if *stock { 3 } else { 2 }).contains(&SqliteTaskStore::read_local_preview(tx)?.1.len()) {
                         return Err(Rejection::Conflict.into());
                     }
                     let retained = ordinary_inputs::read_named(tx)?;
                     if *stock != retained.is_some() || retained.is_some_and(|plan| {
-                        plan != ordinary_inputs::StockNamed::new(expected, input)
+                        !plan.matches_consumer(&expected.id, input)
                     }) {
                         return Err(Rejection::Conflict.into());
                     }

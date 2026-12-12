@@ -215,7 +215,9 @@ pub(crate) fn render(
         && producers.values().any(
             |entry| matches!(&entry.node.kind, Kind::Map(fields) if fields.contains_key("outputs")),
         );
-    let max_producers = if named || stock_named {
+    let max_producers = if stock_named {
+        3
+    } else if named {
         2
     } else if ordinary {
         MAX_TASKS

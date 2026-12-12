@@ -3,7 +3,7 @@
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
 targets and bounded local artifacts. Settled configured JSON and trusted
-pickle graphs and settled ordinary named-output pairs support passive copy and
+pickle graphs and settled ordinary named-output graphs support passive copy and
 validation on SQLite, as does the bounded typed manual orders capture below.
 Configured JSON
 also supports passive validation of an offline dump/load on local PostgreSQL.
@@ -111,20 +111,20 @@ CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
 
-An [ordinary named-output pair](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite),
+An [ordinary named-output graph](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite),
 authored in Python or [YAML](ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs),
-can be retained after the producer and its scalar consumer have both succeeded.
+can be retained after the producer and its one or two scalar consumers have all succeeded.
 Stop the runner, then use the same `recovery-status`, `recovery-deactivate`,
 `recovery-copy`, and `recovery-validate` commands as above. Supply the
 original `--artifact-root` to copy and validation. The destination must be
 a new database path.
 
 The copy keeps the original inactive incarnation, immutable plan, and exact
-producer and consumer receipts. Copy and validation verify **both** required
+producer and each consumer's receipt. Copy and validation verify **both** required
 objects against their retained codec bounds and artifact references, including
-the slot the consumer did not select. Missing, corrupt, or crossed evidence
+any slot the consumers did not select. Missing, corrupt, or crossed evidence
 prevents a copy from being published. Queued, held, cancelled, or failed
-named pairs are ineligible.
+named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)

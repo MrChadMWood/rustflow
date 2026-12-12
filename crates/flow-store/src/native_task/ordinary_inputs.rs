@@ -31,34 +31,96 @@ struct Plan<T> {
 pub(super) struct StockNamed {
     revision: String,
     pub(super) producer: String,
-    pub(super) consumer: String,
+    pub(super) consumers: BTreeMap<String, NamedBinding>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NamedBinding {
     pub(super) parameter: String,
     pub(super) slot: String,
 }
 
+// Keep the original pair encoding, including field order. Older readers
+// cannot mistake a fanout pin for an ordinary map or the original pair.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NamedPlan {
-    stock_named: StockNamed,
+struct NamedPair {
+    revision: String,
+    producer: String,
+    consumer: String,
+    parameter: String,
+    slot: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NamedPlan {
+    StockNamed(NamedPair),
+    StockNamedFanout(StockNamed),
 }
 
 impl StockNamed {
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
         id.run == RUN && id.revision == self.revision && id.task == self.producer
     }
-    pub(super) fn new(consumer: &Invocation, input: &LocalNamedInput) -> Self {
-        Self {
-            revision: consumer.id.revision.clone(),
-            producer: input.producer().task.clone(),
-            consumer: consumer.id.task.clone(),
-            parameter: input.parameter().into(),
-            slot: input.slot().into(),
+    pub(super) fn new(
+        producer: &InvocationId,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
+    ) -> Result<Self> {
+        let mut consumers = BTreeMap::new();
+        require((1..=2).contains(&dependencies.len()))?;
+        for (consumer, input) in dependencies {
+            require(
+                consumer.id.run == producer.run
+                    && consumer.id.revision == producer.revision
+                    && input.producer() == producer,
+            )?;
+            let binding = NamedBinding {
+                parameter: input.parameter().into(),
+                slot: input.slot().into(),
+            };
+            require(
+                consumers
+                    .insert(consumer.id.task.clone(), binding)
+                    .is_none(),
+            )?;
         }
+        Ok(Self {
+            revision: producer.revision.clone(),
+            producer: producer.task.clone(),
+            consumers,
+        })
+    }
+
+    pub(super) fn matches_consumer(&self, id: &InvocationId, input: &LocalNamedInput) -> bool {
+        id.run == RUN
+            && id.revision == self.revision
+            && self.is_producer(input.producer())
+            && self.consumers.get(&id.task).is_some_and(|binding| {
+                binding.parameter == input.parameter() && binding.slot == input.slot()
+            })
     }
 
     pub(super) fn pin(self, tx: &Connection) -> Result<()> {
         self.validate(tx)?;
-        write(tx, &NamedPlan { stock_named: self })
+        let plan = if self.consumers.len() == 1 {
+            let (consumer, NamedBinding { parameter, slot }) = self
+                .consumers
+                .into_iter()
+                .next()
+                .ok_or(CommandError::Format)?;
+            NamedPlan::StockNamed(NamedPair {
+                revision: self.revision,
+                producer: self.producer,
+                consumer,
+                parameter,
+                slot,
+            })
+        } else {
+            NamedPlan::StockNamedFanout(self)
+        };
+        write(tx, &plan)
     }
 
     fn validate(&self, tx: &Connection) -> Result<()> {
@@ -68,27 +130,36 @@ impl StockNamed {
             task: task.into(),
         };
         let producer = id(&self.producer);
-        let consumer = id(&self.consumer);
-        require(producer.is_valid() && consumer.is_valid() && producer != consumer)?;
+        require(producer.is_valid() && (1..=2).contains(&self.consumers.len()))?;
         let contract = named_returns::read_contract(tx, &producer)?.ok_or(CommandError::Format)?;
         let root = read_invocation(tx, &producer)?.ok_or(CommandError::Format)?;
-        let follower = read_invocation(tx, &consumer)?.ok_or(CommandError::Format)?;
         require(
             root.invocation.inputs == input_bindings_digest(&BTreeMap::new())?
                 && root.invocation.loss_policy == LossPolicy::Hold
-                && named_returns::read_contract(tx, &consumer)?.is_none()
+                && named_returns::local_shape(&contract)
                 && !executable_origin::guarded(tx, &producer)?
-                && !executable_origin::guarded(tx, &consumer)?
                 && tx.query_row(
-                    "SELECT count(*) = 2 FROM (SELECT 1 FROM invocation LIMIT 3)",
-                    [],
+                    "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 4)",
+                    [(self.consumers.len() + 1) as i64],
                     |row| row.get(0),
                 )?,
         )?;
         preview_retry::verify_pins(tx, &root.invocation, &[], None, None)?;
-        let input = LocalNamedInput::new(&self.parameter, &producer, &contract, &self.slot)?;
-        input.verify_pins(tx, &follower.invocation)?;
-        input.verify_accepted(tx, &consumer)
+        for (name, binding) in &self.consumers {
+            let consumer = id(name);
+            require(
+                consumer.is_valid()
+                    && consumer != producer
+                    && named_returns::read_contract(tx, &consumer)?.is_none()
+                    && !executable_origin::guarded(tx, &consumer)?,
+            )?;
+            let follower = read_invocation(tx, &consumer)?.ok_or(CommandError::Format)?;
+            let input =
+                LocalNamedInput::new(&binding.parameter, &producer, &contract, &binding.slot)?;
+            input.verify_pins(tx, &follower.invocation)?;
+            input.verify_accepted(tx, &consumer)?;
+        }
+        Ok(())
     }
 }
 
@@ -159,8 +230,25 @@ fn named_from_bytes(tx: &Connection, bytes: &[u8]) -> Result<Option<StockNamed>>
     if serde_json::to_vec(&plan).map_err(|_| CommandError::Format)? != bytes {
         return Err(CommandError::Format);
     }
-    plan.stock_named.validate(tx)?;
-    Ok(Some(plan.stock_named))
+    let plan = match plan {
+        NamedPlan::StockNamed(NamedPair {
+            revision,
+            producer,
+            consumer,
+            parameter,
+            slot,
+        }) => StockNamed {
+            revision,
+            producer,
+            consumers: BTreeMap::from([(consumer, NamedBinding { parameter, slot })]),
+        },
+        NamedPlan::StockNamedFanout(plan) => {
+            require(plan.consumers.len() == 2)?;
+            plan
+        }
+    };
+    plan.validate(tx)?;
+    Ok(Some(plan))
 }
 
 pub(super) fn read(tx: &Connection) -> Result<Option<OrdinaryInputBindings>> {

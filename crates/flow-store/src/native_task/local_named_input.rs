@@ -363,6 +363,10 @@ impl LocalNamedConsumer {
         (&self.resolved.codec, &self.resolved.reference)
     }
 
+    pub fn parameter(&self) -> &str {
+        self.input.parameter()
+    }
+
     pub fn expected_completion(
         &self,
         bundle: Option<&ResultBundle>,
@@ -583,20 +587,23 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         require(consumer.output_contract == local_preview::output_contract())?;
         require(super::named_returns::local_shape(contract))?;
-        self.submit_local_named_dependency_bound(producer, contract, consumer, input, None, false)
+        self.submit_local_named_dependencies(producer, contract, &[(consumer, input)], None, false)
     }
 
     #[doc(hidden)]
-    pub fn submit_stock_named_dependency(
+    pub fn submit_stock_named_dependencies(
         &mut self,
         producer: &Invocation,
         contract: &NamedReturnContract,
-        consumer: &Invocation,
-        input: &LocalNamedInput,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
     ) -> Result<()> {
-        require(consumer.output_contract == local_preview::output_contract())?;
+        require(
+            dependencies
+                .iter()
+                .all(|(consumer, _)| consumer.output_contract == local_preview::output_contract()),
+        )?;
         require(super::named_returns::local_shape(contract))?;
-        self.submit_local_named_dependency_bound(producer, contract, consumer, input, None, true)
+        self.submit_local_named_dependencies(producer, contract, dependencies, None, true)
     }
 
     /// Retain a checked named-origin graph in the existing named submission
@@ -610,11 +617,10 @@ impl SqliteTaskStore {
         let (_, _, producer, contract, consumer, input, _) = submission;
         require(super::named_returns::local_shape(contract))?;
         let canonical = super::executable_origin::named_pin(submission)?;
-        self.submit_local_named_dependency_bound(
+        self.submit_local_named_dependencies(
             producer,
             contract,
-            consumer,
-            input,
+            &[(consumer, input)],
             Some((expected, &canonical)),
             false,
         )
@@ -631,11 +637,10 @@ impl SqliteTaskStore {
         let (producer, contract) = origin.producer();
         let (consumer, input) = origin.consumer();
         require(sdk_shape(contract, input.slot()))?;
-        self.submit_local_named_dependency_bound(
+        self.submit_local_named_dependencies(
             producer,
             contract,
-            consumer,
-            input,
+            &[(consumer, input)],
             Some((expected, origin.canonical_bytes())),
             false,
         )
@@ -663,22 +668,26 @@ impl SqliteTaskStore {
     // Callers validate the consumer's completion contract before entering the
     // shared transaction. Here the named input and native edge are the same
     // for both output shapes.
-    fn submit_local_named_dependency_bound(
+    fn submit_local_named_dependencies(
         &mut self,
         producer: &Invocation,
         contract: &NamedReturnContract,
-        consumer: &Invocation,
-        input: &LocalNamedInput,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
         origin: Option<(&Deployment, &[u8])>,
         stock: bool,
     ) -> Result<()> {
-        require(
-            self.deployment.namespace == local_preview::NAMESPACE
-                && producer.id == input.producer
-                && input.matches_edge(consumer)
-                && contract.task() == input.port.owner()
-                && contract.slots().contains_key(input.slot()),
-        )?;
+        require(self.deployment.namespace == local_preview::NAMESPACE)?;
+        let stock_plan = if stock {
+            require(origin.is_none())?;
+            Some(ordinary_inputs::StockNamed::new(
+                &producer.id,
+                dependencies,
+            )?)
+        } else {
+            require(dependencies.len() == 1)?;
+            None
+        };
+        let &(consumer, input) = dependencies.first().ok_or(Rejection::Invalid)?;
         let submit_producer = Self::prepare_bound_submission(
             producer,
             None,
@@ -687,14 +696,25 @@ impl SqliteTaskStore {
             None,
             Some(placement::CompletionPin::NamedPreview(contract)),
         )?;
-        let dependent = Self::prepare_bound_submission(
-            consumer,
-            None,
-            std::slice::from_ref(&input.producer.task),
-            None,
-            None,
-            Some(placement::CompletionPin::NamedConsumer),
-        )?;
+        let dependents = dependencies
+            .iter()
+            .map(|&(consumer, input)| {
+                require(
+                    producer.id == input.producer
+                        && input.matches_edge(consumer)
+                        && contract.task() == input.port.owner()
+                        && contract.slots().contains_key(input.slot()),
+                )?;
+                Self::prepare_bound_submission(
+                    consumer,
+                    None,
+                    std::slice::from_ref(&input.producer.task),
+                    None,
+                    None,
+                    Some(placement::CompletionPin::NamedConsumer),
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
         self.write(|tx, deployment| {
             if let Some((expected, canonical)) = origin {
                 super::executable_origin::require_deployment(deployment, expected)?;
@@ -706,10 +726,12 @@ impl SqliteTaskStore {
             }
             local_preview::require_fresh(tx)?;
             submit_producer(tx, deployment)?;
-            dependent(tx, deployment)?;
-            input.verify_edge_pins(tx, consumer)?;
-            if stock {
-                ordinary_inputs::StockNamed::new(consumer, input).pin(tx)?;
+            for (submit, &(consumer, input)) in dependents.into_iter().zip(dependencies) {
+                submit(tx, deployment)?;
+                input.verify_edge_pins(tx, consumer)?;
+            }
+            if let Some(plan) = stock_plan {
+                plan.pin(tx)?;
             }
             if let Some((_, canonical)) = origin {
                 super::executable_origin::retain(tx, &producer.id, canonical)?;
@@ -732,50 +754,55 @@ impl SqliteTaskStore {
         consumer: &Invocation,
         input: &LocalNamedInput,
     ) -> Result<Vec<local_preview::TaskSnapshot>> {
-        self.verify_named_dependency(producer, contract, consumer, input, false)
+        self.verify_named_dependencies(producer, contract, &[(consumer, input)], false)
     }
 
     #[doc(hidden)]
-    pub fn verify_stock_named_dependency(
+    pub fn verify_stock_named_dependencies(
         &self,
         producer: &Invocation,
         contract: &NamedReturnContract,
-        consumer: &Invocation,
-        input: &LocalNamedInput,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
     ) -> Result<Vec<local_preview::TaskSnapshot>> {
-        self.verify_named_dependency(producer, contract, consumer, input, true)
+        self.verify_named_dependencies(producer, contract, dependencies, true)
     }
 
-    fn verify_named_dependency(
+    fn verify_named_dependencies(
         &self,
         producer: &Invocation,
         contract: &NamedReturnContract,
-        consumer: &Invocation,
-        input: &LocalNamedInput,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
         stock: bool,
     ) -> Result<Vec<local_preview::TaskSnapshot>> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         if stock
             && ordinary_inputs::read_named(&tx)?
-                != Some(ordinary_inputs::StockNamed::new(consumer, input))
+                != Some(ordinary_inputs::StockNamed::new(
+                    &producer.id,
+                    dependencies,
+                )?)
         {
             return Err(Rejection::Conflict.into());
         }
         let (_, snapshot) = Self::read_local_preview(&tx)?;
-        if snapshot.len() != 2
-            || producer.id != input.producer
+        if snapshot.len() != dependencies.len() + 1
             || super::executable_origin::guarded(&tx, &producer.id)?
-            || super::executable_origin::guarded(&tx, &consumer.id)?
             || super::named_returns::read_contract(&tx, &producer.id)?.as_ref() != Some(contract)
-            || contract.task() != input.port.owner()
-            || !contract.slots().contains_key(input.slot())
         {
             return Err(Rejection::Conflict.into());
         }
         super::preview_retry::verify_pins(&tx, producer, &[], None, None)?;
-        input.verify_pins(&tx, consumer)?;
-        input.verify_accepted(&tx, &consumer.id)?;
+        for &(consumer, input) in dependencies {
+            require(
+                producer.id == input.producer
+                    && !super::executable_origin::guarded(&tx, &consumer.id)?
+                    && contract.task() == input.port.owner()
+                    && contract.slots().contains_key(input.slot()),
+            )?;
+            input.verify_pins(&tx, consumer)?;
+            input.verify_accepted(&tx, &consumer.id)?;
+        }
         tx.commit()?;
         Ok(snapshot)
     }
