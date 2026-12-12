@@ -2,9 +2,10 @@
 
 Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
-targets and bounded local artifacts. Settled configured JSON graphs support
-passive copy and validation on SQLite and passive validation of an offline
-dump/load on local PostgreSQL. Settled unconfigured linked JSON also supports
+targets and bounded local artifacts. Settled configured JSON and trusted
+pickle graphs support passive copy and validation on SQLite. Configured JSON
+also supports passive validation of an offline dump/load on local PostgreSQL.
+Settled unconfigured linked JSON also supports
 passive PostgreSQL validation. Settled scalar checkpoints support inactive
 copies under fresh incarnations on both stores. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
@@ -75,9 +76,10 @@ flow recovery-activate --db recovered.sqlite --expect-incarnation "$old"
 flow recovery-status --db recovered.sqlite
 ```
 
-### Passive copy of configured SQLite JSON
+### Passive copy of configured SQLite objects
 
-For a stock Python graph with configured placement and built-in JSON v1,
+For an ordinary Python or YAML graph with configured placement and built-in
+JSON v1 or explicitly trusted pickle v1,
 each invocation must have a terminal accepted receipt or a native
 cancellation before dispatch (epoch zero, with no attempt or receipt).
 Stop the runner before fencing the source. A live or uncertain attempt,
@@ -96,11 +98,14 @@ flow recovery-validate --db retained.sqlite --expect-incarnation "$old" \
 flow inspect --db retained.sqlite
 ```
 
-Status and deactivation validate metadata without the CAS. Copy and validation
-check accepted JSON bytes against the pinned codec and artifact references.
-A missing or corrupt object prevents publication. The copied database retains
-the original incarnation and placement history and stays inactive;
-`recovery-activate` refuses it. The CAS is retained separately.
+Status, deactivation and `inspect` use retained metadata without the CAS. Copy
+and validation verify accepted bytes against the retained codec descriptors
+and exact artifact references. Authoring files and Python decoder packages are
+not needed: recovery does not import task code or decode objects. A missing,
+corrupt, or substituted object prevents publication or validation. The copied
+database retains the original incarnation, receipts, and placement history and
+stays inactive. It grants no activation or resume authority. Keep the original
+CAS separately; the copy contains only SQLite metadata.
 
 ## PostgreSQL
 
@@ -291,6 +296,7 @@ Run both journeys with the CPython version matching the wheel:
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_recovery.py /absolute/path/to/preview.whl --postgres
 python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl

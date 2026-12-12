@@ -1,6 +1,6 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
 //! passive-only copy and validation for bounded ordered sensor, checked
-//! materialization and configured JSON history.
+//! materialization and configured built-in object history.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -17,7 +17,7 @@ use flow_model::artifact_ref::ArtifactRef;
 use std::{io, time::Instant};
 
 mod checkpoint_history;
-mod placed_json;
+mod placed_objects;
 
 impl SqliteTaskStore {
     /// Read the current attached authority and active flag for a supported
@@ -182,7 +182,7 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<Ar
         return Ok(Vec::new());
     }
     if let Some((installed, head)) = super::preview_placement::mode(conn)? {
-        return placed_json::validate(conn, deployment, &installed, head);
+        return placed_objects::validate(conn, deployment, &installed, head);
     }
     if predecessors::object_graph(conn)? {
         return Err(Rejection::Conflict.into());

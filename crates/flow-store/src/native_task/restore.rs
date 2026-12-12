@@ -297,9 +297,9 @@ pub(super) fn validate_checked_capture_preview_history(
     validate_history_at(conn, None, Some(check), None, false)
 }
 
-/// The passive placed-JSON path has already checked the ordinary preview
+/// The passive placed-object path has already checked the ordinary preview
 /// projection and its historical admissions. Generic restore still refuses it.
-pub(super) fn validate_placed_json_history(
+pub(super) fn validate_placed_object_history(
     conn: &Connection,
     plan: &ordinary_object::RetainedPlan,
 ) -> Result<()> {
@@ -316,7 +316,7 @@ fn validate_history_at(
     conn: &Connection,
     ordered: Option<&Deployment>,
     check: Option<&InvocationId>,
-    placed_json: Option<&ordinary_object::RetainedPlan>,
+    placed_objects: Option<&ordinary_object::RetainedPlan>,
     checkpoint_preview: bool,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
@@ -325,7 +325,7 @@ fn validate_history_at(
     }
     if (ordered.is_none() && super::ordered_consumption::present(conn)?)
         || super::executable_origin::present(conn)?
-        || (placed_json.is_none() && predecessors::object_graph(conn)?)
+        || (placed_objects.is_none() && predecessors::object_graph(conn)?)
     {
         return Err(Rejection::Conflict.into());
     }
@@ -381,7 +381,7 @@ fn validate_history_at(
     if checkpoint_preview {
         // The checkpoint projection already checked ordinary inputs, attempt
         // prefix and results; generic retry recovery does not consume deferrals.
-    } else if let Some(plan) = placed_json {
+    } else if let Some(plan) = placed_objects {
         super::preview_retry::validate_history(conn, &namespace, Some(plan))?;
     } else if predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {

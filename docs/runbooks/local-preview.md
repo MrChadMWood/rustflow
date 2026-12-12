@@ -267,6 +267,8 @@ in a command uses its invoking Python environment; placement does not certify
 packages or make a pickle safe to decode. A missing class or failing decoder
 records a `decode` failure before the consumer body runs. PostgreSQL and
 `artifact-restore` on this route remain JSON-only.
+Settled configured SQLite objects, including pickle, support
+[passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
 
 Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, custom codecs, prospective object `explain`, linked execution, or shared storage.

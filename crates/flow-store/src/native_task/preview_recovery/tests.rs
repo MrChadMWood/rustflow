@@ -43,11 +43,14 @@ fn claim(store: &mut SqliteTaskStore, task: &Invocation, worker: &str) -> Fence 
 }
 
 #[test]
-fn configured_json_copy_requires_terminal_receipts_and_grants_no_native_authority() {
+fn configured_object_copy_requires_terminal_receipts_and_grants_no_native_authority() {
     use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
     use flow_model::ordinary_object::{CodecId, ObjectCodec, ObjectPlan};
 
-    for settled in [false, true] {
+    for (codec, settled) in [CodecId::Json, CodecId::Pickle]
+        .into_iter()
+        .flat_map(|codec| [false, true].map(|settled| (codec, settled)))
+    {
         let scratch = Scratch::new("preview-recovery-placed");
         let source = scratch.path().join("source");
         let target = scratch.path().join("target");
@@ -59,7 +62,7 @@ fn configured_json_copy_requires_terminal_receipts_and_grants_no_native_authorit
             outputs: BTreeMap::from([(
                 "load".into(),
                 ObjectCodec {
-                    id: CodecId::Json,
+                    id: codec,
                     version: 1,
                     max_bytes: 1024,
                     module: None,

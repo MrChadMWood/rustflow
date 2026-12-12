@@ -223,8 +223,8 @@ policy, failure history, and eligibility timestamp. New attempts use current
 placement; an already admitted attempt can still record its classified failure
 through its original fence. Configured PostgreSQL JSON supports only a single
 fixed-delay retry; configured SQLite JSON also supports extended policies.
-Settled SQLite JSON placement supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-json).
+Settled SQLite JSON and trusted pickle placement support
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
 [Source-free per-task cancellation](ordinary-cancel.md#configured-built-in-json-tasks)
 also applies to configured JSON on SQLite and dedicated local PostgreSQL;
 replacement preserves the cancellation.

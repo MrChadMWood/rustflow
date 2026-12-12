@@ -896,10 +896,10 @@ bytes. Recovery does not copy or modify the CAS. Status and deactivation check
 metadata without requiring artifact availability. The generic native restore
 APIs retain their existing metadata-only contract.
 
-#### Passive recovery of configured SQLite JSON
+#### Passive recovery of configured SQLite objects
 
 The stock local preview recovery commands can fence, copy, and validate a
-configured built-in JSON v1 graph when every invocation has a terminal
+configured built-in JSON v1 or trusted pickle v1 graph when every invocation has a terminal
 receipt or a native pre-dispatch cancellation at epoch zero with no attempt
 or receipt. They preserve the installed graph, canonical codec map, original
 incarnation, receipts, cancellation, and settled retry records. Validation uses each
@@ -909,9 +909,9 @@ the current placement head does not stand in for past admission.
 Queued work, waiting retries, live dispatches, and unresolved holds are
 outside this cut. Copy and validation stream-verify every retained object
 against the original CAS reference before accepting the inactive metadata.
-The CAS is neither copied nor changed. Both generic native restore and fresh
+There is no decoder or package loading in this path. Both generic native restore and fresh
 activation refuse these configured workspaces. See
-[passive copy of configured SQLite JSON](../../runbooks/ordinary-recovery.md#passive-copy-of-configured-sqlite-json).
+[passive copy of configured SQLite objects](../../runbooks/ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
 
 #### Settled scheduled captures (native Linux SQLite)
 

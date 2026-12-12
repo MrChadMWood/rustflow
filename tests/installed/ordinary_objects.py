@@ -912,6 +912,14 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
         with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
             epochs = conn.execute("SELECT task, epoch FROM invocation ORDER BY task").fetchall()
         require(epochs == [("consumer", 0), ("producer", 1)], "wrong retained epochs")
+    if codec == "pickle":
+        authority, *_ = facts(case.db)
+        require_placed_refusal(
+            case, "pending pickle work is not settled",
+            [case.flow, "recovery-deactivate", *target, "--expect-incarnation", authority["incarnation"]],
+            b"local recovery could not be confirmed",
+        )
+        require(placed_native_facts(case, postgres) == before, "pending recovery changed native evidence")
     case.bodies(consumed=False)
 
     next_policy = offline | {
@@ -981,6 +989,122 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
             "replacement changed the original attempt or used an unexpected consumer fence")
     require(len(receipts) == 2 and receipts[1] == before[3][0], "producer receipt changed")
     case.bodies(consumed=missing_model is None)
+    return finished, blob, policy_file
+
+
+def check_passive_placed_pickle_copy(case, report, blob, policy, package):
+    identity, *_ = facts(case.db)
+    active = {"version": 1, **identity, "active": True}
+    inactive = {**active, "active": False}
+    target = case.cwd / "retained.sqlite"
+    exact = blob.read_bytes()
+    probes = case.probes()
+
+    def recover(operation, db=case.db, *, cas=False, destination=None, refused=False):
+        argv = [case.flow, f"recovery-{operation}", "--db", db]
+        if operation != "status":
+            argv.extend(("--expect-incarnation", identity["incarnation"]))
+        if cas:
+            argv.extend(("--artifact-root", case.cas))
+        if destination is not None:
+            argv.extend(("--target-db", destination))
+        if refused:
+            require_placed_refusal(case, f"refuse recovery {operation}", argv,
+                                   b"local recovery could not be confirmed")
+            if destination is not None:
+                require(not destination.exists(), "refused recovery published a copy")
+            return None
+        return case.invoke(f"passive pickle {operation}", argv)
+
+    def dump(db):
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            return tuple(conn.iterdump())
+
+    authors = [case.source, policy]
+    if isinstance(case, YamlCase):
+        authors.extend((case.manifest, case.decorated))
+    authoring = {path: path.read_bytes() for path in authors}
+    for path in authors:
+        path.unlink()
+    hidden_package = package.with_name(package.name + "-unavailable")
+    package.rename(hidden_package)
+    try:
+        command("verify installed pickle class package is absent",
+                [case.python, "-I", "-c", f"from importlib.util import find_spec; assert find_spec({PROJECT!r}) is None"],
+                case.cwd, case.env)
+        require(recover("status") == active, "unexpected original authority")
+        recover("copy", cas=True, destination=target, refused=True)
+        require(recover("deactivate") == inactive, "settled source was not fenced")
+        retained = dump(case.db)
+        before = db_snapshot(case.db, ignore_empty_wal=True)
+        recover("copy", destination=target, refused=True)
+
+        hidden_blob = case.cwd / "original-pickle"
+        blob.rename(hidden_blob)
+        try:
+            recover("copy", cas=True, destination=target, refused=True)
+            require(exact.count(b"original") == 1, "missing crossed pickle fixture value")
+            crossed = exact.replace(b"original", b"crossed!")
+            blob.write_bytes(crossed)
+            blob.chmod(0o400)
+            recover("copy", cas=True, destination=target, refused=True)
+            recover("validate", cas=True, refused=True)
+            require(blob.read_bytes() == crossed, "recovery changed crossed bytes")
+        finally:
+            hidden_blob.replace(blob)
+
+        require(recover("copy", cas=True, destination=target) == inactive, "copy lost inactive authority")
+        require(dump(target) == retained, "copy changed exact codec, receipt or admission history")
+        copied = db_snapshot(target, ignore_empty_wal=True)
+        require(recover("validate", target, cas=True) == inactive, "exact inactive copy did not validate")
+        recover("activate", target, cas=True, refused=True)
+
+        crossed_db = case.cwd / "crossed-admission.sqlite"
+        with (closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as reader,
+              closing(sqlite3.connect(crossed_db)) as damaged):
+            reader.backup(damaged)
+            damaged.execute("PRAGMA journal_mode=WAL")
+            with damaged:
+                require(damaged.execute(
+                    "UPDATE attempt SET placement_revision=2 WHERE task='producer' AND placement_revision=1"
+                ).rowcount == 1, "fixture did not cross the original producer admission")
+        crossed_before = db_snapshot(crossed_db, ignore_empty_wal=True)
+        recover("validate", crossed_db, cas=True, refused=True)
+        recover("copy", crossed_db, cas=True, destination=case.cwd / "crossed-copy.sqlite", refused=True)
+        require(db_snapshot(crossed_db, ignore_empty_wal=True) == crossed_before,
+                "refusal changed damaged history")
+
+        hidden_cas = case.cwd / "unavailable-cas"
+        case.cas.rename(hidden_cas)
+        try:
+            recover("validate", target, refused=True)
+            for db in (case.db, target):
+                require(recover("status", db) == inactive, "passive authority changed")
+                require(case.invoke("source-, package- and CAS-free inspect",
+                                    [case.flow, "inspect", "--db", db]) == report,
+                        "passive inspect changed the producer or replacement receipt")
+            require(not case.cas.exists(), "passive inspect recreated the CAS")
+        finally:
+            hidden_cas.rename(case.cas)
+    finally:
+        hidden_package.rename(package)
+        for path, value in authoring.items():
+            path.write_bytes(value)
+
+    replacement = json.loads(policy.read_bytes()) | {"expected_revision": report["placement_revision"]}
+    policy.write_text(json.dumps(replacement), encoding="utf-8")
+    for db in (case.db, target):
+        require_placed_refusal(
+            case, "inactive pickle resume",
+            [case.flow, "resume", *case.authoring, "--db", db, "--placement", policy, "--artifact-root", case.cas],
+            b"could not confirm placement activation",
+        )
+    require(db_snapshot(case.db, ignore_empty_wal=True) == before
+            and db_snapshot(target, ignore_empty_wal=True) == copied,
+            "passive recovery or refused execution changed retained database state")
+    require(blob.read_bytes() == exact and case.probes() == probes,
+            "recovery changed CAS bytes or loaded the object package")
+    case.bodies(consumed=True)
 
 
 def check_failed_output(case, stage, *, collision=None):
@@ -1075,19 +1199,18 @@ def check_journey(root, flow, python, env):
     check_offline_placed_object(YamlCase(
         root / "placed-offline-yaml", flow, python, env, "json", JSON_PRODUCE, JSON_CONSUME,
     ))
-    check_offline_placed_object(
-        case("placed-offline-pickle", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME), codec="pickle",
-    )
-    check_offline_placed_object(YamlCase(
-        root / "placed-offline-pickle-yaml", flow, python, env, "pickle", PICKLE_PRODUCE, PICKLE_CONSUME,
-    ), codec="pickle")
     purelib = command(
         "locate isolated installed fixture", [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
         root, env,
     ).strip()
+    package = Path(purelib) / PROJECT
+    for name, authoring in (("placed-offline-pickle", Case), ("placed-offline-pickle-yaml", YamlCase)):
+        placed = authoring(root / name, flow, python, env, "pickle", PICKLE_PRODUCE, PICKLE_CONSUME)
+        report, blob, policy = check_offline_placed_object(placed, codec="pickle")
+        check_passive_placed_pickle_copy(placed, report, blob, policy, package)
     check_offline_placed_object(
         case("placed-offline-pickle-missing-class", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME),
-        codec="pickle", missing_model=Path(purelib) / PROJECT / "model.py",
+        codec="pickle", missing_model=package / "model.py",
     )
 
     cases = [
