@@ -3,11 +3,10 @@
 use super::{CommandError, Receipt, Rejection, Result, SqliteTaskStore, materialization, require};
 use crate::{
     capture_prefix::{
-        Attestation, CAPTURE_REFERENCE, CaptureReference, LIMIT, NOT_BOUND, Policy, Snapshot,
-        capture_at, commitment, decode, encode, observe_attested,
+        Attestation, CAPTURE_REFERENCE, CaptureReference, LIMIT, MAX_UNIX_SECOND, NOT_BOUND,
+        Policy, Snapshot, capture_at, commitment, decode, encode, observe_attested,
     },
     native_artifacts::LocalArtifacts,
-    workspace::freshness::MAX_UNIX_SECOND,
 };
 use flow_model::{
     Error,

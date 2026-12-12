@@ -1,5 +1,4 @@
 //! Exact one-row source projection and independently pinned event-time testimony.
-use crate::workspace::freshness::{Claim, MAX_UNIX_SECOND, assess_prefix, unknown};
 use flow_model::{
     Error,
     check::CheckSubject,
@@ -19,8 +18,42 @@ pub(crate) const CAPTURE_REFERENCE: &str = "rustflow.native-capture-source-evide
 pub(crate) const POLICY: &str = "rustflow.native-pinned-prefix-unix-seconds.v1";
 pub(crate) const ACCEPTED_CLOSURE: &str = "rustflow.native-freshness-accepted-closure.v1";
 pub(crate) const LIMIT: usize = 4096;
+pub(crate) const MAX_UNIX_SECOND: u64 = 253_402_300_799;
 pub(crate) const INVALID: Error = Error("INVALID_FRESHNESS_OPERAND");
 pub(crate) const NOT_BOUND: Error = Error("FRESHNESS_OPERAND_NOT_BOUND");
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Claim<'a> {
+    pub(crate) snapshot: &'a str,
+    pub(crate) coordinate: &'a str,
+    pub(crate) observed_at: u64,
+    pub(crate) complete_before: u64,
+}
+
+pub(crate) fn unknown(reason: &str) -> Value {
+    object!({"status":"UNKNOWN","reason":reason})
+}
+
+// Callers must bind the claim and policy to the accepted subject first.
+pub(crate) fn assess_prefix(
+    claim: &Claim<'_>,
+    required_complete_before: u64,
+    expires_at: u64,
+    evaluated_at: u64,
+) -> Result<(&'static str, bool), &'static str> {
+    if evaluated_at < claim.observed_at || claim.observed_at >= expires_at {
+        return Err("OBSERVATION_OUTSIDE_EVALUATION_WINDOW");
+    }
+    let reaches_horizon = claim.complete_before >= required_complete_before;
+    let status = if evaluated_at >= expires_at {
+        "EXPIRED"
+    } else if reaches_horizon {
+        "FRESH"
+    } else {
+        "SHORT"
+    };
+    Ok((status, reaches_horizon))
+}
 
 pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
     canonical(

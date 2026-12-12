@@ -1,11 +1,11 @@
 //! One genesis-authorized source-prefix testimony. Not an execution or acceptance gate.
 use super::*;
+use crate::capture_prefix::{Claim, MAX_UNIX_SECOND, assess_prefix, unknown};
 use flow_model::{asset, release::AssetCoordinate};
 use serde::Deserialize;
 
 const RULE: &str = "PINNED_SOURCE_PREFIX_V1";
 const MARKER: &str = "SOURCE_PREFIX_COMPLETE_V1";
-pub(crate) const MAX_UNIX_SECOND: u64 = 253_402_300_799;
 
 pub(super) fn verify_initialization(
     c: &Connection,
@@ -128,14 +128,6 @@ fn valid_snapshot(id: &str) -> bool {
 
 // Ordinary Python returns a JSON envelope. Inspect only its bounded marker,
 // never scan rows or decode a second unbounded representation of the data.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Claim<'a> {
-    pub(crate) snapshot: &'a str,
-    pub(crate) coordinate: &'a str,
-    pub(crate) observed_at: u64,
-    pub(crate) complete_before: u64,
-}
-
 fn claim(value: &Value) -> Result<Option<Claim<'_>>, &'static str> {
     let bad = "INVALID_SOURCE_MARKER";
     let entries = &value["entries"];
@@ -191,32 +183,6 @@ fn committed(value: &Value) -> Result<i64, Error> {
         .as_str()
         .and_then(|s| s.parse().ok())
         .ok_or(Error("CORRUPT_STORE"))
-}
-
-pub(crate) fn unknown(reason: &str) -> Value {
-    object!({"status":"UNKNOWN","reason":reason})
-}
-
-// Shared fixed-horizon rule; callers must bind the claim and policy to the
-// accepted subject before evaluating. Not an interpretation of store clocks.
-pub(crate) fn assess_prefix(
-    claim: &Claim<'_>,
-    required_complete_before: u64,
-    expires_at: u64,
-    evaluated_at: u64,
-) -> Result<(&'static str, bool), &'static str> {
-    if evaluated_at < claim.observed_at || claim.observed_at >= expires_at {
-        return Err("OBSERVATION_OUTSIDE_EVALUATION_WINDOW");
-    }
-    let reaches_horizon = claim.complete_before >= required_complete_before;
-    let status = if evaluated_at >= expires_at {
-        "EXPIRED"
-    } else if reaches_horizon {
-        "FRESH"
-    } else {
-        "SHORT"
-    };
-    Ok((status, reaches_horizon))
 }
 
 impl Snapshot<'_> {
