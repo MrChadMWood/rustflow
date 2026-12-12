@@ -941,9 +941,10 @@ accept new work. Keep the original database inactive; native authority is
 local to each file, and deactivation does not stop a process or fence an
 independent copy. The installed [scheduled capture recovery
 route](../../runbooks/local-preview.md#restore-a-settled-scheduled-capture-workspace)
-shares the inactive snapshot and activation logic. It restricts the workspace
-to accepted stock scheduled captures, and copy, validation, and activation
-verify every retained landing reference against the workspace CAS.
+shares the inactive snapshot and activation logic. The source-only route
+retains accepted stock scheduled captures and validated terminal cancellations.
+Copy, validation, and activation verify every retained landing reference
+against the workspace CAS.
 
 The source-only workspace can also retain one [owner-approved scheduled
 landing check](../local-exact-text-check.md#scheduled-capture-evaluation-boundary).
