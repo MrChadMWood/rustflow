@@ -474,7 +474,9 @@ impl Args {
             return Err(Error::Usage);
         }
         if expected_incarnation.is_some()
-            && (!matches!(backend, Backend::Postgres) || artifact_root.is_none() || stop_after_attempt)
+            && (!matches!(backend, Backend::Postgres)
+                || artifact_root.is_none()
+                || stop_after_attempt)
         {
             return Err(Error::Usage);
         }

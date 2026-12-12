@@ -418,6 +418,7 @@ JOURNEYS = (
                     "postgres_preview",
                 ),
             ),
+            journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
             journey("ordinary_postgres_deferral", "--yaml", name="yaml-postgres-checkpoint"),
@@ -788,10 +789,13 @@ class Gate:
                 )
             run_case(restored, restored_db)
 
-    def installed(self, interpreter, lane, wheel):
+    def installed(self, interpreter, lane, wheel, wheel_digest):
         def run(spec):
             script, *args = spec.args
-            if "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
+            if script == "ordinary_postgres_preprovision.py":
+                # This journey is pinned to the measured stock 16.4 fixture.
+                args.extend(("--wheel-sha256", wheel_digest))
+            elif "--postgres" in args or script.startswith(("ordinary_postgres_", "postgres_preview.")):
                 args.extend(("--image", self.args.pg_image))
             log = lane / f"{spec.name}.log"
             try:
@@ -913,7 +917,7 @@ class Gate:
         try:
             with timed(f"{lane.name}/installed"):
                 require(
-                    self.installed(interpreter, lane, wheel),
+                    self.installed(interpreter, lane, wheel, expected[0][1]),
                     f"installed journeys failed for {lane.name}",
                 )
                 self.installed_schedule_timer(interpreter, lane, wheel)

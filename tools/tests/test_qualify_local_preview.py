@@ -145,7 +145,7 @@ class QualificationTests(unittest.TestCase):
                 lane = self.root / f"python{minor}"
                 wheel = lane / f"preview-cp{minor.replace('.', '')}.whl"
                 with patch.object(self.gate, "command") as command:
-                    self.assertTrue(self.gate.installed(interpreter, lane, wheel))
+                    self.assertTrue(self.gate.installed(interpreter, lane, wheel, self.cut))
                 self.assertEqual(
                     [call.args for call in command.call_args_list
                      if call.args[0][4].name == spec.args[0]],
@@ -197,7 +197,7 @@ class QualificationTests(unittest.TestCase):
         lane = self.root / "postgres-scalar"
         wheel = lane / "preview.whl"
         with patch.object(self.gate, "command") as command:
-            self.assertTrue(self.gate.installed("/mock/python3.14", lane, wheel))
+            self.assertTrue(self.gate.installed("/mock/python3.14", lane, wheel, self.cut))
         self.assertEqual(
             [call.args for call in command.call_args_list
              if call.args[0][4].name == spec.args[0] and "--renewal" in call.args[0]],
@@ -326,7 +326,7 @@ class QualificationTests(unittest.TestCase):
         with patch.object(
             self.gate, "command", side_effect=subprocess.CalledProcessError(7, "mock")
         ) as command:
-            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel"))
+            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel", self.cut))
             self.assertEqual(command.call_count, 1)
             self.assertEqual(command.call_args.args[0][4].name, "ordinary_deadline.py")
 
@@ -347,7 +347,7 @@ class QualificationTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(8, "mock")
 
         with patch.object(self.gate, "command", side_effect=fake) as command:
-            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel"))
+            self.assertFalse(self.gate.installed("mock-cpython", self.root, "wheel", self.cut))
         self.assertEqual(command.call_count, sum(len(checks) for _, checks in qualify.JOURNEYS))
 
     def test_parallel_python_lanes_isolate_scratch_and_join_before_workspace(self):
@@ -435,8 +435,9 @@ class QualificationTests(unittest.TestCase):
             )
 
     def test_hashes_retained_and_rechecked_on_installed_failure(self):
-        def mutate(interpreter, lane, wheel):
+        def mutate(interpreter, lane, wheel, wheel_digest):
             self.assertEqual(len((lane / "SHA256SUMS").read_text().splitlines()), 2)
+            self.assertEqual(qualify.sha256(wheel), wheel_digest)
             wheel.write_bytes(b"tampered")
             return False
 

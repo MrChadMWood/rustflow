@@ -133,6 +133,10 @@ after a lost reply, ordinary catch-up and scheduled empty capture. These
 journeys use the wheel's timer SDK and native queue with a fixture-supplied
 clock sample.
 
+The PostgreSQL pre-provisioning journey uses the pinned stock 16.4 fixture
+on both wheel lanes, including concurrent first launch and original receipt
+recovery. It records one same-DAG timing pair without making latency a gate.
+
 For exact-wheel local H/I/J, add
 `--local-hij-browser /absolute/path/to/python3.14-with-playwright`. After the
 maintained matrix passes, the gate builds the ordered fixture and its native
