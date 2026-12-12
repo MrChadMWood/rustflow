@@ -134,7 +134,8 @@ maintained matrix passes, the gate builds the ordered fixture and its native
 sidecar from the same cut, reinstalls both wheels offline, and checks their
 original hashes before and after. It exercises independently scoped consumers,
 stock backfill, daily policy, lost replies, inactive restore, and stopped
-GET-only browsing. The same wheels also verify original PostgreSQL archive
+GET-only browsing of separate hold and confirmation evidence for two destinations.
+The same wheels also verify original PostgreSQL archive
 acknowledgements and stopped catalog evidence; the 3.14 lane includes exact
 configured input ancestry. This option needs mapped Linux user namespaces,
 Chromium provisioned for Playwright and the cached `postgres:16.4` fixture
