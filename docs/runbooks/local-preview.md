@@ -1987,6 +1987,22 @@ revision. The output gives each task's attempt, commit and outcome digest.
 the query does not traverse their ancestry. Separate named inputs can point
 to the same upstream task.
 
+For the [stock SQLite named pair](#pass-one-slot-from-two-named-json-outputs-on-sqlite)
+authored in Python or YAML, select the **consumer's exact successful attempt**
+on the original deployment. The graph contains the original consumer and
+producer attempt, commit, and outcome identifiers. Its one edge names the
+consumer parameter in `input` and the producer slot in `upstream_slot`:
+
+```json
+{"consumer":"consumer","input":"payload","upstream":"producer","upstream_slot":"values"}
+```
+
+The reader checks the sealed slot binding against the consumer's retained
+receipt link. It works after exact resume or slot repair with both authoring
+files and the CAS offline. This named edge is available in the command's
+JSON response; the static ancestry export uses its configured PostgreSQL
+selection.
+
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
 and managed JSON results. It covers configured trusted pickle on SQLite,

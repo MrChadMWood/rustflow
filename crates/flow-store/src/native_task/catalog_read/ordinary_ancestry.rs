@@ -3,6 +3,7 @@
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
 use local_preview::{NAMESPACE, OrdinaryInputBindings, PreviewRerun, RUN, TaskSnapshot, TaskState};
+use ordinary_inputs::StockNamed;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -55,6 +56,14 @@ struct DataEdge {
     upstream: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream_scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_slot: Option<String>,
+}
+
+enum GraphScope<'a> {
+    SameRun,
+    Linked(&'a PreviewRerun),
+    Named(&'a StockNamed),
 }
 
 impl SqliteTaskStore {
@@ -77,12 +86,11 @@ impl SqliteTaskStore {
             (link.is_some() || head.is_some() || preview_retry::unconfigured_route(&tx)?)
                 && !predecessors::control_graph(&tx)?
                 && !predecessors::deadline_graph(&tx)?
-                && !local_preview::loss_recovery_graph(&tx)?
-                && !named_returns::local_graph(&tx)?,
+                && !local_preview::loss_recovery_graph(&tx)?,
         )?;
         let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
-        let ancestry = match &link {
-            Some(link) => {
+        let ancestry = match (&link, &read.stock_named) {
+            (Some(link), None) => {
                 // Body repair preserves the named inputs and predecessor split.
                 // Use the map sealed into the linked revision, including for repairs.
                 require(read.inputs.is_none())?;
@@ -92,24 +100,47 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     link,
-                    |id| accepted(&tx, &self.deployment, id, None),
+                    |id| accepted(&tx, &self.deployment, id, None, None),
                 )?
             }
-            None => {
+            (None, named) => {
                 let root = InvocationId {
                     run: RUN.into(),
                     revision: read.revision.ok_or(Rejection::Conflict)?,
                     task: task.into(),
                 };
-                OrdinaryAncestry::project(
-                    &self.deployment,
-                    root,
-                    attempt,
-                    &read.tasks,
-                    read.inputs.as_ref().ok_or(Rejection::Conflict)?,
-                    |id| accepted(&tx, &self.deployment, id, head),
-                )?
+                if let Some(named) = named {
+                    require(head.is_none() && task == named.consumer)?;
+                    // The stock snapshot checked the immutable slot pin and
+                    // the exact consumer link against the original receipt.
+                    let bindings = BTreeMap::from([
+                        (named.producer.clone(), BTreeMap::new()),
+                        (
+                            named.consumer.clone(),
+                            BTreeMap::from([(named.parameter.clone(), named.producer.clone())]),
+                        ),
+                    ]);
+                    OrdinaryAncestry::project_cut(
+                        &self.deployment,
+                        root,
+                        attempt,
+                        &read.tasks,
+                        &bindings,
+                        GraphScope::Named(named),
+                        |id| accepted(&tx, &self.deployment, id, None, Some(named)),
+                    )?
+                } else {
+                    OrdinaryAncestry::project(
+                        &self.deployment,
+                        root,
+                        attempt,
+                        &read.tasks,
+                        read.inputs.as_ref().ok_or(Rejection::Conflict)?,
+                        |id| accepted(&tx, &self.deployment, id, head, None),
+                    )?
+                }
             }
+            (Some(_), Some(_)) => return Err(Rejection::Conflict.into()),
         };
         tx.commit()?;
         Ok(ancestry)
@@ -130,7 +161,15 @@ impl OrdinaryAncestry {
         bindings: &OrdinaryInputBindings,
         accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
-        Self::project_cut(deployment, root, attempt, tasks, bindings, None, accepted)
+        Self::project_cut(
+            deployment,
+            root,
+            attempt,
+            tasks,
+            bindings,
+            GraphScope::SameRun,
+            accepted,
+        )
     }
 
     /// Project the exact target receipts and stop at the direct parent
@@ -157,7 +196,7 @@ impl OrdinaryAncestry {
             attempt,
             tasks,
             &inputs.bindings,
-            Some(link),
+            GraphScope::Linked(link),
             accepted,
         )
     }
@@ -168,9 +207,14 @@ impl OrdinaryAncestry {
         attempt: &str,
         tasks: &[TaskSnapshot],
         bindings: &OrdinaryInputBindings,
-        link: Option<&PreviewRerun>,
+        scope: GraphScope<'_>,
         mut accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
     ) -> std::result::Result<Self, E> {
+        let (link, named) = match scope {
+            GraphScope::SameRun => (None, None),
+            GraphScope::Linked(link) => (Some(link), None),
+            GraphScope::Named(named) => (None, Some(named)),
+        };
         let tasks: BTreeMap<_, _> = tasks.iter().map(|row| (row.name.as_str(), row)).collect();
         let linked_tasks: BTreeMap<_, _> = link
             .iter()
@@ -191,7 +235,7 @@ impl OrdinaryAncestry {
                 task: name.into(),
                 ..root.clone()
             };
-            if !succeeded(row) {
+            if !succeeded(row, named) {
                 return Err(Rejection::Conflict.into());
             }
             let completion = accepted(&id)?;
@@ -214,7 +258,10 @@ impl OrdinaryAncestry {
             for parent in &row.predecessors {
                 // Admission required success of this exact same-revision key.
                 // The unique, immutable accepted receipt cannot be superseded.
-                if !tasks.get(parent.as_str()).is_some_and(|row| succeeded(row)) {
+                if !tasks
+                    .get(parent.as_str())
+                    .is_some_and(|row| succeeded(row, named))
+                {
                     return Err(Rejection::Conflict.into());
                 }
                 if !supplied.contains(parent) {
@@ -253,6 +300,7 @@ impl OrdinaryAncestry {
                             "target"
                         }
                     }),
+                    upstream_slot: named.map(|plan| plan.slot.clone()),
                 });
             }
             nodes.push(OrdinaryNode {
@@ -285,7 +333,15 @@ impl OrdinaryAncestry {
     }
 }
 
-fn succeeded(row: &TaskSnapshot) -> bool {
+fn succeeded(row: &TaskSnapshot, named: Option<&StockNamed>) -> bool {
+    if let Some(plan) = named {
+        return if row.name == plan.producer {
+            matches!(row.state, TaskState::StockNamedSucceeded { .. })
+        } else {
+            row.name == plan.consumer
+                && matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
+        };
+    }
     matches!(
         row.state,
         TaskState::Succeeded { .. } | TaskState::ObjectSucceeded { .. }
@@ -297,7 +353,10 @@ fn accepted(
     deployment: &Deployment,
     id: &InvocationId,
     head: Option<i64>,
+    named: Option<&StockNamed>,
 ) -> Result<Completion> {
+    let named_producer = named.is_some_and(|plan| plan.is_producer(id));
+    let named_consumer = named.is_some() && !named_producer;
     let commit: String = tx
         .query_row(
             "SELECT a.commit_id
@@ -308,10 +367,20 @@ fn accepted(
                AND i.state = 'accepted' AND t.state = 'accepted'
                 AND (a.epoch = 1 OR ?4) AND a.succeeded = 1 AND a.bundled = 1
                AND a.captured = 0 AND a.consumption IS NULL AND a.reconciled = 0
-               AND a.named_input IS NULL AND a.named_bundle = 0
+               AND (a.named_input IS NOT NULL) = ?5 AND a.named_bundle = ?6
+               AND (NOT (?5 OR ?6) OR (a.commit_id = 'local:' || t.id
+                   AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+                   AND t.named_input IS NULL AND t.deadline > 0))
                AND a.cutoff_accepted_at_ms IS NULL
                AND i.origin_required = 0 AND i.executable_origin IS NULL",
-            params![id.run, id.revision, id.task, head.is_some()],
+            params![
+                id.run,
+                id.revision,
+                id.task,
+                head.is_some(),
+                named_consumer,
+                named_producer
+            ],
             |r| r.get(0),
         )
         .optional()?

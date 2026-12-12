@@ -30,10 +30,10 @@ struct Plan<T> {
 #[serde(deny_unknown_fields)]
 pub(super) struct StockNamed {
     revision: String,
-    producer: String,
-    consumer: String,
-    parameter: String,
-    slot: String,
+    pub(super) producer: String,
+    pub(super) consumer: String,
+    pub(super) parameter: String,
+    pub(super) slot: String,
 }
 
 #[derive(Serialize, Deserialize)]

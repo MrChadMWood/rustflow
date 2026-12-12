@@ -155,6 +155,7 @@ pub(super) struct PreviewRead {
     pub tasks: Vec<TaskSnapshot>,
     deferred: bool,
     pub inputs: Option<OrdinaryInputBindings>,
+    pub(super) stock_named: Option<super::ordinary_inputs::StockNamed>,
 }
 
 #[doc(hidden)]
@@ -353,7 +354,11 @@ impl SqliteTaskStore {
         let deadlines = predecessors::deadline_graph(tx)?;
         let objects = ordinary_object::read(tx)?;
         let named_graph = super::named_returns::local_graph(tx)?;
-        let stock_named = named_graph && super::ordinary_inputs::read_named(tx)?.is_some();
+        let stock_named = if named_graph {
+            super::ordinary_inputs::read_named(tx)?
+        } else {
+            None
+        };
         let loss_recovery = loss_recovery_graph(tx)?;
         if loss_recovery
             && (authored_deferral
@@ -646,7 +651,7 @@ impl SqliteTaskStore {
                                 let (_, bundle) =
                                     super::named_returns::read_accepted(tx, &commit, NAMESPACE)?
                                         .ok_or(CommandError::Format)?;
-                                if stock_named {
+                                if stock_named.is_some() {
                                     let contract = super::named_returns::read_contract(tx, &id)?
                                         .ok_or(CommandError::Format)?;
                                     TaskState::StockNamedSucceeded {
@@ -795,11 +800,12 @@ impl SqliteTaskStore {
             revision,
             tasks,
             deferred: binding.is_some(),
-            inputs: if stock_named {
+            inputs: if stock_named.is_some() {
                 None
             } else {
                 super::ordinary_inputs::read(tx)?
             },
+            stock_named,
         })
     }
 }

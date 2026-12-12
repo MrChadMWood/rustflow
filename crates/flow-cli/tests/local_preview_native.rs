@@ -357,6 +357,11 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
         Some(receipt)
     );
     if let Some(receipt) = consumer_receipt {
+        let read = SqliteTaskStore::open_read_only(&fixture.db()).unwrap();
+        assert!(
+            read.read_ordinary_ancestry("consumer", &receipt.completion.fence.attempt)
+                .is_err()
+        );
         assert_eq!(
             store.lookup(&receipt.completion.commit).unwrap(),
             Some(receipt)
