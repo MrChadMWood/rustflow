@@ -145,7 +145,8 @@ mod trigger;
 mod worker_checkpoint;
 mod write_scope;
 pub use placement::{
-    PlacementDenial, PolicySnapshot, RetainedPlacementExplanation, RetainedPlacementStatus,
+    AdmittedPlacementSelector, PlacementDenial, PlacementWorkerSelector, PolicySnapshot,
+    RetainedPlacementDiscovery, RetainedPlacementExplanation, RetainedPlacementStatus,
     RuntimeCompatibility, TaskPlacement,
 };
 #[cfg(target_os = "linux")]

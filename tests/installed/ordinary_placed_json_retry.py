@@ -213,6 +213,35 @@ def waiting(report, native, intervals):
     return task["eligible_at_ms"]
 
 
+def check_retry_discovery(flow, cwd, env, storage, settled, revision):
+    found = json.loads(command(
+        "offline retry placement discovery",
+        [flow, "discover-placement", "recover", *storage], cwd, env,
+    ))
+    workers = dict(settled["workers"])
+    expected = [
+        {
+            "attempt": attempt, "attempt_epoch": epoch, "placement_revision": admitted,
+            "worker_slot": slot, "worker_incarnation": workers[slot],
+        }
+        for task, epoch, _, attempt, admitted, slot, *_ in settled["attempts"]
+        if task == "recover"
+    ]
+    require(found["placement_revision"] == revision and found["attempts"] == expected,
+            "discovery changed the retry sequence or original worker evidence")
+    keys = found["invocation"]
+    for attempt in found["attempts"]:
+        point = json.loads(command(
+            "offline retry placement inspection",
+            [flow, "inspect-placement", keys["run"], keys["revision"], keys["task"],
+             attempt["worker_incarnation"], "--attempt-epoch", str(attempt["attempt_epoch"]),
+             *storage], cwd, env,
+        ))
+        require(point["invocation"] == keys and point["policy"] == {"status": "compatible"}
+                and all(point[key] == value for key, value in attempt.items() if key != "attempt"),
+                "exact inspection disagreed with the discovered admission")
+
+
 def check_replacement(case):
     retry = case.authoring.retry
     exponential = retry.get("backoff") == "exponential"
@@ -325,6 +354,7 @@ def check_replacement(case):
     case.authoring.remove()
     case.policy.unlink()
     case.cas.rename(case.cwd / "offline-cas")
+    check_retry_discovery(case.flow, case.cwd, case.env, ["--db", case.db], settled, 5)
     require(case.report("inspect") == final and case.native() == settled,
             "source-free inspection changed settled evidence")
     read = [case.flow, "catalog", "ordinary-upstream", case.db]

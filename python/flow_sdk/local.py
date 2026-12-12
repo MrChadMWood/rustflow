@@ -30,10 +30,12 @@ __all__ = [
     "RetryTask",
     "cancel",
     "defer",
+    "discover_placement",
     "environment",
     "explain",
     "inspect",
     "inspect_materialization",
+    "inspect_placement",
     "list_tasks",
     "materialize",
     "plan",
@@ -1800,6 +1802,27 @@ def _inspect_request(db, *, postgres=False):
     return ["inspect", *_backend_args(db, postgres)], None
 
 
+def _discover_placement_request(task, db, *, postgres=False):
+    if not _native_key(task):
+        raise ValueError("expected an exact retained task key")
+    return ["discover-placement", task, *_backend_args(db, postgres)], None
+
+
+def _inspect_placement_request(run, revision, task, worker_incarnation, db, *,
+                               postgres=False, attempt_epoch=None):
+    if not all(_native_key(value) for value in (run, revision, task, worker_incarnation)):
+        raise ValueError("expected exact retained run, revision, task and worker keys")
+    arguments = [
+        "inspect-placement", run, revision, task, worker_incarnation,
+        *_backend_args(db, postgres),
+    ]
+    if attempt_epoch is not None:
+        if not _positive_i64(attempt_epoch):
+            raise ValueError("--attempt-epoch must be a positive signed 64-bit integer")
+        arguments.extend(("--attempt-epoch", str(attempt_epoch)))
+    return arguments, None
+
+
 def _cancel_request(task, db, *, postgres=False):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
@@ -2350,6 +2373,49 @@ def inspect(db=None, *, postgres=False):
         allow_placement=True,
         allow_objects=True,
         json_objects_only=postgres,
+    )
+
+
+def _placement_read(request, invocation, **selectors):
+    result = _native(request, capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError(
+            f"local engine exited with status {result.returncode}; no usable placement report"
+        )
+    try:
+        report = _decode(result.stdout)
+        if not _version_one(report) or type(report.get("invocation")) is not dict:
+            raise ValueError
+        if any(report["invocation"].get(key) != value for key, value in invocation.items()):
+            raise ValueError
+        if any(report.get(key) != value for key, value in selectors.items()):
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid placement report") from None
+    return report
+
+
+def discover_placement(task, db=None, *, postgres=False):
+    """Read one configured ordinary task's current worker and admitted attempt selectors.
+
+    The installed policy and history come from one read-only snapshot. The
+    returned workers are registered policy members; their liveness is unknown.
+    """
+    return _placement_read(
+        _discover_placement_request(task, db, postgres=postgres), {"task": task},
+    )
+
+
+def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
+                      postgres=False, attempt_epoch=None):
+    """Explain the current or originally admitted policy for an exact retained pair."""
+    return _placement_read(
+        _inspect_placement_request(
+            run, revision, task, worker_incarnation, db,
+            postgres=postgres, attempt_epoch=attempt_epoch,
+        ),
+        {"run": run, "revision": revision, "task": task},
+        worker_incarnation=worker_incarnation, attempt_epoch=attempt_epoch,
     )
 
 

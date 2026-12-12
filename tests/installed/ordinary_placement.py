@@ -280,21 +280,54 @@ def successful(case, stdout, revision, slots, revisions):
     return {row[0]: row for row in rows}
 
 
-def check_retained_placement(case, final, *, slot="replacement"):
-    (run, revision, definition), = case.rows(
-        f"SELECT run, revision, definition FROM {case.schema}invocation WHERE task = 'c_capped'"
+def discover(case, task, **kwargs):
+    return case.run(
+        f"discover placement for {task}",
+        [case.journey.flow, "discover-placement", task, *case.storage],
+        **kwargs,
     )
 
-    def inspect(worker, *, task="c_capped", epoch=None, **kwargs):
+
+def check_retained_placement(case, final, *, slot="replacement"):
+    placed = json.loads(discover(case, "c_capped"))
+    original = json.loads(discover(case, "a_held"))
+    run, revision = (placed["invocation"][key] for key in ("run", "revision"))
+    definition = placed["definition"]
+    require(run == "local-preview-v1" and definition == revision, "wrong ordinary invocation pin")
+    for task, report in (("c_capped", placed), ("a_held", original)):
+        _, attempt, worker, worker_slot, epoch, admitted, _ = final[task]
+        require(
+            report == {
+                "version": 1, "deployment": placed["deployment"],
+                "invocation": {"run": run, "revision": revision, "task": task},
+                "definition": definition, "placement_revision": 2,
+                "current_workers": placed["current_workers"],
+                "attempts": [{
+                    "attempt": attempt, "attempt_epoch": epoch, "placement_revision": admitted,
+                    "worker_incarnation": worker, "worker_slot": worker_slot,
+                }],
+            },
+            f"discovery did not preserve exact admitted facts: {report}",
+        )
+    current_workers = {
+        worker["worker_slot"]: worker["worker_incarnation"] for worker in placed["current_workers"]
+    }
+    require(
+        len(placed["current_workers"]) == 2
+        and current_workers == {slot: final["c_capped"][2], "peer": final["e_joined"][2]},
+        "discovery returned a superseded or unregistered worker",
+    )
+
+    def inspect(worker, *, task="c_capped", plan=revision, epoch=None, **kwargs):
         attempt = [] if epoch is None else ["--attempt-epoch", str(epoch)]
         selection = "current policy" if epoch is None else f"attempt {epoch}"
         return case.run(
             f"inspect {selection} for {task}",
-            [case.journey.flow, "inspect-placement", run, revision, task, worker, *case.storage, *attempt],
+            [case.journey.flow, "inspect-placement", run, plan, task, worker, *case.storage, *attempt],
             **kwargs,
         )
 
-    selected = final["c_capped"][2]
+    selected = current_workers[slot]
     report = json.loads(inspect(selected))
     require(
         report["version"] == 1
@@ -307,7 +340,7 @@ def check_retained_placement(case, final, *, slot="replacement"):
         and report["policy"] == {"status": "compatible"},
         f"incorrect retained placement explanation: {report}",
     )
-    current_peer = final["e_joined"][2]
+    current_peer = current_workers["peer"]
     require(
         json.loads(inspect(current_peer))["policy"] == {
             "status": "denied", "code": "incompatible",
@@ -315,23 +348,25 @@ def check_retained_placement(case, final, *, slot="replacement"):
         },
         "current wrong-capability worker did not report its denial",
     )
-    original = final["a_held"]
-    old_worker = original[2]
+    [admission] = original["attempts"]
+    old_worker = admission["worker_incarnation"]
+    original_epoch = admission["attempt_epoch"]
     current = json.loads(inspect(old_worker, task="a_held"))
     require(
         current["policy"] == {"status": "denied", "code": "worker_not_accepted"},
         "original incarnation was mistaken for a current worker",
     )
-    admitted = json.loads(inspect(old_worker, task="a_held", epoch=1))
+    admitted = json.loads(inspect(old_worker, task="a_held", epoch=original_epoch))
     require(
         admitted == {
-            **current, "worker_slot": original[3], "placement_revision": 1,
-            "attempt_epoch": 1, "policy": {"status": "compatible"},
+            **current, "worker_slot": admission["worker_slot"], "placement_revision": 1,
+            "attempt_epoch": original_epoch, "policy": {"status": "compatible"},
         },
         f"historical attempt lost its original policy: {admitted}",
     )
     require(
-        json.loads(inspect(selected, epoch=1)) == {**report, "attempt_epoch": 1},
+        json.loads(inspect(selected, epoch=placed["attempts"][0]["attempt_epoch"]))
+        == {**report, "attempt_epoch": 1},
         "replacement attempt did not identify its own policy",
     )
     require(
@@ -343,10 +378,21 @@ def check_retained_placement(case, final, *, slot="replacement"):
         not inspect(selected, task="absent", codes=(2,), error="no matching retained invocation"),
         "missing invocation returned a report",
     )
+    wrong_revision = "sha256:" + ("a" if revision.endswith("b") else "b") * 64
+    require(
+        not inspect(selected, plan=wrong_revision, codes=(2,), error="no matching retained invocation")
+        and not discover(case, "absent", codes=(2,), error="no matching retained invocation"),
+        "wrong revision or unknown discovery task returned a report",
+    )
     require(
         not inspect("absent", codes=(2,), error="registration or deployment is stale or absent"),
         "missing registration returned a report",
     )
+    sdk = json.loads(case.run(
+        "SDK placement discovery and exact historical inspection",
+        case.sdk("discover", "a_held"),
+    ))
+    require(sdk == [original, admitted], "SDK read disagreed with the source-free CLI")
 
 
 def check_cli(case):
@@ -356,6 +402,9 @@ def check_cli(case):
         require(case.snapshot() == empty, "refusal initialized or changed the store")
         require(not case.imports.exists(), "refusal imported the source")
         case.effects(())
+
+    discover(case, "a_held", codes=(2,))
+    assert_preflight()
 
     for variant, diagnostic in (
         ("impossible", "impossible configuration"),
@@ -401,6 +450,15 @@ def check_cli(case):
             [(task, int(epoch), state) for task, epoch, state in pending]
             == [("b_routed", 0, "ready"), ("c_capped", 0, "ready")],
             f"ineligible slot changed a ready invocation: {pending}",
+        )
+        queued = json.loads(discover(case, "b_routed"))
+        require(
+            queued["placement_revision"] == 1 and queued["attempts"] == []
+            and {
+                worker["worker_slot"]: worker["worker_incarnation"]
+                for worker in queued["current_workers"]
+            } == {initial[task][3]: initial[task][2] for task in initial},
+            "queued task discovery confused configured membership with an admission",
         )
         repl = policy(replacement=True)
         case.set_policy(repl)

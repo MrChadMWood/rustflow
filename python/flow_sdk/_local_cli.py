@@ -511,6 +511,12 @@ def main(argv=None):
         "--retained", metavar="NAME", action="append",
         help="read one owner-provisioned retained named execution (Linux SQLite)",
     )
+    discover_placement = commands.add_parser(
+        "discover-placement", help="find retained placement selectors for a configured ordinary task",
+        allow_abbrev=False,
+    )
+    discover_placement.add_argument("task", metavar="TASK", help="exact retained task key")
+    _add_backend(discover_placement, db_help="existing SQLite database")
     inspect_placement = commands.add_parser(
         "inspect-placement", help="read current or originally admitted policy for an exact retained pair",
         allow_abbrev=False,
@@ -969,16 +975,15 @@ def main(argv=None):
                 request = ["inspect", "--retained", options.retained[0]], None
             else:
                 inspect.error("specify exactly one retained name")
+        elif options.command == "discover-placement":
+            request = local._discover_placement_request(
+                options.task, options.db, postgres=options.postgres,
+            )
         elif options.command == "inspect-placement":
-            arguments = [
-                "inspect-placement", options.run, options.revision, options.task,
-                options.worker_incarnation, *local._backend_args(options.db, options.postgres),
-            ]
-            if options.attempt_epoch is not None:
-                if not 0 < options.attempt_epoch <= 2**63 - 1:
-                    inspect_placement.error("--attempt-epoch must be a positive signed 64-bit integer")
-                arguments.extend(("--attempt-epoch", str(options.attempt_epoch)))
-            request = arguments, None
+            request = local._inspect_placement_request(
+                options.run, options.revision, options.task, options.worker_incarnation, options.db,
+                postgres=options.postgres, attempt_epoch=options.attempt_epoch,
+            )
         elif options.command == "observation":
             request = [
                 "observation", options.operation, options.workspace,

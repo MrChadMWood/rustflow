@@ -39,6 +39,35 @@ pub(super) enum CompletionPin<'a> {
 }
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
+use serde::Serialize;
+
+/// Selectors for a task in a configured ordinary graph at one retained read cut.
+/// Current workers are members of the head policy, regardless of task
+/// compatibility or process liveness. Attempts retain their own policy revision.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct RetainedPlacementDiscovery {
+    pub deployment: Deployment,
+    pub invocation: InvocationId,
+    pub definition: String,
+    pub placement_revision: i64,
+    pub current_workers: Vec<PlacementWorkerSelector>,
+    pub attempts: Vec<AdmittedPlacementSelector>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct PlacementWorkerSelector {
+    pub worker_incarnation: String,
+    pub worker_slot: String,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct AdmittedPlacementSelector {
+    pub attempt: String,
+    pub attempt_epoch: i64,
+    pub placement_revision: i64,
+    #[serde(flatten)]
+    pub worker: PlacementWorkerSelector,
+}
 
 /// The current placement policy's result for one exact retained pair.
 /// This is not evidence of readiness, liveness, storage access, or dispatch authority.
@@ -70,6 +99,111 @@ pub enum RuntimeCompatibility {
 }
 
 impl SqliteTaskStore {
+    /// Discover exact selectors for one task in the installed ordinary policy
+    /// and its admitted attempts, without consulting source or starting workers.
+    pub fn discover_local_preview_placement(
+        &self,
+        task: &str,
+    ) -> Result<Option<RetainedPlacementDiscovery>> {
+        use super::local_preview::{NAMESPACE, RUN};
+
+        require(self.deployment.namespace == NAMESPACE && valid_key(task))?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        let (installed, head) = super::preview_placement::mode(&tx)?.ok_or(Rejection::Conflict)?;
+        let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, None)), now(&tx)?)?;
+        if !tasks.iter().any(|row| row.name == task) {
+            return Ok(None);
+        }
+        let id = InvocationId {
+            run: RUN.into(),
+            revision: installed.graph_revision,
+            task: task.into(),
+        };
+        let stored = read_invocation(&tx, &id)?.ok_or(CommandError::Format)?;
+        let (revision, bytes) = current_policy(&tx)?.ok_or(CommandError::Format)?;
+        let snapshot = PolicySnapshot::decode_retained(&bytes).map_err(|_| CommandError::Format)?;
+        if revision != head
+            || snapshot.tasks.len() != tasks.len()
+            || !tasks.iter().all(|row| snapshot.tasks.contains(&row.name))
+        {
+            return Err(CommandError::Format);
+        }
+        let current_workers = snapshot
+            .workers
+            .into_iter()
+            .map(|(worker_incarnation, facts)| {
+                let worker_slot = registered_slot(&tx, &self.deployment, &worker_incarnation)?;
+                if worker_slot != facts.slot {
+                    return Err(CommandError::Format);
+                }
+                Ok(PlacementWorkerSelector {
+                    worker_incarnation,
+                    worker_slot,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let attempts = {
+            let mut stmt = tx.prepare(
+                "SELECT a.id, a.epoch, a.worker, a.deployment, p.revision, p.snapshot FROM attempt a
+                 LEFT JOIN placement_policy p ON p.revision = a.placement_revision
+                 WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3) ORDER BY a.epoch LIMIT ?4",
+            )?;
+            // The graph reader bounded the current epoch by the retry/deferral contract.
+            let mut rows = stmt.query(params![id.run, id.revision, id.task, stored.epoch + 1])?;
+            let mut attempts = Vec::new();
+            while let Some(row) = rows.next()? {
+                let attempt: String = row.get(0)?;
+                let attempt_epoch: i64 = row.get(1)?;
+                let worker_incarnation: String = row.get(2)?;
+                let deployment: String = row.get(3)?;
+                let revision: i64 = row.get(4)?;
+                if !valid_key(&attempt)
+                    || !valid_key(&worker_incarnation)
+                    || deployment != self.deployment.incarnation
+                    || attempt_epoch != attempts.len() as i64 + 1
+                    || attempt_epoch > stored.epoch
+                    || !(1..=head).contains(&revision)
+                {
+                    return Err(CommandError::Format);
+                }
+                let worker_slot = registered_slot(&tx, &self.deployment, &worker_incarnation)?;
+                let (_, policy) = evaluate_policy(
+                    Some((revision, row.get(5)?)),
+                    &stored.invocation,
+                    stored.placement.as_deref(),
+                    &worker_incarnation,
+                    &worker_slot,
+                )?;
+                if policy != RetainedPlacementStatus::Compatible {
+                    return Err(CommandError::Format);
+                }
+                attempts.push(AdmittedPlacementSelector {
+                    attempt,
+                    attempt_epoch,
+                    placement_revision: revision,
+                    worker: PlacementWorkerSelector {
+                        worker_incarnation,
+                        worker_slot,
+                    },
+                });
+            }
+            attempts
+        };
+        if attempts.len() as i64 != stored.epoch {
+            return Err(CommandError::Format);
+        }
+        tx.commit()?;
+        Ok(Some(RetainedPlacementDiscovery {
+            deployment: self.deployment.clone(),
+            invocation: id,
+            definition: stored.invocation.definition,
+            placement_revision: head,
+            current_workers,
+            attempts,
+        }))
+    }
+
     /// Inspect the current policy for one exact invocation and worker incarnation
     /// in the attached active deployment, in one read-only snapshot. A worker
     /// not registered in that deployment is stale, not a policy denial. With

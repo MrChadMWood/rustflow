@@ -123,6 +123,7 @@ pub(crate) enum Error {
     PlacementOffline(String),
     PlacementDenied(PlacementDenial),
     PlacementUnsupported,
+    PlacementNotConfigured,
     PlacementInvocationMissing,
     PlacementAttemptMissing,
     PlacementRegistrationStale,
@@ -137,7 +138,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement TASK (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
             }
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {
                 return error.to_string().into();
@@ -178,6 +179,7 @@ impl Error {
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementDenied(_) => "native claim denied by configured placement",
             Self::PlacementUnsupported => "configured placement is supported for ordinary scalar/control or built-in JSON run and resume on local SQLite or dedicated-socket PostgreSQL with local artifacts",
+            Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
             Self::PlacementRegistrationStale => "worker registration or deployment is stale or absent",
@@ -260,6 +262,10 @@ enum Args {
         worker: String,
         epoch: Option<i64>,
     },
+    DiscoverPlacement {
+        backend: Backend,
+        task: String,
+    },
     InspectRetained {
         name: String,
     },
@@ -292,6 +298,7 @@ impl Args {
         let mut args = args.peekable();
         let mut placement = None;
         let mut placement_epoch = None;
+        let mut discover_placement = None;
         let (mode, task) = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("run") => {
                 if args.peek().is_some_and(|flag| flag == "--retained") {
@@ -342,6 +349,15 @@ impl Args {
                     task: key()?,
                 };
                 placement = Some((invocation, key()?));
+                (None, None)
+            }
+            Some("discover-placement") => {
+                discover_placement = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .filter(|task| valid_key(task))
+                        .ok_or(Error::Usage)?,
+                );
                 (None, None)
             }
             Some("inspect-environment") => {
@@ -459,6 +475,8 @@ impl Args {
                 worker,
                 epoch: placement_epoch,
             })
+        } else if let Some(task) = discover_placement {
+            Ok(Self::DiscoverPlacement { backend, task })
         } else {
             Ok(Self::Inspect { backend })
         }
@@ -1001,6 +1019,19 @@ fn command() -> Result<u8> {
         } => {
             let report = backend.explain_retained_placement(&invocation, &worker, epoch)?;
             write_response(&placement::retained_report(report, epoch))?;
+            Ok(0)
+        }
+        Args::DiscoverPlacement { backend, task } => {
+            #[derive(Serialize)]
+            struct Response {
+                version: u8,
+                #[serde(flatten)]
+                report: flow_store::native_task::RetainedPlacementDiscovery,
+            }
+            write_response(&Response {
+                version: 1,
+                report: backend.discover_placement(&task)?,
+            })?;
             Ok(0)
         }
         Args::InspectRetained { name } => {

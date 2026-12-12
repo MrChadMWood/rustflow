@@ -64,6 +64,23 @@ impl TaskPlacement {
 }
 
 impl PolicySnapshot {
+    /// Decode a canonical, bounded snapshot written at policy activation.
+    pub fn decode_retained(bytes: &[u8]) -> Result<Self, PlacementCheckError> {
+        use PlacementCheckError::InvalidStoredFacts;
+        if bytes.len() > MAX_SNAPSHOT_BYTES {
+            return Err(InvalidStoredFacts);
+        }
+        let snapshot: Self = serde_json::from_slice(bytes).map_err(|_| InvalidStoredFacts)?;
+        if snapshot
+            .encode_for_activation()
+            .map_err(|_| InvalidStoredFacts)?
+            != bytes
+        {
+            return Err(InvalidStoredFacts);
+        }
+        Ok(snapshot)
+    }
+
     /// Compile task groups and routes for advisory eligibility checks. Use
     /// `encode_for_activation` to additionally validate selectors and slot uniqueness.
     pub fn compile(&self) -> Result<HardPolicy, Rejection> {

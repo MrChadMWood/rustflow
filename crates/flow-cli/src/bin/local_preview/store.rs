@@ -11,7 +11,7 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, RetainedPlacementExplanation, SqliteTaskStore,
+        CommandError, RetainedPlacementDiscovery, RetainedPlacementExplanation, SqliteTaskStore,
         local_preview::{
             MAX_ARTIFACT_BYTES, NAMESPACE, OrdinaryInputBindings, PreviewEnvironment, PreviewRerun,
             TaskSnapshot,
@@ -407,6 +407,27 @@ pub(super) struct PreviewInspection {
 }
 
 impl Backend {
+    pub(super) fn discover_placement(&self, task: &str) -> Result<RetainedPlacementDiscovery> {
+        let report = match self {
+            Self::Sqlite(db) => open_sqlite_read_only(db)?
+                .discover_local_preview_placement(task)
+                .map_err(|error| match error {
+                    CommandError::Rejected(Rejection::Conflict) => Error::PlacementNotConfigured,
+                    other => other.into(),
+                })?,
+            Self::Postgres => SocketEndpoint::from_env()?
+                .open_read_only()?
+                .discover_local_preview_placement(task)
+                .map_err(|error| match error {
+                    flow_store_postgres::Error::Rejected(Rejection::Conflict) => {
+                        Error::PlacementNotConfigured
+                    }
+                    other => other.into(),
+                })?,
+        };
+        report.ok_or(Error::PlacementInvocationMissing)
+    }
+
     pub(super) fn explain_retained_placement(
         &self,
         invocation: &InvocationId,

@@ -25,10 +25,104 @@ pub(super) enum CompletionPin<'a> {
 use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 use flow_store::native_task::{
+    AdmittedPlacementSelector, PlacementWorkerSelector, RetainedPlacementDiscovery,
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
 };
 
 impl PostgresTasks {
+    /// Discover exact selectors for one task in the installed ordinary policy
+    /// and its admitted attempts, without consulting source or starting workers.
+    pub fn discover_local_preview_placement(
+        &self,
+        task: &str,
+    ) -> Result<Option<RetainedPlacementDiscovery>, Error> {
+        use flow_store::native_task::local_preview::RUN;
+
+        validate(valid_key(task))?;
+        self.inspect_preview(|tx| {
+            let head = read_head_state(tx)?
+                .preview_revision()?
+                .ok_or(Rejection::Conflict)?;
+            let tasks = local_preview::snapshot_in(tx, &self.deployment)?;
+            if !tasks.iter().any(|row| row.name == task) {
+                return Ok(None);
+            }
+            let id = InvocationId {
+                run: RUN.into(),
+                revision: tx.query_one(
+                    "SELECT revision FROM flow_native_v1.invocation WHERE run = $1 AND task = $2",
+                    &[&RUN, &task],
+                )?.try_get(0)?,
+                task: task.into(),
+            };
+            let stored = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+            let bytes = read_policy(tx, head)?;
+            let snapshot = PolicySnapshot::decode_retained(&bytes).map_err(|_| Error::Invariant)?;
+            if snapshot.tasks.len() != tasks.len()
+                || !tasks.iter().all(|row| snapshot.tasks.contains(&row.name))
+            {
+                return Err(Error::Invariant);
+            }
+            let current_workers = snapshot
+                .workers
+                .into_iter()
+                .map(|(worker_incarnation, facts)| {
+                    let worker_slot =
+                        read_registered_slot(tx, &self.deployment, &worker_incarnation, false)?;
+                    if worker_slot != facts.slot {
+                        return Err(Error::Invariant);
+                    }
+                    Ok(PlacementWorkerSelector {
+                        worker_incarnation,
+                        worker_slot,
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            // The graph reader bounded the current epoch by the retry/deferral contract.
+            let rows = tx.query(
+                "SELECT id, epoch, worker, placement_revision FROM flow_native_v1.attempt
+                 WHERE (run, revision, task) = ($1, $2, $3) ORDER BY epoch LIMIT $4",
+                &[&id.run, &id.revision, &id.task, &(stored.epoch + 1)],
+            )?;
+            if rows.len() as i64 != stored.epoch {
+                return Err(Error::Invariant);
+            }
+            let mut attempts = Vec::with_capacity(rows.len());
+            for row in rows {
+                let attempt = row.try_get(0)?;
+                let attempt_epoch: i64 = row.try_get(1)?;
+                let worker_incarnation: String = row.try_get(2)?;
+                let revision: i64 = row.try_get(3)?;
+                if attempt_epoch != attempts.len() as i64 + 1 || !(1..=head).contains(&revision) {
+                    return Err(Error::Invariant);
+                }
+                let worker_slot =
+                    read_registered_slot(tx, &self.deployment, &worker_incarnation, false)?;
+                match check_claim(tx, revision, &stored, &worker_incarnation, &worker_slot) {
+                    Err(Error::PlacementDenied(_)) => return Err(Error::Invariant),
+                    other => other?,
+                }
+                attempts.push(AdmittedPlacementSelector {
+                    attempt,
+                    attempt_epoch,
+                    placement_revision: revision,
+                    worker: PlacementWorkerSelector {
+                        worker_incarnation,
+                        worker_slot,
+                    },
+                });
+            }
+            Ok(Some(RetainedPlacementDiscovery {
+                deployment: self.deployment.clone(),
+                invocation: id,
+                definition: stored.invocation.definition,
+                placement_revision: head,
+                current_workers,
+                attempts,
+            }))
+        })
+    }
+
     /// Inspect the current policy for one exact invocation and worker incarnation
     /// in the attached active deployment, in one read-only snapshot. A worker
     /// not registered in that deployment is stale, not a policy denial. With
@@ -446,13 +540,7 @@ pub(super) fn check_claim(
     incarnation: &str,
     slot: &str,
 ) -> Result<(), Error> {
-    let snapshot: Vec<u8> = tx
-        .query_opt(
-            "SELECT snapshot FROM flow_native_v1.placement_policy WHERE revision = $1",
-            &[&revision],
-        )?
-        .ok_or(Error::Invariant)?
-        .get(0);
+    let snapshot = read_policy(tx, revision)?;
     check_accepted(
         &snapshot,
         invocation.placement.as_deref(),
@@ -464,4 +552,14 @@ pub(super) fn check_claim(
         PlacementCheckError::Denied(reason) => Error::PlacementDenied(reason),
         PlacementCheckError::InvalidStoredFacts => Error::Invariant,
     })
+}
+
+fn read_policy(tx: &mut impl TransactionSql, revision: i64) -> Result<Vec<u8>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT snapshot FROM flow_native_v1.placement_policy WHERE revision = $1",
+            &[&revision],
+        )?
+        .ok_or(Error::Invariant)?
+        .try_get(0)?)
 }

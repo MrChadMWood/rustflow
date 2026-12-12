@@ -89,21 +89,35 @@ just as at local launch; this does not compare external worker installations.
 Artifact, object and asset tasks, `all_done`, absolute deadlines and extended
 retry policies are outside this query's scope.
 
-### Inspect the current policy after launch
+### Discover retained placement selectors
 
-Use the exact retained run, plan revision, task key and worker incarnation:
+Pass the ordinary task name and the existing configured store:
 
 ```sh
-flow inspect-placement local-preview-v1 "$REVISION" load "$WORKER_INCARNATION" --db run.sqlite
+flow discover-placement load --db run.sqlite
 ```
 
-Use `--postgres` for the trusted local PostgreSQL socket. An ordinary run uses
-`local-preview-v1`; scalar prospective `flow explain` prints its plan revision.
-Use the registered incarnation, which changes on replacement even when the
-logical slot stays the same. If you did not retain these IDs, an owner can look
-them up over a read-only connection to the preview database: `SELECT run,
-revision, task FROM invocation` and `SELECT logical_id, incarnation FROM
-worker` (prefix the two tables with `flow_native_v1.` on PostgreSQL).
+Use `--postgres` for the trusted local PostgreSQL socket. The versioned JSON
+reports `invocation.run`, `invocation.revision`, `invocation.task`, and the
+executable `definition`. `placement_revision` is the policy head at that
+snapshot; `current_workers` lists its exact registered incarnations with their
+logical slots. Membership alone gives no answer about compatibility for the
+task or whether a process is alive.
+
+`attempts` lists that task's admissions in epoch order, each with an
+`attempt` ID, `attempt_epoch`, original `placement_revision`, `worker_slot` and
+`worker_incarnation`. A task that has never been admitted has an empty list.
+Replacement may change the incarnation while keeping the logical slot; each
+attempt keeps the identity it was admitted with.
+
+### Inspect the current policy after launch
+
+Take `RUN`, `REVISION` and the task from `invocation`, and
+`WORKER_INCARNATION` from one entry in `current_workers`:
+
+```sh
+flow inspect-placement "$RUN" "$REVISION" load "$WORKER_INCARNATION" --db run.sqlite
+```
 
 The versioned JSON contains the selected invocation, worker slot and
 incarnation, definition digest, and current placement revision. `policy.status`
@@ -118,20 +132,38 @@ Give the same exact identifiers and the attempt's epoch. Use the worker
 incarnation retained by that attempt, even if the current policy excludes it:
 
 ```sh
-flow inspect-placement local-preview-v1 "$REVISION" load "$ORIGINAL_WORKER" \
-  --attempt-epoch 1 --db run.sqlite
+flow inspect-placement "$RUN" "$REVISION" load "$ORIGINAL_WORKER" \
+  --attempt-epoch "$ATTEMPT_EPOCH" --db run.sqlite
 ```
 
 The historical response includes `attempt_epoch` and the placement revision
 recorded on that attempt. A different worker, an absent epoch, or an attempt
-admitted without configured placement returns no report. To find the epoch and
-worker together, an owner can read `run`, `revision`, `task`, `epoch`,
-`worker`, and `placement_revision` from `attempt` (`flow_native_v1.attempt`
-on PostgreSQL).
+admitted without configured placement returns no report. Take
+`ORIGINAL_WORKER` and `ATTEMPT_EPOCH` from the same `attempts` entry.
 
-Both read-only queries need no task source, placement JSON, artifacts, or
-running worker. They report recorded policy, with `runtime` still `unknown`.
-They grant no dispatch authority.
+Discovery and inspection need no task source, placement JSON, artifacts, or
+running worker. Each opens its own read-only snapshot, so a later current-policy
+inspection can see a newer replacement. The retained deployment must be active
+in the store; these reads do not activate it. Inspection reports recorded
+policy, with `runtime` still `unknown`. Neither command grants dispatch authority.
+
+The equivalent Python SDK calls are `flow_sdk.local.discover_placement()` and
+`flow_sdk.local.inspect_placement()`. For example, to explain a selected
+historical admission:
+
+```python
+from flow_sdk.local import discover_placement, inspect_placement
+
+found = discover_placement("load", db="run.sqlite")
+for attempt in found["attempts"]:
+    explanation = inspect_placement(
+        **found["invocation"], db="run.sqlite",
+        worker_incarnation=attempt["worker_incarnation"],
+        attempt_epoch=attempt["attempt_epoch"],
+    )
+```
+
+For PostgreSQL, pass `postgres=True` instead of `db`.
 
 ### Activate placement
 

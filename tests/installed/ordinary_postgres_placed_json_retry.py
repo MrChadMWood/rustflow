@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from ordinary_objects import check_consumer, check_object
-from ordinary_placed_json_retry import CLASSIFIED, TASKS, Authoring
+from ordinary_placed_json_retry import CLASSIFIED, TASKS, Authoring, check_retry_discovery
 from ordinary_rerun import check_effects
 from ordinary_resume import wait_for
 from ordinary_retry import now_ms, wait_until_eligible
@@ -209,6 +209,7 @@ def check_replacement(case):
     case.authoring.remove()
     case.policy.unlink()
     case.cas.rename(case.cwd / "offline-cas")
+    check_retry_discovery(case.journey.flow, case.cwd, case.env, ["--postgres"], settled, 4)
     require(case.report("inspect") == final and case.native() == settled,
             "source-free read changed accepted evidence")
     print("PostgreSQL placed JSON retry: original fence, eligibility and input survived revisions 1–4")
