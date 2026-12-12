@@ -343,6 +343,7 @@ JOURNEYS = (
                     "ordinary_named_outputs",
                     "ordinary_named_recovery",
                     "ordinary_named_slot_repair",
+                    "ordinary_named_upstream",
                     "ordinary_materialization_dag",
                     "ordinary_gated_materialization",
                     "ordinary_multi_materialization",
