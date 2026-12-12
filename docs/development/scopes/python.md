@@ -163,8 +163,9 @@ local CAS digest, then resumes in a new CLI process. It checks the original
 run/revision and producer receipt, one body execution per task, and report
 equality on reopen. The typed consumer asserts:
 
-- **NumPy:** an `ndarray` made from a non-contiguous slice, with exact shape,
-  `int64` dtype and values beyond binary64's exact integer range.
+- **NumPy:** a 1 MiB `ndarray` made from a non-contiguous slice, with exact shape,
+  `int64` dtype and values beyond binary64's exact integer range. The fixture
+  also checks that its retained pickle is larger than the worker control frame.
 - **pandas:** a `DataFrame` with ordered columns, a named integer index, nullable
   integers, and nullable nanosecond timestamps with winter and summer
   `America/New_York` offsets.

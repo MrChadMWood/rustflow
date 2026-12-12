@@ -45,17 +45,17 @@ CASES = {
         """
         import numpy as np
 
-        values = np.array([[2**53 + 1, 0, -4], [7, 0, -(2**53 + 3)]], dtype=np.int64)
-        return values[:, ::2]
+        values = np.arange(2**53 + 1, 2**53 + 1 + 262144, dtype=np.int64)
+        values[1::2] *= -1
+        return values.reshape(2, 131072)[:, 1::2]
         """,
         """
         import numpy as np
 
         assert type(value) is np.ndarray
-        assert value.shape == (2, 2) and value.dtype == np.dtype("int64")
-        np.testing.assert_array_equal(
-            value, [[9007199254740993, -4], [7, -9007199254740995]]
-        )
+        assert value.shape == (2, 65536) and value.dtype == np.dtype("int64")
+        expected = -np.arange(2**53 + 2, 2**53 + 2 + 262144, 2, dtype=np.int64)
+        np.testing.assert_array_equal(value, expected.reshape(2, 65536))
         """,
     ),
     "pandas": (
@@ -235,6 +235,9 @@ def check_journey(root, flow, name, env):
     # Check that the reference pins the stored bytes without decoding them here.
     [blob] = cas.glob("*/blob-*")
     data = blob.read_bytes()
+    if name == "numpy":
+        # This payload cannot fit even in the 512 KiB worker request frame.
+        require(len(data) > 512 * 1024, "scientific payload did not exceed the control frame")
     digest = hashlib.sha256(data).hexdigest()
     require(
         data
