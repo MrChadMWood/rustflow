@@ -411,6 +411,30 @@ The snapshot can explain a prerequisite. It cannot certify current
 eligibility, acquire a reservation, establish non-start or authorize work.
 No negative outcome, scheduling path, or write/schema change is introduced.
 
+#### Retained capture freshness evidence
+
+Stock SQLite manual and scheduled captures atomically retain source progress and
+the accepted receipt. A nonempty capture also retains the exact landing bundle.
+The native `source_capture` row contains the source, revision, commit, cursor,
+window, schema and optional batch digest. The orders snapshot's seal is a source
+sequence boundary, so it cannot establish event-time completeness. The accepted
+row's `cutoff_accepted_at_ms` only accompanies a deadline-bearing invocation;
+neither stock capture route declares that deadline.
+
+The private candidate `asset freshness` reader evaluates a separately granted
+producer marker in a different workspace format. Its clock cut and policy do
+not supply evidence for stock SQLite captures.
+
+The seam for materialization recency is the successful nonempty acceptance
+transaction in `native_task/bundle.rs`, alongside
+`checkpoint::record_advance`: sample the native store clock there and retain
+that sample with the exact accepted capture commit. Read it with the matching
+materialization in `read_catalog_capture_window_at`, within the existing
+read-only catalog transaction. Until the native sample exists, no deadline
+can be computed for that capture. Do not backfill from attempt deadlines,
+scheduled occurrences, later empty receipts, archive times, or catalog read
+times. Event-time freshness requires its own retained source watermark proof.
+
 #### SQLite ordered inbox native reservation
 
 `bind_ordered_capture_scope` requires the trusted active deployment and an

@@ -232,6 +232,15 @@ in its own evidence section, together with the producer run pins. The
 capture window, confirmed receipt, and hold all come from the same SQLite
 transaction.
 
+**Capture freshness:** The catalog's “Native freshness” describes the age of
+the exported SQLite read, not the age of the selected landing materialization.
+The stock capture receipt binds the source revision, window, schema, and
+landing identity. It does not retain a materialization acceptance time or an
+event-time completeness watermark. The later completed-empty receipt proves
+only completion of that poll; the earlier landing remains the same version
+and its freshness is unknown. Neither a new export nor opening the stopped
+browser supplies the missing evidence.
+
 For an initial confirmed `sample-orders-v1` scheduled batch with v1 columns,
 the cross-run profile can also include:
 
