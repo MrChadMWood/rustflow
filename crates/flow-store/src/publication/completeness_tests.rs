@@ -127,6 +127,10 @@ fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
         .as_str()
         .unwrap();
     let impact = snapshot.materialization_impact(id, None).unwrap();
+    drop(snapshot);
+    // Each work-budget probe gets a fresh finite reader lease. Time spent
+    // verifying the earlier evidence must not exhaust the later probe's lease.
+    let snapshot = Snapshot::open(&path, &p).unwrap();
     let operation =
         read_operation::Operation::begin(&snapshot.connection, &p, Instant::now()).unwrap();
     let initial = read_operation::remaining_work(&snapshot.connection);
@@ -141,6 +145,8 @@ fn repair_member_evidence_joins_at_one_cut_and_inherits_budget() {
     );
     assert_eq!(joined["membership"], "ACCEPTED");
     assert_eq!(joined["reuse"], "NOT_ASSESSED");
+    drop(snapshot);
+    let snapshot = Snapshot::open(&path, &p).unwrap();
     let operation =
         read_operation::Operation::begin(&snapshot.connection, &p, Instant::now()).unwrap();
     let initial = read_operation::remaining_work(&snapshot.connection);
