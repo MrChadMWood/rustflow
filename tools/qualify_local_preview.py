@@ -1035,6 +1035,13 @@ class Gate:
                          "--published-exact-pass", detached / "catalog"),
                         log,
                     )
+                    recency = lane / "capture-recency"
+                    self.command((*ordered, "--capture-recency-static", flow, recency), log)
+                    self.command(
+                        (browser, "-B", catalog / "native_consumption_browser_test.py",
+                         "--published-capture-recency", recency / "catalog"),
+                        log,
+                    )
                     env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
                     self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
                     self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)

@@ -144,6 +144,8 @@ sidecar from the same cut, reinstalls both wheels offline, and checks their
 original hashes before and after. It exercises independently scoped consumers,
 stock backfill, daily policy, lost replies, inactive restore, and stopped
 GET-only browsing of separate hold and confirmation evidence for two destinations.
+It also verifies capture recency at the sealed owner clock cut, including
+preservation of a pinned predecessor across a serving-head switch.
 The same wheels also verify original PostgreSQL archive
 acknowledgements and stopped catalog evidence; the 3.14 lane includes exact
 configured input ancestry. This option needs mapped Linux user namespaces,
