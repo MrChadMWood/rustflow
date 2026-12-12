@@ -179,13 +179,22 @@ fn report(output: &Output, exit: i32) -> Value {
 
 #[test]
 fn ordinary_inspect_refuses_private_named_success() {
+    assert_ordinary_inspect_refuses_private_named_graph(false);
+}
+
+#[test]
+fn ordinary_inspect_refuses_private_named_handoff() {
+    assert_ordinary_inspect_refuses_private_named_graph(true);
+}
+
+fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
     use flow_model::{
         Limits,
         ordinary_object::{CodecId, ObjectCodec},
         result_bundle::NamedReturnContract,
         workflow::partitions::ports::TaskOwner,
     };
-    use flow_store::native_artifacts::LocalArtifacts;
+    use flow_store::{native_artifacts::LocalArtifacts, native_task::LocalNamedInput};
     use std::collections::BTreeMap;
 
     let fixture = Fixture::new();
@@ -224,9 +233,28 @@ fn ordinary_inspect_refuses_private_named_success() {
         output_contract: contract.digest(),
         loss_policy: LossPolicy::Hold,
     };
-    store
-        .submit_local_named_plan(&invocation, &contract)
-        .unwrap();
+    let dependent = with_consumer.then(|| {
+        let input = LocalNamedInput::new("payload", &invocation.id, &contract, "right").unwrap();
+        let consumer = Invocation {
+            id: InvocationId {
+                task: "consumer".into(),
+                ..invocation.id.clone()
+            },
+            inputs: input.digest(),
+            output_contract: output_contract(),
+            ..invocation.clone()
+        };
+        (consumer, input)
+    });
+    if let Some((consumer, input)) = &dependent {
+        store
+            .submit_local_named_dependency(&invocation, &contract, consumer, input)
+            .unwrap();
+    } else {
+        store
+            .submit_local_named_plan(&invocation, &contract)
+            .unwrap();
+    }
     let worker = store.register_worker("fixture-worker").unwrap();
     let mut attempt = store
         .claim_local_named_plan(&invocation, &contract, &worker, 60_000)
@@ -252,10 +280,44 @@ fn ordinary_inspect_refuses_private_named_success() {
     let receipt = store
         .complete_local_named_staged(&attempt, &cas, deadline)
         .unwrap();
-    assert!(matches!(
-        store.local_preview_snapshot().unwrap()[0].state,
-        TaskState::NamedSucceeded { .. }
-    ));
+    let consumer_receipt = dependent.map(|(consumer, input)| {
+        let claim = store
+            .claim_local_named_consumer(&consumer, &input, &worker, 60_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            claim.admission().predecessors[0].commit,
+            receipt.completion.commit
+        );
+        let bundle = ResultBundle::new(
+            NAMESPACE,
+            ProposedOutcome::Succeeded {
+                returned: Some(ReturnValue::Integer(42)),
+                outputs: vec![],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        let accepted = store
+            .complete_local_named_consumer(&claim, Some(&bundle), None)
+            .unwrap();
+        assert_eq!(
+            store
+                .verify_local_named_dependency(&invocation, &contract, &consumer, &input)
+                .unwrap()
+                .len(),
+            2
+        );
+        accepted
+    });
+    assert!(
+        store
+            .local_preview_snapshot()
+            .unwrap()
+            .into_iter()
+            .any(|row| row.name == "producer"
+                && matches!(row.state, TaskState::NamedSucceeded { .. }))
+    );
 
     let output = fixture.inspect();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -268,6 +330,12 @@ fn ordinary_inspect_refuses_private_named_success() {
         store.lookup(&receipt.completion.commit).unwrap(),
         Some(receipt)
     );
+    if let Some(receipt) = consumer_receipt {
+        assert_eq!(
+            store.lookup(&receipt.completion.commit).unwrap(),
+            Some(receipt)
+        );
+    }
 }
 
 fn assert_cancelled(output: Output, task: &str, disposition: &str) {
