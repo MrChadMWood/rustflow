@@ -80,6 +80,30 @@ reduced fresh-run time most clearly when the task bodies had more time to do
 independent work. The samples do not establish simultaneous execution,
 production capacity, or a scaling curve.
 
+### Recorded task-body timing on the maintained wheel
+
+The `bfe8b087` driver used the exact maintained `23f34c80` CPython 3.14.7
+wheel for 40 instrumented six-task JSON runs. The following values are
+milliseconds from the run with the median fresh-run time in each group of
+five, rounded independently:
+
+| Backend | Workers | Body setting | Total | Before first body | Body active | Between bodies, idle | After last body |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SQLite | 1 | 5 ms | 777 | 267 | 31 | 449 | 31 |
+| SQLite | 1 | 150 ms | 1,776 | 253 | 901 | 550 | 72 |
+| SQLite | 2 | 5 ms | 600 | 261 | 23 | 243 | 73 |
+| SQLite | 2 | 150 ms | 1,096 | 285 | 468 | 259 | 84 |
+| PostgreSQL | 1 | 5 ms | 1,681 | 1,142 | 31 | 476 | 33 |
+| PostgreSQL | 1 | 150 ms | 2,709 | 1,116 | 901 | 585 | 107 |
+| PostgreSQL | 2 | 5 ms | 1,474 | 1,149 | 31 | 220 | 75 |
+| PostgreSQL | 2 | 150 ms | 1,984 | 1,126 | 486 | 258 | 114 |
+
+At least two task bodies overlapped in every 150 ms two-worker sample.
+In the 5 ms groups, that happened in four of five samples on each backend. The long
+before-first-body interval on PostgreSQL identifies a useful place to
+investigate fresh-run latency. It does not identify which part of startup
+caused the difference, and the run was not a warm-worker measurement.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
