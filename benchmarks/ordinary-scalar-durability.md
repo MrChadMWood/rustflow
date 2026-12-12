@@ -124,6 +124,29 @@ includes schema creation on the fresh path; it does not attribute that cost
 to recurring dispatch, prove the same numbers for another host, or measure a
 pre-provisioned database.
 
+### Six- and 24-task local worker comparison
+
+The exact `6ea17f91` CPython 3.14.7 wheel ran 40 verified samples at each
+width using driver `b16e3603`, SQLite format 84 and disposable PostgreSQL
+16.4. The JSON DAGs have three layers; the two widths use two and eight
+incoming edges per non-root task, respectively. Each row compares the
+same DAG with one and two workers. Times are median fresh launch to
+report, in milliseconds:
+
+| Tasks | Sleep per body | SQLite 1 / 2 workers | PostgreSQL 1 / 2 workers |
+| ---: | ---: | ---: | ---: |
+| 6 | 5 ms | 722 / 601 | 1,669 / 1,421 |
+| 6 | 150 ms | 1,766 / 1,078 | 2,698 / 1,968 |
+| 24 | 5 ms | 2,333 / 1,429 | 3,104 / 2,147 |
+| 24 | 150 ms | 6,334 / 3,453 | 7,241 / 4,078 |
+
+Both worker slots accepted outcomes in all 40 two-worker samples. Every
+sample preserved the original receipts through completed resume and
+source-free inspection. The measurements include fresh store setup inside
+the launch (including PostgreSQL schema creation), but exclude creation
+of the empty database. They do not isolate dispatch and commit, and the
+two widths are different graphs, not a bound on graph size or throughput.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
