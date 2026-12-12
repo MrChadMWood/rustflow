@@ -340,6 +340,7 @@ JOURNEYS = (
                 (
                     "ordinary_materialization",
                     "incremental_capture",
+                    "ordinary_named_outputs",
                     "ordinary_materialization_dag",
                     "ordinary_gated_materialization",
                     "ordinary_multi_materialization",

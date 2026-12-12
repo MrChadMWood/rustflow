@@ -44,6 +44,7 @@ class QualificationTests(unittest.TestCase):
             journeys,
         )
         self.assertIn(qualify.journey("ordinary_objects"), journeys)
+        self.assertIn(qualify.journey("ordinary_named_outputs"), journeys)
         self.assertIn(qualify.journey("ordinary_placed_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_linked_json_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_postgres_deferral"), journeys)
