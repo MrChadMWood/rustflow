@@ -459,6 +459,47 @@ fn wheel_installed_ordinary_hourly_civil_gap_tie_restarts_and_drains_original_qu
 }
 
 #[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with ordinary selection cancellation"]
+fn wheel_installed_ordinary_hourly_civil_backfill_cancel_preserves_unselected_hour() {
+    let owner = Operator::new();
+    let mut base = civil_profile(&owner, SPRING, SPRING + 2);
+    base["max_lateness_seconds"] = json!(2 * HOUR);
+    let cut = owner.provision(&owner.profile("civil-cancel-provision", base.clone()));
+    let profile = owner.pinned_profile("civil-cancel", base.clone(), &cut);
+    let mut wake = with_wake(base, SPRING + 6, Some(0));
+    wake["wake"]["page_hours"] = json!(4);
+    let wake = owner.pinned_profile("civil-cancel-evaluate", wake, &cut);
+    let evaluation = owner.call("wake-once", &wake, &["--evaluate-only"]);
+    let id = evaluation["evaluation"]["id"].as_str().unwrap();
+    let (file, sealed) = owner.select(
+        &profile,
+        &[
+            &format!("{id}:{}", SPRING + 1),
+            &format!("{id}:{}", SPRING - 1),
+        ],
+    );
+    let file = file.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    let reason = "Skip these civil-hour labels";
+    let cancel = [file, pin, "--reason", reason];
+    owner.discard_reply("backfill-cancel", &profile, &cancel);
+    let result = owner.call("backfill-cancel", &profile, &cancel);
+    assert_eq!(result["status"], "cancelled");
+    assert_eq!(result["members"], sealed["selection"]["members"]);
+    assert_eq!(result["members"][0]["hour"], SPRING - 1);
+    assert_eq!(result["members"][1]["hour"], SPRING + 1);
+    assert_eq!(
+        owner.call("pending", &profile, &[])["occurrences"],
+        json!([{"evaluation_id":id,"request_key":key(SPRING+2),"hour":SPRING+2}])
+    );
+    assert_eq!(
+        owner.call("inspect-hour", &profile, &[id, &SPRING.to_string()])["result"]["decision"]["kind"],
+        "civil_gap"
+    );
+    assert!(!owner.scratch.0.join("entered").exists());
+}
+
+#[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with stock civil hourly ordinary schedules"]
 fn wheel_installed_ordinary_hourly_civil_fold_retains_only_the_first_instant() {
     let owner = Operator::new();

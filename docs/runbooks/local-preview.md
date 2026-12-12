@@ -1116,10 +1116,29 @@ held. An omitted day is never skipped by this command and can still block
 progress. The separate owner `skip-task` operation can settle an unselected
 queued day by its original evaluation ID and request key.
 
-Only a native claim can start an admitted task. New ordinary launches need
-the pinned plan and inputs; skip and inspection can run with both offline.
-The selection is scoped to the active incarnation. It cannot cancel work,
-clear holds, regenerate evaluations, or rerun completed days.
+To settle every still-pending member of a sealed ordinary selection together:
+
+```sh
+flow schedule backfill-cancel "$profile" "$selection" "$SELECTION_PIN" --reason "Upstream maintenance"
+```
+
+This works for ordinary day and hour cadences. The command records the same
+reason on each pending member in one SQLite transaction. An original skip
+with the same reason already satisfies that member. If any member is admitted,
+has a different skip reason, or fails verification, no new skip is recorded.
+Unselected requests and retained evaluations are unchanged.
+
+If the reply is lost, repeat with the same selection, pin and reason, or use
+`backfill-inspect` to read the member dispositions. A successful reply has
+`status: cancelled` and lists the original selection members in order.
+This settles requests before admission; it does not stop a worker or clear a
+hold. The selection is scoped to the active incarnation and cannot regenerate
+evaluations or rerun completed days. Typed orders capture does not support this
+operation.
+
+Only a native claim can start an admitted task. New ordinary launches need the
+pinned plan and inputs; skip, selection cancellation, and inspection work
+with both offline.
 
 #### Schedule one weekday for an ordinary SQLite task
 

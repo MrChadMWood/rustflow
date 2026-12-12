@@ -22,6 +22,7 @@ pub const SCHEDULE_EVALUATION_ID_PREFIX: &str = "schedule-eval-v1:";
 const HEADER: usize = 32 + 8 + 8;
 const ENTRY: usize = 1 + 8;
 pub const MAX_SCHEDULE_DISCOVERY_EVALUATIONS: u32 = 16;
+pub const MAX_SCHEDULE_BACKFILL_MEMBERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingScheduleOccurrence {

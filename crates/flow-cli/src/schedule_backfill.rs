@@ -4,29 +4,38 @@ use crate::{
     private_operator_config::read_private_config,
     schedule_operator::{orders_capture::Prepared, period_field, skip_ordinary_occurrence},
 };
-use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission};
+use flow_core::schedule::{
+    DailyCivilSchedule, MAX_SCHEDULE_BACKFILL_MEMBERS, PendingScheduleOccurrence, ScheduleAdmission,
+};
 use flow_model::{
     Error,
     identity::blob_digest,
     native_task::{Deployment, TaskCommands},
 };
 use flow_store::{
-    native_task::{CatalogRecoveryHold, SqliteTaskStore},
+    native_task::{CatalogRecoveryHold, CommandError, SqliteTaskStore},
     schedule_wake::{DailyWakeStore, RetainedWakeAdmission},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::Path};
 
-const MAX_MEMBERS: usize = 4;
 const FORMAT: &str = "rustflow/ordinary-daily-backfill/v1";
 const HOURLY_FORMAT: &str = "rustflow/ordinary-hourly-backfill/v1";
 const CAPTURE_FORMAT: &str = "rustflow/orders-capture-daily-backfill/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_SELECTION");
 const NOT_SELECTED: Error = Error("DAILY_BACKFILL_DAY_NOT_SELECTED");
 const HOUR_NOT_SELECTED: Error = Error("HOURLY_BACKFILL_HOUR_NOT_SELECTED");
+const CANCEL_REFUSED: Error = Error("DAILY_BACKFILL_CANCEL_REFUSED");
+const CANCEL_UNCONFIRMED: Error = Error("DAILY_BACKFILL_CANCEL_UNCONFIRMED");
 
 enum Action<'a> {
+    Inspect,
+    Member(i64, MemberAction<'a>),
+    Cancel(&'a str),
+}
+
+enum MemberAction<'a> {
     Launch(&'a Path),
     Skip(&'a str),
 }
@@ -77,7 +86,7 @@ impl Selection {
     }
 
     fn check_order(&self, hourly: bool) -> Result<(), Error> {
-        if !(1..=MAX_MEMBERS).contains(&self.members.len()) {
+        if !(1..=MAX_SCHEDULE_BACKFILL_MEMBERS).contains(&self.members.len()) {
             return Err(INVALID);
         }
         let mut previous = None;
@@ -152,7 +161,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         Ok((occurrence, due_utc))
     };
     if mode == "backfill-select" {
-        if !(1..=MAX_MEMBERS).contains(&operands.len()) {
+        if !(1..=MAX_SCHEDULE_BACKFILL_MEMBERS).contains(&operands.len()) {
             return Err(INVALID);
         }
         let mut members = Vec::with_capacity(operands.len());
@@ -186,21 +195,26 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             selection
         }));
     }
-    let (path, pin, selected_action) = match operands {
-        [path, pin] if mode == "backfill-inspect" => (path, pin, None),
+    let (path, pin, action) = match operands {
+        [path, pin] if mode == "backfill-inspect" => (path, pin, Action::Inspect),
+        [path, pin, flag, reason] if mode == "backfill-cancel" && flag == "--reason" => {
+            (path, pin, Action::Cancel(reason.to_str().ok_or(INVALID)?))
+        }
         [path, pin, period, flag, value] => {
             let period = period
                 .to_str()
                 .and_then(|period| period.parse::<i64>().ok())
                 .ok_or(INVALID)?;
             let action = match mode.to_str() {
-                Some("backfill-launch") if flag == "--python" => Action::Launch(Path::new(value)),
+                Some("backfill-launch") if flag == "--python" => {
+                    MemberAction::Launch(Path::new(value))
+                }
                 Some("backfill-skip") if flag == "--reason" => {
-                    Action::Skip(value.to_str().ok_or(INVALID)?)
+                    MemberAction::Skip(value.to_str().ok_or(INVALID)?)
                 }
                 _ => return Err(INVALID),
             };
-            (path, pin, Some((period, action)))
+            (path, pin, Action::Member(period, action))
         }
         _ => return Err(INVALID),
     };
@@ -218,6 +232,9 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     {
         return Err(INVALID);
     }
+    if matches!(action, Action::Cancel(_)) && capture.is_some() {
+        return Err(CANCEL_REFUSED);
+    }
     let mut exact = Vec::with_capacity(selection.members.len());
     for member in &selection.members {
         let period = member.period(hourly)?;
@@ -227,20 +244,42 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         }
         exact.push((period, occurrence));
     }
-    let Some((period, action)) = selected_action else {
-        let progress = exact
-            .iter()
-            .map(|(period, occurrence)| {
-                let execution = if let Some((_, _, typed)) = &capture {
-                    capture_progress(typed, &reader, &schedule, occurrence)?
-                        .unwrap_or_else(not_observed_admitted)
-                } else {
-                    progress(&reader, &schedule, occurrence)?
-                };
-                Ok(json!({(period_field):period, "execution":execution}))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        return Ok(json!({"pin":sealed.pin, "selection":selection, "progress":progress}));
+    let (period, action) = match action {
+        Action::Inspect => {
+            let progress = exact
+                .iter()
+                .map(|(period, occurrence)| {
+                    let execution = if let Some((_, _, typed)) = &capture {
+                        capture_progress(typed, &reader, &schedule, occurrence)?
+                            .unwrap_or_else(not_observed_admitted)
+                    } else {
+                        progress(&reader, &schedule, occurrence)?
+                    };
+                    Ok(json!({(period_field):period, "execution":execution}))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            return Ok(json!({"pin":sealed.pin, "selection":selection, "progress":progress}));
+        }
+        Action::Cancel(reason) => {
+            let members: Vec<_> = exact
+                .into_iter()
+                .map(|(_, occurrence)| occurrence)
+                .collect();
+            let mut writer = SqliteTaskStore::open(db).map_err(|_| CANCEL_UNCONFIRMED)?;
+            if writer.deployment() != &deployment {
+                return Err(BINDING);
+            }
+            writer
+                .cancel_pending_schedule_backfill(&schedule, &members, reason, &mut meter)
+                .map_err(|error| match error {
+                    CommandError::Rejected(_) | CommandError::Schedule(_) => CANCEL_REFUSED,
+                    _ => CANCEL_UNCONFIRMED,
+                })?;
+            return Ok(json!({
+                "status":"cancelled","pin":sealed.pin,"members":selection.members,"reason":reason
+            }));
+        }
+        Action::Member(period, action) => (period, action),
     };
     let (_, occurrence) = exact
         .into_iter()
@@ -251,8 +290,8 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             NOT_SELECTED
         })?;
     let python = match action {
-        Action::Launch(python) => python,
-        Action::Skip(reason) => {
+        MemberAction::Launch(python) => python,
+        MemberAction::Skip(reason) => {
             if capture.is_some() {
                 return Err(Error("DAILY_OPERATOR_SKIP_REFUSED"));
             }

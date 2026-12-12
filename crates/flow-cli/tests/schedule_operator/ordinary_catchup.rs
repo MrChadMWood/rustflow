@@ -1050,6 +1050,192 @@ fn wheel_installed_ordinary_daily_sparse_backfill_skip_competes_with_launch() {
     );
 }
 
+fn queue_five_days_for_cancellation(owner: &Operator) -> (PathBuf, String) {
+    let mut base = owner.base.clone();
+    base["max_lateness_seconds"] = json!(4 * DAY);
+    let cut = owner.provision(&owner.profile("cancel-provision", base.clone()));
+    let mut wake = base.clone();
+    wake["wake"] = json!({
+        "observed_utc":FINAL_CUT,"page_days":5,"after_revision":0,
+        "evaluation_limit":5,"expected_cursor_revision":0
+    });
+    let wake = owner.pinned_profile("cancel-evaluate", wake, &cut);
+    let retained = owner.call("wake-once", &wake, &["--evaluate-only"]);
+    let evaluation = retained["evaluation"]["id"].as_str().unwrap().to_owned();
+    (
+        owner.pinned_profile("cancel-pinned", base, &cut),
+        evaluation,
+    )
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with ordinary selection cancellation"]
+fn wheel_installed_ordinary_daily_backfill_cancel_rolls_back_conflicts_and_replays() {
+    let owner = Operator::new();
+    let (profile, evaluation) = queue_five_days_for_cancellation(&owner);
+    let (file, sealed) = owner.select(
+        &profile,
+        &[5, 3, 2, 1]
+            .map(|day| format!("{evaluation}:{day}"))
+            .each_ref()
+            .map(String::as_str),
+    );
+    let file = file.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    let reason = "Owner approved: upstream maintenance";
+    let cancel = [file, pin, "--reason", reason];
+    let head = owner.read().trigger_cursor(TRIGGER).unwrap();
+    let skipped = json!({"status":"skipped","invocation":null,"reason":reason});
+    let before = owner.call("pending", &profile, &[]);
+
+    // A matching prior single skip is replayable. A different reason at the
+    // last member refuses the batch after the earlier members were staged.
+    owner.call(
+        "backfill-skip",
+        &profile,
+        &[file, pin, "5", "--reason", reason],
+    );
+    let pending = owner.call("pending", &profile, &[]);
+    assert_eq!(
+        pending["occurrences"],
+        json!(before["occurrences"].as_array().unwrap()[..4])
+    );
+    let offline = ["plan.json", "inputs.json"].map(|name| {
+        let path = owner.scratch.0.join(name);
+        let away = path.with_extension("offline");
+        fs::rename(&path, &away).unwrap();
+        (path, away)
+    });
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-cancel",
+            &profile,
+            &[file, pin, "--reason", "Changed reason"],
+            false,
+        ),
+        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+    );
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-cancel",
+        &profile,
+        &[file, "wrong-pin", "--reason", reason],
+        false,
+    );
+    assert_eq!(owner.call("pending", &profile, &[]), pending);
+
+    owner.discard_reply("backfill-cancel", &profile, &cancel);
+    assert_eq!(
+        owner.call("backfill-cancel", &profile, &cancel),
+        json!({"status":"cancelled","pin":pin,"members":sealed["selection"]["members"],"reason":reason})
+    );
+    let stopped = owner.call("backfill-inspect", &profile, &[file, pin]);
+    assert_eq!(stopped["selection"], sealed["selection"]);
+    for point in stopped["progress"].as_array().unwrap() {
+        assert_eq!(point["execution"], skipped);
+    }
+    assert_eq!(
+        owner.call("pending", &profile, &[])["occurrences"],
+        json!([{"evaluation_id":evaluation,"request_key":DAY_FOUR,"day":4}]),
+    );
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap(), head);
+    assert!(!owner.scratch.0.join("entered").exists());
+    for (path, away) in &offline {
+        fs::rename(away, path).unwrap();
+    }
+    let unselected = owner.profile(
+        "cancel-unselected",
+        serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap(),
+    );
+    let (other, remaining) = owner.select(&unselected, &[&format!("{evaluation}:4")]);
+    let other = other.to_str().unwrap();
+    let other_pin = remaining["pin"].as_str().unwrap();
+    let result = owner.call("backfill-launch", &unselected, &[other, other_pin, "4"]);
+    assert_eq!(result["status"], "accepted");
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-cancel",
+            &unselected,
+            &[other, other_pin, "--reason", reason],
+            false,
+        ),
+        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+    );
+    assert_eq!(
+        owner.call("backfill-launch", &unselected, &[other, other_pin, "4"]),
+        result
+    );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with ordinary selection cancellation"]
+fn wheel_installed_ordinary_daily_backfill_cancel_competes_with_launch() {
+    let owner = Operator::new();
+    let (profile, evaluation) = queue_five_days_for_cancellation(&owner);
+    let (file, sealed) = owner.select(
+        &profile,
+        &[&format!("{evaluation}:1"), &format!("{evaluation}:2")],
+    );
+    let file = file.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    let reason = "Cancel the selected interval";
+    let cancel = [file, pin, "--reason", reason];
+    let mut cancellation = owner.command("backfill-cancel", &profile, &cancel);
+    let cancelled = cancellation
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let launch = owner.call("backfill-launch", &profile, &[file, pin, "1"]);
+    let cancelled = cancelled.wait_with_output().unwrap();
+    let progress = owner.call("backfill-inspect", &profile, &[file, pin]);
+    assert_eq!(progress["progress"][0]["execution"], launch);
+    let first_key = format!("schedule-tick-v1:{DAY}");
+    let store = owner.read();
+    let run = store.lookup_trigger_run(TRIGGER, &first_key).unwrap();
+    assert!(
+        store
+            .lookup_trigger_run(TRIGGER, DAY_TWO)
+            .unwrap()
+            .is_none()
+    );
+    let pending = owner.call("pending", &profile, &[])["occurrences"].clone();
+    if cancelled.status.success() {
+        assert!(cancelled.stderr.is_empty());
+        assert!(run.is_none());
+        let skip = json!({"status":"skipped","invocation":null,"reason":reason});
+        assert_eq!(launch, skip);
+        assert_eq!(progress["progress"][1]["execution"], skip);
+        assert_eq!(pending.as_array().unwrap().len(), 3);
+        assert!(!owner.scratch.0.join("entered").exists());
+    } else {
+        assert_eq!(
+            String::from_utf8(cancelled.stderr).unwrap().trim(),
+            "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+        );
+        assert_eq!(launch["status"], "accepted");
+        assert_eq!(
+            launch["receipt"]["completion"]["fence"]["invocation"]["run"],
+            run.unwrap().id
+        );
+        assert_eq!(
+            progress["progress"][1]["execution"]["status"],
+            "not_observed_admitted"
+        );
+        assert_eq!(pending.as_array().unwrap().len(), 4);
+        assert_eq!(pending[0]["request_key"], DAY_TWO);
+        assert_eq!(
+            fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+            "entry\n"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with stock evaluation-only daily backfill"]
 fn wheel_installed_ordinary_daily_evaluation_only_replays_and_launches() {

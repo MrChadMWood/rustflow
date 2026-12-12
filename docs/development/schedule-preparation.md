@@ -14,6 +14,20 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_daily_sparse_backfill -- --ignored
 ```
 
+`backfill-cancel` reopens the same sealed selection and uses the native
+pre-admission skip disposition for every member, in the original period order.
+The immediate writer transaction revalidates the active registration, exact
+evaluation and request bytes, then arbitrates with admission for each request.
+Any refusal rolls back the whole write; matching original skips need no write.
+Installed daily and civil-hour tests cover lost replies, a conflicting final
+member that rolls back earlier writes, unselected progress, and competing
+launch and cancellation:
+
+```sh
+RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
+  -p flow-cli --test schedule_operator backfill_cancel -- --ignored
+```
+
 The installed civil-backfill regression uses the repository's retained
 `America/Havana` TZif fixture at 00:30 local time in short March and November
 2024 ranges. It exercises a gap-only accepted evaluation, selection refusal

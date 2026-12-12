@@ -1,5 +1,6 @@
-//! An explicit, terminal disposition of an ordinary daily request before admission.
+//! Explicit, terminal dispositions of ordinary scheduled requests before admission.
 use super::*;
+use flow_core::schedule::MAX_SCHEDULE_BACKFILL_MEMBERS;
 
 const MAX_SKIP_REASON_BYTES: usize = 1024;
 
@@ -94,7 +95,7 @@ pub(super) fn read_skip(tx: &Connection, trigger: &str, key: &str) -> Result<Opt
 }
 
 impl SqliteTaskStore {
-    /// Settle one exact queued stock ordinary daily request without creating a
+    /// Settle one exact queued stock ordinary request without creating a
     /// run. An equal reason on the original evaluation is an exact replay.
     pub fn skip_daily_schedule_occurrence(
         &mut self,
@@ -106,42 +107,51 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         require(valid_key(evaluation_id) && valid_key(request_key) && valid_reason(reason))?;
         self.write(|tx, deployment| {
-            require_schedule_store(tx, deployment)?;
-            if !enabled(tx)? {
-                return Err(Rejection::Conflict.into());
-            }
-            let (_, cut) = require_registration(tx, schedule)?;
-            if !ordinary_scalar(&cut) {
-                return Err(Rejection::Conflict.into());
-            }
-            let trigger = schedule.trigger();
-            let evaluation =
-                read_evaluation(tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
-            schedule
-                .verify_occurrence_content(&evaluation, request_key, charge)
-                .map_err(CommandError::Schedule)?;
-            let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
-            if binding.run_id.is_some() || read_admission(tx, trigger, request_key)?.is_some() {
-                return Err(Rejection::Conflict.into());
-            }
-            if let Some(skip) = read_skip(tx, trigger, request_key)? {
-                skip.require_evaluation(evaluation_id)?;
-                return if !binding.pending && skip.reason == reason {
-                    Ok(())
-                } else {
-                    Err(Rejection::Conflict.into())
-                };
-            }
-            if !binding.pending
-                || tx.execute(
-                    "UPDATE trigger_request_intent
-                     SET pending = 0, skip_evaluation_id = ?3, skip_reason = ?4
-                     WHERE (trigger_key, request_key) = (?1, ?2)
-                       AND pending = 1 AND skip_evaluation_id IS NULL",
-                    params![trigger, request_key, evaluation_id, reason],
-                )? != 1
-            {
-                return Err(CommandError::Format);
+            require_ordinary_disposition(tx, deployment, schedule)?;
+            skip_one(
+                tx,
+                schedule,
+                evaluation_id,
+                request_key,
+                None,
+                reason,
+                charge,
+            )
+        })
+    }
+
+    /// Settle a bounded selection in civil period order against the same
+    /// writer transaction as admission. Matching prior skips are replays;
+    /// any refusal rolls back every newly staged skip.
+    pub fn cancel_pending_schedule_backfill(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        members: &[PendingScheduleOccurrence],
+        reason: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<()> {
+        require(
+            (1..=MAX_SCHEDULE_BACKFILL_MEMBERS).contains(&members.len()) && valid_reason(reason),
+        )?;
+        self.write(|tx, deployment| {
+            require_ordinary_disposition(tx, deployment, schedule)?;
+            let mut previous = None;
+            for member in members {
+                let key = &member.request.key;
+                let period = schedule
+                    .occurrence_period(key)
+                    .map_err(CommandError::Schedule)?;
+                require(valid_key(&member.evaluation_id) && previous.is_none_or(|p| p < period))?;
+                previous = Some(period);
+                skip_one(
+                    tx,
+                    schedule,
+                    &member.evaluation_id,
+                    key,
+                    Some(&member.request.payload),
+                    reason,
+                    charge,
+                )?;
             }
             Ok(())
         })
@@ -174,6 +184,61 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(Some(skip.reason))
     }
+}
+
+fn require_ordinary_disposition(
+    tx: &Connection,
+    deployment: &Deployment,
+    schedule: &DailyCivilSchedule<'_>,
+) -> Result<()> {
+    require_schedule_store(tx, deployment)?;
+    if !enabled(tx)? || !ordinary_scalar(&require_registration(tx, schedule)?.1) {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn skip_one(
+    tx: &Connection,
+    schedule: &DailyCivilSchedule<'_>,
+    evaluation_id: &str,
+    request_key: &str,
+    expected_payload: Option<&[u8]>,
+    reason: &str,
+    charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+) -> Result<()> {
+    let trigger = schedule.trigger();
+    let evaluation = read_evaluation(tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
+    schedule
+        .verify_occurrence_content(&evaluation, request_key, charge)
+        .map_err(CommandError::Schedule)?;
+    let binding = read_binding(tx, trigger, request_key)?.ok_or(CommandError::Format)?;
+    if expected_payload.is_some_and(|expected| binding.payload != expected)
+        || binding.run_id.is_some()
+        || read_admission(tx, trigger, request_key)?.is_some()
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    if let Some(skip) = read_skip(tx, trigger, request_key)? {
+        skip.require_evaluation(evaluation_id)?;
+        return if !binding.pending && skip.reason == reason {
+            Ok(())
+        } else {
+            Err(Rejection::Conflict.into())
+        };
+    }
+    if !binding.pending
+        || tx.execute(
+            "UPDATE trigger_request_intent
+             SET pending = 0, skip_evaluation_id = ?3, skip_reason = ?4
+             WHERE (trigger_key, request_key) = (?1, ?2)
+               AND pending = 1 AND skip_evaluation_id IS NULL",
+            params![trigger, request_key, evaluation_id, reason],
+        )? != 1
+    {
+        return Err(CommandError::Format);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

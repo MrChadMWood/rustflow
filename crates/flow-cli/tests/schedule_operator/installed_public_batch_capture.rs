@@ -745,6 +745,17 @@ fn select(engine: &Path, profile: &Path, source: &Path, day: &str) -> Selection 
             .unwrap()
             .ends_with("DAILY_OPERATOR_SKIP_REFUSED")
     );
+    assert_eq!(
+        run(
+            engine,
+            "schedule",
+            "backfill-cancel",
+            profile,
+            &[path, pin, "--reason", "maintenance"],
+            false,
+        ),
+        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+    );
     run(
         engine,
         "schedule",

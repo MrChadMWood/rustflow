@@ -729,6 +729,7 @@ def main(argv=None):
         ("backfill-inspect", "read a sealed selection and its original occurrence results"),
         ("backfill-launch", "admit and launch one selected occurrence"),
         ("backfill-skip", "permanently skip one selected ordinary occurrence before admission"),
+        ("backfill-cancel", "atomically skip a sealed ordinary selection before admission"),
     ):
         operation = schedule_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument(
@@ -752,12 +753,12 @@ def main(argv=None):
             )
         elif verb == "backfill-select":
             operation.add_argument("members", metavar="EVALUATION_ID:EPOCH_DAY_OR_HOUR", nargs="+")
-        elif verb in ("backfill-inspect", "backfill-launch", "backfill-skip"):
+        elif verb in ("backfill-inspect", "backfill-launch", "backfill-skip", "backfill-cancel"):
             operation.add_argument("selection", metavar="SELECTION", type=os.path.abspath)
             operation.add_argument("pin", metavar="SELECTION_PIN")
-            if verb != "backfill-inspect":
+            if verb in ("backfill-launch", "backfill-skip"):
                 operation.add_argument("period", metavar="EPOCH_DAY_OR_HOUR", type=int)
-        if verb in ("skip-task", "backfill-skip"):
+        if verb in ("skip-task", "backfill-skip", "backfill-cancel"):
             operation.add_argument("--reason", required=True)
     options = parser.parse_args(argv)
     if options.command == "run":
@@ -1032,13 +1033,15 @@ def main(argv=None):
                 args.append("--evaluate-only")
             elif options.operation == "backfill-select":
                 args.extend(options.members)
-            elif options.operation in ("backfill-inspect", "backfill-launch", "backfill-skip"):
+            elif options.operation in (
+                "backfill-inspect", "backfill-launch", "backfill-skip", "backfill-cancel",
+            ):
                 args.extend((options.selection, options.pin))
-                if options.operation != "backfill-inspect":
+                if options.operation in ("backfill-launch", "backfill-skip"):
                     args.append(str(options.period))
             if options.operation in ("provision-task", "launch-task", "backfill-launch"):
                 args.extend(local._python_args())
-            if options.operation in ("skip-task", "backfill-skip"):
+            if options.operation in ("skip-task", "backfill-skip", "backfill-cancel"):
                 args.extend(("--reason", options.reason))
             request = args, None
         elif options.command == "catalog" and options.operation == "publish-managed":
