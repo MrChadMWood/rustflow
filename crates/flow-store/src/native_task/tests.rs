@@ -57,6 +57,18 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         let scope = ddl(&reopened.conn, "ordered_capture_scope");
         let intent = ddl(&reopened.conn, "trigger_request_intent");
         let deployment = ddl(&reopened.conn, "deployment");
+        let has_capture_clock: bool = reopened
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'capture_landing_clock')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            has_capture_clock,
+            matches!(schema, NativeSchema::Configured)
+        );
         if matches!(schema, NativeSchema::Configured) {
             assert!(deployment.contains("ordinary_input_bindings BLOB"));
             assert!(scope.contains("check_commit TEXT REFERENCES accepted (commit_id)"));
@@ -117,6 +129,23 @@ fn checked_scope_ddl_extends_only_the_stock_linux_schema() {
         ));
         assert!(matches!(
             SqliteTaskStore::open_read_only(&previous),
+            Err(CommandError::Format)
+        ));
+    }
+
+    // Format 84 had the same capture envelope, but lacked the committed clock.
+    let clockless = scratch.path().join("84.sqlite");
+    let conn = Connection::open(&clockless).unwrap();
+    conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+    conn.execute_batch(&preview_retry::stock_schema(schema).unwrap())
+        .unwrap();
+    conn.execute_batch(ordinary_inputs::SCHEMA).unwrap();
+    conn.pragma_update(None, "application_id", APPLICATION_ID)
+        .unwrap();
+    for marker in [84, ORDINARY_FORMAT_VERSION] {
+        conn.pragma_update(None, "user_version", marker).unwrap();
+        assert!(matches!(
+            SqliteTaskStore::open_read_only(&clockless),
             Err(CommandError::Format)
         ));
     }

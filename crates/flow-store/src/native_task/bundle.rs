@@ -381,6 +381,10 @@ impl SqliteTaskStore {
         let freshness_fixture = matches!(self.schema, super::NativeSchema::FreshnessFixture);
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::NativeSchema::SensorFixture);
+        #[cfg(all(test, target_os = "linux"))]
+        let retain_landing_clock = !(freshness_fixture || sensor_fixture);
+        #[cfg(all(not(test), target_os = "linux"))]
+        let retain_landing_clock = true;
         #[cfg(not(all(test, target_os = "linux")))]
         let _ = freshness;
         #[cfg(all(test, target_os = "linux"))]
@@ -676,6 +680,10 @@ impl SqliteTaskStore {
             }
             if let Some(capture) = capture {
                 super::checkpoint::record_advance(tx, &completion.commit, capture, batch_digest.as_deref())?;
+                #[cfg(target_os = "linux")]
+                if retain_landing_clock && batch_digest.is_some() {
+                    super::checkpoint::record_landing_clock(tx, &completion.commit)?;
+                }
             }
             tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
             tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",

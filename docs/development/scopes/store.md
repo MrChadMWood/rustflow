@@ -78,7 +78,7 @@ For ordinary tasks, the stock
 [ancestry command](../../runbooks/local-preview.md#trace-supplied-inputs-of-an-accepted-ordinary-task)
 uses the existing read-only ordinary snapshot and reconstructs the native
 admission predecessor from the unique acceptance for the original
-`(run, revision, task)` key. Stock format 84 seals one canonical map for the
+`(run, revision, task)` key. Stock SQLite seals one canonical map for the
 complete eligible ordinary graph during the same transaction as its native
 invocations and optional object plan. Inspection checks the complete retained
 map against invocation digests and predecessor sets; resume also compares
@@ -425,15 +425,20 @@ The private candidate `asset freshness` reader evaluates a separately granted
 producer marker in a different workspace format. Its clock cut and policy do
 not supply evidence for stock SQLite captures.
 
-The seam for materialization recency is the successful nonempty acceptance
-transaction in `native_task/bundle.rs`, alongside
-`checkpoint::record_advance`: sample the native store clock there and retain
-that sample with the exact accepted capture commit. Read it with the matching
-materialization in `read_catalog_capture_window_at`, within the existing
-read-only catalog transaction. Until the native sample exists, no deadline
-can be computed for that capture. Do not backfill from attempt deadlines,
-scheduled occurrences, later empty receipts, archive times, or catalog read
-times. Event-time freshness requires its own retained source watermark proof.
+Stock Linux SQLite format 85 records one native Unix-millisecond clock sample in
+`capture_landing_clock` in the same transaction as `checkpoint::record_advance`
+for a nonempty accepted capture. An exact replay returns before sampling again.
+The table is insert-only and keyed by the original accepted commit. An inactive
+copy retains the sample; restore validation checks that only nonempty captures
+have one. The capture envelope, receipt, and checkpoint retain their original
+identity and encoding. Private test formats 76 and 77 keep their prior schemas;
+format 84 is refused by the stock opener.
+
+[`flow capture freshness`](../../runbooks/local-preview.md#assess-one-exact-capture-landings-recency)
+selects the landing and clock in a single read-only native snapshot and shares
+the catalog's exact capture receipt verification. It never substitutes an
+attempt deadline, scheduled occurrence, later empty receipt, archive time, or
+catalog read time. Event-time freshness needs separate retained source evidence.
 
 #### SQLite ordered inbox native reservation
 

@@ -162,6 +162,17 @@ class Capture:
     def snapshot(self):
         return db_snapshot(self.workspace / "native.sqlite", ignore_empty_wal=True)
 
+    def freshness(self, batch, at_ms, max_age_ms=1000, *, source=None, materialization=None, code=0):
+        return self.invoke(
+            "freshness", source or self.source,
+            "--revision", str(batch["revision"]),
+            "--commit", batch["commit"],
+            "--materialization", materialization or batch["materializations"][0],
+            "--at-ms", str(at_ms),
+            "--max-age-ms", str(max_age_ms),
+            code=code,
+        )
+
     def fetch(self, revision, commit, materialization, *, source=None, expected_bytes=None):
         source = source or self.source
         result = subprocess.run(
@@ -537,19 +548,73 @@ def typed_capture_journey(root, flow, env):
     reader_v2 = digest(b"sample-order-reader-v2")
     pin_v1, pin_v2 = f"{schema_v1}={reader_v1}", f"{schema_v2}={reader_v2}"
 
-    capture.invoke("init")
+    initialized = capture.invoke("init")
+    # Close the receiving end before launching the real console. The original
+    # capture must commit even though its JSON acknowledgement cannot arrive.
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "wb") as broken_reply:
+        lost = subprocess.run(
+            [flow, "capture", "poll", capture.workspace, *first_args],
+            cwd=root, env=env, stdout=broken_reply, stderr=subprocess.PIPE,
+            timeout=120, check=False,
+        )
+    require(lost.returncode != 0, "broken reply unexpectedly acknowledged")
+    checkpoint(1, 4)
+    cut1 = capture.pending(1, pin_v1)
+    (first_batch,) = cut1["batches"]
+    unknown = capture.freshness(first_batch, 0)
+    evidence = unknown["evidence"]
+    accepted_ms = int(evidence["accepted_ms"])
+    deadline = accepted_ms + 1000
+    completion = evidence["receipt"]["completion"]
+    require(
+        unknown == {
+            "version": 1,
+            "basis": "native_materialization_recency",
+            "status": "unknown",
+            "at_ms": "0",
+            "max_age_ms": "1000",
+            "fresh_until_ms": str(deadline),
+            "evidence": evidence,
+        }
+        and accepted_ms > 0
+        and evidence["source"] == stream
+        and evidence["revision"] == "1"
+        and evidence["schema"] == schema_v1
+        and evidence["materialization"] == first_batch["materializations"][0]
+        and completion["commit"] == first_batch["commit"]
+        and completion["status"] == "Succeeded"
+        and completion["fence"]["deployment"] == {
+            "namespace": initialized["namespace"], "incarnation": initialized["incarnation"],
+        },
+        "clock report lost its exact accepted capture evidence",
+    )
+    fresh = capture.freshness(first_batch, deadline - 1)
+    require(
+        fresh == {**unknown, "status": "fresh", "at_ms": str(deadline - 1)},
+        "materialization did not stay fresh up to its deadline",
+    )
     first = capture.invoke("poll", *first_args)
     check_receipt(first, 1, schema_v1, 1)
-    checkpoint(1, 4)
-    first_batch = batch_pin(first, reader_v1)
-    cut1 = capture.pending(1, pin_v1)
-    require(cut1["batches"] == [first_batch], "V1 cut did not retain the exact batch")
+    require(batch_pin(first, reader_v1) == first_batch, "replay changed the original capture")
+    require(capture.freshness(first_batch, deadline - 1) == fresh, "replay resampled the clock")
 
     empty = capture.invoke("poll", *empty_args)
     check_receipt(empty, 2, schema_v2, 0)
     checkpoint(2, 7)
     cut2 = capture.pending(2, pin_v1)
     require(cut2["batches"] == [first_batch], "V2 empty poll changed the V1 backlog")
+    expired = capture.freshness(first_batch, deadline)
+    require(
+        expired == {**fresh, "status": "stale", "at_ms": str(deadline)},
+        "later empty poll freshened the old landing or changed its deadline",
+    )
+    capture.freshness(
+        empty, deadline, materialization=first_batch["materializations"][0], code=2,
+    )
+    capture.freshness(first_batch, deadline, source="returns", code=2)
+    capture.freshness(first_batch, deadline, max_age_ms=0, code=2)
 
     retained = durable_state()
     for args in (
@@ -610,6 +675,14 @@ def typed_capture_journey(root, flow, env):
         ),
     )
     require(durable_state() == retained, "typed replay, refusal or reads changed SQLite or CAS")
+    # Clock and receipt resolve without the source snapshots, artifacts or
+    # running producer. A same-source correction cannot satisfy the older pin.
+    capture.freshness(first_batch, deadline, materialization=final_batch["materializations"][0], code=2)
+    cas.rename(root / "parked-typed-cas")
+    for name in ("typed-first", "typed-empty", "typed-corrected"):
+        (root / f"{name}.json").unlink()
+    require(capture.freshness(first_batch, deadline) == expired, "offline evidence changed")
+    require(capture.snapshot() == retained[0], "freshness read changed SQLite")
 
 
 def main():

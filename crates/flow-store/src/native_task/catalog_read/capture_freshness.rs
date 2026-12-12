@@ -1,0 +1,101 @@
+//! Passive materialization recency from one exact retained capture.
+use super::*;
+use flow_model::native_task::EmptyCapture;
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureFreshnessStatus {
+    Fresh,
+    Stale,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CaptureFreshness {
+    pub capture: EmptyCapture,
+    pub receipt: Receipt,
+    pub accepted_ms: i64,
+    pub fresh_until_ms: i64,
+    pub status: CaptureFreshnessStatus,
+}
+
+impl SqliteTaskStore {
+    /// Select one original landing and assess it at the supplied Unix-ms cut.
+    /// No clock is read during evaluation. An inactive same-incarnation copy
+    /// can still report the original evidence; this query grants no authority.
+    pub fn read_capture_freshness(
+        &self,
+        source: &str,
+        revision: i64,
+        commit: &str,
+        materialization: &str,
+        at_ms: i64,
+        max_age_ms: i64,
+    ) -> Result<CaptureFreshness> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && valid_key(source)
+                && revision > 0
+                && valid_key(commit)
+                && flow_model::asset::content_ref(materialization, "materialization").is_ok()
+                && at_ms >= 0
+                && max_age_ms > 0,
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        // Pin the deployment and history together, including on an inactive copy.
+        let same_deployment: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM deployment
+             WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+            params![self.deployment.namespace, self.deployment.incarnation],
+            |row| row.get(0),
+        )?;
+        if !same_deployment {
+            return Err(Rejection::Stale.into());
+        }
+        let page = checkpoint::capture_batches(
+            &tx,
+            &self.deployment.namespace,
+            source,
+            revision,
+            revision - 1,
+            1,
+        )?;
+        let [batch]: [_; 1] = page.batches.try_into().map_err(|_| Rejection::Conflict)?;
+        if batch.commit != commit
+            || batch.capture.revision() != Some(revision)
+            || !matches!(&batch.materializations[..], [landing] if landing.id == materialization)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        let receipt = self.read_catalog_capture_receipt_at(&tx, &batch)?;
+        let accepted_ms: i64 = tx
+            .query_row(
+                "SELECT accepted_ms FROM capture_landing_clock WHERE commit_id = ?1",
+                [commit],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(CommandError::Format)?;
+        if accepted_ms <= 0 {
+            return Err(CommandError::Format);
+        }
+        let fresh_until_ms = accepted_ms
+            .checked_add(max_age_ms)
+            .ok_or(Rejection::Invalid)?;
+        let status = if at_ms < accepted_ms {
+            CaptureFreshnessStatus::Unknown
+        } else if at_ms < fresh_until_ms {
+            CaptureFreshnessStatus::Fresh
+        } else {
+            CaptureFreshnessStatus::Stale
+        };
+        tx.commit()?;
+        Ok(CaptureFreshness {
+            capture: batch.capture,
+            receipt,
+            accepted_ms,
+            fresh_until_ms,
+            status,
+        })
+    }
+}

@@ -113,6 +113,37 @@ pub(in crate::runner) fn execute(
                 .map_err(|_| Error::Output)?;
             Ok(0)
         }
+        (Some("freshness"), [source, revision, commit, materialization, at_ms, max_age_ms]) => {
+            let revision: i64 = revision.parse().map_err(|_| Error::InboxConfig)?;
+            let at_ms: i64 = at_ms.parse().map_err(|_| Error::InboxConfig)?;
+            let max_age_ms: i64 = max_age_ms.parse().map_err(|_| Error::InboxConfig)?;
+            let point = reader.read_capture_freshness(
+                source,
+                revision,
+                commit,
+                materialization,
+                at_ms,
+                max_age_ms,
+            )?;
+            write_response(&json!({
+                "version": 1,
+                "basis": "native_materialization_recency",
+                "status": point.status,
+                "at_ms": at_ms.to_string(),
+                "max_age_ms": max_age_ms.to_string(),
+                "fresh_until_ms": point.fresh_until_ms.to_string(),
+                "evidence": {
+                    "source": point.capture.source,
+                    "revision": revision.to_string(),
+                    "window": point.capture.window,
+                    "schema": point.capture.schema,
+                    "materialization": materialization,
+                    "receipt": point.receipt,
+                    "accepted_ms": point.accepted_ms.to_string(),
+                },
+            }))?;
+            Ok(0)
+        }
         (Some("record"), [source, revision, cursor, window, schema, kind]) => {
             let poll = EmptyCapture {
                 source: source.clone(),

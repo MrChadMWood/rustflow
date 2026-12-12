@@ -4,6 +4,9 @@ use super::*;
 use flow_model::native_task::{AcceptedCaptureBatch, CaptureBatchPage, Checkpoint, EmptyCapture};
 use flow_model::result_bundle::NativeMaterialization;
 
+#[cfg(target_os = "linux")]
+pub(super) const LANDING_CLOCK_SCHEMA: &str = include_str!("capture_landing_clock.sql");
+
 impl SqliteTaskStore {
     /// Plan a bounded page of accepted inputs without authorizing dispatch.
     pub fn plan_capture_inputs(
@@ -265,6 +268,31 @@ pub(super) fn record_advance(
             batch,
         ],
     )?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn record_landing_clock(tx: &Connection, commit: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO capture_landing_clock (commit_id, accepted_ms) VALUES (?1, ?2)",
+        params![commit, now(tx)?],
+    )?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn validate_landing_clocks(conn: &Connection) -> Result<()> {
+    let bad: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM source_capture c LEFT JOIN capture_landing_clock t
+             USING (commit_id) WHERE (c.batch_digest IS NULL) != (t.commit_id IS NULL)
+             UNION ALL SELECT 1 FROM capture_landing_clock t LEFT JOIN source_capture c
+             USING (commit_id) WHERE c.commit_id IS NULL)",
+        [],
+        |row| row.get(0),
+    )?;
+    if bad {
+        return Err(CommandError::Format);
+    }
     Ok(())
 }
 

@@ -888,6 +888,20 @@ fn settled_stock_batch_and_later_empty_restore_as_original_history() {
         exact_inputs: None,
     };
     let previous = writer.capture_batches(SOURCE, 1, 0, 2).unwrap();
+    let read_recency = |path| {
+        SqliteTaskStore::open_read_only(path)
+            .unwrap()
+            .read_capture_freshness(
+                SOURCE,
+                1,
+                "scheduled-batch",
+                &previous.batches[0].materializations[0].id,
+                0,
+                1000,
+            )
+    };
+    let recency = read_recency(&source).unwrap();
+    assert_eq!(recency.receipt, batch_receipt);
     let head = writer.checkpoint(SOURCE).unwrap();
     assert_eq!(
         head,
@@ -930,12 +944,17 @@ fn settled_stock_batch_and_later_empty_restore_as_original_history() {
     replace_empty(&writer, &empty_capture);
 
     let mut stale = SqliteTaskStore::restore_inactive(&source, &target).unwrap();
+    assert_eq!(read_recency(&target).unwrap(), recency);
     replace_empty(&stale, &wrong);
     assert!(is_conflict(stale.activate_restored()));
     replace_empty(&stale, &empty_capture);
     let fresh = stale.activate_restored().unwrap();
     assert_eq!(fresh.namespace, original.namespace);
     assert_ne!(fresh.incarnation, original.incarnation);
+    assert!(matches!(
+        read_recency(&target),
+        Err(CommandError::Rejected(Rejection::Stale))
+    ));
     for inactive in [&mut writer, &mut stale] {
         assert!(matches!(
             inactive.accept_daily_wake(&daily, &original_wake),

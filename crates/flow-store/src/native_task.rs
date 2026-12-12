@@ -39,6 +39,8 @@ pub(crate) use catalog_read::daily_predecessor_fixture;
 #[doc(hidden)]
 pub mod history_scope;
 #[cfg(target_os = "linux")]
+pub use catalog_read::{CaptureFreshness, CaptureFreshnessStatus};
+#[cfg(target_os = "linux")]
 pub use catalog_read::{
     CatalogAcceptedRun, CatalogAcceptedTask, CatalogBoundCaptureCheck, CatalogCaptureWindow,
     CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
@@ -163,7 +165,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 84;
+const ORDINARY_FORMAT_VERSION: i32 = 85;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -249,6 +251,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         let schema = preview_retry::stock_schema(schema)?;
         conn.execute_batch(&schema)?;
         conn.execute_batch(ordinary_inputs::SCHEMA)?;
+        conn.execute_batch(checkpoint::LANDING_CLOCK_SCHEMA)?;
     }
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;

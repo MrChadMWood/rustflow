@@ -116,7 +116,7 @@ fn capture_and_consume(fixture: ConsumptionFixture) {
         store.complete_local_materializations(&ordinary, &bundle, &cas, 5, deadline()),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    store.conn.execute_batch("CREATE TEMP TRIGGER fixture_after_capture AFTER INSERT ON source_capture BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    store.conn.execute_batch("CREATE TEMP TRIGGER fixture_after_capture AFTER INSERT ON capture_landing_clock BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
     assert!(matches!(
         store.complete_local_capture_batch(&materialized, &bundle, &capture, &cas, 5, deadline()),
         Err(CommandError::Sqlite(_))
@@ -128,6 +128,13 @@ fn capture_and_consume(fixture: ConsumptionFixture) {
     assert!(peer.materializations("batch").unwrap().is_empty());
     assert!(peer.lookup("batch").unwrap().is_none());
     assert!(peer.pending_outcomes(10).unwrap().is_empty());
+    let clock_count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM capture_landing_clock", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(clock_count(&peer.conn), 0);
     store
         .conn
         .execute_batch("DROP TRIGGER fixture_after_capture")
@@ -135,6 +142,23 @@ fn capture_and_consume(fixture: ConsumptionFixture) {
     let receipt = store
         .complete_local_capture_batch(&materialized, &bundle, &capture, &cas, 5, deadline())
         .unwrap();
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    let landing = &peer.materializations("batch").unwrap()[0].id;
+    let before = reader
+        .read_capture_freshness("orders", 1, "batch", landing, 0, 1)
+        .unwrap();
+    assert_eq!(before.receipt, receipt);
+    assert_eq!(before.accepted_ms + 1, before.fresh_until_ms);
+    assert_eq!(clock_count(&peer.conn), 1);
+    assert!(
+        store
+            .conn
+            .execute(
+                "UPDATE capture_landing_clock SET accepted_ms = accepted_ms + 1",
+                []
+            )
+            .is_err()
+    );
     assert!(matches!(
         peer.complete_empty_capture(&stale_empty, &capture),
         Err(CommandError::Rejected(Rejection::Stale))
@@ -150,6 +174,18 @@ fn capture_and_consume(fixture: ConsumptionFixture) {
         capture.outcome_digest().unwrap(),
     );
     peer.complete_empty_capture(&next, &capture).unwrap();
+    assert_eq!(clock_count(&peer.conn), 1);
+    assert_eq!(
+        peer.complete_local_capture_batch(&materialized, &bundle, &original, &cas, 5, deadline())
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(
+        reader
+            .read_capture_freshness("orders", 1, "batch", landing, 0, 1)
+            .unwrap(),
+        before
+    );
     let cut = peer.checkpoint("orders").unwrap().revision;
     let first = peer.capture_batches("orders", cut, 0, 1).unwrap();
     assert_eq!(first.batches[0].capture, original);

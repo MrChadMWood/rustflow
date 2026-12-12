@@ -6,6 +6,10 @@ use flow_model::{
     protected_admission::MAX_WRITE_SCOPES,
 };
 
+#[cfg(target_os = "linux")]
+mod capture_freshness;
+#[cfg(target_os = "linux")]
+pub use capture_freshness::{CaptureFreshness, CaptureFreshnessStatus};
 mod capture_window;
 pub use capture_window::{
     CatalogBoundCaptureCheck, CatalogCaptureWindow, CatalogCaptureWindowCheck,

@@ -743,6 +743,34 @@ flow capture fetch ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" > retained.batch
 ```
 
+#### Assess one exact capture landing's recency
+
+Use the same revision, commit and materialization pins for a stock Linux SQLite
+capture. Explicitly choose the evaluation clock cut and a positive maximum age:
+
+```sh
+flow capture freshness ./orders-capture orders --revision "$revision" \
+  --commit "$commit" --materialization "$materialization" \
+  --at-ms "$evaluation_unix_ms" --max-age-ms 3600000
+```
+
+The `native_materialization_recency` basis is the SQLite store clock sample
+recorded during successful acceptance of that nonempty capture. The JSON retains
+the requested clock cut and policy, `fresh_until_ms` (sample plus maximum age),
+and exact evidence including the original receipt and `accepted_ms`. The clock
+values are decimal strings in Unix milliseconds; `max_age_ms` is a duration in
+milliseconds. A cut before the sample yields `unknown`; the sample through the
+instant before `fresh_until_ms` yields `fresh`; the deadline or later yields
+`stale`. The deadline is the next transition for a fresh assessment. Missing or
+crossed evidence, a completed-empty receipt, and an unrepresentable deadline
+refuse without a report.
+
+A later empty poll, replay, export, or read cannot change that sample. The query
+does not open the source or CAS. It also works on a supported inactive copy under
+the original incarnation, before activation. It makes no statement about
+source-event time, completeness, artifact availability, clock health, or
+current readiness.
+
 The Linux preview creates a new owner-private directory with `native.sqlite`
 and `cas/` under a trusted parent on persistent local storage. Each directory
 has an independent workspace identity. Keep the

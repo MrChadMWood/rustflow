@@ -3,6 +3,7 @@ use super::*;
 use flow_model::{
     native_consumption::ConsumptionConfirmation,
     native_selection::{CaptureSelection, ExactCaptureRequest},
+    native_task::AcceptedCaptureBatch,
     result_bundle::NativeMaterialization,
 };
 
@@ -179,18 +180,28 @@ impl SqliteTaskStore {
         if source.batch.commit != commit {
             return Err(Rejection::Conflict.into());
         }
-        let receipt = lookup(tx, namespace, commit)?.ok_or(CommandError::Format)?;
+        let receipt = self.read_catalog_capture_receipt_at(tx, &source.batch)?;
+        Ok((plan, receipt))
+    }
+
+    pub(super) fn read_catalog_capture_receipt_at(
+        &self,
+        tx: &Connection,
+        batch: &AcceptedCaptureBatch,
+    ) -> Result<Receipt> {
+        let receipt =
+            lookup(tx, &self.deployment.namespace, &batch.commit)?.ok_or(CommandError::Format)?;
         let producer = &receipt.completion;
         if producer.fence.deployment != self.deployment {
             return Err(Rejection::Stale.into());
         }
         if producer.status != OutcomeStatus::Succeeded
             || checkpoint::read_contract(tx, &producer.fence.invocation)?
-                != source.batch.capture.contract_digest()
+                != batch.capture.contract_digest()
         {
             return Err(CommandError::Format);
         }
-        Ok((plan, receipt))
+        Ok(receipt)
     }
 }
 
