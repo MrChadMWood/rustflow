@@ -63,12 +63,14 @@ pub(super) enum ClaimRoute<'a> {
     LocalNamed {
         invocation: &'a Invocation,
         contract: &'a flow_model::result_bundle::NamedReturnContract,
+        stock: bool,
     },
     #[cfg(target_os = "linux")]
     NamedConsumer {
         invocation: &'a Invocation,
         input: &'a LocalNamedInput,
         resolved: &'a mut Option<super::local_named_input::ResolvedInput>,
+        stock: bool,
     },
     Gated,
     OrderedGated,
@@ -277,19 +279,29 @@ impl SqliteTaskStore {
                     true
                 }
                 #[cfg(target_os = "linux")]
-                ClaimRoute::LocalNamed { invocation: expected, contract } => {
+                ClaimRoute::LocalNamed { invocation: expected, contract, stock } => {
                     if !private || !super::named_returns::is_local(tx, id)? || epoch != 0 || protected.is_some() || expected_consumption.is_some()
                         || &invocation != *expected || !(1..=2).contains(&SqliteTaskStore::read_local_preview(tx)?.1.len())
                         || super::named_returns::read_contract(tx, id)?.as_ref() != Some(*contract) {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    let retained = ordinary_inputs::read_named(tx)?;
+                    if *stock != retained.is_some() || retained.is_some_and(|plan| !plan.is_producer(id)) {
                         return Err(Rejection::Conflict.into());
                     }
                     super::preview_retry::verify_pins(tx, expected, &[], None, None)?;
                     true
                 }
                 #[cfg(target_os = "linux")]
-                ClaimRoute::NamedConsumer { invocation: expected, input, .. } => {
+                ClaimRoute::NamedConsumer { invocation: expected, input, stock, .. } => {
                     if !private || super::named_returns::is_local(tx, id)? || epoch != 0 || &invocation != *expected
                         || SqliteTaskStore::read_local_preview(tx)?.1.len() != 2 {
+                        return Err(Rejection::Conflict.into());
+                    }
+                    let retained = ordinary_inputs::read_named(tx)?;
+                    if *stock != retained.is_some() || retained.is_some_and(|plan| {
+                        plan != ordinary_inputs::StockNamed::new(expected, input)
+                    }) {
                         return Err(Rejection::Conflict.into());
                     }
                     input.verify_pins(tx, expected)?;

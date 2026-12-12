@@ -3,6 +3,7 @@
 use super::*;
 use local_preview::{MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, input_bindings_digest};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const MAX_BYTES: usize = 1024 * 1024;
 
@@ -23,6 +24,74 @@ struct Plan<T> {
     bindings: T,
 }
 
+/// The stock named graph marker and the exact pre-admission slot selection.
+/// Codec descriptors remain owned by the producer's NamedReturnContract.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StockNamed {
+    revision: String,
+    producer: String,
+    consumer: String,
+    parameter: String,
+    slot: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedPlan {
+    stock_named: StockNamed,
+}
+
+impl StockNamed {
+    pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
+        id.run == RUN && id.revision == self.revision && id.task == self.producer
+    }
+    pub(super) fn new(consumer: &Invocation, input: &LocalNamedInput) -> Self {
+        Self {
+            revision: consumer.id.revision.clone(),
+            producer: input.producer().task.clone(),
+            consumer: consumer.id.task.clone(),
+            parameter: input.parameter().into(),
+            slot: input.slot().into(),
+        }
+    }
+
+    pub(super) fn pin(self, tx: &Connection) -> Result<()> {
+        self.validate(tx)?;
+        write(tx, &NamedPlan { stock_named: self })
+    }
+
+    fn validate(&self, tx: &Connection) -> Result<()> {
+        let id = |task: &str| InvocationId {
+            run: RUN.into(),
+            revision: self.revision.clone(),
+            task: task.into(),
+        };
+        let producer = id(&self.producer);
+        let consumer = id(&self.consumer);
+        require(producer.is_valid() && consumer.is_valid() && producer != consumer)?;
+        let contract = named_returns::read_contract(tx, &producer)?.ok_or(CommandError::Format)?;
+        let root = read_invocation(tx, &producer)?.ok_or(CommandError::Format)?;
+        let follower = read_invocation(tx, &consumer)?.ok_or(CommandError::Format)?;
+        require(
+            root.invocation.inputs == input_bindings_digest(&BTreeMap::new())?
+                && root.invocation.loss_policy == LossPolicy::Hold
+                && named_returns::read_contract(tx, &consumer)?.is_none()
+                && !executable_origin::guarded(tx, &producer)?
+                && !executable_origin::guarded(tx, &consumer)?
+                && tx.query_row(
+                    "SELECT count(*) = 2 FROM (SELECT 1 FROM invocation LIMIT 3)",
+                    [],
+                    |row| row.get(0),
+                )?,
+        )?;
+        preview_retry::verify_pins(tx, &root.invocation, &[], None, None)?;
+        let input = LocalNamedInput::new(&self.parameter, &producer, &contract, &self.slot)?;
+        input.verify_pins(tx, &follower.invocation)?;
+        input.verify_accepted(tx, &consumer)
+    }
+}
+
 pub(super) fn pin(
     tx: &Connection,
     revision: &str,
@@ -32,11 +101,17 @@ pub(super) fn pin(
         return Ok(());
     };
     validate(tx, revision, bindings)?;
-    let bytes = serde_json::to_vec(&Plan {
-        revision: revision.into(),
-        bindings,
-    })
-    .map_err(|_| CommandError::Format)?;
+    write(
+        tx,
+        &Plan {
+            revision: revision.into(),
+            bindings,
+        },
+    )
+}
+
+fn write(tx: &Connection, plan: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(plan).map_err(|_| CommandError::Format)?;
     require(bytes.len() <= MAX_BYTES)?;
     require(
         tx.execute(
@@ -49,7 +124,7 @@ pub(super) fn pin(
 
 /// Read and validate the whole retained map from the same SQLite cut as its
 /// invocations. A missing plan is allowed for other submission routes only.
-pub(super) fn read(tx: &Connection) -> Result<Option<OrdinaryInputBindings>> {
+fn read_bytes(tx: &Connection) -> Result<Option<Vec<u8>>> {
     let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != ORDINARY_FORMAT_VERSION {
         return Ok(None);
@@ -67,7 +142,34 @@ pub(super) fn read(tx: &Connection) -> Result<Option<OrdinaryInputBindings>> {
     if !present {
         return Ok(None);
     }
-    let bytes = bytes.ok_or(CommandError::Format)?;
+    Ok(Some(bytes.ok_or(CommandError::Format)?))
+}
+
+pub(super) fn read_named(tx: &Connection) -> Result<Option<StockNamed>> {
+    let Some(bytes) = read_bytes(tx)? else {
+        return Ok(None);
+    };
+    named_from_bytes(tx, &bytes)
+}
+
+fn named_from_bytes(tx: &Connection, bytes: &[u8]) -> Result<Option<StockNamed>> {
+    let Ok(plan) = serde_json::from_slice::<NamedPlan>(bytes) else {
+        return Ok(None);
+    };
+    if serde_json::to_vec(&plan).map_err(|_| CommandError::Format)? != bytes {
+        return Err(CommandError::Format);
+    }
+    plan.stock_named.validate(tx)?;
+    Ok(Some(plan.stock_named))
+}
+
+pub(super) fn read(tx: &Connection) -> Result<Option<OrdinaryInputBindings>> {
+    let Some(bytes) = read_bytes(tx)? else {
+        return Ok(None);
+    };
+    if named_from_bytes(tx, &bytes)?.is_some() {
+        return Ok(None);
+    }
     let plan: Plan<OrdinaryInputBindings> =
         serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
     if serde_json::to_vec(&plan).map_err(|_| CommandError::Format)? != bytes {

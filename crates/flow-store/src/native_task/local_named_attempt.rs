@@ -101,6 +101,23 @@ impl LocalNamedAttempt {
         stage_writers(&self.stages)
     }
 
+    pub fn expected_completion(
+        &self,
+        succeeded: bool,
+        failure: Option<ObjectFailure>,
+    ) -> Result<Completion> {
+        let (status, outcome) = if succeeded {
+            let bundle = self.installed.as_ref().ok_or(Rejection::Conflict)?;
+            (bundle.status(), bundle.outcome_digest())
+        } else {
+            (
+                OutcomeStatus::Failed,
+                failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
+            )
+        };
+        Ok(completion(&self.admission, status, outcome))
+    }
+
     /// Consume the actual attempt-owned stages, not caller-supplied references.
     pub fn install(
         &mut self,
@@ -402,6 +419,28 @@ impl SqliteTaskStore {
         worker: &str,
         lease_ms: u32,
     ) -> Result<Option<LocalNamedAttempt>> {
+        self.claim_named_plan(invocation, contract, worker, lease_ms, false)
+    }
+
+    #[doc(hidden)]
+    pub fn claim_stock_named_producer(
+        &mut self,
+        invocation: &Invocation,
+        contract: &NamedReturnContract,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<LocalNamedAttempt>> {
+        self.claim_named_plan(invocation, contract, worker, lease_ms, true)
+    }
+
+    fn claim_named_plan(
+        &mut self,
+        invocation: &Invocation,
+        contract: &NamedReturnContract,
+        worker: &str,
+        lease_ms: u32,
+        stock: bool,
+    ) -> Result<Option<LocalNamedAttempt>> {
         require(
             super::named_returns::local_shape(contract)
                 && super::named_return_evidence::matches_invocation(contract, invocation)
@@ -419,6 +458,7 @@ impl SqliteTaskStore {
             protected::ClaimRoute::LocalNamed {
                 invocation,
                 contract,
+                stock,
             },
         )
         .map(|admission| {
@@ -440,7 +480,7 @@ impl SqliteTaskStore {
         deadline: Instant,
     ) -> Result<Receipt> {
         let bundle = attempt.installed.as_ref().ok_or(Rejection::Conflict)?;
-        let completion = completion(&attempt.admission, bundle.status(), bundle.outcome_digest());
+        let completion = attempt.expected_completion(true, None)?;
         // Exact replay is metadata-only. A commit-ID collision is compared
         // by the existing writer and cannot acquire new publication authority.
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_some() {
@@ -482,11 +522,7 @@ impl SqliteTaskStore {
         attempt: &LocalNamedAttempt,
         failure: Option<ObjectFailure>,
     ) -> Result<Receipt> {
-        let completion = completion(
-            &attempt.admission,
-            OutcomeStatus::Failed,
-            failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
-        );
+        let completion = attempt.expected_completion(false, failure)?;
         self.complete_with(
             &completion,
             None,
@@ -496,6 +532,27 @@ impl SqliteTaskStore {
             None,
             Some(Authority::Producer(attempt)),
         )
+    }
+
+    /// Read back only the exact terminal result of this typed attempt.
+    #[doc(hidden)]
+    pub fn retains_local_named_attempt(
+        &self,
+        attempt: &LocalNamedAttempt,
+        expected: &Completion,
+    ) -> Result<bool> {
+        if expected.fence != attempt.admission.fence {
+            return Ok(false);
+        }
+        if expected.status == OutcomeStatus::Succeeded {
+            let bundle = attempt.installed.as_ref().ok_or(Rejection::Conflict)?;
+            return Ok(self.lookup_named_bundle(&expected.commit)?.is_some_and(
+                |(receipt, retained)| receipt.completion == *expected && retained == *bundle,
+            ));
+        }
+        Ok(self
+            .lookup(&expected.commit)?
+            .is_some_and(|receipt| receipt.completion == *expected))
     }
 }
 

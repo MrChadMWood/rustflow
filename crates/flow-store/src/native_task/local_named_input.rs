@@ -362,6 +362,25 @@ impl LocalNamedConsumer {
     pub fn argument(&self) -> (&ObjectCodec, &ArtifactRef) {
         (&self.resolved.codec, &self.resolved.reference)
     }
+
+    pub fn expected_completion(
+        &self,
+        bundle: Option<&ResultBundle>,
+        failure: Option<ObjectFailure>,
+    ) -> Completion {
+        super::local_named_attempt::completion(
+            &self.admission,
+            if bundle.is_some() {
+                OutcomeStatus::Succeeded
+            } else {
+                OutcomeStatus::Failed
+            },
+            bundle.map_or_else(
+                || failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
+                ResultBundle::outcome_digest,
+            ),
+        )
+    }
     pub(super) fn check(
         &self,
         tx: &Connection,
@@ -564,7 +583,20 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         require(consumer.output_contract == local_preview::output_contract())?;
         require(super::named_returns::local_shape(contract))?;
-        self.submit_local_named_dependency_bound(producer, contract, consumer, input, None)
+        self.submit_local_named_dependency_bound(producer, contract, consumer, input, None, false)
+    }
+
+    #[doc(hidden)]
+    pub fn submit_stock_named_dependency(
+        &mut self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        consumer: &Invocation,
+        input: &LocalNamedInput,
+    ) -> Result<()> {
+        require(consumer.output_contract == local_preview::output_contract())?;
+        require(super::named_returns::local_shape(contract))?;
+        self.submit_local_named_dependency_bound(producer, contract, consumer, input, None, true)
     }
 
     /// Retain a checked named-origin graph in the existing named submission
@@ -584,6 +616,7 @@ impl SqliteTaskStore {
             consumer,
             input,
             Some((expected, &canonical)),
+            false,
         )
     }
 
@@ -604,6 +637,7 @@ impl SqliteTaskStore {
             consumer,
             input,
             Some((expected, origin.canonical_bytes())),
+            false,
         )
     }
 
@@ -636,6 +670,7 @@ impl SqliteTaskStore {
         consumer: &Invocation,
         input: &LocalNamedInput,
         origin: Option<(&Deployment, &[u8])>,
+        stock: bool,
     ) -> Result<()> {
         require(
             self.deployment.namespace == local_preview::NAMESPACE
@@ -673,6 +708,9 @@ impl SqliteTaskStore {
             submit_producer(tx, deployment)?;
             dependent(tx, deployment)?;
             input.verify_edge_pins(tx, consumer)?;
+            if stock {
+                ordinary_inputs::StockNamed::new(consumer, input).pin(tx)?;
+            }
             if let Some((_, canonical)) = origin {
                 super::executable_origin::retain(tx, &producer.id, canonical)?;
                 super::executable_origin::retain(tx, &consumer.id, canonical)?;
@@ -694,8 +732,36 @@ impl SqliteTaskStore {
         consumer: &Invocation,
         input: &LocalNamedInput,
     ) -> Result<Vec<local_preview::TaskSnapshot>> {
+        self.verify_named_dependency(producer, contract, consumer, input, false)
+    }
+
+    #[doc(hidden)]
+    pub fn verify_stock_named_dependency(
+        &self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        consumer: &Invocation,
+        input: &LocalNamedInput,
+    ) -> Result<Vec<local_preview::TaskSnapshot>> {
+        self.verify_named_dependency(producer, contract, consumer, input, true)
+    }
+
+    fn verify_named_dependency(
+        &self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        consumer: &Invocation,
+        input: &LocalNamedInput,
+        stock: bool,
+    ) -> Result<Vec<local_preview::TaskSnapshot>> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        if stock
+            && ordinary_inputs::read_named(&tx)?
+                != Some(ordinary_inputs::StockNamed::new(consumer, input))
+        {
+            return Err(Rejection::Conflict.into());
+        }
         let (_, snapshot) = Self::read_local_preview(&tx)?;
         if snapshot.len() != 2
             || producer.id != input.producer
@@ -722,6 +788,28 @@ impl SqliteTaskStore {
         worker: &str,
         lease_ms: u32,
     ) -> Result<Option<LocalNamedConsumer>> {
+        self.claim_named_consumer(invocation, input, worker, lease_ms, false)
+    }
+
+    #[doc(hidden)]
+    pub fn claim_stock_named_consumer(
+        &mut self,
+        invocation: &Invocation,
+        input: &LocalNamedInput,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<LocalNamedConsumer>> {
+        self.claim_named_consumer(invocation, input, worker, lease_ms, true)
+    }
+
+    fn claim_named_consumer(
+        &mut self,
+        invocation: &Invocation,
+        input: &LocalNamedInput,
+        worker: &str,
+        lease_ms: u32,
+        stock: bool,
+    ) -> Result<Option<LocalNamedConsumer>> {
         let mut resolved = None;
         let admission = self.claim_inner(
             &invocation.id,
@@ -733,6 +821,7 @@ impl SqliteTaskStore {
                 invocation,
                 input,
                 resolved: &mut resolved,
+                stock,
             },
         )?;
         match (admission, resolved) {
@@ -753,20 +842,7 @@ impl SqliteTaskStore {
         bundle: Option<&ResultBundle>,
         failure: Option<ObjectFailure>,
     ) -> Result<Receipt> {
-        let fence = attempt.admission.fence.clone();
-        let completion = Completion {
-            commit: format!("local:{}", fence.attempt),
-            fence,
-            status: if bundle.is_some() {
-                OutcomeStatus::Succeeded
-            } else {
-                OutcomeStatus::Failed
-            },
-            outcome: bundle.map_or_else(
-                || failure.map_or_else(local_preview::failed_outcome, ObjectFailure::digest),
-                ResultBundle::outcome_digest,
-            ),
-        };
+        let completion = attempt.expected_completion(bundle, failure);
         self.complete_with(
             &completion,
             bundle,
@@ -776,6 +852,28 @@ impl SqliteTaskStore {
             None,
             Some(super::local_named_attempt::Authority::Consumer(attempt)),
         )
+    }
+
+    #[doc(hidden)]
+    pub fn retains_local_named_consumer(
+        &self,
+        attempt: &LocalNamedConsumer,
+        bundle: Option<&ResultBundle>,
+        failure: Option<ObjectFailure>,
+    ) -> Result<bool> {
+        let expected = attempt.expected_completion(bundle, failure);
+        let tx = self.conn.unchecked_transaction()?;
+        let found = lookup(&tx, &self.deployment.namespace, &expected.commit)?
+            .is_some_and(|receipt| receipt.completion == expected);
+        if found {
+            verify_link(
+                &tx,
+                &expected.commit,
+                &attempt.check(&tx, &expected, bundle)?,
+            )?;
+        }
+        tx.commit()?;
+        Ok(found)
     }
 }
 

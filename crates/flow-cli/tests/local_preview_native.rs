@@ -256,6 +256,11 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
             .unwrap();
     }
     let worker = store.register_worker("fixture-worker").unwrap();
+    assert!(
+        store
+            .claim_stock_named_producer(&invocation, &contract, &worker, 60_000)
+            .is_err()
+    );
     let mut attempt = store
         .claim_local_named_plan(&invocation, &contract, &worker, 60_000)
         .unwrap()
@@ -281,6 +286,11 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
         .complete_local_named_staged(&attempt, &cas, deadline)
         .unwrap();
     let consumer_receipt = dependent.map(|(consumer, input)| {
+        assert!(
+            store
+                .claim_stock_named_consumer(&consumer, &input, &worker, 60_000)
+                .is_err()
+        );
         let claim = store
             .claim_local_named_consumer(&consumer, &input, &worker, 60_000)
             .unwrap()
