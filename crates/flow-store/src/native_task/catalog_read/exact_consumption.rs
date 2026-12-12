@@ -184,7 +184,7 @@ impl SqliteTaskStore {
         Ok((plan, receipt))
     }
 
-    pub(in crate::native_task) fn read_catalog_capture_receipt_at(
+    pub(super) fn read_catalog_capture_receipt_at(
         &self,
         tx: &Connection,
         batch: &AcceptedCaptureBatch,

@@ -708,6 +708,8 @@ def typed_capture_journey(root, flow, env):
 
 
 def event_time_journey(root, flow, env):
+    root = root / "owner-event-time"
+    root.mkdir(mode=0o700)
     capture = Capture(root, flow, env, "timestamped-capture", TIMESTAMPED_SOURCE)
     initialized = capture.invoke("init")
     deployment = {name: initialized[name] for name in ("namespace", "incarnation")}
