@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from time import monotonic, monotonic_ns
 
@@ -76,11 +77,7 @@ def measure(journey, workload, pairs):
                 identity = provision(journey, db, cwd)
                 provision_ns = monotonic_ns() - start
                 incarnation = identity["incarnation"]
-                current = journey.command(
-                    "provisioned identity", [journey.flow, "recovery-status", "--postgres"], env=env,
-                )
-                require(identity == json.loads(current) and identity["active"],
-                        "provision report did not match the retained active deployment")
+                require(identity["active"], "expected active provisioned deployment")
             args = run_args(journey, cwd, incarnation=incarnation)
             start = monotonic_ns()
             raw = journey.command("timed first run", args, cwd=cwd, env=env)
@@ -110,6 +107,11 @@ def check_refusals(journey, source):
     cwd = make_case(journey, "refusals", source)
     db = new_database(journey, "refusals")
     incarnation = provision(journey, db, cwd)["incarnation"]
+    require(journey.sql(
+        db, "SELECT NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation)"
+        " AND NOT EXISTS (SELECT 1 FROM flow_native_v1.worker)"
+        " AND NOT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)",
+    ).strip() == "t", "provisioning left registered work")
     pinned = run_args(journey, cwd, incarnation=incarnation)
 
     def refused(label, args, error, *, target=db):
@@ -124,6 +126,10 @@ def check_refusals(journey, source):
     refused("wrong incarnation", run_args(journey, cwd, incarnation="wrong"), FIRST_RUN_REFUSAL)
     wrong_db = new_database(journey, "wrong")
     refused("wrong database", pinned, FIRST_RUN_REFUSAL, target=wrong_db)
+    journey.sql(db, "UPDATE flow_native_v1.preprovisioned_json_v1 SET database_oid = 0")
+    refused("pin for another database OID", pinned, FIRST_RUN_REFUSAL)
+    journey.sql(db, "UPDATE flow_native_v1.preprovisioned_json_v1 SET database_oid = "
+                    "(SELECT oid FROM pg_database WHERE datname = current_database())")
     journey.sql(db, "ALTER TABLE flow_native_v1.local_preview_v1 DISABLE TRIGGER ordinary_inputs_immutable")
     refused("incompatible schema", pinned, FIRST_RUN_REFUSAL)
     journey.sql(db, "ALTER TABLE flow_native_v1.local_preview_v1 ENABLE TRIGGER ordinary_inputs_immutable")
@@ -189,6 +195,34 @@ def check_race(journey, workload):
     require(before == journey.snapshot(db), "consumed pin changed retained database")
 
 
+def check_sdk(journey, workload):
+    source, graph, expected = workload
+    db = new_database(journey, "sdk")
+    cwd = make_case(journey, "sdk", source)
+    raw = journey.command(
+        "installed SDK",
+        [journey.flow.with_name("python"), "-IB", "-c", """
+from pathlib import Path
+from flow_sdk import local
+import json
+
+root = Path.cwd() / "cas"
+pin = local.provision_postgres(root)
+assert local.recovery_status(postgres=True) == pin
+report = local.run("dag.py", postgres=True, workers=2, artifact_root=root,
+                   expected_incarnation=pin["incarnation"])
+assert local.recovery_status(postgres=True) == pin
+assert local.inspect(postgres=True) == report
+assert local.resume("dag.py", postgres=True, workers=2, artifact_root=root) == report
+print(json.dumps(report))
+"""],
+        cwd=cwd, env=journey.flow_env(db),
+    )
+    report = json.loads(raw)
+    verify_report(report, cwd / "cas", graph, expected)
+    postgres_evidence(journey, db, report, expected, 2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -205,13 +239,15 @@ def main():
         journey.install(wheel)
         runtime = json.loads(journey.command("installed runtime", [journey.flow.with_name("python"), "-IB", "-c", PROBE]))
         artifact = verify_install(wheel, journey.flow.parents[1], runtime)
-        with journey.server(IMAGE, persistent=True, expected_major=16) as version:
+        with redirect_stdout(sys.stderr), journey.server(IMAGE, persistent=True, expected_major=16) as version:
             fixture = fixture_settings(journey, IMAGE_ID, version)
             rows = measure(journey, workload, options.pairs)
             check_refusals(journey, workload[0])
             check_race(journey, workload)
-    print(json.dumps({"artifact": artifact, "fixture": fixture, "samples": rows,
-                      "installed_refusals_and_race": "PASS"}, indent=2))
+            check_sdk(journey, workload)
+    require(file_sha(wheel) == options.wheel_sha256, "wheel changed during verification")
+    print(json.dumps({"artifact": artifact, "python": runtime["python"], "fixture": fixture,
+                      "samples": rows, "installed_cli_sdk_refusals_and_race": "PASS"}, indent=2))
 
 
 if __name__ == "__main__":

@@ -94,23 +94,32 @@ that graph. The ordinary local worker, graph and result restrictions still
 apply, including no configured placement, retry, cutoff, or shared artifact
 provider on this route.
 
-The exact active incarnation must still be pristine when the native
-transaction admits the graph. Competing launches can commit at most one
-plan. Normal `flow run` without the pin still requires a fresh database.
+The exact active incarnation must still be pristine in the original database
+when the native transaction admits the graph. Competing launches can commit
+at most one plan. Normal `flow run` without the pin still requires a fresh database.
 After admission, inspect and resume use the normal retained-plan path;
 resume takes the exact original source (and manifest for YAML), without the
 first-run pin. If an acknowledgement is lost, check `flow recovery-status
 --postgres` against the intended deployment and inspect the retained graph
-before resuming. A missing report alone does not establish that the
+before resuming. On this route `recovery-status` reads identity only, before
+or after admission. A missing report alone does not establish that the
 original transaction aborted.
 
 Earlier exact-wheel diagnostics at `4889f798` on stock PostgreSQL 16.4
 matched all 14 schema and preview-marker batches in three runs of a six-task
 generated DAG. Those batches took 685.64–702.38 ms of 880.9–919.3 ms to first
 task body; logging-off controls took 875.8–906.0 ms. This motivated moving
-the DDL earlier. Provisioning still pays that cost and uses the same database
-durability. The route targets time from an explicit launch to the first
-body; it does not imply improved total throughput.
+the DDL earlier.
+
+On the `da8c477c` wheel (CPython 3.14.7, Linux x86-64, stock PostgreSQL 16.4),
+three alternating pairs ran the same six-task JSON DAG with one worker.
+Median time from `flow run` to the first task body was 898 ms with ordinary
+fresh initialization and 202 ms with explicit pre-provisioning. Provisioning
+itself took a median of 824 ms. Counting both commands, the pre-provisioned
+median was 1,016 ms to the first body and 1,456 ms to the report, versus
+898 ms and 1,365 ms on the ordinary route. Both used durable commits; database
+creation was outside both timings. These local samples measure moving work
+off the launch path, with no total throughput gain demonstrated.
 
 ## Renewal and lost replies
 
