@@ -17,7 +17,7 @@ const NOT_CLAIMABLE: &str = "flow-local: DAILY_ROOT_FIXTURE_NOT_CLAIMABLE";
 const OBSERVATION: &str = "flow-local: DAILY_EMPTY_FIXTURE_OBSERVATION_REFUSED";
 
 #[test]
-#[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL with RF_M405_TIMER_PYTHON"]
+#[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW and RF_M405_INSTALLED_FLOW_LOCAL"]
 fn wheel_installed_timer_accepts_one_exact_empty_poll() {
     let flow = installed_flow();
     let binary = installed_binary();

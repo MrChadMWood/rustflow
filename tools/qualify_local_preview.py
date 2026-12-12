@@ -819,12 +819,22 @@ class Gate:
         log = lane / "schedule-timer-install.log"
         with tempfile.TemporaryDirectory(prefix="rf-timer-", dir=self.args.tmp_dir) as scratch:
             venv = Path(scratch) / "venv"
+            python = venv / "bin/python"
             self.command((interpreter, "-I", "-m", "venv", venv), log)
             self.command(
-                (venv / "bin/python", "-I", "-m", "pip", "--isolated",
+                (python, "-I", "-m", "pip", "--isolated",
                  "--disable-pip-version-check", "install", "--no-index", wheel),
                 log,
             )
+            engine = Path(self.command(
+                (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
+                log, capture=True,
+            ).stdout.strip()).resolve(strict=True)
+            require(engine.is_relative_to(venv), "expected the wheel-installed flow-local")
+            installed = {
+                "RF_M405_INSTALLED_FLOW": str(venv / "bin/flow"),
+                "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
+            }
             for case in (
                 "wheel_installed_schedule_timer_restart",
                 "wheel_installed_timer_launches_original_daily_root_once",
@@ -836,7 +846,7 @@ class Gate:
                     "cargo", "test", "--offline", "--locked", "-j", "2", "-p", "flow-cli",
                     "--test", "schedule_operator", case, "--", "--ignored", "--exact",
                 ))
-                self.check(lane.name, spec, {"RF_M405_INSTALLED_FLOW": str(venv / "bin/flow")})
+                self.check(lane.name, spec, installed)
 
     def wheel_lane(self, minor, interpreter):
         lane = self.out / f"python{minor}"
