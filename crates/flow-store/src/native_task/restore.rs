@@ -278,7 +278,7 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None, None, None, false)
+    validate_history_at(conn, None, None, None, false, false)
 }
 
 /// Used only by the selective SQLite preview route after classifying its
@@ -289,14 +289,21 @@ pub(super) fn validate_ordered_preview_history(
     deployment: &Deployment,
     check: Option<&InvocationId>,
 ) -> Result<()> {
-    validate_history_at(conn, Some(deployment), check, None, false)
+    validate_history_at(conn, Some(deployment), check, None, false, false)
 }
 
 pub(super) fn validate_checked_capture_preview_history(
     conn: &Connection,
     check: &InvocationId,
 ) -> Result<()> {
-    validate_history_at(conn, None, Some(check), None, false)
+    validate_history_at(conn, None, Some(check), None, false, false)
+}
+
+/// The passive preview has checked the one settled manual capture and its
+/// exact attachment. Generic copy and activation must still refuse it.
+#[cfg(target_os = "linux")]
+pub(super) fn validate_attested_capture_preview_history(conn: &Connection) -> Result<()> {
+    validate_history_at(conn, None, None, None, false, true)
 }
 
 /// The passive placed-object path has already checked the ordinary preview
@@ -305,13 +312,13 @@ pub(super) fn validate_placed_object_history(
     conn: &Connection,
     plan: &ordinary_object::RetainedPlan,
 ) -> Result<()> {
-    validate_history_at(conn, None, None, Some(plan), false)
+    validate_history_at(conn, None, None, Some(plan), false, false)
 }
 
 /// The passive preview has checked its settled scalar projection and prefix.
 #[cfg(target_os = "linux")]
 pub(super) fn validate_checkpoint_preview_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None, None, None, true)
+    validate_history_at(conn, None, None, None, true, false)
 }
 
 fn validate_history_at(
@@ -320,6 +327,7 @@ fn validate_history_at(
     check: Option<&InvocationId>,
     placed_objects: Option<&ordinary_object::RetainedPlan>,
     checkpoint_preview: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] attested_capture_preview: bool,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
     if !checkpoint_preview {
@@ -365,7 +373,9 @@ fn validate_history_at(
     #[cfg(target_os = "linux")]
     if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == FORMAT_VERSION
     {
-        super::capture_event_time::refuse_restore(conn)?;
+        if !attested_capture_preview {
+            super::capture_event_time::refuse_restore(conn)?;
+        }
         super::checkpoint::validate_landing_clocks(conn)?;
     }
     super::write_scope::validate_history(conn)?;

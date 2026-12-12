@@ -441,9 +441,15 @@ SQLite snapshot, then reopens both immutable holds. Missing or crossed
 operands fail the read. Metadata-only replay compares the original pins and
 cannot assess a missing hold, restore it or authorize a different policy.
 Custody stays with the deployment owner; there is no cleanup on an uncertain
-publication or reply. Copy/activation refuse this capture's history or a
-pending attested invocation until a supported copy can preserve both holds.
-The format-76 fixtures continue to exercise the separate candidate context.
+publication or reply. The settled manual capture preview can fence the
+source and publish a passive copy through the existing SQLite backup
+transaction. The copy validates the same accepted closure and syncs all four
+exact objects in independently provisioned target roots before publishing the
+target database. Validation checks those target roots again. A completed-empty
+suffix of the same source is retained without supplying testimony. Pending
+attested history and unrelated workflows are outside this route. Generic
+copy and both activation paths still refuse attested history. The format-76
+fixtures exercise the separate candidate context.
 
 Stock Linux SQLite records one native Unix-millisecond clock sample in
 `capture_landing_clock` in the same transaction as `checkpoint::record_advance`

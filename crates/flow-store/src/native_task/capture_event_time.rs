@@ -27,6 +27,14 @@ pub const POLICY_HOLD: &str = "event-time-policy";
 pub const RUN: &str = "local-preview-inbox-capture-v1";
 pub const TASK: &str = "poll-attested";
 
+mod recovery;
+pub(super) use recovery::{RestorableCapture, read_recovery_history};
+
+fn capture_hold_root(path: &Path) -> Result<&Path> {
+    require(path.is_absolute() && path.file_name().is_some_and(|name| name == "native.sqlite"))?;
+    path.parent().ok_or(Rejection::Invalid.into())
+}
+
 #[derive(Clone, Copy)]
 pub struct Pins<'a> {
     pub snapshot: &'a str,
@@ -81,8 +89,12 @@ impl HeldObject {
         cas: &LocalArtifacts,
         namespace: &str,
         deadline: Instant,
+        durable: bool,
     ) -> std::result::Result<Vec<u8>, Error> {
         let reference = ArtifactRef::local(namespace, &self.digest, self.bytes)?;
+        if durable {
+            cas.verify_durable(&reference, LIMIT as u64, deadline)?;
+        }
         cas.read_verified(&reference, LIMIT as u64, deadline)
     }
 }
@@ -101,14 +113,17 @@ impl Holds {
         root: &Path,
         namespace: &str,
         deadline: Instant,
+        durable: bool,
     ) -> std::result::Result<Operands, Error> {
         let source = LocalArtifacts::open(&root.join(SOURCE_HOLD), namespace)?;
         let policy = LocalArtifacts::open(&root.join(POLICY_HOLD), namespace)?;
         operands(
             self.pins(),
-            &self.snapshot.read(&source, namespace, deadline)?,
-            &self.attestation.read(&source, namespace, deadline)?,
-            &self.policy.read(&policy, namespace, deadline)?,
+            &self.snapshot.read(&source, namespace, deadline, durable)?,
+            &self
+                .attestation
+                .read(&source, namespace, deadline, durable)?,
+            &self.policy.read(&policy, namespace, deadline, durable)?,
         )
     }
 }
@@ -171,11 +186,7 @@ impl HeldCapture {
 
 impl SqliteTaskStore {
     fn capture_hold_root(&self) -> Result<&Path> {
-        let path = Path::new(self.conn.path().ok_or(Rejection::Invalid)?);
-        require(
-            path.is_absolute() && path.file_name().is_some_and(|name| name == "native.sqlite"),
-        )?;
-        path.parent().ok_or(Rejection::Invalid.into())
+        capture_hold_root(Path::new(self.conn.path().ok_or(Rejection::Invalid)?))
     }
 
     /// Verify and retain the owner-provided source and policy before admission.
@@ -244,9 +255,14 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         let revision = capture.revision().ok_or(Rejection::Invalid)?;
-        let (batch, receipt) =
-            self.select_capture_landing_at(&tx, &capture.source, revision, commit)?;
-        let point = self.read_prefix_attachment_at(&tx, &batch.capture, &receipt)?;
+        let (batch, receipt) = Self::select_capture_landing_at(
+            &tx,
+            &self.deployment,
+            &capture.source,
+            revision,
+            commit,
+        )?;
+        let point = Self::read_prefix_attachment_at(&tx, &batch.capture, &receipt)?;
         let attachment = point.attachment.ok_or(Rejection::Conflict)?;
         let retained = attachment.evidence.holds.pins();
         require(
@@ -284,7 +300,7 @@ impl SqliteTaskStore {
             holds: held.holds,
         };
         evidence
-            .assess(self.capture_hold_root()?, &output, deadline)
+            .assess(self.capture_hold_root()?, &output, deadline, false)
             .map_err(CommandError::Artifact)?;
         materialization::verify_local_outputs(bundle, cas, LIMIT as u64, deadline)?;
         let attachment = Attachment::new(evidence).map_err(CommandError::Artifact)?;
@@ -300,13 +316,14 @@ impl SqliteTaskStore {
     }
 
     fn read_prefix_attachment_at(
-        &self,
         tx: &Connection,
         capture: &EmptyCapture,
         receipt: &Receipt,
     ) -> Result<LandingProof> {
         let commit = &receipt.completion.commit;
-        let bundle = self.read_bundle(tx, commit)?.ok_or(CommandError::Format)?;
+        let bundle =
+            Self::read_bundle_at(tx, &receipt.completion.fence.deployment.namespace, commit)?
+                .ok_or(CommandError::Format)?;
         let output = batch_output(&receipt.completion, &bundle, capture)?;
         let Some((bytes, stored_commitment)) = read_attachment(tx, commit)? else {
             if selected(&receipt.completion.fence.invocation) {
@@ -354,16 +371,17 @@ impl SqliteTaskStore {
                 && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
         )?;
         let tx = self.conn.unchecked_transaction()?;
-        let (batch, receipt) = self.select_capture_landing_at(&tx, source, revision, commit)?;
+        let (batch, receipt) =
+            Self::select_capture_landing_at(&tx, &self.deployment, source, revision, commit)?;
         let capture = batch.capture;
         let LandingProof { output, attachment } =
-            self.read_prefix_attachment_at(&tx, &capture, &receipt)?;
+            Self::read_prefix_attachment_at(&tx, &capture, &receipt)?;
         require(output.id == materialization)?;
         tx.commit()?;
         let freshness = if let Some(attachment) = &attachment {
             let evidence = &attachment.evidence;
             let operands = evidence
-                .assess(self.capture_hold_root()?, &output, deadline)
+                .assess(self.capture_hold_root()?, &output, deadline, false)
                 .map_err(CommandError::Artifact)?;
             require(operands.policy.evaluated_at == evaluated_at)?;
             json!({
@@ -435,12 +453,16 @@ impl StoredEvidence {
         root: &Path,
         output: &NativeMaterialization,
         deadline: Instant,
+        durable: bool,
     ) -> std::result::Result<Operands, Error> {
         let completion = &self.reference.accepted;
         self.check(completion, output, &self.reference.capture)?;
-        let checked = self
-            .holds
-            .reopen(root, &completion.fence.deployment.namespace, deadline)?;
+        let checked = self.holds.reopen(
+            root,
+            &completion.fence.deployment.namespace,
+            deadline,
+            durable,
+        )?;
         checked.policy.check_target(completion, output)?;
         if self.reference.capture != checked.capture
             || output.artifact.blob_digest() != blob_digest(&checked.rows)
@@ -535,16 +557,22 @@ pub(super) fn read_attachment(
 }
 
 pub(super) fn refuse_restore(conn: &Connection) -> Result<()> {
-    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?
-        == super::FORMAT_VERSION
-        && conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM accepted WHERE freshness_v1_reference IS NOT NULL
-              UNION ALL SELECT 1 FROM invocation WHERE run = ?1 AND task = ?2)",
-            params![RUN, TASK],
-            |row| row.get::<_, bool>(0),
-        )?
-    {
+    if present(conn)? {
         return Err(Rejection::Conflict.into());
     }
     Ok(())
+}
+
+pub(super) fn present(conn: &Connection) -> Result<bool> {
+    if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?
+        != super::FORMAT_VERSION
+    {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accepted WHERE freshness_v1_reference IS NOT NULL
+              UNION ALL SELECT 1 FROM invocation WHERE run = ?1 AND task = ?2)",
+        params![RUN, TASK],
+        |row| row.get::<_, bool>(0),
+    )?)
 }

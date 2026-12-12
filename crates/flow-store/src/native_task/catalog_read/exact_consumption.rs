@@ -180,19 +180,19 @@ impl SqliteTaskStore {
         if source.batch.commit != commit {
             return Err(Rejection::Conflict.into());
         }
-        let receipt = self.read_catalog_capture_receipt_at(tx, &source.batch)?;
+        let receipt = Self::read_catalog_capture_receipt_at(tx, &self.deployment, &source.batch)?;
         Ok((plan, receipt))
     }
 
     pub(super) fn read_catalog_capture_receipt_at(
-        &self,
         tx: &Connection,
+        deployment: &Deployment,
         batch: &AcceptedCaptureBatch,
     ) -> Result<Receipt> {
         let receipt =
-            lookup(tx, &self.deployment.namespace, &batch.commit)?.ok_or(CommandError::Format)?;
+            lookup(tx, &deployment.namespace, &batch.commit)?.ok_or(CommandError::Format)?;
         let producer = &receipt.completion;
-        if producer.fence.deployment != self.deployment {
+        if &producer.fence.deployment != deployment {
             return Err(Rejection::Stale.into());
         }
         if producer.status != OutcomeStatus::Succeeded

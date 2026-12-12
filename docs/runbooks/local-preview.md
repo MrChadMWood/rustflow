@@ -853,9 +853,41 @@ archive acknowledgement and artifact cleanup. Original input files and
 landing CAS are unnecessary for this read. Repeating the exact poll after
 a lost reply returns its original receipt using the exact pins alone; it
 does not open input files, renew testimony or recreate lost holds. There is
-no post-accept attachment, hold release or copy/activation for this history.
+no post-accept attachment or hold release.
 The regular `--at-ms`/`--max-age-ms` query remains available for acceptance
 recency. This is a manual first-window route for this bounded source.
+
+##### Copy the attested capture for stopped inspection
+
+The first attested landing and any settled completed-empty successors of that
+source can be copied for passive inspection. Stop the capture owner and fence
+the source using its original incarnation. Prepare a fresh `0700` target
+directory under a trusted parent. Provision independent, byte-exact copies of
+`cas`, `event-time-source`, and `event-time-policy` under that directory, with
+the original workspace namespace and private modes. Do not hard-link the
+objects. Use the trusted source or its retained backup; original exports and
+policy input files are unnecessary.
+
+```sh
+flow recovery-status --db "$workspace/native.sqlite"
+flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+  --target-db "$restored/native.sqlite" --artifact-root "$restored/cas"
+flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$old" \
+  --artifact-root "$restored/cas"
+flow capture freshness "$restored" timestamped-sample-orders-v1 \
+  --revision 1 --commit "$commit" --materialization "$materialization" \
+  --at-unix-seconds "$evaluated_at"
+```
+
+Copy verifies and syncs the target snapshot, attestation, policy, and landing
+bytes before publishing the inactive database. Only the database is copied by
+the command. Missing, corrupt, or crossed evidence refuses before publication;
+the source's artifact roots cannot substitute for the target's. Validation
+rechecks the same proof. Stopped inspection reports the original receipt,
+incarnation, cut, and verdict. The copy cannot be activated, accept work,
+or release either hold. Unsettled capture, unrelated invocations and mixed
+scheduled history are outside this copy route.
 
 The Linux preview creates a new owner-private directory with `native.sqlite`
 and `cas/` under a trusted parent on persistent local storage. Each directory

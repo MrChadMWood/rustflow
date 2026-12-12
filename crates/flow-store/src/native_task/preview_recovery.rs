@@ -1,6 +1,6 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
 //! passive-only copy and validation for bounded ordered sensor, checked
-//! materialization and configured built-in object history.
+//! materialization, owner-attested capture and configured built-in object history.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::native_artifacts::LocalArtifacts;
 use flow_model::artifact_ref::ArtifactRef;
-use std::{io, time::Instant};
+use std::{io, path::PathBuf, time::Instant};
 
 mod checkpoint_history;
 mod placed_objects;
@@ -54,6 +54,8 @@ impl SqliteTaskStore {
     /// Publish a verified inactive metadata copy without overwriting an existing
     /// target. The target's parent and the local CAS must be trusted. The CAS is
     /// not copied; referenced objects must remain immutable and retained.
+    /// Attested history requires the landing and both holds provisioned beside
+    /// the target database and uses only those target objects for validation.
     pub fn copy_local_preview(
         source: &Path,
         target: &Path,
@@ -64,7 +66,7 @@ impl SqliteTaskStore {
         let snapshot = source.conn.unchecked_transaction()?;
         require_inactive(&snapshot, &source.deployment, expected)?;
         restore::copy_snapshot(snapshot, target, |copy| {
-            validate_inactive(copy, &source.deployment, expected, cas)?;
+            validate_inactive(copy, &source.deployment, expected, cas, Some(target), true)?;
             // A leftover journal is not part of this copy. Do not publish a
             // fresh main file beside a pre-existing SQLite sidecar.
             for suffix in ["-wal", "-shm", "-journal"] {
@@ -90,8 +92,9 @@ impl SqliteTaskStore {
         expected: &str,
         cas: Option<&LocalArtifacts>,
     ) -> Result<Deployment> {
+        let path = self.conn.path().map(PathBuf::from);
         let tx = self.conn.transaction()?;
-        validate_inactive(&tx, &self.deployment, expected, cas)?;
+        validate_inactive(&tx, &self.deployment, expected, cas, path.as_deref(), false)?;
         tx.commit()?;
         Ok(self.deployment.clone())
     }
@@ -109,6 +112,7 @@ impl SqliteTaskStore {
             .conn
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         ordinary_deferral::refuse_present(&tx)?;
+        super::capture_event_time::refuse_restore(&tx)?;
         if super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
@@ -117,7 +121,7 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        validate_inactive(&tx, &self.deployment, expected, cas)?;
+        validate_inactive(&tx, &self.deployment, expected, cas, None, false)?;
         let deployment = restore::activate(&tx, &self.deployment.namespace)?;
         tx.commit()?;
         Ok(deployment)
@@ -150,9 +154,16 @@ fn validate_inactive(
     attached: &Deployment,
     expected: &str,
     cas: Option<&LocalArtifacts>,
+    path: Option<&Path>,
+    durable: bool,
 ) -> Result<()> {
     require_inactive(conn, attached, expected)?;
-    let references = validate_preview(conn, attached)?;
+    let references = match validate_preview(conn, attached)? {
+        PreviewEvidence::Artifacts(references) => references,
+        PreviewEvidence::AttestedCapture(proof) => {
+            return proof.verify(path.ok_or(Rejection::Invalid)?, cas, durable);
+        }
+    };
     if !references.is_empty() {
         let cas = cas.ok_or(CommandError::Artifact(flow_model::Error(
             "ARTIFACT_UNAVAILABLE",
@@ -167,13 +178,29 @@ fn validate_inactive(
     Ok(())
 }
 
-fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Vec<ArtifactRef>> {
+enum PreviewEvidence {
+    Artifacts(Vec<ArtifactRef>),
+    AttestedCapture(Box<super::capture_event_time::RestorableCapture>),
+}
+
+fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
     let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
+    if super::capture_event_time::present(conn)? {
+        let proof = super::capture_event_time::read_recovery_history(conn, deployment)?;
+        return Ok(PreviewEvidence::AttestedCapture(Box::new(proof)));
+    }
+    validate_existing_preview(conn, deployment).map(PreviewEvidence::Artifacts)
+}
+
+fn validate_existing_preview(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<Vec<ArtifactRef>> {
     if super::named_returns::local_graph(conn)? {
         return Err(Rejection::Conflict.into());
     }
@@ -330,6 +357,7 @@ pub(super) fn require_settled_capture_source(
     if deployment.namespace == NAMESPACE || super::ordered_consumption::present(conn)? {
         return Err(Rejection::Conflict.into());
     }
+    super::capture_event_time::refuse_restore(conn)?;
     validate_preview(conn, deployment).map(|_| ())
 }
 

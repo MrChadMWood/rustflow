@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -866,6 +867,109 @@ def event_time_journey(root, flow, env):
         parked.rename(hold)
     require(capture.event_time(accepted, evaluated_at) == report, "original holds changed")
     require(capture.snapshot() == retained, "stopped queries or replay changed native history")
+    restore_event_time(capture, deployment, accepted, report, canonical([row]))
+
+
+def restore_event_time(capture, deployment, accepted, report, rows):
+    root = capture.root
+    source_db = capture.workspace / "native.sqlite"
+    restored = Capture(root, capture.flow, capture.env, "inactive-timestamped-copy", capture.source)
+    restored.workspace.mkdir(mode=0o700)
+    target_db = restored.workspace / "native.sqlite"
+    target_cas = restored.workspace / "cas"
+    earlier_landing = root / "parked-timestamped-landing"
+    shutil.copytree(earlier_landing, target_cas)
+    for name in ("event-time-source", "event-time-policy"):
+        shutil.copytree(capture.workspace / name, restored.workspace / name)
+
+    def recover(verb, db, *args, code=0):
+        stdout = command(
+            f"event-time {verb}", [capture.flow, verb, "--db", db, *args],
+            root, capture.env, code=code,
+        )
+        if code:
+            require(not stdout, f"{verb}: refusal claimed a recovery result")
+            return None
+        return json.loads(stdout)
+
+    incarnation = ("--expect-incarnation", deployment["incarnation"])
+    target = ("--target-db", target_db)
+    cas = ("--artifact-root", target_cas)
+    inactive = {"version": 1, **deployment, "active": False}
+    require(recover("recovery-status", source_db) == {**inactive, "active": True},
+            "attested source cannot report its existing authority")
+    recover("recovery-copy", source_db, *incarnation, *target, *cas, code=2)
+    require(not target_db.exists(), "active copy published")
+    require(recover("recovery-deactivate", source_db, *incarnation) == inactive,
+            "attested source did not fence under its exact incarnation")
+    later_empty = record_options(
+        2, "--empty", cursor=digest(b"post-fence"), window=digest(b"post-fence-window"),
+        schema=accepted["schema"],
+    )
+    capture.invoke("record", capture.source, *later_empty, code=2)
+    source_state = capture.snapshot()
+
+    # Keep the source database and original identity, but remove access to its
+    # held operands. Only the independently provisioned target can be verified.
+    for name in ("event-time-source", "event-time-policy"):
+        (capture.workspace / name).rename(root / f"source-detached-{name}")
+    capture.event_time(accepted, report["evaluated_at"], code=2)
+
+    def refuse_copy(*artifacts):
+        recover("recovery-copy", source_db, *incarnation, *target, *artifacts, code=2)
+        require(not list(restored.workspace.glob("native.sqlite*")),
+                "bad target proof published the database or a sidecar")
+
+    refuse_copy()
+    refuse_copy("--artifact-root", earlier_landing)
+    for name in ("event-time-source", "event-time-policy", "cas"):
+        directory = restored.workspace / name
+        parked = root / f"copy-missing-{name}"
+        directory.rename(parked)
+        refuse_copy(*cas)
+        parked.rename(directory)
+
+    target_source = restored.workspace / "event-time-source"
+    target_policy = restored.workspace / "event-time-policy"
+    parked = root / "copy-crossed-hold"
+    target_source.rename(parked)
+    target_policy.rename(target_source)
+    parked.rename(target_policy)
+    refuse_copy(*cas)
+    target_policy.rename(parked)
+    target_source.rename(target_policy)
+    parked.rename(target_source)
+
+    for directory in (target_source, target_policy, target_cas):
+        object_path = next((directory / deployment["namespace"]).iterdir())
+        content = object_path.read_bytes()
+        object_path.chmod(0o600)
+        object_path.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+        object_path.chmod(0o400)
+        refuse_copy(*cas)
+        object_path.chmod(0o600)
+        object_path.write_bytes(content)
+        object_path.chmod(0o400)
+
+    require(recover("recovery-copy", source_db, *incarnation, *target, *cas) == inactive,
+            "exact attested copy did not preserve the original incarnation")
+    recover("recovery-copy", source_db, *incarnation, *target, *cas, code=2)
+    require(recover("recovery-status", target_db) == inactive, "copy acquired active authority")
+    require(recover("recovery-validate", target_db, *incarnation, *cas) == inactive,
+            "copy did not validate its exact target evidence")
+    require(restored.event_time(accepted, report["evaluated_at"]) == report,
+            "stopped copy changed the original source assessment")
+    restored.fetch(1, accepted["commit"], accepted["materializations"][0], expected_bytes=rows)
+    restored.checkpoint(2, digest(b"next"))
+    recover("recovery-activate", target_db, *incarnation, *cas, code=2)
+    restored.invoke("record", restored.source, *later_empty, code=2)
+    state = restored.snapshot()
+    target_policy.rename(parked)
+    recover("recovery-validate", target_db, *incarnation, *cas, code=2)
+    restored.event_time(accepted, report["evaluated_at"], code=2)
+    parked.rename(target_policy)
+    require(restored.snapshot() == state and capture.snapshot() == source_state,
+            "recovery changed the original or passive-copy history")
 
 
 def main():

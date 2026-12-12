@@ -46,6 +46,20 @@ impl LocalArtifacts {
         Self::open_inner(root, workspace, false)
     }
 
+    pub(crate) fn same_namespace(&self, other: &Self) -> Result<bool, Error> {
+        self.check_namespace()?;
+        other.check_namespace()?;
+        Ok(self.workspace == other.workspace
+            && same_inode(
+                &self.root.metadata().map_err(io_error)?,
+                &other.root.metadata().map_err(io_error)?,
+            )
+            && same_inode(
+                &self.objects.metadata().map_err(io_error)?,
+                &other.objects.metadata().map_err(io_error)?,
+            ))
+    }
+
     fn open_inner(path: &Path, workspace: &str, create: bool) -> Result<Self, Error> {
         if !identity::is_event_id("workspace", workspace) {
             return Err(Error("INVALID_ARTIFACT_WORKSPACE"));

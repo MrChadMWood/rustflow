@@ -74,8 +74,8 @@ pub(super) fn read_capture_recency_at(
 
 impl SqliteTaskStore {
     pub(in crate::native_task) fn select_capture_landing_at(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &rusqlite::Connection,
+        deployment: &Deployment,
         source: &str,
         revision: i64,
         commit: &str,
@@ -85,7 +85,7 @@ impl SqliteTaskStore {
         let same_deployment: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM deployment
               WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
-            params![self.deployment.namespace, self.deployment.incarnation],
+            params![deployment.namespace, deployment.incarnation],
             |row| row.get(0),
         )?;
         if !same_deployment {
@@ -93,7 +93,7 @@ impl SqliteTaskStore {
         }
         let page = checkpoint::capture_batches(
             tx,
-            &self.deployment.namespace,
+            &deployment.namespace,
             source,
             revision,
             revision - 1,
@@ -103,7 +103,7 @@ impl SqliteTaskStore {
         if batch.commit != commit || batch.capture.revision() != Some(revision) {
             return Err(Rejection::Conflict.into());
         }
-        let receipt = self.read_catalog_capture_receipt_at(tx, &batch)?;
+        let receipt = Self::read_catalog_capture_receipt_at(tx, deployment, &batch)?;
         Ok((batch, receipt))
     }
 
@@ -124,7 +124,8 @@ impl SqliteTaskStore {
                 && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
         )?;
         let tx = self.conn.unchecked_transaction()?;
-        let (batch, receipt) = self.select_capture_landing_at(&tx, source, revision, commit)?;
+        let (batch, receipt) =
+            Self::select_capture_landing_at(&tx, &self.deployment, source, revision, commit)?;
         if !matches!(&batch.materializations[..], [landing] if landing.id == materialization) {
             return Err(Rejection::Conflict.into());
         }
