@@ -3259,9 +3259,8 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot
     bytes without decoding them or changing placement. For a stock SQLite
     named producer, pass the exact ``slot``. The report includes ``slot`` and
     ``object`` for that slot; other slots are not read or restored.
-    LocalCommandError means
-    no usable report was received, not that nothing changed. The SDK never
-    automatically retries.
+    LocalCommandError means no usable report was received, not that nothing
+    changed. The SDK never automatically retries.
     """
     request = _restore_artifact_request(
         task, file, db, postgres=postgres, artifact_root=artifact_root, slot=slot

@@ -350,9 +350,9 @@
       ],
       "verification_status": "NOT_RUN",
       "current_binding": {
-        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl",
-        "covers": "Reject missing or same-length corrupt retained JSON before creating a linked target, and reject missing or corrupt target-local inputs before continuing their consumers. Refusals preserve receipts and do not run tasks; a missing input used only by definitively blocked work does not stop an independent task.",
-        "limitations": "Exact-source ordinary Python JSON on local SQLite and private managed storage only; no shared storage, other codecs, repair, or implicit recomputation.",
+        "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl && TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_named_slot_repair.py /absolute/path/to/preview.whl",
+        "covers": "Reject missing or same-length corrupt retained JSON before creating a linked target, and reject missing or corrupt target-local inputs before continuing their consumers. Refusals preserve receipts and do not run tasks; a missing input used only by definitively blocked work does not stop an independent task. The stock SQLite named-pair fixture rejects missing selected bytes on ordinary resume, then restores only the explicitly selected slot from an exact backup and continues without repeating the producer.",
+        "limitations": "Local SQLite and private managed storage only. Repair in this binding is byte-only for an accepted slot of the stock named pair; no linked named rerun, shared storage or implicit recomputation.",
         "inputs": "Matching Linux x86_64 CPython 3.13 or 3.14 preview wheel and fresh private local storage."
       }
     },
