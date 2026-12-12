@@ -117,11 +117,15 @@ def stage(name, grant, space_id, bundle):
 def verify(f, event, expected, reason=None, **query):
     actual = f.query(event, **query)
     assert actual["availability"] == "NOT_ASSESSED" and actual["refresh"] == "NOT_SELECTED", actual
+    assert actual["coverage"]["acceptance_event_id"] == event, actual
+    assert actual["evaluated_at"] == query.get("at", 110), actual
     evidence = actual["freshness"]
     if reason is not None:
         assert evidence["reason"] == reason, actual
     assert evidence["status"] == expected, actual
-    print(f.root.name, expected, reason or "", query, flush=True)
+    print(f.root.name, expected, reason or "", query,
+          "evidence_cut", actual["coverage"]["evidence_cut"],
+          "read_cut", actual["coverage"]["read_cut"], flush=True)
     return actual
 
 
@@ -167,6 +171,12 @@ def main():
     base = good.application_state()
     fresh = verify(good, accepted, "FRESH", at=110)
     assert fresh["coverage"]["status"] == "COMPLETE" and fresh["member_coverage"] == "ACCEPTED"
+    covered, other_covered = fresh["coverage"]["covered"]
+    assert covered == dict(member_index=0, materialization_id=qualified["record_id"],
+                           asset_binding_id=qualified["payload"]["asset_binding_id"],
+                           result_id=qualified["payload"]["result_id"]), fresh
+    assert other_covered["materialization_id"] == other["record_id"], fresh
+    assert fresh["freshness"]["source_snapshot_id"] == grant["source_snapshot_id"], fresh
     assert fresh["freshness"]["reaches_horizon"] and fresh["freshness"]["complete_before_exclusive"] == 100
     assert fresh["freshness"]["observation_lag_seconds"] == 0
     assert fresh["freshness"]["producer_attempt_id"] == qualified["payload"]["producer_attempt_id"]
@@ -176,6 +186,9 @@ def main():
     assert verify(good, accepted, "EXPIRED", at=120)["freshness"]["observation_lag_seconds"] == 10
     verify(good, accepted, "UNKNOWN", "NO_GRANT_FOR_COORDINATE", index=1)
     verify(good, accepted, "UNKNOWN", "NO_ACCEPTED_MEMBER", scope=dict(SCOPE, resource_scope="other"))
+    empty = verify(good, good.genesis, "UNKNOWN", "NO_ACCEPTED_MEMBER")
+    assert empty["member_coverage"] == "MISSING" and empty["coverage"]["covered"] == []
+    assert int(empty["coverage"]["evidence_cut"]) < int(fresh["coverage"]["evidence_cut"])
     assert good.application_state() == base
 
     good.prepare("from flow_sdk import asset, AssetKey\n@asset(key=AssetKey('demo',['covered']))\n"
@@ -300,6 +313,21 @@ def main():
     raw.write_bytes(b" " * (1_048_576 + 1))
     failure = good.asset("freshness", subject=raw, expected=8)
     assert failure["data"] is None and failure["error"]["code"] == "RESOURCE_LIMIT"
+
+    # Fresh processes with no producer interpreter on PATH, project bundle,
+    # or original snapshot still authenticate the workspace's retained evidence.
+    for original in (bundle, discovery.root / "entry.py", discovery.root / "pinned_snapshot.py",
+                     OUT / "snapshot.json"):
+        original.unlink()
+    before = good.application_state()
+    replay = verify(good, accepted, "FRESH", at=110)
+    successor = verify(good, new, "UNKNOWN", "INVOCATION_NOT_GRANTED")
+    replay_cut = int(replay["coverage"].pop("read_cut"))
+    assert replay_cut == int(successor["coverage"]["read_cut"])
+    assert int(replay["coverage"]["evidence_cut"]) < int(successor["coverage"]["evidence_cut"])
+    assert int(fresh["coverage"].pop("read_cut")) < replay_cut
+    assert replay == fresh
+    assert good.application_state() == before
 
     # Export selectors only, not a verdict or an evaluation clock. The
     # consumer authenticates the selected records from the opened workspace.

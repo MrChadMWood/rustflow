@@ -118,11 +118,21 @@ prior freshness-response client has been qualified for this extension.
 
 The operation authenticates accepted coverage before interpreting any marker;
 integrity and resource refusals propagate. Historical acceptance is selected
-explicitly, not inferred from the latest run. Availability is not separately
+explicitly by `coverage.acceptance_event_id`. Its `evidence_cut` stays fixed
+while `read_cut` reflects the workspace version opened by each read. Neither
+is the Unix-second `evaluated_at`. Availability is not separately
 assessed and refresh is not selected by this command. Use `flow inspect` with an
 explicit source intent to examine a selected refresh, independently of this
 read. Inactive restores do not assess a grant. No provider, second scheduler,
 historical wall-clock cut lookup or rolling multi-source policy is introduced.
+
+The source-built `event_time_freshness_journey.py` below exercises these
+commands through preparation, execution, capture, publication, and stopped
+inspection. With the original project and snapshot files removed, it
+reproduces the original `FRESH` response at the original acceptance and
+evaluation second, with only `read_cut` advanced. An equal-Result successor
+at its own acceptance is still `UNKNOWN` because its invocation was not
+granted. Selecting genesis yields missing coverage and `UNKNOWN`.
 
 ## R32-M4-02: ordinary SQLite point-read fixture
 

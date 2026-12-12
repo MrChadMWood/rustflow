@@ -421,9 +421,15 @@ sequence boundary, so it cannot establish event-time completeness. The accepted
 row's `cutoff_accepted_at_ms` only accompanies a deadline-bearing invocation;
 neither stock capture route declares that deadline.
 
-The private candidate `asset freshness` reader evaluates a separately granted
-producer marker in a different workspace format. Its clock cut and policy do
-not supply evidence for stock SQLite captures.
+The [source-built `asset freshness` candidate](../../formats/local-event-time-freshness-v1-candidate.md#passive-assessment)
+authenticates a genesis grant, an exact publication acceptance and member,
+and the retained prepared-Python producer. The stock wheel runs `flow-local`
+against the native task store; its capture receipts do not carry those
+operands. The format-76 source attachment is test-only. Stock event-time
+assessment is blocked on owner-authorized custody of an exact source
+attestation and immutable policy, bound to the original fenced native capture
+and its exact landing through acceptance and retained readback. Reusing the
+candidate's evaluator cannot establish that binding.
 
 Stock Linux SQLite format 85 records one native Unix-millisecond clock sample in
 `capture_landing_clock` in the same transaction as `checkpoint::record_advance`
