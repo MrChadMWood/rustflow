@@ -1093,7 +1093,7 @@ fn command() -> Result<u8> {
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
-                || !supports_linked_objects(&plan)
+                || !supports_linked_objects(&plan, true)
                 || (plan.has_objects() && repair_tasks.len() > 1)
                 || (stop_after_attempt
                     && (target_database.is_none() || workers != 1 || !plan.has_objects()))
@@ -1167,7 +1167,7 @@ fn command() -> Result<u8> {
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
-                || !supports_linked_objects(&plan)
+                || !supports_linked_objects(&plan, false)
                 || (stop_after_attempt && (db.is_none() || workers != 1 || !plan.has_objects()))
             {
                 return Err(Error::Contract);
@@ -1748,7 +1748,7 @@ fn resume_linked(
     if plan.has_all_done()
         || plan.has_extended_retry()
         || plan.has_deadlines()
-        || !supports_linked_objects(&plan)
+        || !supports_linked_objects(&plan, matches!(backend, Backend::Postgres))
     {
         return Err(Error::Contract);
     }
@@ -1785,15 +1785,12 @@ fn resume_linked(
     }
 }
 
-fn supports_linked_objects(plan: &Plan) -> bool {
-    !plan.has_objects()
-        || plan.tasks.iter().all(|task| {
-            task.retry.is_none()
-                && task
-                    .output_codec
-                    .as_ref()
-                    .is_none_or(|codec| codec.id == CodecId::Json)
-        })
+fn supports_linked_objects(plan: &Plan, postgres: bool) -> bool {
+    plan.object_plan().is_none_or(|objects| {
+        plan.tasks.iter().all(|task| task.retry.is_none())
+            && (objects.is_builtin_json()
+                || (!postgres && plan.repair_source.is_none() && objects.uses_builtin_codecs()))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

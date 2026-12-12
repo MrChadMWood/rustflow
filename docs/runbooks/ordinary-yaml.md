@@ -150,8 +150,9 @@ Install `project.codec` and any importable object classes in the worker's
 Python environment. The codec exports `encode(value, file, version)` and
 `decode(file, version)`. Pickle and custom decoding can execute code; use
 them only with trusted producers, packages, and artifact storage. The explicit
-codec applies to `result`; there is no codec fallback. PostgreSQL and linked
-rerun remain limited to built-in JSON for managed objects.
+codec applies to `result`; there is no codec fallback. Unconfigured SQLite
+supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite).
+PostgreSQL managed objects remain limited to built-in JSON.
 
 To stop after accepting just the producer on an unconfigured run, use
 `--workers 1 --max-attempts 1`. Exit 1 reports the pending consumer. Run

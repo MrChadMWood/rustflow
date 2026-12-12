@@ -254,13 +254,13 @@ pub(super) fn read_link(tx: &mut impl TransactionSql) -> Result<Option<PreviewRe
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
-    validate(
-        link.objects.is_none()
-            || link
+    validate(link.objects.as_ref().is_none_or(|objects| {
+        objects.is_builtin_json()
+            && link
                 .repair
                 .as_ref()
-                .is_none_or(|repair| repair.tasks().len() == 1),
-    )?;
+                .is_none_or(|repair| repair.tasks().len() == 1)
+    }))?;
     // The shared manifest validates the mode, retained and recomputed records,
     // and the selected repair task and its source digest.
     let revision = link.revision().map_err(|_| Rejection::Invalid)?;

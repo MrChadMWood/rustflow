@@ -204,7 +204,7 @@ fn object_pins<'a>(
     objects: &ObjectPlan,
     inputs: Option<&'a OrdinaryInputBindings>,
 ) -> Result<ObjectPins<'a>> {
-    require(objects.supports_local_placement())?;
+    require(objects.uses_builtin_codecs())?;
     let (digest, bytes) = ordinary_object::validate_request(deployment, tasks, objects)?;
     Ok(ObjectPins {
         digest,

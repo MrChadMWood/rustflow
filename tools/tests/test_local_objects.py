@@ -192,10 +192,19 @@ class ObjectTests(unittest.TestCase):
                 }):
                     with self.assertRaisesRegex(ValueError, "built-in JSON v1"):
                         launch(self.source, postgres=True, artifact_root=self.root, placement=placement)
-            with self.assertRaises(ValueError):
-                local.resume_linked(self.source, self.db, artifact_root=self.root)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
+                local.resume_linked(self.source, postgres=True, artifact_root=self.root)
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
+                local.rerun(self.source, tasks=["root"], postgres=True, dry_run=True, artifact_root=self.root)
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
+                local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root,
+                            repair_task="root", repair_source=self.source)
+            custom = {"id": "custom", "version": 1, "module": "fixture.codec"}
+            self.source.write_text(_SOURCE.replace('output_codec="json"', f"output_codec={custom!r}"))
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
                 local.rerun(self.source, self.db, ["root"], dry_run=True, artifact_root=self.root)
+            with self.assertRaisesRegex(ValueError, "linked output_codec"):
+                local.resume_linked(self.source, self.db, artifact_root=self.root)
             self.source.write_text(_SOURCE.replace(
                 'output_codec="json"', 'output_codec="json", retry={"delay_ms": 1}',
             ))

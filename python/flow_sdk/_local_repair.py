@@ -180,7 +180,7 @@ def _verify(raw):
     repaired_code, repaired_tasks = _plan(repaired)
     entries = _task_entries(original_tasks)
     if _has_objects(entries):
-        _check_linked_object_tasks(entries)
+        _check_linked_object_tasks(entries, json_only=True)
     _reject_deadlines(original_tasks.values())
     _reject_deadlines(repaired_tasks.values())
     _reject_all_done(original_tasks.values())

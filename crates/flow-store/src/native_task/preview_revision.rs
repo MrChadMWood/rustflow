@@ -9,7 +9,7 @@ use super::{
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
-    ordinary_object::{CodecId, ObjectPlan},
+    ordinary_object::ObjectPlan,
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use serde::{Deserialize, Serialize};
@@ -174,14 +174,6 @@ pub fn valid_preview_asset_key(key: &str) -> bool {
 }
 
 impl PreviewRerun {
-    pub(super) fn supports_objects(objects: &ObjectPlan) -> bool {
-        objects.is_valid()
-            && objects
-                .outputs
-                .values()
-                .all(|codec| codec.id == CodecId::Json)
-    }
-
     pub fn retained_object(&self, producer: &str, result: &PreviewRetained) -> Option<ArtifactRef> {
         let codec = self.objects.as_ref()?.outputs.get(producer)?;
         super::local_preview::local_value_artifact(&result.value, codec.max_bytes)
@@ -231,9 +223,15 @@ impl PreviewRerun {
         let mut seen = BTreeSet::new();
         let mut history = BTreeMap::new();
         let mut commits = BTreeSet::new();
+        let requires_exact_parent = self
+            .objects
+            .as_ref()
+            .is_some_and(|objects| !objects.is_builtin_json());
         if let Some(objects) = &self.objects {
             require(
-                Self::supports_objects(objects)
+                objects.uses_builtin_codecs()
+                    && (!requires_exact_parent
+                        || (self.repair.is_none() && self.supplied_inputs.is_some()))
                     && !self.artifacts
                     && self.asset_selection.is_none()
                     && self.tasks.iter().all(|task| task.retry.is_none()),
@@ -310,12 +308,16 @@ impl PreviewRerun {
             seen.insert(task.name.as_str());
         }
         if let Some(inputs) = &self.supplied_inputs {
-            self.validate_supplied_inputs(inputs)?;
+            self.validate_supplied_inputs(inputs, requires_exact_parent)?;
         }
         Ok(())
     }
 
-    fn validate_supplied_inputs(&self, inputs: &PreviewLinkedInputs) -> Result<()> {
+    fn validate_supplied_inputs(
+        &self,
+        inputs: &PreviewLinkedInputs,
+        requires_exact_parent: bool,
+    ) -> Result<()> {
         require(inputs.bindings.len() == self.tasks.len())?;
         let mut retained_data = BTreeSet::new();
         for task in &self.tasks {
@@ -338,6 +340,7 @@ impl PreviewRerun {
                 require(
                     valid_fence(fence)
                         && fence.deployment.namespace == self.parent.namespace
+                        && (!requires_exact_parent || fence.deployment == self.parent)
                         && fence.invocation.run == RUN
                         && fence.invocation.revision == self.parent_revision
                         && fence.invocation.task == *producer

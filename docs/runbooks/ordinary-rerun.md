@@ -196,15 +196,30 @@ recomputation. Accepted target results are not dispatched again, and linked
 continuation does not require the parent database. `inspect` needs neither the
 source nor the artifact store and does not decode values.
 
-`--max-attempts 1` (SDK `max_attempts=1`) stops a one-worker linked JSON
+`--max-attempts 1` (SDK `max_attempts=1`) stops a one-worker linked managed object
 execution after its first attempt; continue pending work with `resume-linked`.
 This is not retry, checkpointing, or recovery of an interrupted body. The
-managed slice excludes pickle and custom codecs, shared storage and shared PostgreSQL,
+managed slice excludes custom codecs, shared storage and shared PostgreSQL,
 asset selection, configured placement, retries, deadlines, and `all_done`.
-An ordinary SQLite `run` can produce and consume a pickle object with an
-explicit trusted codec, but `rerun` and `resume-linked` do not expose that
-decoder for retained selection. They refuse rather than decode as JSON or rerun
-the producer.
+
+### Reuse trusted pickle on local SQLite
+
+An unconfigured Python or YAML SQLite parent can declare `output_codec="pickle"`
+(`output_codec: pickle` in YAML) and use the same `rerun` and `resume-linked`
+commands with the original private artifact root. For example, select only
+the consumer with `flow rerun dag.py --from-db original.sqlite --db rerun.sqlite
+--task B --artifact-root /abs/private/cas`. RustFlow retains the original DATA
+bindings, acceptance fences, codec descriptors, and exact bytes for omitted
+producers. It refuses a plan or codec change and never recomputes an omitted
+producer if its bytes are unavailable.
+
+Trust the original source, producers, packages, and artifact store. Use
+compatible Python and installed classes for both execution and continuation.
+The digest verifies the bytes; it does not make a pickle safe to decode or
+certify the package environment. A missing class or failing decoder records
+a `decode` failure before the consumer body runs. `inspect` reads metadata
+without the authoring files, packages, parent database, or CAS. Linked pickle
+does not support body repair, database restore, or PostgreSQL.
 
 ## Select declared asset producers
 
@@ -428,9 +443,9 @@ python3 -B tests/installed/ordinary_linked_json.py --source-native "$CARGO_TARGE
 The check stages the matching SDK and binary in a private venv. It reopens the
 original history and verifies `A` while repaired `B` is running, resumes `C`
 without the parent database, and checks that neither `A` nor `D` runs again.
-Missing and corrupt retained bytes, changed codec declarations, and a real
-ordinary pickle artifact all refuse linked use before entry. This source check
-does not qualify wheel packaging or shared execution.
+Missing and corrupt retained bytes and changed codec declarations refuse before
+task entry. The trusted pickle fixture also checks unavailable decoder classes.
+This source check does not qualify wheel packaging or shared execution.
 
 ### R32-P14: overlap two live retained-JSON consumers
 

@@ -135,8 +135,10 @@ Managed object plans do not support generic inactive restore,
 asset/materialization declarations,
 `all_done`, or deadlines. The [PostgreSQL preview](postgres-preview.md) separately supports
 built-in JSON with local artifact storage on `run` and `resume`, without retry.
-Only built-in JSON plans without retry can use
+Unconfigured built-in JSON plans without retry can use
 [linked rerun](ordinary-rerun.md#reuse-managed-json-on-sqlite-or-dedicated-postgresql).
+SQLite also supports [linked trusted pickle](ordinary-rerun.md#reuse-trusted-pickle-on-local-sqlite)
+without body repair.
 Missing or corrupt object bytes do not cause automatic producer
 reexecution. The existing 2 KiB inline transport limit for the separate
 legacy bytes route does not apply to managed objects.

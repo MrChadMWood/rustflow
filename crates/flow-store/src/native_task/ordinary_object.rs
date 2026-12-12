@@ -238,7 +238,7 @@ impl RetainedPlan {
     }
 
     pub(super) fn supports_placement(&self) -> bool {
-        !self.linked && self.objects.supports_local_placement()
+        !self.linked && self.objects.uses_builtin_codecs()
     }
 
     // Used by the native writer and local CAS preflight. Shape and size are

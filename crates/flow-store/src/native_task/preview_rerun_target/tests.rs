@@ -114,6 +114,20 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
     assert!(store.submit_local_preview_rerun(&invalid).is_err());
     assert_empty(&store);
 
+    // Pickle requires the original DATA bindings and admission fence; the
+    // legacy receipt-only form accepted for JSON cannot launch this decoder.
+    let mut unsealed = link.clone();
+    unsealed
+        .objects
+        .as_mut()
+        .unwrap()
+        .outputs
+        .get_mut("a")
+        .unwrap()
+        .id = CodecId::Pickle;
+    assert!(store.submit_local_preview_rerun(&unsealed).is_err());
+    assert_empty(&store);
+
     store
         .conn
         .execute_batch(

@@ -508,7 +508,7 @@ def main(argv=None):
     rerun.add_argument("--workers", type=int, choices=(1, 2), default=1)
     rerun.add_argument(
         "--max-attempts", type=int, choices=(1,),
-        help="stop after one attempt (one worker, linked JSON execution only)",
+        help="stop after one attempt (one worker, linked managed object execution only)",
     )
     _add_artifact_root(rerun)
     inspect = commands.add_parser(

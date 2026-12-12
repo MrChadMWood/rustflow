@@ -66,9 +66,7 @@ impl SqliteTaskStore {
     ) -> std::result::Result<PreviewRerun, PreviewRerunError> {
         validate_preview_plan(source).map_err(|_| PreviewRerunError::Mismatch)?;
         if let Some(objects) = objects {
-            if !PreviewRerun::supports_objects(objects)
-                || source.iter().any(|task| task.retry.is_some())
-            {
+            if !objects.uses_builtin_codecs() || source.iter().any(|task| task.retry.is_some()) {
                 return Err(PreviewRerunError::Mismatch);
             }
             super::ordinary_object::validate_request(&self.deployment, source, objects)
@@ -137,6 +135,8 @@ impl SqliteTaskStore {
                         .completion)
                 },
             )?;
+        } else if objects.is_some_and(|plan| !plan.is_builtin_json()) {
+            return Err(PreviewRerunError::Mismatch);
         }
         plan.validate()?;
         tx.commit().map_err(CommandError::from)?;

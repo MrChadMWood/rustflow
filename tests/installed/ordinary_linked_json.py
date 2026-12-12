@@ -1,4 +1,4 @@
-"""Check exact managed JSON rerun, repair and parent-free linked resume."""
+"""Check exact managed rerun, JSON repair and parent-free linked resume."""
 
 import argparse
 import hashlib
@@ -186,14 +186,38 @@ def assert_ancestry(reply, parent_facts, a_attempt, target_facts, target_attempt
                 "ancestry did not use the exact target receipt")
 
 
-def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
+def journey(root, flow, python, env, *, yaml=False, failed_parent=False, codec="json"):
     source, parent, target, cas = (root / name for name in ("dag.py", "parent.db", "target.db", "cas"))
     text = SOURCE + D
+    manifest_text = MANIFEST
+    if codec == "pickle":
+        text = text.replace('"json"', '"pickle"')
+        manifest_text = manifest_text.replace("id: json", "id: pickle").replace(
+            "output_codec: json", "output_codec: pickle",
+        )
+        text = text.replace(
+            '    return {"key": Path("live").read_text(), "padding": "q" * 300000}',
+            '    from _linked_pickle_fixture import Token\n'
+            '    return {"key": Path("live").read_text(), "padding": "q" * 300000, "token": Token()}',
+        )
+        # The first statement in B would leave an effect even if its argument
+        # was wrong. A failing decoder must never enter the body.
+        effect = '    with Path("b.effect").open("a") as effect:\n        effect.write("b\\n")\n'
+        text = text.replace(effect, "").replace("def b(upstream):\n", "def b(upstream):\n" + effect)
+        text = text.replace('    assert upstream["padding"]', '    assert upstream["token"].label == "trusted"\n'
+                            '    assert upstream["padding"]')
+        text = text.replace('"count": len(upstream["padding"])}',
+                            '"count": len(upstream["padding"]), "token": upstream["token"]}')
+        text = text.replace('    return upstream["count"]',
+                            '    assert upstream["token"].label == "trusted"\n    return upstream["count"]')
+        (site,) = python.parent.parent.glob("lib/python*/site-packages")
+        model = site / "_linked_pickle_fixture.py"
+        model.write_text('class Token:\n    label = "trusted"\n', encoding="utf-8")
     manifest = source.with_suffix(".yaml") if yaml else None
     if manifest:
         text = "".join(line for line in text.splitlines(keepends=True)
                        if not line.startswith(("@task", "from flow_sdk.local import task")))
-        manifest.write_text(MANIFEST)
+        manifest.write_text(manifest_text)
     if failed_parent:
         text = text.replace('    return {"key": upstream["key"], "count":',
                             '    if Path("fail-b").exists():\n        raise RuntimeError("fixture failure")\n'
@@ -242,7 +266,7 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
     require(lineage["retained_objects"] == {"a": a_obj["artifact"]}, "wrong inherited reference")
     require(lineage["objects"]["outputs"] == {
         "a": a_obj["codec"],
-        "b": {"id": "json", "version": 1, "max_bytes": 16 * 1024 * 1024},
+        "b": {"id": codec, "version": 1, "max_bytes": 16 * 1024 * 1024},
     }, "wrong codec pins")
     previous_b = {} if failed_parent else {
         "b": {**parent_receipts["b"], "artifact": original["tasks"]["b"]["object"]["artifact"]},
@@ -251,21 +275,30 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
 
     def refuse_drift(argv):
         if manifest:
-            manifest.write_text(MANIFEST + "\n# changed exact YAML bytes\n")
+            manifest.write_text(manifest_text + "\n# changed exact YAML bytes\n")
             invoke("refuse changed manifest identity", argv, code=2)
-            manifest.write_text(MANIFEST.replace("400000", "400001"))
+            manifest.write_text(manifest_text.replace("400000", "400001"))
             invoke("refuse changed YAML codec declaration", argv, code=2)
-            manifest.write_text(MANIFEST)
+            manifest.write_text(manifest_text)
             source.write_text(text.replace("300000", "300001", 1))
             invoke("refuse changed Python body", argv, code=2)
         else:
             source.write_text(text.replace("400000", "400001"))
             invoke("refuse changed codec declaration", argv, code=2)
+        if codec == "pickle":
+            if manifest:
+                manifest.write_text(manifest_text.replace("id: pickle", "id: json", 1))
+            else:
+                source.write_text(text.replace('"id": "pickle"', '"id": "json"', 1))
+            invoke("refuse different retained decoder", argv, code=2)
+            if manifest:
+                manifest.write_text(manifest_text)
         source.write_text(text)
 
     refuse_drift(launch)
     a_blob = blob(cas, a_obj["artifact"])
     a_bytes = a_blob.read_bytes()
+    require(a_obj["codec"]["id"] == codec, "parent published the wrong codec")
     corrupt(a_blob, a_bytes)
     invoke("dry run refuses corrupt inherited object", [*rerun, "--dry-run"], code=2)
     invoke("refuse same-length inherited corruption", launch, code=2)
@@ -280,6 +313,24 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
     check_effects(root, effects)
     a_blob.write_bytes(a_bytes)
     a_blob.chmod(0o400)
+
+    if codec == "pickle":
+        require(a_bytes.startswith(b"\x80\x05"), "retained object is not protocol-5 pickle")
+        unavailable = model.with_suffix(".hidden")
+        model.rename(unavailable)
+        try:
+            failed = root / "missing-decoder.db"
+            refused = invoke("unavailable pickle class", [*rerun, "--db", failed], code=1)
+            b = refused["tasks"]["b"]
+            require(b.get("status") == "failed" and b.get("stage") == "decode"
+                    and refused["tasks"]["c"] == {"status": "blocked"}, "wrong decoder refusal")
+            require(not facts(failed)[3] and accepted_attempt(failed, "b", succeeded=False),
+                    "decoder failure did not record a fenced failure without success")
+        finally:
+            unavailable.rename(model)
+        check_effects(root, effects)
+        require(snapshot(parent) == parent_bytes and (root / "source-imports").read_bytes() == imports,
+                "decoder failure changed the parent or executed source")
 
     partial = invoke("accept just B in selected target", launch, code=1)
     require(partial["rerun"] == lineage and set(partial["tasks"]) == {"b", "c"}, "target changed selection")
@@ -298,7 +349,7 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
     before = snapshot(target)
     imports = (root / "source-imports").read_bytes()
     refuse_drift(resume)
-    control, original_text = (manifest, MANIFEST) if manifest else (source, text)
+    control, original_text = (manifest, manifest_text) if manifest else (source, text)
     control.write_text(original_text.replace("after: [a]", "after: []") if manifest
                        else original_text.replace('after=["a"]', 'after=[]'))
     invoke("refuse changed control declaration", resume, code=2)
@@ -316,15 +367,21 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
     if manifest:
         manifest.unlink()
     cas.rename(root / "cas-offline")
-    expected = invoke("passive CLI metadata", [flow, "inspect", "--db", target])
-    require(expected == partial, "passive metadata differs from the launch report")
-    require(invoke("passive SDK metadata", [*sdk, "inspect", source, target, cas, yaml_arg]) == partial,
-            "SDK metadata differs")
+    if codec == "pickle":
+        model.rename(unavailable)
+    try:
+        expected = invoke("passive CLI metadata", [flow, "inspect", "--db", target])
+        require(expected == partial, "passive metadata differs from the launch report")
+        require(invoke("passive SDK metadata", [*sdk, "inspect", source, target, cas, yaml_arg]) == partial,
+                "SDK metadata differs")
+    finally:
+        if codec == "pickle":
+            unavailable.rename(model)
     require(snapshot(target) == before, "inspection modified the target")
     (root / "cas-offline").rename(cas)
     source.write_text(text)
     if manifest:
-        manifest.write_text(MANIFEST)
+        manifest.write_text(manifest_text)
     b_blob.write_bytes(b_bytes)
     b_blob.chmod(0o400)
 
@@ -336,6 +393,10 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False):
     check_effects(root, effects)
     require(not parent.exists() and snapshot(offline / parent.name) == parent_bytes,
             "continuation modified or recreated the parent")
+    if codec == "pickle":
+        settled = snapshot(target)
+        invoke("linked pickle has no restore authority", [flow, "recovery-status", "--db", target], code=2)
+        require(snapshot(target) == settled, "refused recovery changed the target")
     if manifest:
         source.unlink()
         manifest.unlink()
@@ -928,50 +989,6 @@ def overlapping_consumers(root, flow, python, env):
     print("PASS R32-P14 SQLite: sibling rerun accepted while first retained JSON consumer was in dispatch")
 
 
-def unsupported_retained_codec(root, flow, python, env):
-    root = root / "pickle"
-    root.mkdir()
-    source, parent, target, cas = (
-        root / name for name in ("dag.py", "parent.db", "target.db", "cas")
-    )
-    cas.mkdir(mode=0o700)
-    original = (FIXTURES / "linked_json_repair.py").read_bytes()
-    source.write_bytes(replace_once(
-        replace_once(original, b'"id": "json"', b'"id": "pickle"'),
-        b'    raise ValueError("original B fails")\n', REPAIR_BODY,
-    ))
-    (root / "live").write_text("original")
-    storage = ["--artifact-root", cas]
-    report = json.loads(command(
-        "produce and consume actual pickle in ordinary run",
-        [flow, "run", source, "--db", parent, *storage], root, env,
-    ))
-    a_obj = report["tasks"]["A"]["object"]
-    require(a_obj["codec"]["id"] == "pickle" and blob(cas, a_obj["artifact"]).is_file()
-            and report["tasks"]["C"]["value"] == 300000,
-            "ordinary producer/consumer did not accept and use pickle")
-    before = snapshot(parent)
-    imports = (root / "source-imports").read_bytes()
-    argv = [flow, "rerun", source, "--from-db", parent, "--task", "B", "--include-downstream", *storage]
-    for mode in (["--dry-run"], ["--db", target]):
-        require(not command("refuse retained pickle selection", [*argv, *mode], root, env, code=2),
-                "pickle selection returned a report")
-    result = subprocess.run(
-        [python, "-I", "-c", (
-            "import sys; from flow_sdk import local; "
-            "local.rerun(sys.argv[1], sys.argv[2], ['B'], dry_run=True, artifact_root=sys.argv[3])"
-        ), source, parent, cas],
-        cwd=root, env=env, capture_output=True, timeout=120, check=False,
-    )
-    require(result.returncode != 0 and not result.stdout
-            and b"linked output_codec requires built-in JSON" in result.stderr,
-            "SDK did not refuse the retained codec")
-    require(not list(root.glob(f"{target.name}*")) and snapshot(parent) == before
-            and (root / "source-imports").read_bytes() == imports,
-            "codec refusal created a target, rewrote the parent, or imported source")
-    check_effects(root, dict(A=1, B=1, C=1, D=1))
-
-
 def stage_source(root, native, env):
     # Same package-relative native seam as the installed SDK, with no wheel,
     # network, dependencies or PYTHONPATH inherited by any ordinary worker.
@@ -1030,11 +1047,15 @@ def main():
             blocked_input_does_not_stop_independent_work(root, flow, env)
             repaired_selection(root, flow, python, env)
             overlapping_consumers(root, flow, python, env)
-            unsupported_retained_codec(root, flow, python, env)
+        if not options.postgres:
+            case = root / "pickle"
+            case.mkdir()
+            journey(case, flow, python, env, yaml=options.yaml, codec="pickle")
     backend = "PostgreSQL" if options.postgres else "SQLite"
     authoring = "YAML" if options.yaml else "Python/YAML" if options.postgres else "Python"
     repaired = " (including body repair and offline ancestry)" if options.postgres and not options.yaml else ""
-    print(f"PASS {'installed' if options.wheel else 'source-built'} {backend} linked {authoring} JSON "
+    codecs = "JSON" if options.postgres else "JSON and trusted pickle"
+    print(f"PASS {'installed' if options.wheel else 'source-built'} {backend} linked {authoring} {codecs} "
           f"rerun and resume{repaired}")
 
 

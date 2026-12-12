@@ -57,8 +57,8 @@ impl ObjectPlan {
         self.is_valid() && self.outputs.values().all(|codec| codec.id == CodecId::Json)
     }
 
-    /// Installed SQLite placement allows only its built-in codecs.
-    pub fn supports_local_placement(&self) -> bool {
+    /// The built-in codecs of the trusted local Python runtime.
+    pub fn uses_builtin_codecs(&self) -> bool {
         self.is_valid()
             && self
                 .outputs

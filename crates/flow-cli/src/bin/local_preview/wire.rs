@@ -520,7 +520,7 @@ impl Plan {
             self.artifacts
                 && self
                     .object_plan()
-                    .is_some_and(|objects| objects.supports_local_placement())
+                    .is_some_and(|objects| objects.uses_builtin_codecs())
         } else {
             self.is_json_object_plan()
         }
