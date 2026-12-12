@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import selectors
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -536,7 +537,7 @@ class StandardObservationJourney(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "INVALID_OBSERVATION_SEAL"):
             publish(None, seal=True)
-        self.assertEqual(set(self.source.iterdir()), {active})
+        self.assertEqual(set(self.source.iterdir()), {active, self.source / ".head.json.owner"})
         head = publish(None)
         data = self.step(4)["turn"]["record"]["payload"]["data"]
         self.assertEqual(data["capture_bytes"].encode("latin1"), first + second)
@@ -555,9 +556,133 @@ class StandardObservationJourney(unittest.TestCase):
         self.assertEqual(turn["turn"]["record"]["payload"]["data"]["status"], "CLOSED")
 
     @unittest.skipUnless(INSTALLED_FLOW, "requires the stock installed CLI and SDK")
+    def test_publication_crash_keeps_exact_head_and_native_replay(self):
+        reg = self.register("jsonl")
+        initial = self.snapshot_fixture("initial") + b"\n"
+        late = self.snapshot_fixture("late", "2025-01-01") + b"\n"
+        head_path = self.source / reg["head_locator"]
+        owner = self.source / ".head.json.owner"
+        head = publish_openlineage_segment(self.source, reg, initial, locator="initial.jsonl")
+        self.assertEqual(self.step(4)["turn"]["record"]["payload"]["data"]["status"], "APPLIED")
+        before = self.lineage_snapshot()["applied_progress"]
+
+        publisher = """\
+import json
+from pathlib import Path
+import sys
+from flow_sdk import observations
+
+root, reg, head, locator, phase, raw = sys.argv[1:]
+replace = observations.os.replace
+fsync = observations.os.fsync
+replaced = False
+
+def stop():
+    print("READY", flush=True)
+    sys.stdin.buffer.read(1)
+    raise AssertionError("expected SIGKILL")
+
+def replace_head(*args, **kwargs):
+    global replaced
+    if phase == "before":
+        stop()
+    replace(*args, **kwargs)
+    replaced = True
+
+def sync(fd):
+    fsync(fd)
+    if replaced:
+        stop()
+
+observations.os.replace = replace_head
+observations.os.fsync = sync
+report = observations.publish_openlineage_segment(
+    Path(root), json.loads(reg), bytes.fromhex(raw), locator=locator,
+    previous_head=json.loads(head),
+)
+print(json.dumps(report), flush=True)
+"""
+
+        def kill_publication(locator, phase, check_paused):
+            args = [sys.executable, "-IB", "-c", publisher, str(self.source),
+                    json.dumps(reg), json.dumps(head), locator, phase, late.hex()]
+            with subprocess.Popen(args, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                try:
+                    with selectors.DefaultSelector() as ready:
+                        ready.register(child.stdout, selectors.EVENT_READ)
+                        self.assertTrue(ready.select(5), "publisher did not reach crash boundary")
+                    self.assertEqual(child.stdout.readline(), b"READY\n")
+                    check_paused()
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                stdout, stderr = child.communicate(timeout=5)
+                self.assertEqual((child.returncode, stdout, stderr), (-signal.SIGKILL, b"", b""))
+
+        def publish(locator):
+            return publish_openlineage_segment(self.source, reg, late, locator=locator, previous_head=head)
+
+        def files():
+            return {item.name: item.read_bytes() for item in self.source.iterdir() if item != owner}
+
+        def before_head():
+            self.assertEqual(head_path.read_bytes(), _canonical(head).encode())
+            self.assertEqual((self.source / "orphan.jsonl").read_bytes(), late)
+            captured = files()
+            with self.assertRaisesRegex(ValueError, "^OBSERVATION_PUBLICATION_BUSY$"):
+                publish("blocked.jsonl")
+            # The previous implementation acquires ownership with precisely this exclusive create.
+            with self.assertRaises(FileExistsError):
+                os.open(owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            self.assertEqual(files(), captured)
+            self.assertEqual(self.step(5)["turn"]["record"]["payload"]["data"]["status"], "UNCHANGED")
+            self.assertEqual(self.lineage_snapshot()["applied_progress"], before)
+
+        inode = owner.stat().st_ino
+        kill_publication("orphan.jsonl", "before", before_head)
+        old_files = files()
+        with self.assertRaises(FileExistsError):
+            publish("orphan.jsonl")
+        kill_publication("recovered.jsonl", "after",
+                         lambda: self.assertNotEqual(head_path.read_bytes(), _canonical(head).encode()))
+        self.assertEqual(owner.stat().st_ino, inode)
+        self.assertEqual(list(owner.iterdir()), [])
+        current_files = files()
+        self.assertEqual({name: current_files[name] for name in old_files if name != head_path.name},
+                         {name: raw for name, raw in old_files.items() if name != head_path.name})
+
+        # No SDK acknowledgement arrived. Verify the durable head and exact
+        # predecessor, then let native step validate and apply that publication.
+        recovered = json.loads(head_path.read_bytes())
+        self.assertEqual(recovered["publication_sequence"], "1")
+        self.assertEqual(recovered["registration_id"], head["registration_id"])
+        manifest = json.loads((self.source / (recovered["manifest_digest"][7:] + ".manifest.json")).read_bytes())
+        self.assertEqual(manifest["previous_manifest_digest"], head["manifest_digest"])
+        segment = self.segment(recovered)
+        self.assertEqual(segment["locator"], "recovered.jsonl")
+        self.assertEqual(segment["source_digest"], digest(late))
+        self.assertEqual((self.source / segment["locator"]).read_bytes(), late)
+        with self.assertRaisesRegex(ValueError, "^OBSERVATION_HEAD_CONFLICT$"):
+            publish("duplicate.jsonl")
+        self.assertFalse((self.source / "duplicate.jsonl").exists())
+        applied = self.step(6)["turn"]
+        data = applied["record"]["payload"]["data"]
+        self.assertEqual(data["status"], "APPLIED")
+        self.assertEqual(data["capture_bytes"].encode("latin1"), late)
+        self.assertEqual([entry["locator"] for entry in data["occurrences"]], ["recovered.jsonl"])
+        retained = self.inspect()
+        self.source.rename(self.root / "offline-source")
+        self.assertEqual(self.call("intent", intent=intent(6)), applied)
+        self.assertEqual(self.step(6), {"source_access": "NOT_REQUIRED", "turn": applied})
+        self.assert_same_inspection(retained)
+        self.assert_no_execution()
+
+    @unittest.skipUnless(INSTALLED_FLOW, "requires the stock installed CLI and SDK")
     def test_live_append_snapshot_while_cooperative_writer_runs(self):
         reg = self.register("jsonl")
         active = self.source / "active.jsonl"
+        owner = self.source / ".head.json.owner"
         active.touch(mode=0o600)
         first = self.snapshot_fixture("first") + b"\r\n"
         late = self.snapshot_fixture("late", "2025-01-01") + b"\n"
@@ -581,6 +706,9 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
         def publish(head, **options):
             return publish_openlineage_append(self.source, reg, active.name,
                                               previous_head=head, **options)
+
+        def publication_files():
+            return {path.name: path.read_bytes() for path in self.source.iterdir() if path not in (active, owner)}
 
         with subprocess.Popen(
             [sys.executable, "-IB", "-c", writer, str(active)],
@@ -606,7 +734,8 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
                     publish(head, seal=True)
 
                 before = self.lineage_snapshot()
-                publication = {path.name: path.read_bytes() for path in self.source.iterdir() if path != active}
+                publication = publication_files()
+                lock_inode = owner.stat().st_ino
                 signal(late[split:].hex().encode(), b"LOCKED")
                 # Bound the test itself in case a regressed publisher waits.
                 with ThreadPoolExecutor(max_workers=1) as pool:
@@ -614,10 +743,8 @@ with open(sys.argv[1], "ab", buffering=0) as stream:
                     try:
                         with self.assertRaisesRegex(ValueError, "^OBSERVATION_APPEND_BUSY$"):
                             attempt.result(timeout=5)
-                        self.assertEqual(
-                            {path.name: path.read_bytes() for path in self.source.iterdir() if path != active},
-                            publication,
-                        )
+                        self.assertEqual(publication_files(), publication)
+                        self.assertEqual(owner.stat().st_ino, lock_inode)
                         self.assertEqual(self.lineage_snapshot(), before)
                     finally:
                         signal(b"", b"READY")

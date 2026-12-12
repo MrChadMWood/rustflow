@@ -1560,6 +1560,13 @@ previous head on rotation, and set `seal=True` only to close the generation.
 `COMPLETE` is a reported event, not a seal. The JSON framing
 `openlineage-2-0-2-json/1` accepts one document per segment.
 
+The SDK uses an exclusive kernel lock on a persistent private directory named
+`.HEAD.owner` (for example, `.head.json.owner`). Keep that directory in place.
+`OBSERVATION_PUBLICATION_BUSY` means another publisher holds the lock; resolve
+its outcome before retrying. An older SDK cannot publish over this directory.
+The current SDK refuses an occupied regular marker from an older publisher;
+if one is stranded, use a fresh producer directory and registered generation.
+
 For one private append-only JSONL file, use the installed
 `publish_openlineage_append` instead of selecting the segment bytes yourself.
 Keep `active.jsonl` in the registered directory, owned by you with mode
@@ -1602,10 +1609,21 @@ ready for a native `step`. Publication and native
 application have separate cursors; check each step before continuing. Keep the
 SDK's returned head, or recover an applied head from the turn's
 `discovery_intent` using `flow observation intent` and reading
-`record.payload.data.head`. If an SDK invocation lost its reply before a native
-step, inspect the producer head and its predecessor against the last known
-head, then step that publication. A lost head or changed completed prefix is
-not a request to start at `None`.
+`record.payload.data.head`. After a publisher crash or lost reply, stop other
+publication and inspect the registered head:
+
+- If the head still matches the last known head exactly, retry the pending
+  input with that head. The SDK rechecks its manifest and uses a fresh append
+  locator. For explicit segment publication, supply a fresh unused locator.
+  Files outside the published head chain remain untouched.
+- If the head advanced, verify the registration, expected sequence, manifest,
+  predecessor, and exact intended bytes and seal before stepping that
+  publication. Keep the verified head; retry native application with the same
+  step intent if its reply is lost.
+
+A missing expected head, crossed evidence, or changed completed prefix is a
+refusal to continue under that evidence. Do not restart at `None` or remove an
+owner marker to bypass a refusal.
 
 Each call checks a local file of at most 1 MiB and publishes up to 16 KiB of
 complete lines. A missing file, mismatched device/inode identity, or truncated

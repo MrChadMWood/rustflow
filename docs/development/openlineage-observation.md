@@ -71,6 +71,37 @@ while the other is blocked, and exact replay and per-source lineage receipts
 after removing both producer paths. Static publication still selects one
 explicit observation source at a time.
 
+## Recover a crashed local publisher
+
+Indexed publication holds one nonwaiting exclusive `flock` on an empty
+mode-`0700` directory named `.HEAD.owner` inside the private producer directory.
+Only the producer's effective user may own both directories. The marker stays
+in place for the generation; do not move, delete or replace it. A process exit
+releases the kernel lock. `OBSERVATION_PUBLICATION_BUSY` means another publisher
+holds it; wait for that publisher to resolve its outcome before retrying.
+
+The marker uses the old exclusive-create name, so a legacy publisher cannot
+run over a current marker. A regular marker from a legacy publisher is refused
+as `OBSERVATION_LEGACY_OWNER_MARKER`, even when its process is known stopped.
+Use a fresh registered generation and private producer directory if a legacy
+marker is stranded. A fresh or quiescent directory with no legacy marker can
+use the current SDK without changing its head or manifest format.
+
+After a crash, quiesce publication and inspect the registered head. If it still
+exactly matches the last known head, the SDK can retry the pending input after
+rechecking that head and its manifest. Use a fresh locator for an explicit
+segment; an append snapshot generates its own. A segment, manifest or staged
+head left outside the published head chain has no publication authority and
+is left in place. An occupied locator is not adopted or overwritten.
+
+If the head advanced without a reply, compare its registration, sequence,
+immutable manifest and predecessor with the one expected advance, and verify
+the exact intended segment bytes, framing and seal. Step the verified head
+and retain or replay that native step intent. Do not retry publication with
+the old head or republish already applied bytes. A crossed or inconclusive
+head is a refusal to continue, not authorization to infer progress. Native
+`intent` and replay remain the authority for what was applied.
+
 ## Owner-controlled JSONL append snapshots
 
 `flow_sdk.observations.publish_openlineage_append` is an alternative producer
@@ -117,8 +148,8 @@ generation, the SDK refuses to publish. It does not rewrite known heads or
 erase partial producer data. Keep the exact previous head and do not mix in
 manual segment publishing. A deliberately replaced file, or one whose
 published prefix cannot be honored, needs a fresh registered generation and
-catalog; outstanding old receipts remain readable. The existing exclusive
-producer marker is used for publication; a crashed marker is not stolen.
+catalog; outstanding old receipts remain readable. Append snapshots use the
+same [publisher lock and recovery rules](#recover-a-crashed-local-publisher).
 
 The installed append journeys apply a complete CRLF record while the next
 record is partial, later apply the completed older-dated line once, and
