@@ -89,6 +89,7 @@ _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix milli
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
+_SQLITE_PLACED_OBJECT_CODECS = ("json", "pickle")
 _PLACED_OBJECT_SCOPE_ERROR = (
     "SQLite placement with --artifact-root requires ordinary run/resume with built-in JSON v1 "
     "or trusted pickle v1, without --max-attempts"
@@ -1538,7 +1539,7 @@ def _execution_request(
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
-    placed_codecs = ("json",) if postgres else ("json", "pickle")
+    placed_codecs = ("json",) if postgres else _SQLITE_PLACED_OBJECT_CODECS
     if placed_objects and (
         not objects or any(
             entry.get("output_codec", {}).get("id", "json") not in placed_codecs
@@ -2284,9 +2285,9 @@ def _report(
                 obj = info["object"]
                 if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
-                codec = _check_object_reference(
-                    obj, json_only=json_objects_only or "placement_revision" in fields,
-                )
+                codec = _check_object_reference(obj, json_only=json_objects_only)
+                if "placement_revision" in fields and codec["id"] not in _SQLITE_PLACED_OBJECT_CODECS:
+                    raise ValueError
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]

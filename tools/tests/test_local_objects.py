@@ -612,8 +612,9 @@ def echo(obj):
             with self.subTest(invalid=invalid), self.assertRaises(local.LocalCommandError):
                 report(invalid)
         self.assertEqual(report(row, placement_revision=1)["tasks"]["root"], row)
+        pickle_row = {**row, "object": {**obj, "codec": {**_JSON, "id": "pickle"}}}
+        self.assertEqual(report(pickle_row, placement_revision=1)["tasks"]["root"], pickle_row)
         for unsupported in (
-            {**row, "object": {**obj, "codec": {**_JSON, "id": "pickle"}}},
             {**row, "object": {**obj, "codec": {**_JSON, "id": "custom", "module": "example.codec"}}},
             {"status": "succeeded", "worker": "local:1", "artifact": {**artifact, "byte_count": "8"}},
         ):
@@ -622,15 +623,16 @@ def echo(obj):
         for codec in (_JSON, {**_JSON, "id": "pickle"},
                       {**_JSON, "id": "custom", "module": "example.codec"}):
             item = {**row, "object": {**obj, "codec": codec}}
-            native = SimpleNamespace(
-                returncode=0, stdout=local._encode({"version": 1, "tasks": {"root": item}})
-            )
-            with patch.object(local, "_native", return_value=native):
-                if codec == _JSON:
-                    self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], row)
-                else:
-                    with self.assertRaises(local.LocalCommandError):
-                        local.inspect(postgres=True)
+            for fields in ({}, {"placement_revision": 1}):
+                native = SimpleNamespace(
+                    returncode=0, stdout=local._encode({"version": 1, "tasks": {"root": item}, **fields}),
+                )
+                with patch.object(local, "_native", return_value=native):
+                    if codec == _JSON:
+                        self.assertEqual(local.inspect(postgres=True)["tasks"]["root"], row)
+                    else:
+                        with self.assertRaises(local.LocalCommandError):
+                            local.inspect(postgres=True)
 
 
 if __name__ == "__main__":

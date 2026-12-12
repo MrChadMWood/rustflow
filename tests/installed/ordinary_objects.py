@@ -942,6 +942,8 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
         path.rename(unavailable)
         hidden.append((path, unavailable))
     require(case.invoke("stopped offline object report", inspect) == first, "stopped report changed")
+    require(case.invoke("stopped SDK offline object report", [*sdk, "inspect", target[-1]]) == first,
+            "stopped SDK report changed")
     for path, unavailable in hidden:
         unavailable.rename(path)
     require_placed_refusal(case, "missing retained input", resume, b"verified bytes in a trusted root")
