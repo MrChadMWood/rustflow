@@ -987,6 +987,10 @@ array of changes in the selected window. This profile reads an immutable export
 supplied by the source owner. Scheduling polls and executing destination loads
 are separate operations.
 
+A settled pair consisting of the initial typed batch and one completed-empty
+successor supports [passive inactive copy](ordinary-recovery.md#passive-copy-of-two-settled-manual-orders-polls).
+The copy verifies the original landing bytes without either source snapshot.
+
 #### Schedule one typed empty orders poll
 
 Use the existing capture workspace and the `namespace` and `incarnation`

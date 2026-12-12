@@ -1,7 +1,9 @@
 //! Installed local entry points for recording and selecting completed polls.
 use super::{Error, Result, capture, pending, trusted_parents, validate_file, write_response};
 use crate::runner::store;
-use crate::{capture_batch::CaptureBatch, private_operator_config::read_private_file};
+use crate::{
+    capture_batch::stock_capture_landing_slot, private_operator_config::read_private_file,
+};
 use flow_model::{
     identity,
     native_selection::CaptureSelectionRequest,
@@ -222,10 +224,10 @@ pub(in crate::runner) fn execute(
                     .map_err(|_| Error::CaptureSnapshot)?;
             let deployment = reader.deployment().clone();
             drop(reader);
-            capture::record(
+            capture::record_typed_poll(
                 store::open_sqlite_worker(&db, &deployment)?,
-                observed.capture,
-                observed.rows.map(|rows| (artifacts, rows.into_bytes())),
+                observed,
+                artifacts,
                 uid,
             )
         }
@@ -268,7 +270,7 @@ pub(in crate::runner) fn execute(
                 &read(&PathBuf::from(attestation_path))?,
                 &read(&PathBuf::from(policy_path))?,
                 &capture::attested_id(&exact)?,
-                &CaptureBatch::slot(source),
+                &stock_capture_landing_slot(source),
                 Instant::now() + Duration::from_secs(5),
             )?;
             let deployment = reader.deployment().clone();

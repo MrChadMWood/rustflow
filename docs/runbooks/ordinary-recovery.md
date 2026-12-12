@@ -4,7 +4,8 @@ Use the installed Linux preview with SQLite or PostgreSQL 16 over a trusted
 local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
 targets and bounded local artifacts. Settled configured JSON and trusted
 pickle graphs and settled ordinary named-output pairs support passive copy and
-validation on SQLite. Configured JSON
+validation on SQLite, as does the bounded typed manual orders capture below.
+Configured JSON
 also supports passive validation of an offline dump/load on local PostgreSQL.
 Settled unconfigured linked JSON also supports
 passive PostgreSQL validation. Settled scalar checkpoints support inactive
@@ -133,6 +134,35 @@ Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Activation and resume on either inactive database are refused.
+
+### Passive copy of two settled manual orders polls
+
+For [`capture poll` on `sample-orders-v1`](local-preview.md#poll-a-sealed-orders-snapshot),
+this route requires exactly one accepted nonempty batch at revision 1 followed
+by an accepted completed-empty poll at revision 2. Both receipts must carry
+the typed manual reader's definition pin. Raw `capture record`, older
+indistinguishable receipts, mixed histories, and unresolved work are refused.
+
+Stop the writer and fence the source under its reported incarnation. Provision
+the accepted landing object under the original namespace in a trusted local
+CAS root. The original orders snapshots are unnecessary:
+
+```sh
+flow recovery-status --db ./orders-polls/native.sqlite
+flow recovery-deactivate --db ./orders-polls/native.sqlite --expect-incarnation "$old"
+flow recovery-copy --db ./orders-polls/native.sqlite --target-db ./retained/native.sqlite \
+  --expect-incarnation "$old" --artifact-root /absolute/private/retained/cas
+flow recovery-validate --db ./retained/native.sqlite --expect-incarnation "$old" \
+  --artifact-root /absolute/private/retained/cas
+flow capture checkpoint ./retained sample-orders-v1
+```
+
+Use a pre-existing private destination directory. Copy publishes only the
+database after verifying the landing's length and digest in the supplied CAS.
+The inactive copy preserves both original receipts, the checkpoint and accepted
+cut, the landing reference, and the original acceptance clock. Checkpoint,
+pending selection, and acceptance recency remain readable with the CAS
+offline. The copy grants no activation, check admission, or consumer replay.
 
 ## PostgreSQL
 

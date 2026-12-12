@@ -312,6 +312,11 @@ pub(super) fn validate_attested_capture_preview_history(conn: &Connection) -> Re
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn validate_manual_orders_history(conn: &Connection) -> Result<()> {
+    validate_history_at(conn, None, None, None, Some(PassivePreview::ManualOrders))
+}
+
 /// The passive placed-object path has already checked the ordinary preview
 /// projection and its historical admissions. Generic restore still refuses it.
 pub(super) fn validate_placed_object_history(
@@ -337,6 +342,8 @@ enum PassivePreview {
     #[cfg(target_os = "linux")]
     AttestedCapture,
     #[cfg(target_os = "linux")]
+    ManualOrders,
+    #[cfg(target_os = "linux")]
     Checkpoint,
     #[cfg(target_os = "linux")]
     StockNamed,
@@ -360,6 +367,10 @@ fn validate_history_at(
     #[cfg(target_os = "linux")]
     if !checkpoint_preview {
         super::ordinary_deferral::refuse_present(conn)?;
+    }
+    #[cfg(target_os = "linux")]
+    if !matches!(passive, Some(PassivePreview::ManualOrders)) {
+        super::manual_orders_capture::refuse(conn)?;
     }
     if (ordered.is_none() && super::ordered_consumption::present(conn)?)
         || super::executable_origin::present(conn)?

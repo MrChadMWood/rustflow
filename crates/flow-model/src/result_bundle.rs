@@ -16,6 +16,18 @@ use std::collections::BTreeSet;
 mod named;
 pub use named::{NamedReturnBundle, NamedReturnContract, NamedReturns};
 
+/// Exact landing slot shared by the stock inbox writer and its passive readers.
+#[doc(hidden)]
+pub fn stock_capture_landing_slot(source: &str) -> EmptyOutputSlot {
+    let owner = crate::native_task::STOCK_INBOX_CAPTURE_RUN;
+    let landing = identity::blob_digest(format!("{owner}\0landing\0{source}").as_bytes());
+    EmptyOutputSlot {
+        coordinate: format!("asset_coordinate:{landing}"),
+        binding: format!("asset_binding:{}", identity::blob_digest(owner.as_bytes())),
+        asset: format!("landing:{landing}"),
+    }
+}
+
 const FORMAT: &str = "result-bundle-v1";
 const SUCCESS_FIELDS: &[&str] = &[
     "format",

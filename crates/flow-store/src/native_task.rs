@@ -74,6 +74,8 @@ pub use local_named_input::{LocalNamedConsumer, LocalNamedInput, LocalNamedOrigi
 pub mod capture_event_time;
 mod checkpoint;
 mod consumption;
+#[cfg(target_os = "linux")]
+mod manual_orders_capture;
 pub use consumption::CombinedConsumptionHold;
 #[cfg(target_os = "linux")]
 pub use consumption::{InputAvailability, PendingInputAvailability};

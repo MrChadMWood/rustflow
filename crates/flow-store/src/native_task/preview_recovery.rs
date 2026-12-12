@@ -1,7 +1,7 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
 //! passive-only copy and validation for bounded ordered sensor, checked
 //! materialization, owner-attested capture, configured built-in objects and
-//! stock named pairs.
+//! stock named pairs and settled manual orders polls.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -114,6 +114,7 @@ impl SqliteTaskStore {
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
         ordinary_deferral::refuse_present(&tx)?;
         super::capture_event_time::refuse_restore(&tx)?;
+        super::manual_orders_capture::refuse(&tx)?;
         if super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
@@ -192,6 +193,10 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Previe
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
+    if super::manual_orders_capture::present(conn)? {
+        return super::manual_orders_capture::read(conn, deployment)
+            .map(|reference| PreviewEvidence::Artifacts(vec![reference]));
+    }
     if super::named_returns::local_graph(conn)? {
         return validate_stock_named_pair(conn, deployment).map(PreviewEvidence::Artifacts);
     }
@@ -402,6 +407,8 @@ pub(super) fn require_settled_capture_source(
         return Err(Rejection::Conflict.into());
     }
     super::capture_event_time::refuse_restore(conn)?;
+    // The manual reader proves only a passive archive, never consumer admission.
+    super::manual_orders_capture::refuse(conn)?;
     validate_preview(conn, deployment).map(|_| ())
 }
 

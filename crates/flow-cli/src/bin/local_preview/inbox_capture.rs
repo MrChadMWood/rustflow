@@ -8,9 +8,10 @@ use flow_model::{
     identity::blob_digest,
     native_task::{
         Completion, Deployment, EmptyCapture, Invocation, InvocationId, LossPolicy, OutcomeStatus,
-        TaskCommands,
+        STOCK_MANUAL_ORDERS_POLL, TaskCommands,
     },
 };
+use flow_runtime::orders_snapshot;
 use flow_store::native_task::capture_event_time::{self, HeldCapture};
 use flow_store::{native_artifacts::LocalArtifacts, native_task::SqliteTaskStore};
 use serde::Deserialize;
@@ -81,7 +82,30 @@ pub(super) fn record(
     batch: Option<(PathBuf, Vec<u8>)>,
     uid: u32,
 ) -> Result<u8> {
-    record_with_prefix(store, capture, batch, uid, None)
+    record_completed(
+        store,
+        capture,
+        batch,
+        uid,
+        blob_digest(RUN.as_bytes()),
+        None,
+    )
+}
+
+pub(super) fn record_typed_poll(
+    store: SqliteTaskStore,
+    observed: orders_snapshot::Completed,
+    root: PathBuf,
+    uid: u32,
+) -> Result<u8> {
+    record_completed(
+        store,
+        observed.capture,
+        observed.rows.map(|rows| (root, rows.into_bytes())),
+        uid,
+        blob_digest(STOCK_MANUAL_ORDERS_POLL),
+        None,
+    )
 }
 
 pub(super) fn record_attested(
@@ -91,11 +115,12 @@ pub(super) fn record_attested(
     mut held: HeldCapture,
 ) -> Result<u8> {
     let rows = std::mem::take(&mut held.rows);
-    record_with_prefix(
+    record_completed(
         store,
         held.capture.clone(),
         Some((artifacts, rows)),
         uid,
+        held.pins().definition(),
         Some(held),
     )
 }
@@ -115,11 +140,12 @@ pub(super) fn attested_id(capture: &EmptyCapture) -> Result<InvocationId> {
     })
 }
 
-fn record_with_prefix(
+fn record_completed(
     mut store: SqliteTaskStore,
     capture: EmptyCapture,
     batch: Option<(PathBuf, Vec<u8>)>,
     uid: u32,
+    definition: String,
     event_time: Option<HeldCapture>,
 ) -> Result<u8> {
     let revision = capture.revision().ok_or(Error::InboxConfig)?;
@@ -135,10 +161,7 @@ fn record_with_prefix(
                 task: "poll".into(),
             }
         },
-        definition: event_time.as_ref().map_or_else(
-            || blob_digest(RUN.as_bytes()),
-            |held| held.pins().definition(),
-        ),
+        definition,
         inputs: capture.outcome_digest().ok_or(Error::InboxConfig)?,
         output_contract: pin,
         // A lost attempt is not proof of completion or authority to repeat.

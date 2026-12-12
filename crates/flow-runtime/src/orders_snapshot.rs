@@ -11,9 +11,10 @@ use std::{
     path::Path,
 };
 
-pub const STREAM: &str = "sample-orders-v1";
-pub const LIMIT: u64 = 4096;
-pub use flow_model::native_task::STOCK_ORDERS_EMPTY_READER as READER;
+pub use flow_model::native_task::{
+    STOCK_ORDERS_EMPTY_READER as READER, STOCK_ORDERS_SNAPSHOT_LIMIT as LIMIT,
+    STOCK_ORDERS_STREAM as STREAM,
+};
 pub const V1: [[&str; 2]; 3] = [
     ["seq", "uint64"],
     ["order", "string"],

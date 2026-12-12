@@ -24,7 +24,7 @@ pub use crate::capture_prefix::STREAM as SOURCE;
 pub const OPERAND_LIMIT: usize = LIMIT;
 pub const SOURCE_HOLD: &str = "event-time-source";
 pub const POLICY_HOLD: &str = "event-time-policy";
-pub const RUN: &str = "local-preview-inbox-capture-v1";
+pub use flow_model::native_task::STOCK_INBOX_CAPTURE_RUN as RUN;
 pub const TASK: &str = "poll-attested";
 
 mod recovery;

@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 pub const MAX_DISCOVERY_PAGE: u32 = 256;
 pub const MAX_PREDECESSORS: usize = 64;
 pub const TRIGGER_RUN_PREFIX: &str = "trigger-run-v1:";
+pub const STOCK_INBOX_CAPTURE_RUN: &str = "local-preview-inbox-capture-v1";
+pub const STOCK_ORDERS_STREAM: &str = "sample-orders-v1";
+pub const STOCK_ORDERS_SNAPSHOT_LIMIT: u64 = 4096;
+/// Definition pin for the typed manual reader, distinct from the raw inbox.
+pub const STOCK_MANUAL_ORDERS_POLL: &[u8] = b"rustflow/manual-orders-snapshot-poll/v1";
 pub const STOCK_ORDERS_EMPTY_READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
 pub const MAX_LEASE_MS: u32 = 3_600_000;
 
