@@ -53,7 +53,7 @@ pub(in crate::native_task) fn read(
         incarnation: original,
     };
     let placement = super::super::preview_placement::mode(conn)?;
-    check_ordinary_graph(conn, placement.is_some(), true)?;
+    check_ordinary_graph(conn, placement.is_some(), true, false)?;
     let (revision, tasks, continued) =
         SqliteTaskStore::read_preview(conn, Some((&history, None)), at)?;
     // `read_preview` verifies the single checkpoint and its closed prefix.

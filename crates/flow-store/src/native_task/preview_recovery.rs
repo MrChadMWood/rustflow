@@ -1,6 +1,7 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
 //! passive-only copy and validation for bounded ordered sensor, checked
-//! materialization, owner-attested capture and configured built-in object history.
+//! materialization, owner-attested capture, configured built-in objects and
+//! stock named pairs.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -118,6 +119,7 @@ impl SqliteTaskStore {
             || capture::present(&tx, &self.deployment.namespace)?
             || super::preview_placement::mode(&tx)?.is_some()
             || predecessors::object_graph(&tx)?
+            || super::named_returns::local_graph(&tx)?
         {
             return Err(Rejection::Conflict.into());
         }
@@ -190,6 +192,9 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Previe
         return Err(CommandError::Format);
     }
     restore::validate_schema(conn)?;
+    if super::named_returns::local_graph(conn)? {
+        return validate_stock_named_pair(conn, deployment).map(PreviewEvidence::Artifacts);
+    }
     if super::capture_event_time::present(conn)? {
         let proof = super::capture_event_time::read_recovery_history(conn, deployment)?;
         return Ok(PreviewEvidence::AttestedCapture(Box::new(proof)));
@@ -201,9 +206,6 @@ fn validate_existing_preview(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<Vec<ArtifactRef>> {
-    if super::named_returns::local_graph(conn)? {
-        return Err(Rejection::Conflict.into());
-    }
     if ordinary_deferral::present(conn)? {
         checkpoint_history::read(conn, deployment)?;
         return Ok(Vec::new());
@@ -269,6 +271,48 @@ fn validate_existing_preview(
         }
     }
     Ok(references)
+}
+
+fn validate_stock_named_pair(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<Vec<ArtifactRef>> {
+    require(deployment.namespace == NAMESPACE && preview_retry::unconfigured_route(conn)?)?;
+    let (_, tasks) = SqliteTaskStore::read_local_preview(conn)?;
+    let [first, second] = tasks.as_slice() else {
+        return Err(Rejection::Conflict.into());
+    };
+    let (producer, consumer) = if first.predecessors.is_empty() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    // StockNamedSucceeded requires the sealed plan, a complete pinned bundle,
+    // and verification of the retained consumer link when a receipt exists.
+    let TaskState::StockNamedSucceeded { bundle, .. } = &producer.state else {
+        return Err(Rejection::Conflict.into());
+    };
+    require(
+        matches!(&consumer.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary()),
+    )?;
+    require(conn.query_row(
+        "SELECT (SELECT count(*) FROM deployment_history) = 1
+            AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
+            AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
+            AND NOT EXISTS (SELECT 1 FROM preview_environment)
+            AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
+            AND NOT EXISTS (SELECT 1 FROM invocation WHERE epoch <> 1)
+            AND NOT EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1 OR deployment <> ?1
+                OR state <> 'accepted' OR deadline <= 0 OR named_input IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
+                WHERE a.commit_id <> 'local:' || t.id
+                    OR (a.named_input IS NOT NULL) = a.named_bundle)",
+        [&deployment.incarnation],
+        |row| row.get::<_, bool>(0),
+    )?)?;
+    check_ordinary_graph(conn, false, false, true)?;
+    restore::validate_stock_named_history(conn)?;
+    Ok(bundle.artifacts().cloned().collect())
 }
 
 fn validate_capture_preview(
@@ -373,14 +417,19 @@ fn read_ordinary_graph(
     conn: &Connection,
     placed: bool,
 ) -> Result<(Option<String>, Vec<super::local_preview::TaskSnapshot>)> {
-    check_ordinary_graph(conn, placed, false)?;
+    check_ordinary_graph(conn, placed, false, false)?;
     SqliteTaskStore::read_local_preview(conn)
 }
 
-fn check_ordinary_graph(conn: &Connection, placed: bool, checkpoint: bool) -> Result<()> {
+fn check_ordinary_graph(
+    conn: &Connection,
+    placed: bool,
+    checkpoint: bool,
+    stock_named: bool,
+) -> Result<()> {
     let invalid: bool = conn.query_row(
         include_str!("preview_recovery.sql"),
-        params![placed, checkpoint],
+        params![placed, checkpoint, stock_named],
         |row| row.get(0),
     )?;
     if invalid {

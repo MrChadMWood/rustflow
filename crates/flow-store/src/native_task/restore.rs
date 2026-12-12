@@ -278,7 +278,7 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None, None, None, false, false)
+    validate_history_at(conn, None, None, None, None)
 }
 
 /// Used only by the selective SQLite preview route after classifying its
@@ -289,21 +289,27 @@ pub(super) fn validate_ordered_preview_history(
     deployment: &Deployment,
     check: Option<&InvocationId>,
 ) -> Result<()> {
-    validate_history_at(conn, Some(deployment), check, None, false, false)
+    validate_history_at(conn, Some(deployment), check, None, None)
 }
 
 pub(super) fn validate_checked_capture_preview_history(
     conn: &Connection,
     check: &InvocationId,
 ) -> Result<()> {
-    validate_history_at(conn, None, Some(check), None, false, false)
+    validate_history_at(conn, None, Some(check), None, None)
 }
 
 /// The passive preview has checked the one settled manual capture and its
 /// exact attachment. Generic copy and activation must still refuse it.
 #[cfg(target_os = "linux")]
 pub(super) fn validate_attested_capture_preview_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None, None, None, false, true)
+    validate_history_at(
+        conn,
+        None,
+        None,
+        None,
+        Some(PassivePreview::AttestedCapture),
+    )
 }
 
 /// The passive placed-object path has already checked the ordinary preview
@@ -312,13 +318,28 @@ pub(super) fn validate_placed_object_history(
     conn: &Connection,
     plan: &ordinary_object::RetainedPlan,
 ) -> Result<()> {
-    validate_history_at(conn, None, None, Some(plan), false, false)
+    validate_history_at(conn, None, None, Some(plan), None)
 }
 
 /// The passive preview has checked its settled scalar projection and prefix.
 #[cfg(target_os = "linux")]
 pub(super) fn validate_checkpoint_preview_history(conn: &Connection) -> Result<()> {
-    validate_history_at(conn, None, None, None, true, false)
+    validate_history_at(conn, None, None, None, Some(PassivePreview::Checkpoint))
+}
+
+/// The passive named-pair reader has already checked its exact local projection.
+#[cfg(target_os = "linux")]
+pub(super) fn validate_stock_named_history(conn: &Connection) -> Result<()> {
+    validate_history_at(conn, None, None, None, Some(PassivePreview::StockNamed))
+}
+
+enum PassivePreview {
+    #[cfg(target_os = "linux")]
+    AttestedCapture,
+    #[cfg(target_os = "linux")]
+    Checkpoint,
+    #[cfg(target_os = "linux")]
+    StockNamed,
 }
 
 fn validate_history_at(
@@ -326,9 +347,16 @@ fn validate_history_at(
     ordered: Option<&Deployment>,
     check: Option<&InvocationId>,
     placed_objects: Option<&ordinary_object::RetainedPlan>,
-    checkpoint_preview: bool,
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] attested_capture_preview: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] passive: Option<PassivePreview>,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let checkpoint_preview = matches!(passive, Some(PassivePreview::Checkpoint));
+    #[cfg(not(target_os = "linux"))]
+    let checkpoint_preview = false;
+    #[cfg(target_os = "linux")]
+    let stock_named_preview = matches!(passive, Some(PassivePreview::StockNamed));
+    #[cfg(not(target_os = "linux"))]
+    let stock_named_preview = false;
     #[cfg(target_os = "linux")]
     if !checkpoint_preview {
         super::ordinary_deferral::refuse_present(conn)?;
@@ -373,7 +401,7 @@ fn validate_history_at(
     #[cfg(target_os = "linux")]
     if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? == FORMAT_VERSION
     {
-        if !attested_capture_preview {
+        if !matches!(passive, Some(PassivePreview::AttestedCapture)) {
             super::capture_event_time::refuse_restore(conn)?;
         }
         super::checkpoint::validate_landing_clocks(conn)?;
@@ -396,7 +424,7 @@ fn validate_history_at(
         // prefix and results; generic retry recovery does not consume deferrals.
     } else if let Some(plan) = placed_objects {
         super::preview_retry::validate_history(conn, &namespace, Some(plan))?;
-    } else if predecessors::closed_preview_graph(conn)? {
+    } else if !stock_named_preview && predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {
             return Err(CommandError::Format);
         }

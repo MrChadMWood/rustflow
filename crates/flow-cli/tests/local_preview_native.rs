@@ -336,6 +336,9 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
         output.stderr,
         b"flow-local: invalid version-1 ordinary DAG request\n"
     );
+    let incarnation = store.deployment().incarnation.clone();
+    assert!(store.local_preview_recovery_status().is_err());
+    assert!(store.deactivate_local_preview(&incarnation).is_err());
     assert_eq!(
         store.lookup(&receipt.completion.commit).unwrap(),
         Some(receipt)

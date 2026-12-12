@@ -180,7 +180,9 @@ their codecs even when both authoring files and the CAS are offline.
 
 This route is limited to the two-task pair: PostgreSQL, placement, retries,
 deferral, deadlines, additional tasks or edges, assets, linked rerun, and
-restore are outside its scope. See also the equivalent
+recovery activation are outside its scope. A successful pair supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
+See also the equivalent
 [Python declarations](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite).
 
 ### Pass a trusted ordinary managed result

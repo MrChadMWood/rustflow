@@ -26,7 +26,7 @@ SELECT EXISTS (
                  AND prior.epoch < a.epoch AND h.sequence > later.sequence)
     UNION ALL SELECT 1 FROM accepted WHERE
         captured != 0 OR consumption IS NOT NULL OR reconciled != 0
-        OR succeeded != bundled OR length(bundle) > 512
+        OR succeeded != bundled OR (length(bundle) > 512 AND NOT (?3 AND named_bundle = 1))
     UNION ALL SELECT 1 WHERE NOT EXISTS (
         SELECT 1 FROM main.sqlite_schema WHERE name = 'preview_rerun_link' AND type = 'table')
     UNION ALL SELECT 1 FROM deployment_history WHERE generation_floor != 0

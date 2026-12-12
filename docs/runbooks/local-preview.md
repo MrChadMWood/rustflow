@@ -319,8 +319,10 @@ Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
 explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs)
 uses the same format and requires both exact original authoring files on resume.
-PostgreSQL, placement, linked selection,
-database restore, and `artifact-restore` are outside this named-pair route.
+After both tasks succeed, SQLite supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
+PostgreSQL, placement, linked selection, recovery activation and
+`artifact-restore` are outside this named-pair route.
 
 ### Bounded local bytes on SQLite
 
