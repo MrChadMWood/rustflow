@@ -13,7 +13,12 @@ import subprocess
 import tempfile
 import unittest
 
-from flow_sdk.observations import _canonical, publish_indexed_segment, publish_openlineage_segment
+from flow_sdk.observations import (
+    _canonical,
+    publish_indexed_segment,
+    publish_openlineage_append,
+    publish_openlineage_segment,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 FLOW = os.environ.get("FLOW_BINARY")
@@ -399,6 +404,148 @@ class StandardObservationJourney(unittest.TestCase):
                        entries=[dict(named(target), type="DATASET", inputs=[dict(named("source-dataset"), type="DATASET")])])
         raw = event("JobEvent", job=named("build", facets={"lineage":lineage}))
         return raw.replace(b"2026-11-01", date.encode())
+
+    def test_append_snapshot_keeps_exact_completed_prefix_and_original_replay(self):
+        reg = self.register("jsonl")
+        active = self.source / "active.jsonl"
+        active.touch(mode=0o600)
+        raw_facet = b'{ "_producer":"urn:test:custom", "_schemaURL":"urn:test:facet", "n":1e999 }'
+        first = event("DatasetEvent", dataset=named("observed", facets={"custom": "opaque"}))
+        first = first.replace(b'"opaque"', raw_facet) + b"\r\n"
+        late = self.snapshot_fixture("late", "2025-01-01") + b"\n"
+        split = len(late) // 2
+
+        def publish(previous_head, **options):
+            return publish_openlineage_append(self.source, reg, active.name,
+                                              previous_head=previous_head, **options)
+
+        def assert_segment(head, retained, new):
+            segment = self.segment(head)
+            self.assertEqual(segment["source_digest"], digest(new))
+            self.assertEqual(int(segment["byte_count"]), len(new))
+            _, _, _, source, cursor, prefix, _ = segment["locator"].split("-")
+            self.assertEqual(int(cursor, 16), len(retained))
+            self.assertEqual("sha256:" + prefix, digest(retained))
+            return source, segment["immutable_version"], segment
+
+        active.write_bytes(first[:-1])
+        self.assertIsNone(publish(None))
+        self.assertFalse((self.source / reg["head_locator"]).exists())
+        active.write_bytes(first + late[:split])
+        head = publish(None)
+        self.assertEqual(head["publication_sequence"], "0")
+        source, version, segment = assert_segment(head, first, first)
+        first_turn = self.step(4)["turn"]
+        first_data = first_turn["record"]["payload"]["data"]
+        self.assertEqual(first_data["status"], "APPLIED")
+        self.assertEqual(first_data["capture_bytes"].encode("latin1"), first)
+        self.assertIn(raw_facet, first_data["capture_bytes"].encode("latin1"))
+        self.assertEqual(first_data["occurrences"][0]["physical"], ["source", version, "0"])
+        self.assertEqual(first_data["occurrences"][0]["payload_digest"], digest(first[:-1]))
+        progress = self.lineage_snapshot()["applied_progress"]
+
+        self.assertEqual(publish(head), head)
+        with self.assertRaisesRegex(ValueError, "INVALID_OBSERVATION_SEAL"):
+            publish(head, seal=True)
+        self.assertEqual(self.step(5)["turn"]["record"]["payload"]["data"]["status"], "UNCHANGED")
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], progress)
+
+        with active.open("ab") as stream:
+            stream.write(late[split:])
+        next_head = publish(head)
+        self.assertEqual(next_head["publication_sequence"], "1")
+        late_source, late_version, late_segment = assert_segment(next_head, first + late, late)
+        self.assertEqual(late_source, source)
+        self.assertNotEqual(late_version, version)
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_HEAD_CONFLICT"):
+            publish(head)
+        self.assertEqual(publish(next_head), next_head)
+        late_turn = self.overlapping_step(6)
+        late_data = late_turn["record"]["payload"]["data"]
+        self.assertEqual(late_data["status"], "APPLIED")
+        self.assertEqual(late_data["capture_bytes"].encode("latin1"), late)
+        self.assertEqual(late_data["occurrences"][0]["physical"], ["source", late_version, "0"])
+        self.assertEqual(late_data["occurrences"][0]["locator"], late_segment["locator"])
+        discovery = self.call("intent", intent=late_data["discovery_intent"])
+        data = discovery["record"]["payload"]["data"]
+        self.assertEqual(data["head"], next_head)
+        self.assertEqual([manifest["segments"][0] for manifest in data["chain"]], [late_segment, segment])
+        retained = self.lineage_snapshot()
+        self.assertEqual([edge["to"]["name"] for claim in retained["edge_claims"] for edge in claim["edges"]],
+                         ["late"])
+
+        old_head_bytes = (self.source / "head.json").read_bytes()
+        names = set(self.source.iterdir())
+        active.write_bytes(first)
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_APPEND_TRUNCATED"):
+            publish(next_head)
+        active.write_bytes((first + late).replace(b"observed", b"modified") + first)
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_APPEND_PREFIX_MISMATCH"):
+            publish(next_head)
+        active.write_bytes(first + late)
+        offline = active.rename(self.root / "offline.jsonl")
+        with self.assertRaises(FileNotFoundError):
+            publish(next_head)
+        active.write_bytes(first + late + first)
+        active.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_APPEND_SOURCE_REPLACED"):
+            publish(next_head)
+        offline.replace(active)
+        self.assertEqual((self.source / "head.json").read_bytes(), old_head_bytes)
+        self.assertEqual(set(self.source.iterdir()), names)
+        head_path = self.source / "head.json"
+        missing_head = head_path.rename(self.root / "offline-head.json")
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_HEAD_CONFLICT"):
+            publish(next_head)
+        self.assertEqual(self.lineage_snapshot(), retained)
+        missing_head.rename(head_path)
+
+        self.source.rename(self.root / "offline-source")
+        with (self.root / "store" / "owner.lock").open("r+b") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.lineage_snapshot(), retained)
+            self.assertEqual(self.call("intent", intent=intent(6)), late_turn)
+        for n, original in ((4, first_turn), (6, late_turn)):
+            self.assertEqual(self.call("intent", intent=intent(n)), original)
+            replay = self.step(n)
+            self.assertEqual(replay, {"source_access": "NOT_REQUIRED", "turn": original})
+        self.assertEqual(self.lineage_snapshot()["applied_progress"], retained["applied_progress"])
+        self.assert_no_execution()
+
+    def test_append_snapshot_bounds_each_segment_and_seals_only_at_end(self):
+        reg = self.register("jsonl")
+        active = self.source / "active.jsonl"
+        active.touch(mode=0o600)
+        first = self.snapshot_fixture("first") + b"\n"
+        second = self.snapshot_fixture("second") + b"\n"
+        final = self.snapshot_fixture("last") + b"\n"
+        self.assertLess(len(first + second), 1024)
+        self.assertGreater(len(first + second + final), 1024)
+        active.write_bytes(first + second + final)
+
+        def publish(head, *, seal=False):
+            return publish_openlineage_append(self.source, reg, active.name, previous_head=head,
+                                              seal=seal, maximum_bytes=1024)
+
+        with self.assertRaisesRegex(ValueError, "INVALID_OBSERVATION_SEAL"):
+            publish(None, seal=True)
+        self.assertEqual(set(self.source.iterdir()), {active})
+        head = publish(None)
+        data = self.step(4)["turn"]["record"]["payload"]["data"]
+        self.assertEqual(data["capture_bytes"].encode("latin1"), first + second)
+        self.assertFalse(data["progress"]["closed"])
+
+        sealed = publish(head, seal=True)
+        self.assertEqual(sealed["publication_sequence"], "1")
+        data = self.step(5)["turn"]["record"]["payload"]["data"]
+        self.assertEqual(data["capture_bytes"].encode("latin1"), final)
+        self.assertTrue(data["progress"]["closed"])
+        with self.assertRaisesRegex(ValueError, "OBSERVATION_GENERATION_CLOSED"):
+            publish(sealed)
+        active.unlink()
+        turn = self.step(6)
+        self.assertEqual(turn["source_access"], "NOT_REQUIRED")
+        self.assertEqual(turn["turn"]["record"]["payload"]["data"]["status"], "CLOSED")
 
     def test_jsonl_acceptance_reopen_late_lifecycle_and_explicit_paths(self):
         reg = self.register("jsonl")

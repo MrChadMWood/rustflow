@@ -27,7 +27,8 @@ URLs, extension data and raw events are retained, not redacted.
    in `flow_sdk.observations` takes the exact bytes of a complete snapshot plus
    a fresh `locator` and the previous head, if any. It does not reserialize
    events. With JSONL, keep an unterminated tail in the producer's active file.
-   Finish that record and rotate to a fresh immutable segment. Set `seal=True`
+   Finish that record and rotate to a fresh immutable segment, or use the
+   [append snapshot helper](#owner-controlled-jsonl-append-snapshots). Set `seal=True`
    only when closing the registered generation; reported `COMPLETE` does not
    close it. For trusted producer order or event keys use the separately selected
    `openlineage-2-0-2-envelope/1` and `publish_indexed_segment` instead. The
@@ -70,6 +71,52 @@ while the other is blocked, and exact replay and per-source lineage receipts
 after removing both producer paths. Static publication still selects one
 explicit observation source at a time.
 
+## Owner-controlled JSONL append snapshots
+
+`flow_sdk.observations.publish_openlineage_append` is an alternative producer
+publisher for one local JSONL file per fresh `INDEXED_BATCHES/1` registration.
+The owner pauses appends for the call and passes the exact previous publication
+head. The SDK opens the private source by basename inside the registered
+directory, requires a singly linked regular file owned by the caller, and
+checks for changes during the bounded read. It hashes the whole previous
+completed prefix before selecting any new bytes. The file identity binds the
+directory and file device/inode coordinates and the basename; use this route
+for a stable file in an owner-controlled Btrfs directory. There is no
+concurrent-write snapshot guarantee.
+
+Only bytes after the retained cursor and through an LF are published, without
+reserialization. An incomplete final frame has no retained cursor or coverage.
+A turn reads at most a 1 MiB file and publishes at most one 16 KiB segment, with
+smaller segment limits optional. If the next line reaches the turn limit
+without an LF, the call refuses. `seal=True` requires new complete bytes ending
+at the end of the file in that turn. Native ingestion still validates every
+published frame; a poisoned segment does not advance application.
+
+The append publisher stores its continuity evidence in the existing immutable
+segment locator: `rf-append-v1-<file-identity-sha256>-<end-offset-hex>-<prefix-sha256>-<nonce>.jsonl`.
+The offset is exclusive and includes the final LF. The manifest binds that
+locator to the segment version, size, frame count and raw digest. The retained
+discovery and occurrence locators record the publisher's source coordinates;
+native acceptance proves the exact published segment and its attribution, with
+no read of the mutable file. Native offsets remain segment-relative. For an
+append locator, the original file offset is `end - segment_byte_count +
+event_offset`. There is no separate append journal, and the publisher's byte
+cursor is distinct from the native applied manifest/segment cursor.
+
+On a missing or changed file, crossed prefix, lost or stale head, or closed
+generation, the SDK refuses to publish. It does not rewrite known heads or
+erase partial producer data. Keep the exact previous head and do not mix in
+manual segment publishing. A deliberately replaced file, or one whose
+published prefix cannot be honored, needs a fresh registered generation and
+catalog; outstanding old receipts remain readable. The existing exclusive
+producer marker is used for publication; a crashed marker is not stolen.
+
+The installed append journey applies a complete CRLF record while the next
+record is partial, later applies the completed older-dated line once, and
+reads the original native receipts with the producer offline. It checks
+source/head disappearance and prefix truncation, divergence and file
+replacement, and opens passive readers while writer ownership is held.
+
 ## Occurrences, progress and projection
 
 - The receipt identifies the registered source, immutable version and position
@@ -88,9 +135,8 @@ explicit observation source at a time.
   incorrectly published malformed or truncated segment records a poison
   disposition without committing its valid prefix or advancing applied
   progress. Discovery alone is not acceptance. Past immutable locator changes
-  are conflicts, not cursor restarts. This route does not watch or repair live
-  file tails; use a corrected source generation when immutable source claims
-  cannot be honored.
+  are conflicts, not cursor restarts. Use a corrected source generation when
+  immutable source claims cannot be honored.
 - The ingest cursor is manifest publication sequence and segment progress,
   not a maximum `eventTime`. A newly published immutable segment can contain
   events dated before any event already accepted. START and OTHER do not
@@ -186,7 +232,7 @@ progress unchanged. These checks do not requalify the installed HTTPS fixture.
 The installed route admits the local journal's existing Linux x86-64
 Btrfs/SQLite boundary, with a fixed 16 KiB object and frame cap and bounded
 journal reads. Large histories can hit a resource limit. The workspace is
-separate from the ordinary task database. There is no mutable-file tailing,
+separate from the ordinary task database. There is no background tail watcher,
 all-facet qualification, or native catalog/Parquet join on this route.
 
 ## Trusted in-process sealed S3 adapter

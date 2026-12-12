@@ -1300,6 +1300,42 @@ previous head on rotation, and set `seal=True` only to close the generation.
 `COMPLETE` is a reported event, not a seal. The JSON framing
 `openlineage-2-0-2-json/1` accepts one document per segment.
 
+For one private append-only JSONL file, use the installed
+`publish_openlineage_append` instead of selecting the segment bytes yourself.
+Keep `active.jsonl` in the registered directory, owned by you with mode
+`0600`. Pause writes during each call:
+
+```python
+from flow_sdk.observations import publish_openlineage_append
+
+# Only the first turn of a fresh registration starts at None.
+head = publish_openlineage_append(producer_dir, registration, "active.jsonl",
+                                  previous_head=None)
+
+# Later, after appending more bytes to the same file:
+head = publish_openlineage_append(producer_dir, registration, "active.jsonl",
+                                  previous_head=head)
+```
+
+Pass the last exact publication head on every continuation. When no new LF
+fits, an incomplete trailing record is left for the next turn; with no new
+complete record the call returns the same head. A new head means one immutable
+segment is published and ready for a native `step`. Publication and native
+application have separate cursors; check each step before continuing. Keep the
+SDK's returned head, or recover an applied head from the turn's
+`discovery_intent` using `flow observation intent` and reading
+`record.payload.data.head`. If an SDK invocation lost its reply before a native
+step, inspect the producer head and its predecessor against the last known
+head, then step that publication. A lost head or changed completed prefix is
+not a request to start at `None`.
+
+Each call checks a local file of at most 1 MiB and publishes up to 16 KiB of
+complete lines. Missing files, replacement, truncation of the completed
+prefix, or edits within it refuse continuation. Use a fresh registration and
+catalog for deliberate rotation or correction. See the
+[append snapshot boundary](../development/openlineage-observation.md#owner-controlled-jsonl-append-snapshots)
+for limits and sealing.
+
 ```sh
 flow observation step "$WORKSPACE" "$STEP_INTENT" "$CATALOG_INTENT" "$PRODUCER_DIR"
 flow observation inspect "$WORKSPACE" "$CATALOG_INTENT"
@@ -1312,8 +1348,8 @@ applied cursor; `POISON` retains a refusal without applying even a valid
 prefix. Publication order permits late event timestamps. Inspection and
 historical intent lookup need the journal only. Retrying a committed step
 with the same intent and catalog returns the original turn without reading
-the producer directory. The route does not follow mutable tails, fetch
-schema URLs, or grant native task or publication authority.
+the producer directory. There is no background file watcher or schema URL
+fetch. Imported events grant no native task or publication authority.
 
 #### Take turns across two registered producers
 

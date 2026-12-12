@@ -1,16 +1,25 @@
-"""Producer-owned completed local files; never a native receipt or task result.
+"""Producer-owned local observation snapshots; never a native receipt or task result.
 
 The caller explicitly authorizes nonsecret retention and owns this directory.
 No secret scanning, schema download, plugin or resident service is provided.
 """
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
+import stat
 import uuid
 
 WIRE = "rf-local-files-single-event-dev/1"
 POLICY = "EXACT_NONSECRET_OBSERVATION_V1"
+_APPEND_LOCATOR = re.compile(
+    r"rf-append-v1-(?P<file>[a-f0-9]{64})-(?P<end>[a-f0-9]{16})-"
+    r"(?P<digest>[a-f0-9]{64})-[a-f0-9]{32}\.jsonl"
+)
+_MAX_APPEND_SOURCE_BYTES = 1024 * 1024
+_MAX_LOCAL_SEGMENT_BYTES = 16384
 
 
 def _canonical(value):
@@ -233,6 +242,87 @@ def publish_openlineage_segment(directory, registration, raw, *, locator,
     return _publish_indexed(directory, registration, profile, raw, count, locator, previous_head, seal, maximum_bytes)
 
 
+def publish_openlineage_append(directory, registration, source_locator, *,
+                               previous_head, seal=False, maximum_bytes=_MAX_LOCAL_SEGMENT_BYTES):
+    """Snapshot one bounded append from a quiescent, private local JSONL file.
+
+    Supply the exact prior publication head, or None only for a fresh generation.
+    Return the same head (possibly None) if there are no new complete lines.
+    This is producer publication; use a native observation step for acceptance.
+    """
+    profile = _indexed_profile(registration)
+    if (profile != "INDEXED_BATCHES/1"
+            or registration["source"].get("locator_scope") != "direct-local-files"
+            or registration.get("framing") != "openlineage-2-0-2-jsonl/1"):
+        raise ValueError("UNSUPPORTED_OBSERVATION_CONTRACT")
+    if (type(maximum_bytes) is not int or not 0 < maximum_bytes <= _MAX_LOCAL_SEGMENT_BYTES
+            or type(seal) is not bool):
+        raise ValueError("RESOURCE_LIMIT")
+    _basename(source_locator)
+    head_name = registration["head_locator"]
+    if (source_locator == head_name or source_locator.startswith((".", "rf-append-v1-"))
+            or source_locator.endswith(".manifest.json")):
+        raise ValueError("INVALID_OBSERVATION_LOCATOR")
+
+    with _indexed_owner(directory, registration, previous_head, maximum_bytes) as (fd, registration_id, last):
+        cursor = 0
+        prefix = None
+        if last is not None:
+            segments = last["segments"]
+            if len(segments) != 1 or (prefix := _APPEND_LOCATOR.fullmatch(segments[0]["locator"])) is None:
+                raise ValueError("OBSERVATION_APPEND_GENERATION_MISMATCH")
+            cursor = int(prefix["end"], 16)
+            if not 0 < cursor <= _MAX_APPEND_SOURCE_BYTES:
+                raise ValueError("OBSERVATION_SOURCE_CORRUPT")
+
+        file_identity, snapshot = _snapshot_append_source(fd, source_locator)
+        if prefix is not None:
+            if prefix["file"] != file_identity:
+                raise ValueError("OBSERVATION_APPEND_SOURCE_REPLACED")
+            if len(snapshot) < cursor:
+                raise ValueError("OBSERVATION_APPEND_TRUNCATED")
+            if hashlib.sha256(memoryview(snapshot)[:cursor]).hexdigest() != prefix["digest"]:
+                raise ValueError("OBSERVATION_APPEND_PREFIX_MISMATCH")
+
+        end = snapshot.rfind(b"\n", cursor, cursor + maximum_bytes) + 1
+        if seal and (end <= cursor or end != len(snapshot)):
+            raise ValueError("INVALID_OBSERVATION_SEAL")
+        if end <= cursor:
+            if len(snapshot) - cursor >= maximum_bytes:
+                raise ValueError("RESOURCE_LIMIT")
+            return previous_head
+        raw = snapshot[cursor:end]
+        prefix_digest = hashlib.sha256(memoryview(snapshot)[:end]).hexdigest()
+        # The existing manifest binds both the append coordinates (in the
+        # locator) and the immutable segment version/size/digest. No sidecar.
+        locator = f"rf-append-v1-{file_identity}-{end:016x}-{prefix_digest}-{uuid.uuid4().hex}.jsonl"
+        return _publish_at_head(fd, registration, registration_id, profile, raw, raw.count(b"\n"),
+                                locator, previous_head, seal, maximum_bytes)
+
+
+def _snapshot_append_source(directory_fd, name):
+    directory = os.fstat(directory_fd)
+    uid = os.geteuid()
+    if directory.st_uid != uid or stat.S_IMODE(directory.st_mode) != 0o700:
+        raise ValueError("UNSAFE_OBSERVATION_SOURCE")
+    source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    with os.fdopen(source_fd, "rb") as stream:
+        before = os.fstat(source_fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
+                or before.st_mode & 0o077):
+            raise ValueError("UNSAFE_OBSERVATION_SOURCE")
+        if before.st_size > _MAX_APPEND_SOURCE_BYTES:
+            raise ValueError("RESOURCE_LIMIT")
+        snapshot = stream.read(before.st_size)
+        after = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if (len(snapshot) != before.st_size
+                or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            raise ValueError("OBSERVATION_APPEND_SOURCE_CHANGED")
+    coordinates = [str(directory.st_dev), str(directory.st_ino), name, str(before.st_dev), str(before.st_ino)]
+    return hashlib.sha256(_canonical(coordinates).encode()).hexdigest(), snapshot
+
+
 def _indexed_profile(registration):
     if (registration.get("wire") != "rf-local-indexed-observation-dev/1"
             or registration.get("source", {}).get("privacy_policy_id") != POLICY
@@ -255,9 +345,68 @@ def _publish_indexed(directory, registration, profile, raw, count, locator, prev
         raise ValueError("INVALID_OBSERVATION_LOCATOR")
     if not count:
         raise ValueError("INVALID_OBSERVATION_SEAL")
+    with _indexed_owner(directory, registration, previous_head, maximum_bytes) as (fd, registration_id, _):
+        return _publish_at_head(fd, registration, registration_id, profile, raw, count,
+                                locator, previous_head, seal, maximum_bytes)
+
+
+def _read_indexed_object(directory_fd, name, maximum_bytes):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("OBSERVATION_SOURCE_CORRUPT")
+        return stream.read(maximum_bytes + 1)
+
+
+@contextmanager
+def _indexed_owner(directory, registration, previous_head, maximum_bytes):
+    head_name = _basename(registration["head_locator"])
     registration_raw = _canonical(registration).encode()
     preimage = b"localflow\0\0\1\0\5scope" + len(registration_raw).to_bytes(8, "big") + registration_raw
     registration_id = "scope:sha256:" + hashlib.sha256(preimage).hexdigest()
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = "." + head_name + ".owner"
+    locked = False
+    try:
+        owner = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        locked = True
+        os.close(owner)
+        try:
+            current = _read_indexed_object(fd, head_name, maximum_bytes)
+        except FileNotFoundError:
+            current = None
+        expected = None if previous_head is None else _canonical(previous_head).encode()
+        if current != expected:
+            raise ValueError("OBSERVATION_HEAD_CONFLICT")
+        last = None
+        if previous_head is not None:
+            if (previous_head["registration_id"] != registration_id
+                    or previous_head["producer_id"] != registration["producer_id"]
+                    or previous_head["generation_id"] != registration["generation_id"]):
+                raise ValueError("OBSERVATION_REGISTRATION_MISMATCH")
+            manifest_digest = previous_head["manifest_digest"]
+            if re.fullmatch(r"sha256:[a-f0-9]{64}", manifest_digest) is None:
+                raise ValueError("OBSERVATION_SOURCE_CORRUPT")
+            last_raw = _read_indexed_object(fd, manifest_digest[7:] + ".manifest.json", maximum_bytes)
+            if len(last_raw) > maximum_bytes:
+                raise ValueError("RESOURCE_LIMIT")
+            if "sha256:" + hashlib.sha256(last_raw).hexdigest() != manifest_digest:
+                raise ValueError("OBSERVATION_SOURCE_CORRUPT")
+            last = json.loads(last_raw)
+            if last["seal"]:
+                raise ValueError("OBSERVATION_GENERATION_CLOSED")
+        yield fd, registration_id, last
+    finally:
+        try:
+            if locked:
+                os.unlink(lock, dir_fd=fd)
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _publish_at_head(fd, registration, registration_id, profile, raw, count, locator,
+                     previous_head, seal, maximum_bytes):
     sequence = 0 if previous_head is None else int(previous_head["publication_sequence"]) + 1
     if sequence >= 2**64:
         raise ValueError("INVALID_OBSERVATION_ORDER")
@@ -275,44 +424,10 @@ def _publish_indexed(directory, registration, profile, raw, count, locator, prev
                 generation_id=registration["generation_id"], publication_sequence=str(sequence),
                 manifest_digest=manifest_digest)
     head_raw = _canonical(head).encode()
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    lock = "." + head_name + ".owner"
-    locked = False
-    try:
-        owner = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-        os.close(owner)
-        locked = True
-        try:
-            current_fd = os.open(head_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-        except FileNotFoundError:
-            current = None
-        else:
-            with os.fdopen(current_fd, "rb") as stream:
-                current = stream.read(maximum_bytes + 1)
-        expected = None if previous_head is None else _canonical(previous_head).encode()
-        if current != expected:
-            raise ValueError("OBSERVATION_HEAD_CONFLICT")
-        if previous_head is not None:
-            if (previous_head["registration_id"] != registration_id
-                    or previous_head["producer_id"] != registration["producer_id"]
-                    or previous_head["generation_id"] != registration["generation_id"]):
-                raise ValueError("OBSERVATION_REGISTRATION_MISMATCH")
-            old_fd = os.open(previous_head["manifest_digest"][7:] + ".manifest.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-            with os.fdopen(old_fd, "rb") as stream:
-                old_raw = stream.read(maximum_bytes + 1)
-            if "sha256:" + hashlib.sha256(old_raw).hexdigest() != previous_head["manifest_digest"]:
-                raise ValueError("OBSERVATION_SOURCE_CORRUPT")
-            if json.loads(old_raw)["seal"]:
-                raise ValueError("OBSERVATION_GENERATION_CLOSED")
-        _publish(fd, locator, raw)
-        _publish(fd, manifest_digest[7:] + ".manifest.json", manifest_raw)
-        temporary_head = ".rf-head-" + uuid.uuid4().hex
-        _publish(fd, temporary_head, head_raw)
-        os.replace(temporary_head, head_name, src_dir_fd=fd, dst_dir_fd=fd)
-        os.fsync(fd)
-    finally:
-        if locked:
-            os.unlink(lock, dir_fd=fd)
-            os.fsync(fd)
-        os.close(fd)
+    _publish(fd, locator, raw)
+    _publish(fd, manifest_digest[7:] + ".manifest.json", manifest_raw)
+    temporary_head = ".rf-head-" + uuid.uuid4().hex
+    _publish(fd, temporary_head, head_raw)
+    os.replace(temporary_head, registration["head_locator"], src_dir_fd=fd, dst_dir_fd=fd)
+    os.fsync(fd)
     return head
