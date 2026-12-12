@@ -104,6 +104,22 @@ before-first-body interval on PostgreSQL identifies a useful place to
 investigate fresh-run latency. It does not identify which part of startup
 caused the difference, and the run was not a warm-worker measurement.
 
+### PostgreSQL fresh-run startup diagnosis
+
+A separate diagnostic ran the same six-task JSON graph with one worker and
+5 ms bodies using the exact `4889f798` CPython 3.14.7 wheel. It used a new
+database for each run and alternated server duration logging on and off in a
+disposable PostgreSQL 16.4 cluster. The fixture still verified the exact
+outcomes, completed resume and source-free inspection.
+
+With SQL timing enabled, the first body began **881–919 ms** after CLI launch
+in three runs. The 14 native schema initialization batches accounted for
+**686–702 ms** of each interval, roughly **76–78%**. The three runs without
+server duration logging took **876–906 ms** to the first body. This diagnostic
+includes schema creation on the fresh path; it does not attribute that cost
+to recurring dispatch, prove the same numbers for another host, or measure a
+pre-provisioned database.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
