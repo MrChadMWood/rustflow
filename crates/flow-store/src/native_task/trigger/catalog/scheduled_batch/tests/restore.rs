@@ -70,6 +70,163 @@ fn wake(
     (wake, command)
 }
 
+#[test]
+fn stock_capture_cancel_validates_exact_history_and_rolls_back_refusal() {
+    let scratch = Scratch::new("typed-cancel-proof");
+    let mut store = SqliteTaskStore::initialize(&scratch.path().join("store"), NS).unwrap();
+    let authority = store.deployment().clone();
+    let capture = capture(SAMPLE);
+    let bundle = bundle(ROWS);
+    let batch = BatchOperands {
+        predecessor: &Checkpoint::default(),
+        capture: &capture,
+        outputs: &MaterializedOutputContract::new(vec![slot()]).unwrap(),
+        bundle: &bundle,
+    };
+    let calendar = calendar();
+    let cut = batch.cut(&authority, TRIGGER, KEY, TASK).unwrap();
+    let daily = schedule(TRIGGER, 1, &calendar, &cut);
+    let crossed_cut = batch.cut(&authority, "different", KEY, TASK).unwrap();
+    store.publish_catalog_task_cut(&crossed_cut).unwrap();
+    store
+        .provision_daily_batch_capture_schedule(&daily, KEY, &batch, &mut |_| Ok(()))
+        .unwrap();
+    let (_, command) = wake(&mut store, &daily, 86_400);
+    let member = command.occurrence();
+    let mut crossed = member.clone();
+    crossed.request.payload.push(0);
+    let cancel = |store: &mut SqliteTaskStore, member: &PendingScheduleOccurrence| {
+        store.cancel_scheduled_batch_capture(
+            &authority,
+            &daily,
+            member,
+            &batch,
+            "maintenance",
+            &mut |_| Ok(()),
+        )
+    };
+    assert!(is_conflict(cancel(&mut store, &crossed)));
+    assert!(is_conflict(validate_schedule_history(&store.conn, NS)));
+    let binding = read_binding(&store.conn, TRIGGER, KEY).unwrap().unwrap();
+    assert!(binding.pending && binding.run_id.is_none());
+    assert!(
+        disposition::read_skip(&store.conn, TRIGGER, KEY)
+            .unwrap()
+            .is_none()
+    );
+    cancel(&mut store, member).unwrap();
+    cancel(&mut store, member).unwrap();
+    assert_eq!(store.checkpoint(SOURCE).unwrap(), Checkpoint::default());
+    assert!(store.pending_outcomes(4).unwrap().is_empty());
+    validate_schedule_history(&store.conn, NS).unwrap();
+    for (sql, value) in [
+        (
+            "UPDATE daily_schedule_registration SET target_digest = ?1 WHERE trigger_key = ?2",
+            crossed_cut.digest().unwrap(),
+        ),
+        (
+            "UPDATE trigger_request_intent SET skip_reason = ?1 WHERE trigger_key = ?2",
+            "malformed\nreason".to_owned(),
+        ),
+        (
+            "UPDATE trigger_evaluation SET cursor = CAST(?1 AS BLOB) WHERE trigger_key = ?2",
+            "malformed-page".to_owned(),
+        ),
+    ] {
+        let tx = store.conn.transaction().unwrap();
+        assert_eq!(tx.execute(sql, params![value, TRIGGER]).unwrap(), 1);
+        assert!(validate_schedule_history(&tx, NS).is_err());
+        tx.rollback().unwrap();
+    }
+    validate_schedule_history(&store.conn, NS).unwrap();
+}
+
+#[test]
+fn stock_capture_cancel_arbitrates_admission_and_refuses_existing_hold() {
+    use std::sync::Barrier;
+
+    for race in [true, false] {
+        let scratch = Scratch::new("typed-cancel-admission");
+        let path = scratch.path().join("store");
+        let mut store = SqliteTaskStore::initialize(&path, NS).unwrap();
+        let authority = store.deployment().clone();
+        let capture = capture(SAMPLE);
+        let bundle = bundle(ROWS);
+        let batch = BatchOperands {
+            predecessor: &Checkpoint::default(),
+            capture: &capture,
+            outputs: &MaterializedOutputContract::new(vec![slot()]).unwrap(),
+            bundle: &bundle,
+        };
+        let calendar = calendar();
+        let cut = batch.cut(&authority, TRIGGER, KEY, TASK).unwrap();
+        let daily = schedule(TRIGGER, 1, &calendar, &cut);
+        store
+            .provision_daily_batch_capture_schedule(&daily, KEY, &batch, &mut |_| Ok(()))
+            .unwrap();
+        let (_, command) = wake(&mut store, &daily, 86_400);
+        let member = command.occurrence();
+        let cancel = |store: &mut SqliteTaskStore| {
+            store.cancel_scheduled_batch_capture(
+                &authority,
+                &daily,
+                member,
+                &batch,
+                "maintenance",
+                &mut |_| Ok(()),
+            )
+        };
+        let admit = |store: &mut SqliteTaskStore| {
+            store.admit_scheduled_batch_capture(&authority, &daily, member, &batch, &mut |_| Ok(()))
+        };
+        let admission = if race {
+            let ready = Barrier::new(2);
+            let (cancelled, admission) = std::thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let mut writer = SqliteTaskStore::open(&path).unwrap();
+                    ready.wait();
+                    cancel(&mut writer)
+                });
+                ready.wait();
+                let admission = admit(&mut store).unwrap();
+                (worker.join().unwrap(), admission)
+            });
+            if cancelled.is_ok() {
+                assert_eq!(admission, ScheduleAdmission::Skipped);
+                assert!(store.lookup_trigger_run(TRIGGER, KEY).unwrap().is_none());
+                assert_eq!(store.checkpoint(SOURCE).unwrap(), Checkpoint::default());
+                continue;
+            }
+            assert!(is_conflict(cancelled));
+            admission
+        } else {
+            admit(&mut store).unwrap()
+        };
+        let ScheduleAdmission::Admitted(id) = admission else {
+            panic!("expected the retained admission to win")
+        };
+        assert!(is_conflict(cancel(&mut store)));
+        let worker = store.register_worker("reader").unwrap();
+        let grant = store.claim(&id, &worker, 60_000).unwrap().unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE attempt SET deadline = 1 WHERE id = ?1",
+                [&grant.fence.attempt],
+            )
+            .unwrap();
+        assert_eq!(store.recover_expired(&id).unwrap(), Recovery::Held);
+        assert!(is_conflict(cancel(&mut store)));
+        assert!(
+            disposition::read_skip(&store.conn, TRIGGER, KEY)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.recover_expired(&id).unwrap(), Recovery::Held);
+        assert_eq!(store.checkpoint(SOURCE).unwrap(), Checkpoint::default());
+    }
+}
+
 fn accept_stock_batch(
     store: &mut SqliteTaskStore,
     cas: &LocalArtifacts,

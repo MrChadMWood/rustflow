@@ -918,11 +918,16 @@ activation refuse these configured workspaces. See
 A trusted owner can `deactivate` a scheduled source database, use
 `SqliteTaskStore::restore_inactive` with a fresh path in a trusted directory,
 then call `activate_restored` and reopen the destination. Each stock typed
-schedule must have one successfully accepted capture. Validation joins the
+schedule must have one successfully accepted capture or an exact terminal
+pre-admission cancellation. Accepted history joins the
 retained occurrence and declaration to the receipt's original incarnation,
 the source checkpoint at that occurrence, and the exact batch bundle or
 empty outcome. Ordinary trigger history is copied with the same logical
-identities. The cut refuses unadmitted or unresolved typed work, pending
+identities. A cancelled typed registration must have exactly one original
+evaluation and one request linked to its disposition, the matching catalog
+cut and schedule pin, and no logical run, admission or invocation. It has
+no capture receipt and does not count toward source progress. The cut
+refuses other unadmitted or unresolved typed work, pending
 trigger intents, unfinished trigger runs, active claims and recovery holds.
 Private batch fixtures and workspaces with ordered consumption remain
 outside this restore path.

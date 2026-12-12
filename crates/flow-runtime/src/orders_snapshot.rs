@@ -13,7 +13,7 @@ use std::{
 
 pub const STREAM: &str = "sample-orders-v1";
 pub const LIMIT: u64 = 4096;
-pub const READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
+pub use flow_model::native_task::STOCK_ORDERS_EMPTY_READER as READER;
 pub const V1: [[&str; 2]; 3] = [
     ["seq", "uint64"],
     ["order", "string"],

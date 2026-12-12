@@ -1,6 +1,10 @@
-//! Explicit, terminal dispositions of ordinary scheduled requests before admission.
+//! Explicit, terminal dispositions of scheduled requests before admission.
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::native_task::checkpoint;
 use flow_core::schedule::MAX_SCHEDULE_BACKFILL_MEMBERS;
+#[cfg(target_os = "linux")]
+use flow_core::schedule::verify_single_day_request;
 
 const MAX_SKIP_REASON_BYTES: usize = 1024;
 
@@ -56,6 +60,13 @@ pub(super) fn ordinary_scalar(cut: &CatalogTaskCut) -> bool {
 #[cfg(not(target_os = "linux"))]
 pub(super) fn ordinary_scalar(_: &CatalogTaskCut) -> bool {
     false
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn stock_capture(cut: &CatalogTaskCut) -> bool {
+    cut.definition == checkpoint::scheduled_batch_definition()
+        || (checkpoint::scheduled_empty_contract(&cut.output_contract)
+            && cut.definition == blob_digest(flow_model::native_task::STOCK_ORDERS_EMPTY_READER))
 }
 
 pub(super) struct RetainedSkip {
@@ -157,6 +168,63 @@ impl SqliteTaskStore {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn cancel_pending_capture(
+        &mut self,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        root: OccurrenceRoot<'_>,
+        reason: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<()> {
+        let key = &occurrence.request.key;
+        require(
+            valid_reason(reason)
+                && valid_key(&occurrence.evaluation_id)
+                && valid_key(key)
+                && schedule.is_single_day()
+                && stock_capture(schedule.target()),
+        )?;
+        self.write(|tx, deployment| {
+            require_schedule_store(tx, deployment)?;
+            require(enabled(tx)?)?;
+            let (registration, cut) = require_registration(tx, schedule)?;
+            let trigger = schedule.trigger();
+            let run =
+                trigger_run_id(&deployment.namespace, trigger, key).ok_or(Rejection::Invalid)?;
+            let (task, _) = catalog_root(&cut, &run)?;
+            match root {
+                OccurrenceRoot::Empty {
+                    deployment: expected,
+                    request,
+                    capture,
+                } if request == &occurrence.request => {
+                    capture.check(expected, deployment, &task)?;
+                }
+                OccurrenceRoot::Batch {
+                    binding,
+                    allow_replay: false,
+                } => {
+                    require(cut.definition == checkpoint::scheduled_batch_definition())?;
+                    binding.check(deployment, &task)?;
+                }
+                _ => return Err(Rejection::Conflict.into()),
+            }
+            let evaluation =
+                read_evaluation(tx, trigger, &occurrence.evaluation_id)?.ok_or(Rejection::Stale)?;
+            require_unadmitted_capture(tx, &deployment.namespace, &registration, &evaluation, key)?;
+            skip_one(
+                tx,
+                schedule,
+                &occurrence.evaluation_id,
+                key,
+                Some(&occurrence.request.payload),
+                reason,
+                charge,
+            )
+        })
+    }
+
     /// Read the recorded reason for an exact occurrence, if explicitly skipped.
     pub fn lookup_daily_schedule_skip(
         &self,
@@ -164,17 +232,39 @@ impl SqliteTaskStore {
         occurrence: &PendingScheduleOccurrence,
     ) -> Result<Option<String>> {
         let tx = self.conn.unchecked_transaction()?;
-        require_active(&tx, &self.deployment)?;
-        let (_, cut) = require_registration(&tx, schedule)?;
+        let (registration, cut) = require_registration(&tx, schedule)?;
         let trigger = schedule.trigger();
         let key = &occurrence.request.key;
         let Some(skip) = read_skip(&tx, trigger, key)? else {
+            require_active(&tx, &self.deployment)?;
             return Ok(None);
         };
         skip.require_evaluation(&occurrence.evaluation_id)?;
         let binding = read_binding(&tx, trigger, key)?.ok_or(CommandError::Format)?;
-        if !ordinary_scalar(&cut)
-            || binding.pending
+        #[cfg(target_os = "linux")]
+        if stock_capture(&cut) {
+            require(schedule.is_single_day())?;
+            require_attached(&tx, &self.deployment)?;
+            let evaluation = read_evaluation(&tx, trigger, &occurrence.evaluation_id)?
+                .ok_or(CommandError::Format)?;
+            require_unadmitted_capture(
+                &tx,
+                &self.deployment.namespace,
+                &registration,
+                &evaluation,
+                key,
+            )?;
+        } else {
+            require_active(&tx, &self.deployment)?;
+            require(ordinary_scalar(&cut))?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = registration;
+            require_active(&tx, &self.deployment)?;
+            require(ordinary_scalar(&cut))?;
+        }
+        if binding.pending
             || binding.run_id.is_some()
             || binding.payload != occurrence.request.payload
             || read_admission(&tx, trigger, key)?.is_some()
@@ -184,6 +274,47 @@ impl SqliteTaskStore {
         tx.commit()?;
         Ok(Some(skip.reason))
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn require_attached(tx: &Connection, deployment: &Deployment) -> Result<()> {
+    require(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM deployment WHERE singleton = 1 AND namespace = ?1 AND incarnation = ?2)",
+        params![deployment.namespace, deployment.incarnation],
+        |row| row.get(0),
+    )?)
+}
+
+/// A one-day capture cannot have other evaluations, requests or admissions.
+/// The deterministic run ID also refuses an orphan invocation; attempts and
+/// capture receipts require that invocation through native foreign keys.
+#[cfg(target_os = "linux")]
+pub(super) fn require_unadmitted_capture(
+    tx: &Connection,
+    namespace: &str,
+    registration: &Registration,
+    evaluation: &TriggerEvaluation,
+    key: &str,
+) -> Result<()> {
+    let trigger = &evaluation.trigger;
+    let run = trigger_run_id(namespace, trigger, key).ok_or(CommandError::Format)?;
+    if registration.latest.is_some()
+        || verify_single_day_request(&registration.pin, &registration.digest, evaluation, key).is_none()
+        || !tx.query_row(
+            "SELECT (SELECT max(revision) FROM trigger_evaluation WHERE trigger_key = ?1) IS 1
+               AND (SELECT count(*) FROM trigger_request_intent WHERE trigger_key = ?1) = 1
+               AND EXISTS (SELECT 1 FROM trigger_evaluation_request
+                           WHERE (trigger_key, evaluation_id, request_key, ordinal) = (?1, ?2, ?3, 0))
+               AND NOT EXISTS (SELECT 1 FROM daily_schedule_admission WHERE trigger_key = ?1)
+               AND NOT EXISTS (SELECT 1 FROM trigger_logical_run WHERE trigger_key = ?1 OR run_id = ?4)
+               AND NOT EXISTS (SELECT 1 FROM invocation WHERE run = ?4)",
+            params![trigger, evaluation.id, key, run],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 fn require_ordinary_disposition(
@@ -242,7 +373,13 @@ fn skip_one(
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn validate_history(tx: &Connection, trigger: &str, cut: &CatalogTaskCut) -> Result<()> {
+pub(super) fn validate_history(
+    tx: &Connection,
+    namespace: &str,
+    trigger: &str,
+    registration: &Registration,
+    cut: &CatalogTaskCut,
+) -> Result<bool> {
     let mut query = tx.prepare(
         "SELECT request_key, skip_evaluation_id, skip_reason FROM trigger_request_intent
          WHERE trigger_key = ?1 AND skip_evaluation_id IS NOT NULL",
@@ -250,17 +387,22 @@ pub(super) fn validate_history(tx: &Connection, trigger: &str, cut: &CatalogTask
     let mut rows = query.query([trigger])?;
     // Restore validates the intent/admission/run shape and the exact
     // evaluation link separately (including SQLite's foreign key check).
+    let mut cancelled_capture = false;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         let evaluation_id: String = row.get(1)?;
         let reason: String = row.get(2)?;
-        if !ordinary_scalar(cut)
-            || !valid_key(&key)
-            || !valid_key(&evaluation_id)
-            || !valid_reason(&reason)
-        {
+        if !valid_key(&key) || !valid_key(&evaluation_id) || !valid_reason(&reason) {
+            return Err(CommandError::Format);
+        }
+        if stock_capture(cut) {
+            let evaluation =
+                read_evaluation(tx, trigger, &evaluation_id)?.ok_or(CommandError::Format)?;
+            require_unadmitted_capture(tx, namespace, registration, &evaluation, &key)?;
+            cancelled_capture = true;
+        } else if !ordinary_scalar(cut) {
             return Err(CommandError::Format);
         }
     }
-    Ok(())
+    Ok(cancelled_capture)
 }

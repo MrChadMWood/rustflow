@@ -248,14 +248,22 @@ fn validate_capture_preview(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<Vec<ArtifactRef>> {
-    // Exactly one accepted capture per registration, plus the optional
-    // independently proven check and the separate settled sensor ledger.
+    // Each registration has exactly one accepted capture or one explicit
+    // stock cancellation. The history validator proves the latter's shape.
     let ordered = super::ordered_consumption::present(conn)?;
     let check = capture::read_bound_check(conn, deployment)?;
     let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
     let approved_routes: bool = conn.query_row(
-        "SELECT (SELECT count(*) FROM source_capture) = (SELECT count(*) FROM daily_schedule_registration)
-            AND EXISTS (SELECT 1 FROM source_capture)
+        "SELECT (SELECT count(*) FROM source_capture) = (
+                SELECT count(*) FROM daily_schedule_registration s
+                JOIN catalog_task_cut c ON s.target_digest = c.digest
+                WHERE NOT (
+                    s.latest_request IS NULL
+                    AND (c.definition = ?1 OR (c.definition = ?7 AND c.output_contract = ?2))
+                    AND EXISTS (SELECT 1 FROM trigger_request_intent i
+                                WHERE i.trigger_key = s.trigger_key AND i.skip_evaluation_id IS NOT NULL)
+                ))
+            AND EXISTS (SELECT 1 FROM daily_schedule_registration)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM invocation i
                 LEFT JOIN accepted a USING (run, revision, task)
@@ -270,6 +278,7 @@ fn validate_capture_preview(
             check_id.map(|id| &id.run),
             check_id.map(|id| &id.revision),
             check_id.map(|id| &id.task),
+            flow_model::identity::blob_digest(flow_model::native_task::STOCK_ORDERS_EMPTY_READER),
         ],
         |row| row.get(0),
     )?;

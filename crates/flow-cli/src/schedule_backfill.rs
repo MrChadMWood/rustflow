@@ -106,11 +106,15 @@ fn point(
     schedule: &DailyCivilSchedule<'_>,
     evaluation: &str,
     period: i64,
+    inspect_capture: bool,
     meter: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<(PendingScheduleOccurrence, i64), Error> {
-    store
-        .inspect_daily_backfill_member(schedule, evaluation, period, meter)
-        .map_err(|_| INVALID)
+    if inspect_capture {
+        store.inspect_capture_backfill_member(schedule, evaluation, period, meter)
+    } else {
+        store.inspect_daily_backfill_member(schedule, evaluation, period, meter)
+    }
+    .map_err(|_| INVALID)
 }
 
 pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error> {
@@ -151,7 +155,14 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         return Err(BINDING);
     }
     let exact_member = |evaluation: &str, period, meter: &mut _| {
-        let (occurrence, due_utc) = point(&reader, &schedule, evaluation, period, meter)?;
+        let (occurrence, due_utc) = point(
+            &reader,
+            &schedule,
+            evaluation,
+            period,
+            mode == "backfill-inspect" && capture.is_some(),
+            meter,
+        )?;
         if capture
             .as_ref()
             .is_some_and(|(_, key, _)| *key != occurrence.request.key)
@@ -232,9 +243,6 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     {
         return Err(INVALID);
     }
-    if matches!(action, Action::Cancel(_)) && capture.is_some() {
-        return Err(CANCEL_REFUSED);
-    }
     let mut exact = Vec::with_capacity(selection.members.len());
     for member in &selection.members {
         let period = member.period(hourly)?;
@@ -269,12 +277,25 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
             if writer.deployment() != &deployment {
                 return Err(BINDING);
             }
-            writer
-                .cancel_pending_schedule_backfill(&schedule, &members, reason, &mut meter)
-                .map_err(|error| match error {
-                    CommandError::Rejected(_) | CommandError::Schedule(_) => CANCEL_REFUSED,
-                    _ => CANCEL_UNCONFIRMED,
-                })?;
+            let result = if let Some((_, _, typed)) = &capture {
+                let [occurrence] = members.as_slice() else {
+                    return Err(CANCEL_REFUSED);
+                };
+                typed.cancel_selected(
+                    &mut writer,
+                    &deployment,
+                    &schedule,
+                    occurrence,
+                    reason,
+                    &mut meter,
+                )
+            } else {
+                writer.cancel_pending_schedule_backfill(&schedule, &members, reason, &mut meter)
+            };
+            result.map_err(|error| match error {
+                CommandError::Rejected(_) | CommandError::Schedule(_) => CANCEL_REFUSED,
+                _ => CANCEL_UNCONFIRMED,
+            })?;
             return Ok(json!({
                 "status":"cancelled","pin":sealed.pin,"members":selection.members,"reason":reason
             }));
@@ -327,7 +348,9 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
         )? {
             ScheduleAdmission::Waiting => return Ok(json!({"status":"waiting","invocation":null})),
             ScheduleAdmission::Admitted(invocation) => invocation,
-            ScheduleAdmission::Skipped => return Err(NATIVE),
+            ScheduleAdmission::Skipped => {
+                return capture_progress(typed, &reader, &schedule, &occurrence)?.ok_or(NATIVE);
+            }
         };
         let receipt = typed.finish(&mut writer, &invocation, verified.as_ref())?;
         return Ok(json!({"status":"accepted","receipt":receipt}));
@@ -378,6 +401,14 @@ fn capture_progress(
     schedule: &DailyCivilSchedule<'_>,
     occurrence: &PendingScheduleOccurrence,
 ) -> Result<Option<Value>, Error> {
+    if let Some(reason) = store
+        .lookup_daily_schedule_skip(schedule, occurrence)
+        .map_err(|_| NATIVE)?
+    {
+        return Ok(Some(
+            json!({"status":"cancelled","invocation":null,"reason":reason}),
+        ));
+    }
     let Some(id) = typed.lookup_selected(store, schedule, occurrence)? else {
         return Ok(None);
     };

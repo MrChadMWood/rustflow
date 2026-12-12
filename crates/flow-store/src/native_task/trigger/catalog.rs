@@ -68,6 +68,30 @@ impl SqliteTaskStore {
         period: i64,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<(PendingScheduleOccurrence, i64)> {
+        self.inspect_backfill_member(schedule, evaluation_id, period, false, charge)
+    }
+
+    /// Reopen an exact stock capture selection, including a validated
+    /// cancellation in an inactive copy under its original incarnation.
+    #[cfg(target_os = "linux")]
+    pub fn inspect_capture_backfill_member(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        period: i64,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<(PendingScheduleOccurrence, i64)> {
+        self.inspect_backfill_member(schedule, evaluation_id, period, true, charge)
+    }
+
+    fn inspect_backfill_member(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        period: i64,
+        allow_inactive_cancelled: bool,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<(PendingScheduleOccurrence, i64)> {
         use flow_core::schedule::TickDecision;
 
         let selectable = disposition::ordinary_scalar(schedule.target());
@@ -75,8 +99,7 @@ impl SqliteTaskStore {
         let selectable = selectable || stock_capture_cut(schedule.target());
         require(valid_key(evaluation_id) && selectable)?;
         let tx = self.conn.unchecked_transaction()?;
-        require_active(&tx, &self.deployment)?;
-        require_registration(&tx, schedule)?;
+        let (registration, cut) = require_registration(&tx, schedule)?;
         let trigger = schedule.trigger();
         let evaluation = read_evaluation(&tx, trigger, evaluation_id)?.ok_or(Rejection::Stale)?;
         let TickDecision::Request { due_utc } = schedule
@@ -90,18 +113,44 @@ impl SqliteTaskStore {
             .map_err(CommandError::Schedule)?;
         let request = evaluation
             .requests
-            .into_iter()
+            .iter()
             .find(|request| request.key == key)
             .ok_or(CommandError::Format)?;
         let intent = read_binding(&tx, trigger, &key)?.ok_or(CommandError::Format)?;
         if intent.payload != request.payload {
             return Err(CommandError::Format);
         }
+        if let Err(error) = require_active(&tx, &self.deployment) {
+            #[cfg(target_os = "linux")]
+            if allow_inactive_cancelled
+                && disposition::stock_capture(&cut)
+                && schedule.is_single_day()
+                && let Some(skip) = disposition::read_skip(&tx, trigger, &key)?
+            {
+                disposition::require_attached(&tx, &self.deployment)?;
+                skip.require_evaluation(evaluation_id)?;
+                disposition::require_unadmitted_capture(
+                    &tx,
+                    &self.deployment.namespace,
+                    &registration,
+                    &evaluation,
+                    &key,
+                )?;
+                require(!intent.pending)?;
+            } else {
+                return Err(error);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (allow_inactive_cancelled, registration, cut);
+                return Err(error);
+            }
+        }
         tx.commit()?;
         Ok((
             PendingScheduleOccurrence {
                 evaluation_id: evaluation_id.into(),
-                request,
+                request: request.clone(),
             },
             due_utc,
         ))
@@ -374,10 +423,20 @@ impl SqliteTaskStore {
             if !binding.pending
                 && let Some(skip) = disposition::read_skip(tx, trigger, request_key)?
             {
-                if binding.run_id.is_some() || !disposition::ordinary_scalar(schedule.target()) {
+                if binding.run_id.is_some() {
                     return Err(CommandError::Format);
                 }
                 skip.require_evaluation(evaluation_id)?;
+                #[cfg(target_os = "linux")]
+                if reserved_capture && disposition::stock_capture(schedule.target()) {
+                    disposition::require_unadmitted_capture(
+                        tx, &deployment.namespace, &registration, &evaluation, request_key,
+                    )?;
+                    return Ok(ScheduleAdmission::Skipped);
+                }
+                if !disposition::ordinary_scalar(schedule.target()) {
+                    return Err(CommandError::Format);
+                }
                 return Ok(ScheduleAdmission::Skipped);
             }
             if let Some(stored_id) = binding.run_id {
@@ -959,13 +1018,12 @@ pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
         let mut ordinal = 0i64;
         let mut prior_settled = true;
         let reserved_capture = reserved_capture_cut(&cut);
-        if supports_skip {
-            disposition::validate_history(tx, &trigger, &cut)?;
-        }
+        let cancelled_capture = supports_skip
+            && disposition::validate_history(tx, namespace, &trigger, &registration, &cut)?;
         if reserved_capture {
-            // A typed cut pins a single occurrence to its original authority.
-            // An unadmitted registration cannot be carried into a new one.
-            if private_batch_cut(&cut) || registration.latest.is_none() {
+            // Only explicit, checked pre-admission cancellation can settle a
+            // stock registration without a successful capture receipt.
+            if private_batch_cut(&cut) || (registration.latest.is_none() && !cancelled_capture) {
                 return Err(Rejection::Conflict.into());
             }
             has_capture = true;

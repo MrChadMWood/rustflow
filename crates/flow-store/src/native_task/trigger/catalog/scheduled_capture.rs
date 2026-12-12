@@ -73,6 +73,28 @@ impl ScheduledEmptyCapture<'_> {
 }
 
 impl SqliteTaskStore {
+    pub fn cancel_scheduled_empty_capture(
+        &mut self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        capture: &ScheduledEmptyCapture<'_>,
+        reason: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<()> {
+        self.cancel_pending_capture(
+            schedule,
+            occurrence,
+            OccurrenceRoot::Empty {
+                deployment,
+                request: &occurrence.request,
+                capture,
+            },
+            reason,
+            charge,
+        )
+    }
+
     /// Admit and acknowledge the original occurrence in one native write.
     /// Only a fresh admission is positive; resolve an ambiguous response with
     /// `lookup_scheduled_empty_capture_admission` rather than retrying launch.

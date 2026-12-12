@@ -14,7 +14,7 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_daily_sparse_backfill -- --ignored
 ```
 
-`backfill-cancel` reopens the same sealed selection and uses the native
+Ordinary `backfill-cancel` reopens the same sealed selection and uses the native
 pre-admission skip disposition for every member, in the original period order.
 The immediate writer transaction revalidates the active registration, exact
 evaluation and request bytes, then arbitrates with admission for each request.
@@ -26,6 +26,20 @@ launch and cancellation:
 ```sh
 RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator backfill_cancel -- --ignored
+```
+
+The same command also handles one stock typed orders request. The writer checks
+the original typed operands, active incarnation, one-day schedule registration
+and exact accepted request in the admission transaction. The disposition
+retains only the original evaluation link and reason. Restore checks the exact
+singleton page/intent/target framing and absence of an admission and invocation;
+it never creates a successful capture for a cancelled request. The original
+predecessor still applies when an owner provisions the input under a fresh
+trigger.
+
+```sh
+RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
+  -p flow-cli --test schedule_operator wheel_installed_schedule_backfill_capture_cancel_and_restore -- --ignored
 ```
 
 The installed civil-backfill regression uses the repository's retained

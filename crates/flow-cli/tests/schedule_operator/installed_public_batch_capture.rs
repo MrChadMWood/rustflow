@@ -19,6 +19,254 @@ fn wheel_installed_schedule_backfill_batch_then_empty() {
 
 #[test]
 #[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
+fn wheel_installed_schedule_backfill_capture_cancel_and_restore() {
+    use flow_runtime::orders_snapshot::READER;
+
+    let engine = installed_flow();
+    let scratch = scratch();
+    let workspace = scratch.0.join("orders");
+    let initialized = run(&engine, "capture", "init", &workspace, &[], true);
+    let db = workspace.join("native.sqlite");
+    let make = |trigger: &str, day: i64, batch: bool, after: u64, through: u64| {
+        let handoff = workspace.join(trigger);
+        fs::DirBuilder::new().mode(0o700).create(&handoff).unwrap();
+        let source = handoff.join("export.json");
+        let export = json!({
+            "stream": STREAM, "sealed_through": through, "columns": V1,
+            "changes": [{"seq":4,"order":"A-17","quantity":2}],
+        });
+        let export = serde_json::to_vec(&export).unwrap();
+        write_private(&source, &export);
+        let mut orders = json!({
+            "request_key":format!("schedule-tick-v1:{}", day * DAY),
+            "snapshot":source,"snapshot_sha256":blob_digest(&export),
+            "expected_revision":match after { 0 => 0, 4 => 1, 7 => 2, _ => unreachable!() },
+            "after":after,"through":through,"schema_version":1,
+        });
+        let (kind, definition, provision) = if batch {
+            orders["member"] = json!({"sha256":blob_digest(ROWS),"bytes":ROWS.len()});
+            (
+                "batch_orders",
+                blob_digest(b"rustflow/scheduled-orders-batch-reader/v1"),
+                "provision-batch",
+            )
+        } else {
+            ("empty_orders", blob_digest(READER), "provision-empty")
+        };
+        let profile = json!({
+            "version":1,"native_db":db,"commands_dir":handoff,
+            "namespace":initialized["namespace"],"incarnation":initialized["incarnation"],
+            "trigger":trigger,"first_day":day,"last_day":day,
+            "second_of_day":0,"max_lateness_seconds":0,
+            "tzif":utc_tzif(),"horizon_start_utc":-DAY,"horizon_end_utc":9*DAY,
+            "task":"capture-orders","definition":definition,(kind):orders,
+            "wake":{"observed_utc":day * DAY,"page_days":1,"after_revision":0,"evaluation_limit":2},
+        });
+        let path = workspace.join(format!("{trigger}.json"));
+        write_private(&path, &serde_json::to_vec(&profile).unwrap());
+        run(&engine, "schedule", provision, &path, &[], true);
+        let selection = select(&engine, &path, &source, &day.to_string());
+        (path, selection, source)
+    };
+    let (original, selected, source) = make("cancelled-original", 1, true, 0, 4);
+    let (later, later_selection, _) = make("later", 2, false, 4, 7);
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let original_page = reader.trigger_cursor("cancelled-original").unwrap();
+    let [file, pin, _] = selected.args();
+    let reason = "Delay the original source poll";
+    let offline = source.with_extension("offline");
+    fs::rename(&source, &offline).unwrap();
+    selected.cancel(&engine, &later, reason, false);
+    assert_eq!(
+        selected.inspect(&engine, &original)["progress"][0]["execution"]["status"],
+        "not_observed_admitted"
+    );
+    let discarded = Command::new(&engine)
+        .args(["schedule", "backfill-cancel"])
+        .arg(&original)
+        .args([file, pin, "--reason", reason])
+        .stdout(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(discarded.status.success(), "{discarded:?}");
+    assert_eq!(
+        selected.cancel(&engine, &original, reason, true)["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        selected.cancel(&engine, &original, "Different reason", false),
+        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+    );
+    let cancelled = json!({"status":"cancelled","invocation":null,"reason":reason});
+    assert_eq!(selected.launch(&engine, &original), cancelled);
+    run(
+        &engine,
+        "schedule",
+        "backfill-launch",
+        &later,
+        &later_selection.args(),
+        false,
+    );
+    assert_eq!(reader.checkpoint(STREAM).unwrap(), Checkpoint::default());
+    assert!(reader.pending_outcomes(4).unwrap().is_empty());
+    assert!(
+        reader
+            .capture_batches(STREAM, 0, 0, 2)
+            .unwrap()
+            .batches
+            .is_empty()
+    );
+    assert_eq!(
+        reader.trigger_cursor("cancelled-original").unwrap(),
+        original_page
+    );
+    assert!(
+        reader
+            .lookup_trigger_run("cancelled-original", "schedule-tick-v1:86400")
+            .unwrap()
+            .is_none()
+    );
+    fs::rename(offline, &source).unwrap();
+
+    let (replacement, recovery_selection, recovered_source) =
+        make("reissued-source", 1, true, 0, 4);
+    assert_eq!(
+        fs::read(&source).unwrap(),
+        fs::read(recovered_source).unwrap()
+    );
+    let batch = recovery_selection.launch(&engine, &replacement);
+    assert_eq!(batch["status"], "accepted");
+    let empty = later_selection.launch(&engine, &later);
+    assert_eq!(empty["status"], "accepted");
+    let previous_head = reader.checkpoint(STREAM).unwrap();
+    let (empty_profile, empty_selection, _) = make("cancelled-empty", 3, false, 7, 8);
+    assert_eq!(
+        empty_selection.cancel(&engine, &empty_profile, reason, true)["status"],
+        "cancelled"
+    );
+    assert_eq!(reader.checkpoint(STREAM).unwrap(), previous_head);
+    assert_eq!(reader.pending_outcomes(4).unwrap().len(), 2);
+    assert_eq!(
+        selected.cancel(&engine, &original, reason, true)["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        recovery_selection.cancel(&engine, &replacement, reason, false),
+        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+    );
+
+    let target = scratch.0.join("copied.sqlite");
+    let old = initialized["incarnation"].as_str().unwrap();
+    let cas = workspace.join("cas");
+    run(
+        &engine,
+        "recovery-deactivate",
+        "--db",
+        &db,
+        &["--expect-incarnation", old],
+        true,
+    );
+    run(
+        &engine,
+        "recovery-copy",
+        "--db",
+        &db,
+        &[
+            "--expect-incarnation",
+            old,
+            "--target-db",
+            target.to_str().unwrap(),
+            "--artifact-root",
+            cas.to_str().unwrap(),
+        ],
+        true,
+    );
+    let recovery_args = [
+        "--expect-incarnation",
+        old,
+        "--artifact-root",
+        cas.to_str().unwrap(),
+    ];
+    run(
+        &engine,
+        "recovery-validate",
+        "--db",
+        &target,
+        &recovery_args,
+        true,
+    );
+    let copied_profile = |profile: &Path| {
+        let mut retained: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+        retained["native_db"] = json!(target);
+        let path = profile.with_extension("copied.json");
+        write_private(&path, &serde_json::to_vec(&retained).unwrap());
+        path
+    };
+    let old_profile = copied_profile(&original);
+    assert_eq!(
+        selected.inspect(&engine, &old_profile)["progress"][0]["execution"],
+        cancelled
+    );
+    assert_eq!(
+        empty_selection.inspect(&engine, &copied_profile(&empty_profile))["progress"][0]["execution"],
+        cancelled
+    );
+    let restored = SqliteTaskStore::open_read_only(&target).unwrap();
+    assert_eq!(restored.checkpoint(STREAM).unwrap(), previous_head);
+    assert_eq!(
+        restored.trigger_cursor("cancelled-original").unwrap(),
+        original_page
+    );
+    for accepted in [batch, empty] {
+        let receipt: Receipt = serde_json::from_value(accepted["receipt"].clone()).unwrap();
+        assert_eq!(
+            restored.lookup(&receipt.completion.commit).unwrap(),
+            Some(receipt)
+        );
+    }
+    let new = run(
+        &engine,
+        "recovery-activate",
+        "--db",
+        &target,
+        &recovery_args,
+        true,
+    );
+    assert_ne!(new["incarnation"], old);
+    selected.cancel(&engine, &old_profile, reason, false);
+    let mut crossed: Value = serde_json::from_slice(&fs::read(&old_profile).unwrap()).unwrap();
+    crossed["incarnation"] = new["incarnation"].clone();
+    let fresh = workspace.join("crossed-cancelled-trigger.json");
+    write_private(&fresh, &serde_json::to_vec(&crossed).unwrap());
+    run(&engine, "schedule", "provision-batch", &fresh, &[], false);
+    selected.cancel(&engine, &fresh, reason, false);
+
+    let mut resumed: Value = serde_json::from_slice(&fs::read(&empty_profile).unwrap()).unwrap();
+    let commands = workspace.join("restored-commands");
+    fs::DirBuilder::new().mode(0o700).create(&commands).unwrap();
+    resumed["native_db"] = json!(target);
+    resumed["commands_dir"] = json!(commands);
+    resumed["incarnation"] = new["incarnation"].clone();
+    resumed["trigger"] = json!("restored-empty");
+    let source = PathBuf::from(resumed["empty_orders"]["snapshot"].as_str().unwrap());
+    let profile = workspace.join("restored-empty.json");
+    write_private(&profile, &serde_json::to_vec(&resumed).unwrap());
+    run(&engine, "schedule", "provision-empty", &profile, &[], true);
+    let recovered = select(&engine, &profile, &source, "3");
+    assert_eq!(recovered.launch(&engine, &profile)["status"], "accepted");
+    assert_eq!(
+        SqliteTaskStore::open_read_only(&target)
+            .unwrap()
+            .checkpoint(STREAM)
+            .unwrap()
+            .revision,
+        previous_head.revision + 1
+    );
+    assert_eq!(reader.checkpoint(STREAM).unwrap(), previous_head);
+}
+
+#[test]
+#[ignore = "requires matching wheel RF_M405_INSTALLED_FLOW"]
 fn wheel_installed_scheduled_capture_named_check() {
     journey(&installed_flow(), "schedule", true, false);
 }
@@ -144,6 +392,12 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
         if backfill { "accepted" } else { "admitted" }
     );
     let original: Receipt = serde_json::from_value(admitted[receipt_key].clone()).unwrap();
+    if let Some(selection) = &batch_selection {
+        assert_eq!(
+            selection.cancel(engine, &path, "Already admitted", false),
+            "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
+        );
+    }
     let commit = &original.completion.commit;
     let read = SqliteTaskStore::open_read_only(&db).unwrap();
     let before = read.capture_batches(STREAM, 1, 0, 2).unwrap().batches;
@@ -594,6 +848,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
             &[&selector],
             false,
         );
+        recover("recovery-status", &target, &[], false);
     }
 }
 
@@ -627,6 +882,18 @@ impl Selection {
             profile,
             &self.args(),
             true,
+        )
+    }
+
+    fn cancel(&self, engine: &Path, profile: &Path, reason: &str, ok: bool) -> Value {
+        let [file, pin, _] = self.args();
+        run(
+            engine,
+            "schedule",
+            "backfill-cancel",
+            profile,
+            &[file, pin, "--reason", reason],
+            ok,
         )
     }
 
@@ -744,17 +1011,6 @@ fn select(engine: &Path, profile: &Path, source: &Path, day: &str) -> Selection 
         skip.as_str()
             .unwrap()
             .ends_with("DAILY_OPERATOR_SKIP_REFUSED")
-    );
-    assert_eq!(
-        run(
-            engine,
-            "schedule",
-            "backfill-cancel",
-            profile,
-            &[path, pin, "--reason", "maintenance"],
-            false,
-        ),
-        "flow-local: DAILY_BACKFILL_CANCEL_REFUSED"
     );
     run(
         engine,

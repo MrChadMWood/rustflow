@@ -221,6 +221,49 @@ pub fn admission_evidence(
     Some(sha256_bytes(&bytes))
 }
 
+/// Validate the retained framing of a stock one-day evaluation that linked
+/// exactly one request. The writer separately verifies the pinned calendar
+/// and typed declaration before recording a terminal disposition.
+pub fn verify_single_day_request(
+    pin: &[u8],
+    target: &str,
+    evaluation: &TriggerEvaluation,
+    key: &str,
+) -> Option<()> {
+    let [request] = evaluation.requests.as_slice() else {
+        return None;
+    };
+    let cursor = evaluation.next_cursor.strip_prefix(CURSOR)?;
+    let (header, [tag, due @ ..]) = cursor.split_at_checked(HEADER)? else {
+        return None;
+    };
+    if due.len() != ENTRY - 1 {
+        return None;
+    }
+    let payload = request.payload.strip_prefix(SCHEDULE_REQUEST_PREFIX)?;
+    let local = read_i64(payload.get(32..40)?);
+    let cut = read_i64(&header[32..40]);
+    let day = read_i64(&header[40..48]);
+    (evaluation.validated_next_revision() == Some(1)
+        && evaluation.id == evaluation_id(0, &evaluation.next_cursor)
+        && &header[..32] == pin
+        && payload.get(..32)? == pin
+        && payload.get(40..48)? == due
+        && payload.get(48..)? == target.as_bytes()
+        && request.key == key
+        && key == format!("{SCHEDULE_TICK_KEY_PREFIX}{local}")
+        && local.div_euclid(DAY) == day
+        && *tag == 2
+        && read_i64(due) <= cut)
+        .then_some(())
+}
+
+fn evaluation_id(revision: i64, cursor: &[u8]) -> String {
+    let mut material = revision.to_be_bytes().to_vec();
+    material.extend_from_slice(cursor);
+    format!("{SCHEDULE_EVALUATION_ID_PREFIX}{}", blob_digest(&material))
+}
+
 fn local_seconds(period: i64, width: i64, second: u32) -> Result<i64, Error> {
     (i128::from(period) * i128::from(width) + i128::from(second))
         .try_into()
@@ -423,6 +466,10 @@ impl<'a> DailyCivilSchedule<'a> {
 
     pub fn cadence(&self) -> CivilCadence {
         self.cadence
+    }
+
+    pub fn is_single_day(&self) -> bool {
+        self.cadence == CivilCadence::Daily && self.range.first == self.range.last
     }
 
     pub fn target(&self) -> &CatalogTaskCut {
@@ -718,14 +765,9 @@ impl<'a> DailyCivilSchedule<'a> {
             next_cursor.push(tag);
             next_cursor.extend_from_slice(&eligible_at_utc.to_be_bytes());
         }
-        let mut id_material = revision.to_be_bytes().to_vec();
-        id_material.extend_from_slice(&next_cursor);
         let evaluation = TriggerEvaluation {
             trigger: self.trigger.into(),
-            id: format!(
-                "{SCHEDULE_EVALUATION_ID_PREFIX}{}",
-                blob_digest(&id_material)
-            ),
+            id: evaluation_id(revision, &next_cursor),
             expected_revision: revision,
             next_cursor,
             requests,

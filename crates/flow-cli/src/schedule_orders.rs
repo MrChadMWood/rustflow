@@ -324,6 +324,36 @@ impl Prepared {
         .map_err(|_| self.unconfirmed())
     }
 
+    #[allow(dead_code, reason = "used only by the stock flow-local binary")]
+    pub(crate) fn cancel_selected(
+        &self,
+        store: &mut SqliteTaskStore,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        reason: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<(), CommandError> {
+        match &self.batch {
+            Some(batch) => store.cancel_scheduled_batch_capture(
+                deployment,
+                schedule,
+                occurrence,
+                &self.batch_operands(batch),
+                reason,
+                charge,
+            ),
+            None => store.cancel_scheduled_empty_capture(
+                deployment,
+                schedule,
+                occurrence,
+                &self.empty_operands(),
+                reason,
+                charge,
+            ),
+        }
+    }
+
     /// Call only on a freshly acknowledged typed admission. Once the claim
     /// is obtained, any unknown return is resolved by exact receipt lookup.
     pub(crate) fn finish(

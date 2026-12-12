@@ -1137,8 +1137,8 @@ If the reply is lost, repeat with the same selection, pin and reason, or use
 `status: cancelled` and lists the original selection members in order.
 This settles requests before admission; it does not stop a worker or clear a
 hold. The selection is scoped to the active incarnation and cannot regenerate
-evaluations or rerun completed days. Typed orders capture does not support this
-operation.
+evaluations or rerun completed days. For the one-day typed route, see
+[stock orders capture](#backfill-one-exact-stock-orders-capture).
 
 Only a native claim can start an admitted task. New ordinary launches need the
 pinned plan and inputs; skip, selection cancellation, and inspection work
@@ -1306,10 +1306,30 @@ remains available only for ordinary daily tasks. Stock capture backfill does
 not provide a multi-day capture campaign, replacement of a held capture,
 consumer replay or check coverage.
 
+To cancel one exact stock batch or completed-empty selection before admission:
+
+```sh
+flow schedule backfill-cancel "$capture_profile" "$selection" "$SELECTION_PIN" --reason "Window deferred"
+```
+
+The original evaluation and request remain inspectable as `cancelled` with the
+original reason. Retry the same command after reply loss. Changing the reason,
+crossing a selection, or cancelling after admission (including a hold) is refused.
+Cancellation needs no source or CAS access and produces no run, capture receipt,
+landing, source checkpoint advance, or destination consumption.
+
+A subsequent capture pinned to the cancelled input's resulting checkpoint
+cannot start until a capture actually accepts that predecessor. To process the
+original input, provision a fresh trigger and private handoff using the same
+source export bytes, source window, schema, and still-current predecessor.
+Provisioning the cancelled trigger again does not reopen it. Capture still
+verifies the source normally at launch.
+
 #### Restore a settled scheduled capture workspace
 
 The same `flow recovery-*` commands used for ordinary SQLite workflows also
-support a workspace containing only accepted stock scheduled orders captures.
+support a workspace containing accepted stock scheduled orders captures and
+validated terminal pre-admission cancellations.
 Stop orchestrating the source and keep its database inactive after the copy.
 Use a fresh, owner-private directory for the restored workspace and the
 incarnation returned by `recovery-status` for `old`:
@@ -1333,7 +1353,12 @@ for restore. The restored database retains the workspace namespace, receipts,
 checkpoint, and fixed-cut backlog. Use the returned fresh incarnation for new
 schedule profiles; pre-restore profiles carry stale write authority.
 
-This activation route refuses unadmitted or unresolved schedules, manual
+Before activation, `backfill-inspect` can read a cancelled typed selection from
+the inactive copy using the original selection and profile pins with `native_db`
+pointed at that copy. This reads the cancellation only; there is no capture
+receipt for it. After activation, the old profile's incarnation is stale.
+
+This activation route refuses other unadmitted or unresolved schedules, manual
 captures mixed into the workspace, and destination consumption history.
 
 A source-only workspace with one landing check approved through the owner-private

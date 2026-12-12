@@ -46,6 +46,27 @@ impl BatchOperands<'_> {
 }
 
 impl SqliteTaskStore {
+    pub fn cancel_scheduled_batch_capture(
+        &mut self,
+        deployment: &Deployment,
+        schedule: &DailyCivilSchedule<'_>,
+        occurrence: &PendingScheduleOccurrence,
+        batch: &BatchOperands<'_>,
+        reason: &str,
+        charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
+    ) -> Result<()> {
+        self.cancel_pending_capture(
+            schedule,
+            occurrence,
+            OccurrenceRoot::Batch {
+                binding: &batch.bind(deployment),
+                allow_replay: false,
+            },
+            reason,
+            charge,
+        )
+    }
+
     pub fn provision_daily_batch_capture_schedule(
         &mut self,
         schedule: &DailyCivilSchedule<'_>,
