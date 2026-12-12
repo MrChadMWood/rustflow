@@ -340,6 +340,7 @@ JOURNEYS = (
                 (
                     "ordinary_materialization",
                     "incremental_capture",
+                    "manual_orders_capture_recovery",
                     "ordinary_named_outputs",
                     "ordinary_named_recovery",
                     "ordinary_named_slot_repair",

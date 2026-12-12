@@ -45,6 +45,7 @@ class QualificationTests(unittest.TestCase):
         )
         self.assertIn(qualify.journey("ordinary_objects"), journeys)
         self.assertIn(qualify.journey("ordinary_named_outputs"), journeys)
+        self.assertIn(qualify.journey("manual_orders_capture_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_named_recovery"), journeys)
         self.assertIn(qualify.journey("ordinary_named_slot_repair"), journeys)
         self.assertIn(qualify.journey("ordinary_named_upstream"), journeys)
