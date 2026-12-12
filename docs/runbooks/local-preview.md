@@ -1836,7 +1836,7 @@ the operation.
 
 ### Inspect PostgreSQL archive objects after a catalog switch
 
-Use the [static PostgreSQL catalog exporter](../../web/catalog/README.md#attach-acknowledged-native-history-batches)
+Use the [static PostgreSQL catalog exporter](#attach-acknowledged-batches-to-a-postgresql-run-catalog)
 to publish two consecutive archive-bearing generations to the same owner-controlled
 catalog destination, with no intervening publication. Both must use the same
 deployment incarnation and enrolled archive; each can select its own set of
