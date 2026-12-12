@@ -1026,7 +1026,8 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
 
 
 def check_passive_placed_pickle_copy(case, report, blob, policy, package):
-    identity, *_ = facts(case.db)
+    identity, run, revision, receipts = facts(case.db)
+    attempts = {task: attempt for task, attempt, *_ in placed_native_facts(case, None)[2]}
     active = {"version": 1, **identity, "active": True}
     inactive = {**active, "active": False}
     target = case.cwd / "retained.sqlite"
@@ -1066,6 +1067,28 @@ def check_passive_placed_pickle_copy(case, report, blob, policy, package):
                 [case.python, "-I", "-c", f"from importlib.util import find_spec; assert find_spec({PROJECT!r}) is None"],
                 case.cwd, case.env)
         require(recover("status") == active, "unexpected original authority")
+        hidden_cas = case.cwd / "unavailable-cas"
+        case.cas.rename(hidden_cas)
+        try:
+            snapshot = db_snapshot(case.db, ignore_empty_wal=True)
+            selector = [case.flow, "catalog", "ordinary-upstream", case.db, "consumer"]
+            graph = case.invoke("source-, package- and CAS-free supplied inputs",
+                                [*selector, attempts["consumer"]])
+            require(graph.get("scope") == "ORDINARY_ACCEPTED_TASK_DATA" and graph["ancestry"] == {
+                "deployment": identity,
+                "root": {"run": run, "revision": revision, "task": "consumer"},
+                "edges": [{"consumer": "consumer", "input": "value", "upstream": "producer"}],
+                "nodes": [
+                    {"task": task, "attempt": attempts[task], "control_only": [], **receipts[task]}
+                    for task in ("consumer", "producer")
+                ],
+            }, "supplied inputs changed original or replacement receipts")
+            require_placed_refusal(case, "crossed pickle attempt",
+                                   [*selector, attempts["producer"]], b"ORDINARY_ANCESTRY_UNAVAILABLE")
+            require(db_snapshot(case.db, ignore_empty_wal=True) == snapshot and not case.cas.exists(),
+                    "ancestry touched the database or CAS")
+        finally:
+            hidden_cas.rename(case.cas)
         recover("copy", cas=True, destination=target, refused=True)
         require(recover("deactivate") == inactive, "settled source was not fenced")
         retained = dump(case.db)
@@ -1107,7 +1130,6 @@ def check_passive_placed_pickle_copy(case, report, blob, policy, package):
         require(db_snapshot(crossed_db, ignore_empty_wal=True) == crossed_before,
                 "refusal changed damaged history")
 
-        hidden_cas = case.cwd / "unavailable-cas"
         case.cas.rename(hidden_cas)
         try:
             recover("validate", target, refused=True)

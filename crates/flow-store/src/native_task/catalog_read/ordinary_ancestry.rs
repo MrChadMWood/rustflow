@@ -70,8 +70,8 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let link = preview_rerun_target::read_validated_link(&tx)?;
-        // A placed graph can only have a verified input map if it has the
-        // retained built-in JSON plan (checked by ordinary_inputs::read).
+        // ordinary_inputs::read checks the retained built-in object plan for
+        // configured graphs before returning a verified input map.
         let head = preview_placement::mode(&tx)?.map(|(_, head)| head);
         require(
             (link.is_some() || head.is_some() || preview_retry::unconfigured_route(&tx)?)

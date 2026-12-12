@@ -1801,9 +1801,11 @@ to the same upstream task.
 
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
-and managed JSON results. It also covers unlinked built-in JSON with configured
-placement on both stores, including a successful accepted classified retry as
-the selected attempt or an upstream receipt. The reader verifies the retained
+and managed JSON results. It covers configured trusted pickle on SQLite,
+including the original producer and replacement consumer after exact artifact
+repair. It also covers configured built-in JSON on both stores, including a
+successful accepted classified retry as the selected attempt or an upstream
+receipt. The reader verifies the retained
 retry prefix and checks each attempt against its own historical placement
 policy, including across compatible worker replacement. A failed or
 superseded attempt cannot select the accepted result.
