@@ -392,7 +392,7 @@ R32-E, R32-S16, R32-P10 and R32-P11 bindings with
 `python3 -B tools/project.py task R32-M4-05 --tests`. These register the focused
 public check; catalog lookup doesn't execute it or qualify the source cut.
 
-#### Private designated one-shot timer handoff
+#### Installed designated one-shot timer handoff
 
 Use the adopted [schedule semantics](../architecture/r3.2/SEMANTIC-DETAILS.md#7-sensors-schedules-and-declarative-automation)
 and [durable discovery semantics](../architecture/r3.2/PROTOCOLS.md#46-discovery-cancellation-and-fair-progress):
@@ -405,9 +405,9 @@ exclusive wake custody for that trigger during the handoff, including against
 manual writers. This is trusted local provisioning, not a new ACL, DB lease,
 multi-host election, or an exemption from native active-incarnation checks.
 
-**Clock and durable owner seam.** `tools/schedule_timer_owner.py` is a
-development/private owner adapter, not a packaged timer service. Before arming
-an external one-shot timer, provision a unique mode-0700 owner directory and
+**Clock and durable owner seam.** Use `flow_sdk.schedule_timer` from the installed
+wheel in the trusted owner process. Before arming an external one-shot timer,
+provision a unique mode-0700 owner directory and
 a separate fresh mode-0700 `commands_dir` under trusted absolute paths. In the
 owner directory, durably provision the mode-0600 `designation.json` with
 `flow` (the exact absolute executable), `not_before_utc`, `not_after_utc`
@@ -423,7 +423,10 @@ sample_utc_ns)`. The callback must sample the deployment's trusted synchronized
 UTC wall clock and return fresh integer epoch nanoseconds, or `None` if health
 or continuity cannot be established. There is no default clock nor input from
 the timer payload; for example a Linux `timerfd` expiration is only a signal
-to call the adapter, not the clock sample. The owner takes one cut (floors to
+to call the adapter, not the clock sample. Run the handler from a fixed trusted
+environment with its owner path and clock provider configured independently of
+the notifier. The SDK invokes the designated `flow` with an empty environment
+and input from `/dev/null`. The owner takes one cut (floors to
 epoch seconds). An unhealthy or early sample does not launch, and a late
 sample durably expires the designation. Never backdate, resample a dispatched
 wake, or clamp to the last native cursor cut. Native preparation also refuses
@@ -445,7 +448,7 @@ No deletion, reuse, replacement, or reconstruction of those paths is allowed.
 **Native serialization.** The existing `schedule_operator` takes a
 nonblocking exclusive `flock` on the **handoff directory** during wake
 and a shared lock during resolve. This does not serialize different
-directories or consume timer opportunities. The adapter reads the live
+directories or consume timer opportunities. The native operator reads the live
 cursor, calls `schedule_wake::prepare_wake` and `CallerCommandFiles::wake`,
 which durably retain `wake.command` before the SQLite write for a page.
 `accept_daily_wake` checks the registered schedule and exact published cut
@@ -561,7 +564,7 @@ export TMPDIR="$SCRATCH/tmp" CARGO_TARGET_DIR="$SCRATCH/target"
 mkdir -m 700 "$TMPDIR"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export RF_M405_TIMER_PYTHON="$(command -v python3.13)"
-python3.13 -B -m unittest -v tools.tests.test_schedule_timer_owner
+PYTHONPATH=python python3.13 -B -m unittest -v tools.tests.test_schedule_timer_owner
 cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
   private_timer_wakes_sqlite_once_and_refuses_stale_designations -- --ignored --exact
 cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
@@ -593,12 +596,11 @@ worker claims the exact root, runs a finite pinned task and commits one native
 receipt. Reopen to verify that root cannot be claimed again and that the
 previous, missed, and deferred history remains intact.
 
-The exact-wheel variant below replaces the source shim with the installed
-console script; the timer owner is still run from source. Neither check
-qualifies power-loss recovery, deployed clock health, installed Python task
-launching from a timer, restore, PostgreSQL, or multi-host behavior. There
-is no public timer entry point, reconnect loop, automatic backlog drain,
-failover, or worker authority in the timer adapter.
+The exact-wheel variant uses both the installed SDK and installed console script
+from the same venv. The SDK handles one hint at a time; operators retain timer
+configuration, clock health, reconciliation, and worker startup. These checks
+do not qualify deployed clock health, power-loss recovery, restore, PostgreSQL,
+or multi-host behavior.
 
 **Execution integration seam.** The durable output of admission is the exact
 native root (`selected.invocation`) for the registered `CatalogTaskCut`, linked
@@ -610,7 +612,7 @@ logical run or interpret `inspect`, `resolve`, or the wake reply as a grant.
 The timer restart's fixture worker proves the shape of this seam. The
 [ordinary daily Python root route](trigger-launch-binding.md#operating-one-root)
 uses this binding for one owner-selected scalar task. The separate
-[public timer check](trigger-launch-binding.md#public-route-with-one-private-timer)
+[installed timer check](trigger-launch-binding.md#installed-timer-and-ordinary-root)
 uses the same installed schedule commands and ordinary worker.
 
 #### Exact-wheel checks for schedule restart, manual wakes, and ordered inboxes
@@ -621,8 +623,8 @@ its full commit. Use a new, empty, mode-0700 `SCRATCH` outside that checkout,
 under trusted Linux directories (for example `mktemp -d /tmp/opencode/rf-operators.XXXXXXXX`).
 Use standard CPython 3.13 with `venv` and `pip` available (3.14 is also
 supported). The offline wheel builder needs the cached locked Rust inputs.
-No PostgreSQL, MinIO, socket service, external worker, SDK import, or task
-launcher is needed. From that checkout:
+The wheel supplies the SDK. No PostgreSQL, MinIO, socket service or external
+worker is needed. From that checkout:
 
 ```sh
 set -eu
@@ -638,6 +640,7 @@ test "$#" -eq 1
 FLOW_LOCAL=$("$SCRATCH/venv/bin/python" -I - "$SOURCE" "$(git rev-parse 'HEAD^{tree}')" "$1" <<'PY'
 import hashlib, importlib.metadata, json, os, re, sys, zipfile
 from pathlib import Path
+from flow_sdk import schedule_timer
 
 source, tree, wheel = sys.argv[1:]
 assert re.fullmatch(r"[0-9a-f]{40}", source)
@@ -657,6 +660,7 @@ with zipfile.ZipFile(wheel) as archive:
     installed = binary.read_bytes()
     assert hashlib.sha256(installed).hexdigest() == pin["native_sha256"]
     assert installed == archive.read(member)
+    assert Path(schedule_timer.__file__).read_bytes() == archive.read("flow_sdk/schedule_timer.py")
 print(binary)
 PY
 )
@@ -675,7 +679,7 @@ RF_M405_INSTALLED_FLOW_LOCAL="$FLOW_LOCAL" \
   TMPDIR="$SCRATCH/inspection-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 2 -p flow-cli --test schedule_operator \
   wheel_installed_operator_inspects_exact_pending_occurrence_without_admitting_it -- --ignored --exact
-RF_M405_INSTALLED_FLOW="$FLOW" RF_M405_TIMER_PYTHON="$SCRATCH/venv/bin/python" \
+RF_M405_INSTALLED_FLOW="$FLOW" \
   TMPDIR="$SCRATCH/timer-tmp" CARGO_TARGET_DIR="$SCRATCH/test-target" \
   cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
   wheel_installed_schedule_timer_restart -- --ignored --exact
@@ -700,8 +704,10 @@ published cut. The slot is free throughout inspection; the pending request,
 cursor, database/WAL/journal bytes, and retained command bytes stay unchanged.
 
 The timer restart harness uses Linux `timerfd`, a controlled UTC clock port,
-and a separate owner process for each notification. It calls the wheel's
-`bin/flow` for the timer wake and every manual wake, inspection, and resolution.
+and a separate owner process importing the installed SDK for each notification.
+It calls the wheel's `bin/flow` for the timer wake and every manual wake,
+inspection, and resolution. Unhealthy and early observations leave the original
+designation unused.
 It verifies the missed-wake/fold history described above, that pre-dispatch
 cancellation releases the slot without draining it, and that a revoked
 day-5 designation is still refused in a new process. Cursor and command
@@ -709,7 +715,8 @@ bytes, exact pending links, and root lookup distinguish refusal from a
 silent admission. The later manual wake admits the original day-4 request;
 read-back after its discarded reply finds the same invocation. Only the
 fixture worker (not the wheel) claims, runs and completes that invocation.
-Day 5 remains pending after that completion.
+Day 5 remains pending after that completion. An otherwise due day-6 hint
+cannot advance the cursor or admit work after the deployment is deactivated.
 
 The ordered inbox harness provisions a separate SQLite database, local CAS and two
 private inbox files. It verifies ordered capture waits for the retained

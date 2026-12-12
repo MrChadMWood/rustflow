@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from tools import schedule_timer_owner as timer
+from flow_sdk import schedule_timer as timer
 
 
 class ScheduleTimerOwnerTest(unittest.TestCase):
@@ -80,7 +80,8 @@ class ScheduleTimerOwnerTest(unittest.TestCase):
         self.assertEqual(json.loads(self.profile.read_bytes())["wake"]["observed_utc"], 12)
         self.assertEqual(self.profile.stat().st_mode & 0o777, 0o600)
         self.launch.assert_called_once_with(
-            [self.flow, "schedule", "wake-once", self.profile], check=False
+            [self.flow, "schedule", "wake-once", self.profile],
+            stdin=subprocess.DEVNULL, env={}, check=False,
         )
         with self.assertRaisesRegex(timer.Refused, "spent"):
             timer.wake_on_notification(self.owner, self.fail)

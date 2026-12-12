@@ -212,11 +212,11 @@ the same logical run and receipt by looking up the prepared commit on
 read-only reopen. This is a bounded slice of R32-E, not timer or installed
 qualification.
 
-## Public route with one private timer
+## Installed timer and ordinary root
 
 `wheel_installed_timer_launches_original_daily_root_once` uses the existing
-one-shot Linux timer owner and the wheel's public `flow schedule wake-once`.
-The timer is still a source-side owner adapter. It never starts a worker.
+one-shot Linux timer with the wheel's `flow_sdk.schedule_timer` and
+`flow schedule wake-once`. The owner never starts an ordinary worker.
 The test provisioner designates the original UTC tick, computes its expected
 evaluation independently of the wake reply, and pins the binding before the
 notification. A separately invoked `flow schedule launch-task` claims only
@@ -243,7 +243,6 @@ then use its console script and interpreter:
 
 ```sh
 RF_M405_INSTALLED_FLOW="$venv/bin/flow" \
-RF_M405_TIMER_PYTHON="$venv/bin/python" \
   cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
     wheel_installed_timer_launches_original_daily_root_once -- --ignored --exact
 ```

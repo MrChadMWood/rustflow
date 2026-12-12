@@ -955,6 +955,50 @@ oldest-first. An unresolved earlier root blocks later launches
 for that schedule. If a wake reply is lost, resolve its original profile
 before starting a fresh wake.
 
+#### Wake an ordinary schedule from an external timer
+
+On Linux with SQLite, an external timer can signal a trusted local owner
+process that imports the installed `flow_sdk.schedule_timer`. Provision the
+schedule normally, then create one fresh mode-0700 owner directory and a
+separate empty mode-0700 handoff directory for the planned wake. In the owner
+directory, durably write mode-0600 `designation.json` with:
+
+- `flow`: the absolute path to the trusted wheel installation's `bin/flow`.
+- `not_before_utc`, `not_after_utc`: inclusive UTC epoch seconds for taking
+  the wake.
+- `profile`: the existing exact `wake-once` profile, including the separate
+  handoff as `commands_dir`. Preserve the target, calendar and deployment pins.
+  Keep `page_days`, `after_revision`, and `evaluation_limit` under `wake`.
+  Supply the owner's current `expected_cursor_revision` and omit `observed_utc`.
+
+Give this owner exclusive wake custody during the handoff. Bind the timer
+handler to the original directory and the deployment's trusted clock provider
+before arming the timer:
+
+```python
+from flow_sdk.schedule_timer import wake_on_notification
+
+# Both arguments are fixed by the trusted owner, independently of the timer.
+result = wake_on_notification(owner_dir, sample_utc_ns)
+```
+
+`sample_utc_ns` takes no arguments. It must sample fresh synchronized UTC
+epoch nanoseconds or return `None` when health or continuity is unknown.
+A monotonic timer expiration just calls the handler; its timestamp or expiration
+count does not enter the schedule. There is no default wall clock.
+
+The SDK takes one eligible wake and returns the `flow schedule wake-once`
+process result; the usual JSON and diagnostics go to the owner's streams.
+`Refused` means this call did not start the command. Use `revoke(owner_dir)`
+to close an unused designation; `busy` or `spent` does not confirm revocation.
+Once the SDK writes `wake.json`, keep both directories. On a lost or failed
+reply, run `flow schedule resolve "$owner_dir/wake.json"` against the original
+handoff. An inconclusive result does not authorize a retry. A stale cursor,
+inactive deployment, or overlapping root cannot be bypassed by a timer. Use
+the regular queue and `launch-task` commands for accepted ordinary work.
+For the full [handoff and recovery procedure](../development/schedule-preparation.md#installed-designated-one-shot-timer-handoff),
+including an early hint, a missed deadline and a fall fold, see schedule preparation.
+
 #### Backfill exact retained daily occurrences
 
 On the stock Linux SQLite ordinary daily route, select one to four explicit

@@ -313,17 +313,27 @@ def work():
 fn timer_shim(fixture: &Fixture) -> PathBuf {
     let flow = fixture.scratch.0.join("flow");
     // Test-only shim; equivalent schedule operands reach the real source-built
-    // native command. The separate wheel tests cover the actual public shim.
-    write_private(
-        &flow,
-        b"#!/bin/sh\n[ \"$1\" = schedule ] || exit 99\nshift\nexec \"$TIMER_TEST_NATIVE\" __daily_schedule_operator \"$@\"\n",
+    // native command. The owner starts it with an empty environment.
+    let native = env!("CARGO_BIN_EXE_flow-local").replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = schedule ] || exit 99\nshift\nexec '{native}' __daily_schedule_operator \"$@\"\n"
     );
+    write_private(&flow, script.as_bytes());
     fs::set_permissions(&flow, fs::Permissions::from_mode(0o700)).unwrap();
     flow
 }
 
 fn notify_timer(owner: &Path, cut: i64, mode: &str) -> Output {
-    let python = PathBuf::from(std::env::var_os("RF_M405_TIMER_PYTHON").unwrap());
+    // On the installed lane use the wheel's venv for both the SDK and CLI.
+    // The fixture supplies only the controlled clock implementation.
+    let (python, source) = if std::env::var_os("RF_M405_INSTALLED_FLOW").is_some() {
+        (installed_flow().with_file_name("python"), PathBuf::new())
+    } else {
+        (
+            PathBuf::from(std::env::var_os("RF_M405_TIMER_PYTHON").unwrap()),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python"),
+        )
+    };
     assert!(python.is_absolute());
     Command::new(python)
         .args(["-I", "-B", "-c"])
@@ -333,11 +343,14 @@ import os
 import sys
 import time
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from schedule_timer_owner import Refused, revoke, wake_on_notification
+if sys.argv[1]:
+    sys.path.insert(0, sys.argv[1])
+from flow_sdk import schedule_timer
+if not sys.argv[1]:
+    assert Path(schedule_timer.__file__).is_relative_to(sys.prefix)
 owner = Path(sys.argv[2])
 if sys.argv[4] == "revoke":
-    revoke(owner)
+    schedule_timer.revoke(owner)
 fd = os.timerfd_create(time.CLOCK_MONOTONIC)
 try:
     os.timerfd_settime_ns(fd, initial=1)
@@ -346,18 +359,20 @@ finally:
     os.close(fd)
 try:
     # Taken at notification handling, deliberately unrelated to the monotonic timer.
-    sys.exit(wake_on_notification(owner, lambda: int(sys.argv[3]) * 10**9 + 999).returncode)
-except Refused as exc:
+    def clock():
+        return None if sys.argv[4] == "unhealthy" else int(sys.argv[3]) * 10**9 + 999
+
+    sys.exit(schedule_timer.wake_on_notification(owner, clock).returncode)
+except schedule_timer.Refused as exc:
     sys.exit(str(exc))
 "#,
         )
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
+        .arg(source)
         .arg(owner)
         .arg(cut.to_string())
         .arg(mode)
         .current_dir(owner)
-        .env_remove("PYTHONPATH")
-        .env("TIMER_TEST_NATIVE", env!("CARGO_BIN_EXE_flow-local"))
+        .env_clear()
         .output()
         .unwrap()
 }
@@ -393,7 +408,7 @@ fn timer_refused(owner: &Path, cut: i64, mode: &str, error: &str) {
 }
 
 #[test]
-#[ignore = "requires RF_M405_INSTALLED_FLOW with the ordinary schedule commands and RF_M405_TIMER_PYTHON"]
+#[ignore = "requires RF_M405_INSTALLED_FLOW in a CPython 3.13+ Linux wheel installation"]
 fn wheel_installed_timer_launches_original_daily_root_once() {
     const KEY: &str = "schedule-tick-v1:86400";
     let flow = installed_flow();
@@ -752,7 +767,7 @@ fn timer_restart_catches_up_exact_fold_once_and_leaves_later_tick_pending() {
 }
 
 #[test]
-#[ignore = "requires RF_M405_INSTALLED_FLOW and RF_M405_TIMER_PYTHON (Linux timerfd)"]
+#[ignore = "requires RF_M405_INSTALLED_FLOW in a CPython 3.13+ Linux wheel installation"]
 fn wheel_installed_schedule_timer_restart() {
     timer_restart_journey(Some(&installed_flow()));
 }
@@ -772,7 +787,7 @@ fn timer_restart_journey(installed: Option<&Path>) {
 
     let spec = DailyCivilSpec {
         first_day: 1,
-        last_day: 5,
+        last_day: 6,
         second_of_day: LABEL as u32,
         max_lateness_seconds: 3_600,
     };
@@ -829,8 +844,16 @@ fn timer_restart_journey(installed: Option<&Path>) {
     timer_wake["expected_cursor_revision"] = json!(2);
     let (pinned, pinned_handoff) =
         designate_timer(&fixture, flow, "pinned", FOLD_LABEL, timer_wake.clone());
-    let (revoked, revoked_handoff) =
-        designate_timer(&fixture, flow, "revoked", 5 * DAY + LABEL, timer_wake);
+    let (revoked, revoked_handoff) = designate_timer(
+        &fixture,
+        flow,
+        "revoked",
+        5 * DAY + LABEL,
+        timer_wake.clone(),
+    );
+    timer_wake["expected_cursor_revision"] = json!(3);
+    let (inactive, inactive_handoff) =
+        designate_timer(&fixture, flow, "inactive", 6 * DAY + LABEL, timer_wake);
     let Fixture {
         db,
         store,
@@ -902,6 +925,15 @@ fn timer_restart_journey(installed: Option<&Path>) {
     assert!(!owner.join("wake.json").exists());
     assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
     drop(read);
+    timer_refused(&owner, FOLD_LABEL, "unhealthy", "unhealthy clock");
+    timer_refused(
+        &owner,
+        FOLD_LABEL - 1,
+        "wake",
+        "outside designated wake window",
+    );
+    assert!(!owner.join("wake.json").exists());
+    assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
 
     // A new owner process samples the later fold instant, also the inclusive
     // deadline for the earlier chosen instant. The prior root still owns
@@ -1101,6 +1133,33 @@ fn timer_restart_journey(installed: Option<&Path>) {
     assert_eq!(deferred[0].request.key, LATER);
     assert_eq!(deferred[0].request, later_page.evaluation.requests[0]);
     assert_eq!(commands(), command_bytes);
+
+    // Even a fresh designation, healthy clock and due page carry no authority
+    // to advance an inactive deployment.
+    let sixth_page = prepare(&cursor(&reopened), 6 * DAY + LABEL, 1);
+    assert_eq!(sixth_page.evaluation.requests.len(), 1);
+    reopened.deactivate().unwrap();
+    drop(reopened);
+    timer_refused(
+        &inactive,
+        6 * DAY + LABEL,
+        "wake",
+        "flow-local: DAILY_OPERATOR_ACCEPTANCE_UNCONFIRMED",
+    );
+    assert!(inactive_handoff.join("wake.command").exists());
+    assert!(!inactive_handoff.join("occurrence.command").exists());
+    let read = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert_eq!(cursor(&read).revision, 3);
+    assert!(
+        read.lookup_trigger_evaluation("daily", &sixth_page.evaluation.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        read.lookup_trigger_run("daily", &sixth_page.evaluation.requests[0].key)
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn operator_journey(binary: &Path, group: &str) {

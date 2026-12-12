@@ -1,4 +1,4 @@
-"""Private Linux schedule timer owner. The notifier supplies no wake authority."""
+"""One-shot schedule timer handoffs for a trusted local Linux SQLite owner."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _EXPIRED = "expired"
 
 
 class Refused(Exception):
-    """This call did not launch a native wake. Never recycle its designation."""
+    """This call did not launch a native wake; an earlier call may have done so."""
 
 
 def _path(value: str) -> Path:
@@ -110,9 +110,9 @@ def _check_unspent(fd: int) -> None:
         raise Refused(reason)
 
 
-def revoke(directory: Path) -> None:
+def revoke(directory: str | os.PathLike[str]) -> None:
     """Permanently refuse an unused designation. Busy is not revocation."""
-    with _owner(directory) as fd:
+    with _owner(Path(directory)) as fd:
         _check_unspent(fd)
         _read(fd, _DESIGNATION)
         _write(fd, _REVOKED, b"")
@@ -120,14 +120,17 @@ def revoke(directory: Path) -> None:
 
 
 def wake_on_notification(
-    directory: Path, sample_utc_ns: Callable[[], int | None]
+    directory: str | os.PathLike[str], sample_utc_ns: Callable[[], int | None]
 ) -> subprocess.CompletedProcess[bytes]:
     """Take one external timer hint for a fixed designation, with no timer operands.
 
     The trusted clock port returns fresh synchronized UTC nanoseconds or None
     when unhealthy (including known discontinuity). No clock fallback or retry.
-    A child failure/lost reply never makes the designation available again.
+    The CLI writes its normal output and diagnostics to the owner's streams.
+    Check its return code. After publication, even a launch error, child failure
+    or lost reply requires resolution of the original wake.json, never a retry.
     """
+    directory = Path(directory)
     with _owner(directory) as fd:
         _check_unspent(fd)
         _, raw = _read(fd, _DESIGNATION)
@@ -170,7 +173,7 @@ def wake_on_notification(
             if next(entries, None) is not None:
                 raise Refused("expected a fresh native handoff directory")
         sample = sample_utc_ns()
-        if type(sample) is not int:
+        if type(sample) is not int or not -(2**63) <= sample // 1_000_000_000 < 2**63:
             raise Refused("unhealthy clock")
         cut = sample // 1_000_000_000
         if cut > end:
@@ -194,5 +197,6 @@ def wake_on_notification(
         # Hold the owner lock through the command. Competing revocation must
         # either win before this wake or observe busy/spent, not claim rollback.
         return subprocess.run(
-            [flow, "schedule", "wake-once", directory / _PROFILE], check=False
+            [flow, "schedule", "wake-once", directory / _PROFILE],
+            stdin=subprocess.DEVNULL, env={}, check=False,
         )
