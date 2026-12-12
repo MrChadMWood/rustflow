@@ -917,7 +917,7 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
         require_placed_refusal(
             case, "pending pickle work is not settled",
             [case.flow, "recovery-deactivate", *target, "--expect-incarnation", authority["incarnation"]],
-            b"local recovery could not be confirmed",
+            b"no usable recovery-deactivate report",
         )
         require(placed_native_facts(case, postgres) == before, "pending recovery changed native evidence")
     case.bodies(consumed=False)
@@ -1010,7 +1010,7 @@ def check_passive_placed_pickle_copy(case, report, blob, policy, package):
             argv.extend(("--target-db", destination))
         if refused:
             require_placed_refusal(case, f"refuse recovery {operation}", argv,
-                                   b"local recovery could not be confirmed")
+                                   f"no usable recovery-{operation} report".encode())
             if destination is not None:
                 require(not destination.exists(), "refused recovery published a copy")
             return None
