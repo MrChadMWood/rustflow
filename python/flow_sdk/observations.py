@@ -5,7 +5,6 @@ No secret scanning, schema download, plugin or resident service is provided.
 """
 
 from contextlib import contextmanager
-import fcntl
 import hashlib
 import json
 import os
@@ -306,15 +305,15 @@ def publish_openlineage_append(directory, registration, source_locator, *,
 
 
 def _snapshot_append_source(directory_fd, name):
+    import fcntl
+
     directory = os.fstat(directory_fd)
     uid = os.geteuid()
     if directory.st_uid != uid or stat.S_IMODE(directory.st_mode) != 0o700:
         raise ValueError("UNSAFE_OBSERVATION_SOURCE")
     source_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
     with os.fdopen(source_fd, "rb") as stream:
-        before = os.fstat(source_fd)
-        if (not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
-                or before.st_mode & 0o077):
+        if not stat.S_ISREG(os.fstat(source_fd).st_mode):
             raise ValueError("UNSAFE_OBSERVATION_SOURCE")
         # Lock the pinned file, never its directory entry or a sidecar. Closing
         # this descriptor releases the lock before immutable publication.
@@ -322,6 +321,9 @@ def _snapshot_append_source(directory_fd, name):
             fcntl.flock(source_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("OBSERVATION_APPEND_BUSY") from None
+        before = os.fstat(source_fd)
+        if before.st_uid != uid or before.st_nlink != 1 or before.st_mode & 0o077:
+            raise ValueError("UNSAFE_OBSERVATION_SOURCE")
         if before.st_size > _MAX_APPEND_SOURCE_BYTES:
             raise ValueError("RESOURCE_LIMIT")
         snapshot = stream.read(before.st_size)
