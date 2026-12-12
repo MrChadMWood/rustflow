@@ -271,7 +271,7 @@ fn cooperative_end_survives_reopen_and_exactly_one_successor_uses_checkpoint() {
     let version: i32 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 85);
+    assert_eq!(version, 86);
     let first = first_store
         .claim(&source.id, &worker, MAX_LEASE_MS)
         .unwrap()
