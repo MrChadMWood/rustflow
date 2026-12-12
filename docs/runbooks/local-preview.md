@@ -1330,8 +1330,9 @@ head, then step that publication. A lost head or changed completed prefix is
 not a request to start at `None`.
 
 Each call checks a local file of at most 1 MiB and publishes up to 16 KiB of
-complete lines. Missing files, replacement, truncation of the completed
-prefix, or edits within it refuse continuation. Use a fresh registration and
+complete lines. A missing file, mismatched device/inode identity, or truncated
+or edited completed prefix refuses continuation. The owner must keep the same
+file for the generation. Use a fresh registration and
 catalog for deliberate rotation or correction. `seal=True` requires the turn
 to reach the end of the file with new complete records and no partial tail.
 
