@@ -4,9 +4,7 @@ use crate::{
     private_operator_config::read_private_config,
     schedule_operator::{orders_capture::Prepared, period_field, skip_ordinary_occurrence},
 };
-use flow_core::schedule::{
-    CivilCadence, DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission,
-};
+use flow_core::schedule::{DailyCivilSchedule, PendingScheduleOccurrence, ScheduleAdmission};
 use flow_model::{
     Error,
     identity::blob_digest,
@@ -130,7 +128,7 @@ pub(super) fn execute(mode: &OsString, args: &[OsString]) -> Result<Value, Error
     };
     let calendar = config.calendar(&mut meter)?;
     let schedule = config.schedule(&calendar, cut, &mut meter)?;
-    let hourly = schedule.cadence() == CivilCadence::Hourly;
+    let hourly = schedule.cadence().is_hourly();
     let period_field = period_field(hourly);
     let format = match (hourly, capture.is_some()) {
         (true, false) => HOURLY_FORMAT,

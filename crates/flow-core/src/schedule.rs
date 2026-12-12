@@ -53,14 +53,16 @@ pub struct DailyCivilSpec {
     pub max_lateness_seconds: u32,
 }
 
-/// Inclusive UTC epoch hours, each with one tick at the pinned second.
+/// Inclusive epoch hours on the schedule's clock axis, at the pinned second.
 #[derive(Debug, Clone, Copy)]
-pub struct HourlyUtcSpec {
+pub struct HourlySpec {
     pub first_hour: i64,
     pub last_hour: i64,
     pub second_of_hour: u32,
     pub max_lateness_seconds: u32,
 }
+
+pub type HourlyUtcSpec = HourlySpec;
 
 struct CivilRange {
     first: i64,
@@ -81,19 +83,33 @@ pub enum CivilCadence {
         day: u8,
     },
     Hourly,
+    #[serde(rename = "hourly_civil")]
+    HourlyCivil {
+        fold: HourlyFold,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HourlyFold {
+    First,
 }
 
 impl CivilCadence {
     fn schedules(self, period: i64) -> bool {
         match self {
-            Self::Daily | Self::Hourly => true,
+            Self::Daily | Self::Hourly | Self::HourlyCivil { .. } => true,
             Self::Weekly { weekday } => period.rem_euclid(7) == weekday.epoch_day_offset(),
             Self::Monthly { day } => day_of_month(period) == day,
         }
     }
 
+    pub fn is_hourly(self) -> bool {
+        matches!(self, Self::Hourly | Self::HourlyCivil { .. })
+    }
+
     fn period_width(self) -> i64 {
-        if self == Self::Hourly { HOUR } else { DAY }
+        if self.is_hourly() { HOUR } else { DAY }
     }
 }
 
@@ -118,9 +134,20 @@ pub enum TickDecision {
     NotScheduled { settled_utc: i64 },
 }
 
+impl TickDecision {
+    fn entry(self) -> (u8, i64) {
+        match self {
+            Self::CivilGap { settled_utc } => (0, settled_utc),
+            Self::MissedDeadline { due_utc } => (1, due_utc),
+            Self::Request { due_utc } => (2, due_utc),
+            Self::NotScheduled { settled_utc } => (3, settled_utc),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedSchedulePage {
-    /// UTC epoch hour for hourly schedules, otherwise civil epoch day.
+    /// Epoch hour on the schedule's clock axis, otherwise civil epoch day.
     pub first_period: i64,
     pub decisions: Vec<TickDecision>,
     pub evaluation: TriggerEvaluation,
@@ -230,7 +257,7 @@ impl<'a> DailyCivilSchedule<'a> {
         limits: Limits,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        if cadence == CivilCadence::Hourly {
+        if cadence.is_hourly() {
             return Err(Error("INVALID_DAILY_SCHEDULE"));
         }
         Self::with_range(
@@ -257,6 +284,29 @@ impl<'a> DailyCivilSchedule<'a> {
         limits: Limits,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
+        Self::with_hourly_cadence(
+            trigger,
+            spec,
+            CivilCadence::Hourly,
+            calendar,
+            target,
+            limits,
+            charge,
+        )
+    }
+
+    pub fn with_hourly_cadence(
+        trigger: &'a str,
+        spec: HourlySpec,
+        cadence: CivilCadence,
+        calendar: &'a PinnedCalendar,
+        target: &CatalogTaskCut,
+        limits: Limits,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        if !cadence.is_hourly() {
+            return Err(Error("INVALID_HOURLY_SCHEDULE"));
+        }
         Self::with_range(
             trigger,
             CivilRange {
@@ -265,7 +315,7 @@ impl<'a> DailyCivilSchedule<'a> {
                 second: spec.second_of_hour,
                 max_lateness_seconds: spec.max_lateness_seconds,
             },
-            CivilCadence::Hourly,
+            cadence,
             calendar,
             target,
             limits,
@@ -282,7 +332,7 @@ impl<'a> DailyCivilSchedule<'a> {
         limits: Limits,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let hourly = cadence == CivilCadence::Hourly;
+        let hourly = cadence.is_hourly();
         let width = cadence.period_width();
         if !valid_key(trigger) || i64::from(range.second) >= width {
             if hourly {
@@ -293,10 +343,8 @@ impl<'a> DailyCivilSchedule<'a> {
         if matches!(cadence, CivilCadence::Monthly { day } if !(1..=31).contains(&day)) {
             return Err(Error("INVALID_MONTHLY_SCHEDULE_DAY"));
         }
-        // A typical DST jump is already an hour. Its conservative gap
-        // settlement can tie a real tick in the next slot, which the cursor
-        // cannot represent. A zero-offset season does not qualify as UTC.
-        if hourly && !calendar.is_fixed_utc() {
+        // A zero-offset season does not qualify as UTC.
+        if cadence == CivilCadence::Hourly && !calendar.is_fixed_utc() {
             return Err(Error("HOURLY_SCHEDULE_REQUIRES_UTC"));
         }
         let preceding = range
@@ -321,10 +369,13 @@ impl<'a> DailyCivilSchedule<'a> {
             min_offset = min_offset.min(interval.offset_seconds);
             max_offset = max_offset.max(interval.offset_seconds);
         }
-        // All instants (or a gap's settlement bound) for one period must
-        // precede those for the next.
-        if calendar.intervals().is_empty() || i64::from(max_offset) - i64::from(min_offset) >= width
-        {
+        // One slot's latest possible instant must be no later than the next
+        // slot's earliest. Only hourly civil admits equality: two real labels
+        // cannot resolve to one UTC instant, and a later gap uses the latest
+        // bound of its own slot. So only a gap followed by a real tick can tie.
+        let civil_hourly = matches!(cadence, CivilCadence::HourlyCivil { .. });
+        let span = i64::from(max_offset) - i64::from(min_offset);
+        if calendar.intervals().is_empty() || span > width || (span == width && !civil_hourly) {
             return Err(Error("UNSUPPORTED_SCHEDULE_OFFSET_SPAN"));
         }
 
@@ -341,6 +392,9 @@ impl<'a> DailyCivilSchedule<'a> {
             ),
             CivilCadence::Monthly { day } => format!("rustflow/monthly-civil-schedule/v1\0{day}"),
             CivilCadence::Hourly => "rustflow/hourly-utc-schedule/v1".into(),
+            CivilCadence::HourlyCivil {
+                fold: HourlyFold::First,
+            } => "rustflow/hourly-civil-schedule/v1\0first".into(),
         };
         let descriptor = format!(
             "{domain}\0{trigger}\0{}\0{target_digest}\0{}\0{}\0{}\0{}",
@@ -396,7 +450,7 @@ impl<'a> DailyCivilSchedule<'a> {
         Ok(self.request(local, *candidates.first().ok_or(invalid)?))
     }
 
-    /// Read the civil epoch day or UTC epoch hour from a canonical request key.
+    /// Read the epoch day or hour on the schedule's clock from a canonical key.
     /// A key alone proves neither eligibility nor acceptance.
     pub fn occurrence_period(&self, key: &str) -> Result<i64, Error> {
         let invalid = Error("INVALID_SCHEDULE_OCCURRENCE");
@@ -538,7 +592,7 @@ impl<'a> DailyCivilSchedule<'a> {
     }
 
     fn require_day_period(&self) -> Result<(), Error> {
-        if self.cadence == CivilCadence::Hourly {
+        if self.cadence.is_hourly() {
             return Err(Error("INVALID_SCHEDULE_OCCURRENCE"));
         }
         Ok(())
@@ -593,6 +647,42 @@ impl<'a> DailyCivilSchedule<'a> {
         Ok(page.evaluation == *evaluation)
     }
 
+    /// Derive the entry from the pinned clock label and a wake cut. Both page
+    /// creation and civil-hour resume use this exact decision.
+    fn period_decision(
+        &self,
+        period: i64,
+        observed_utc: i64,
+        charge: &mut impl FnMut(usize) -> Result<(), Error>,
+    ) -> Result<(i64, TickDecision), Error> {
+        let local = self.local_seconds(period)?;
+        let scheduled = self.cadence.schedules(period);
+        let decision = if scheduled
+            // UTC candidates are ascending: retain exactly the earliest fold.
+            && let Some(due_utc) = self.calendar.resolve_local(local, charge)?.first().copied()
+        {
+            if i128::from(observed_utc) - i128::from(due_utc)
+                > i128::from(self.range.max_lateness_seconds)
+            {
+                TickDecision::MissedDeadline { due_utc }
+            } else {
+                TickDecision::Request { due_utc }
+            }
+        } else {
+            // Settle a missing label when every offset would put it at/before
+            // the cut. An off-cadence day uses the same bound.
+            let settled_utc = local
+                .checked_sub(self.min_offset)
+                .ok_or(Error("INVALID_SCHEDULE_RANGE"))?;
+            if scheduled {
+                TickDecision::CivilGap { settled_utc }
+            } else {
+                TickDecision::NotScheduled { settled_utc }
+            }
+        };
+        Ok((local, decision))
+    }
+
     fn prepare_page(
         &self,
         revision: i64,
@@ -612,53 +702,17 @@ impl<'a> DailyCivilSchedule<'a> {
         next_cursor.extend_from_slice(&observed_utc.to_be_bytes());
         next_cursor.extend_from_slice(&first_period.to_be_bytes());
         for period in (first_period..=self.range.last).take(page_periods) {
-            let local = self.local_seconds(period)?;
-            let scheduled = self.cadence.schedules(period);
-            let due_utc = if scheduled {
-                // The calendar returns every UTC candidate in ascending order.
-                // This schedule's explicit fold rule chooses the first only.
-                self.calendar.resolve_local(local, charge)?.first().copied()
-            } else {
-                None
-            };
-            let eligible_at_utc = match due_utc {
-                Some(due) => due,
-                // A gap or off-cadence day has no occurrence. Settle the day
-                // when every offset puts its local label at/before the cut.
-                None => local
-                    .checked_sub(self.min_offset)
-                    .ok_or(Error("INVALID_SCHEDULE_RANGE"))?,
-            };
+            let (local, decision) = self.period_decision(period, observed_utc, charge)?;
+            let (tag, eligible_at_utc) = decision.entry();
             if eligible_at_utc > observed_utc {
                 if decisions.is_empty() {
                     return Ok(ScheduleWake::NotDue { eligible_at_utc });
                 }
                 break;
             }
-            let (tag, decision) = match due_utc {
-                None if !scheduled => (
-                    3,
-                    TickDecision::NotScheduled {
-                        settled_utc: eligible_at_utc,
-                    },
-                ),
-                None => (
-                    0,
-                    TickDecision::CivilGap {
-                        settled_utc: eligible_at_utc,
-                    },
-                ),
-                Some(due_utc)
-                    if i128::from(observed_utc) - i128::from(due_utc)
-                        > i128::from(self.range.max_lateness_seconds) =>
-                {
-                    (1, TickDecision::MissedDeadline { due_utc })
-                }
-                Some(due_utc) => {
-                    requests.push(self.request(local, due_utc));
-                    (2, TickDecision::Request { due_utc })
-                }
-            };
+            if let TickDecision::Request { due_utc } = decision {
+                requests.push(self.request(local, due_utc));
+            }
             decisions.push(decision);
             next_cursor.push(tag);
             next_cursor.extend_from_slice(&eligible_at_utc.to_be_bytes());
@@ -712,24 +766,34 @@ impl<'a> DailyCivilSchedule<'a> {
         }
         let (accepted_cut, start, entries) = self.page_fields(&cursor.value)?;
         charge(cursor.value.len() - CURSOR.len())?;
+        let civil_hourly = matches!(self.cadence, CivilCadence::HourlyCivil { .. });
         let mut prior = None;
         for (index, entry) in entries.iter().enumerate() {
+            let tag = entry[0];
             let instant = read_i64(&entry[1..]);
             let late = i128::from(accepted_cut) - i128::from(instant)
                 > i128::from(self.range.max_lateness_seconds);
             let period = start + index as i64;
-            let valid_tag = if self.cadence == CivilCadence::Hourly {
+            let valid_tag = if civil_hourly {
+                let (_, decision) = self.period_decision(period, accepted_cut, charge)?;
+                (tag, instant) == decision.entry()
+            } else if self.cadence == CivilCadence::Hourly {
                 instant == self.local_seconds(period)?
-                    && matches!((entry[0], late), (1, true) | (2, false))
+                    && matches!((tag, late), (1, true) | (2, false))
             } else if self.cadence.schedules(period) {
-                matches!((entry[0], late), (0, _) | (1, true) | (2, false))
+                matches!((tag, late), (0, _) | (1, true) | (2, false))
             } else {
-                entry[0] == 3
+                tag == 3
             };
-            if !valid_tag || instant > accepted_cut || prior.is_some_and(|p| instant <= p) {
+            let out_of_order = prior.is_some_and(|(previous, previous_tag)| {
+                instant < previous
+                    || (instant == previous
+                        && !(civil_hourly && previous_tag == 0 && matches!(tag, 1 | 2)))
+            });
+            if !valid_tag || instant > accepted_cut || out_of_order {
                 return Err(invalid);
             }
-            prior = Some(instant);
+            prior = Some((instant, tag));
         }
         if observed_utc < accepted_cut {
             return Err(Error("SCHEDULE_WAKE_REGRESSED"));

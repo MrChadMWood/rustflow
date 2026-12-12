@@ -1179,6 +1179,32 @@ a lost reply. Admission still waits for earlier pending work on that
 trigger and for the previously admitted root to settle. Hourly is a
 finite manual Linux SQLite ordinary-root route.
 
+#### Schedule an ordinary SQLite task by civil hour
+
+Use the same hourly profile and commands, with
+`"cadence": {"kind":"hourly_civil","fold":"first"}` and pinned TZif bytes
+covering the entire local range. For example, with `America/Havana` TZif
+bytes and a proven 2024 horizon, `first_hour: 475007` and `last_hour: 475010`
+select March 9 at 23:00 through March 10 at 02:00 on the local clock.
+Compute these hour selectors by counting from the nominal local label
+1970-01-01 00:00, without converting the selected labels to UTC. The
+`hour` fields in `pending`, `inspect-hour`, and backfill refer to these
+same local selectors; `observed_utc` and `due_utc` are UTC epoch seconds.
+
+The explicit `first` policy queues only the earliest UTC instant for a
+repeated label. The later instant never starts a second request or resets
+the deadline. A missing label is recorded as `civil_gap` without a
+request. Its conservative settlement is the label's local epoch second
+minus the minimum offset in the pinned horizon. A gap can settle at the
+same UTC second that the next real tick becomes due; the two decisions
+are retained in local hour order. Only the real tick can be launched,
+skipped, or selected for backfill.
+
+The offset spread inside the pinned horizon may be at most one hour.
+Keep the same TZif bytes, horizon, cadence, fold policy, and target pins
+for stopped inspection and replay. The route uses the same manual Linux
+SQLite ordinary queue and 16-hour range limit as UTC hourly schedules.
+
 #### Backfill one exact stock orders capture
 
 The same selection commands also support one retained request from a

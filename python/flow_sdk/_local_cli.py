@@ -715,7 +715,7 @@ def main(argv=None):
         ("wake-once", "evaluate one bounded page and attempt at most one admission"),
         ("inspect", "read an exact retained evaluation/request and its target"),
         ("inspect-day", "read one civil day's decision from an exact ordinary schedule evaluation"),
-        ("inspect-hour", "read one UTC hour's decision from an exact ordinary schedule evaluation"),
+        ("inspect-hour", "read one hour's decision on the pinned schedule clock"),
         ("pending", "page through retained queued ordinary occurrences"),
         ("skip-task", "permanently skip one queued ordinary occurrence"),
         ("resolve", "read exact results from the original handoff"),

@@ -2,6 +2,10 @@ use super::*;
 
 const HOUR: i64 = 3600;
 const TRIGGER: &str = "hourly-utc";
+const HAVANA: &[u8] =
+    include_bytes!("../../../../tests/fixtures/calendar/monthly/America_Havana.tzif");
+const SPRING: i64 = 19_792 * 24; // 2024-03-10 00:00 local, absent.
+const AUTUMN: i64 = 20_030 * 24; // 2024-11-03 00:00 local, repeated.
 
 fn profile(owner: &Operator) -> Value {
     let mut profile = owner.base.clone();
@@ -22,6 +26,18 @@ fn with_wake(mut profile: Value, observed_hour: i64, revision: Option<i64>) -> V
         "observed_utc":observed_hour * HOUR + 90, "page_hours":2, "after_revision":0,
         "evaluation_limit":5, "expected_cursor_revision":revision,
     });
+    profile
+}
+
+fn civil_profile(owner: &Operator, midnight: i64, last: i64) -> Value {
+    let mut profile = profile(owner);
+    profile["trigger"] = json!("hourly-havana");
+    profile["cadence"] = json!({"kind":"hourly_civil","fold":"first"});
+    profile["tzif"] = json!(HAVANA);
+    profile["horizon_start_utc"] = json!(1_704_067_200);
+    profile["horizon_end_utc"] = json!(1_735_689_600);
+    profile["first_hour"] = json!(midnight - 1);
+    profile["last_hour"] = json!(last);
     profile
 }
 
@@ -289,8 +305,6 @@ fn wheel_installed_ordinary_hourly_drains_original_pinned_occurrences() {
 #[test]
 #[ignore = "requires RF_M405_INSTALLED_FLOW with the fixed UTC hourly boundary"]
 fn wheel_installed_ordinary_hourly_refuses_dst_calendar_before_acceptance() {
-    const HAVANA: &[u8] =
-        include_bytes!("../../../../tests/fixtures/calendar/monthly/America_Havana.tzif");
     let owner = Operator::new();
     let profile = profile(&owner);
     let cut = owner.provision(&owner.profile("hourly-provision-utc", profile.clone()));
@@ -314,4 +328,195 @@ fn wheel_installed_ordinary_hourly_refuses_dst_calendar_before_acceptance() {
     }
     assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap().revision, 0);
     assert!(!owner.scratch.0.join("entered").exists());
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock civil hourly ordinary schedules"]
+fn wheel_installed_ordinary_hourly_civil_gap_tie_restarts_and_drains_original_queue() {
+    let owner = Operator::new();
+    let profile = civil_profile(&owner, SPRING, SPRING + 2);
+    let cut = owner.provision(&owner.profile("spring-provision", profile.clone()));
+    let stopped = owner.pinned_profile("spring-stopped", profile.clone(), &cut);
+    let mut first = with_wake(profile.clone(), SPRING + 5, Some(0));
+    first["wake"]["page_hours"] = json!(3);
+    let first = owner.pinned_profile("spring-first", first, &cut);
+    let second = owner.pinned_profile(
+        "spring-second",
+        with_wake(profile.clone(), SPRING + 6, Some(1)),
+        &cut,
+    );
+    let offline = ["plan.json", "inputs.json"].map(|name| {
+        let path = owner.scratch.0.join(name);
+        let away = path.with_extension("offline");
+        fs::rename(&path, &away).unwrap();
+        (path, away)
+    });
+    owner.discard_reply("wake-once", &first, &["--evaluate-only"]);
+    let accepted = owner.call("resolve", &first, &[]);
+    assert_eq!(accepted["acceptance"]["status"], "retained");
+    let first_id = accepted["acceptance"]["result"]["id"].as_str().unwrap();
+
+    // A fresh process resumes the page containing equal UTC timestamps.
+    let evaluated = owner.call("wake-once", &second, &["--evaluate-only"]);
+    let second_id = evaluated["evaluation"]["id"].as_str().unwrap();
+    let inspect = |hour: i64| {
+        owner.call("inspect-hour", &stopped, &[first_id, &hour.to_string()])["result"]["decision"]
+            .clone()
+    };
+    let settled = (SPRING + 5) * HOUR + 90;
+    assert_eq!(
+        inspect(SPRING),
+        json!({"kind":"civil_gap","settled_utc":settled})
+    );
+    assert_eq!(
+        inspect(SPRING + 1),
+        json!({"kind":"occurrence","due_utc":settled,"request_key":key(SPRING+1),"invocation":null})
+    );
+    assert_eq!(
+        owner.call("pending", &stopped, &[])["occurrences"],
+        json!([
+            {"evaluation_id":first_id,"request_key":key(SPRING-1),"hour":SPRING-1},
+            {"evaluation_id":first_id,"request_key":key(SPRING+1),"hour":SPRING+1},
+            {"evaluation_id":second_id,"request_key":key(SPRING+2),"hour":SPRING+2},
+        ])
+    );
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-select",
+        &stopped,
+        &[&format!("{first_id}:{SPRING}")],
+        false,
+    );
+    let (selection, sealed) = owner.select(&stopped, &[&format!("{first_id}:{}", SPRING + 1)]);
+    let path = selection.to_str().unwrap();
+    let pin = sealed["pin"].as_str().unwrap();
+    assert_eq!(
+        sealed["selection"]["members"],
+        json!([{"evaluation_id":first_id,"request_key":key(SPRING+1),"hour":SPRING+1,"due_utc":settled}])
+    );
+    let mut changed = profile;
+    changed["horizon_start_utc"] = json!(1_704_070_800);
+    let changed = owner.pinned_profile("spring-changed-horizon", changed, &cut);
+    run(
+        &owner.flow,
+        "schedule",
+        "backfill-inspect",
+        &changed,
+        &[path, pin],
+        false,
+    );
+
+    for (path, away) in &offline {
+        fs::rename(away, path).unwrap();
+    }
+    let later_hour = (SPRING + 1).to_string();
+    let launch = [path, pin, &later_hour];
+    assert_eq!(
+        owner.call("backfill-launch", &stopped, &launch),
+        json!({"status":"waiting","invocation":null})
+    );
+    let oldest = key(SPRING - 1);
+    let skip = [
+        first_id,
+        &oldest,
+        "--reason",
+        "Owner skipped prior civil hour",
+    ];
+    owner.discard_reply("skip-task", &stopped, &skip);
+    assert_eq!(owner.call("skip-task", &stopped, &skip)["reason"], skip[3]);
+    owner.discard_reply("backfill-launch", &stopped, &launch);
+    for (path, away) in &offline {
+        fs::rename(path, away).unwrap();
+    }
+    let replay = owner.call("backfill-launch", &stopped, &launch);
+    assert_eq!(replay["status"], "accepted");
+    assert_eq!(replay["returned"], false);
+    let progress = owner.call("backfill-inspect", &stopped, &[path, pin]);
+    assert_eq!(progress["selection"], sealed["selection"]);
+    assert_eq!(progress["progress"][0]["execution"], replay);
+    let store = owner.read();
+    for hour in [SPRING - 1, SPRING] {
+        assert!(
+            store
+                .lookup_trigger_run("hourly-havana", &key(hour))
+                .unwrap()
+                .is_none()
+        );
+    }
+    let admitted = store
+        .lookup_trigger_run("hourly-havana", &key(SPRING + 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        replay["receipt"]["completion"]["fence"]["invocation"]["run"],
+        admitted.id
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n"
+    );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock civil hourly ordinary schedules"]
+fn wheel_installed_ordinary_hourly_civil_fold_retains_only_the_first_instant() {
+    let owner = Operator::new();
+    let mut profile = civil_profile(&owner, AUTUMN, AUTUMN + 1);
+    profile["first_hour"] = json!(AUTUMN);
+    let cut = owner.provision(&owner.profile("autumn-provision", profile.clone()));
+    let read = owner.pinned_profile("autumn-read", profile.clone(), &cut);
+    let first = owner.pinned_profile(
+        "autumn-first",
+        with_wake(profile.clone(), AUTUMN + 4, Some(0)),
+        &cut,
+    );
+    let folded = owner.call("wake-once", &first, &["--evaluate-only"]);
+    let fold_id = folded["evaluation"]["id"].as_str().unwrap();
+    let due_utc = (AUTUMN + 4) * HOUR + 90;
+    let hour = AUTUMN.to_string();
+    assert_eq!(
+        owner.call("inspect-hour", &read, &[fold_id, &hour])["result"]["decision"],
+        json!({"kind":"occurrence","due_utc":due_utc,"request_key":key(AUTUMN),"invocation":null})
+    );
+    let repeated = owner.pinned_profile(
+        "autumn-repeated",
+        with_wake(profile.clone(), AUTUMN + 5, Some(1)),
+        &cut,
+    );
+    assert_eq!(
+        owner.call("wake-once", &repeated, &["--evaluate-only"])["status"],
+        "no_candidate"
+    );
+    assert_eq!(
+        owner
+            .read()
+            .trigger_cursor("hourly-havana")
+            .unwrap()
+            .revision,
+        1
+    );
+    let mut missing_policy = profile.clone();
+    missing_policy["cadence"] = json!({"kind":"hourly_civil"});
+    let invalid = owner.pinned_profile("autumn-no-policy", missing_policy, &cut);
+    run(&owner.flow, "schedule", "pending", &invalid, &[], false);
+
+    let next = owner.pinned_profile("autumn-next", with_wake(profile, AUTUMN + 6, Some(1)), &cut);
+    owner.discard_reply("wake-once", &next, &[]);
+    let admission = owner.admission(&next);
+    assert_eq!(admission["status"], "retained");
+    assert_eq!(admission["result"]["evaluation_id"], fold_id);
+    let occurrence = key(AUTUMN);
+    assert_eq!(admission["result"]["request_key"], occurrence);
+    owner.discard_reply("launch-task", &next, &[fold_id, &occurrence]);
+    let receipt = owner.call("resolve-task", &next, &[fold_id, &occurrence]);
+    assert_eq!(receipt["status"], "accepted");
+    assert_eq!(
+        receipt["receipt"]["completion"]["fence"]["invocation"],
+        admission["result"]["invocation"]
+    );
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n"
+    );
 }

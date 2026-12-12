@@ -1,7 +1,7 @@
 //! Shared parser for the owner-private v1 schedule profile.
 use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_core::schedule::{
-    CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlyUtcSpec,
+    CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlySpec,
     MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
 };
 use flow_model::{
@@ -168,7 +168,7 @@ impl Config {
     }
 
     pub(super) fn hourly(&self) -> bool {
-        self.cadence == CivilCadence::Hourly
+        self.cadence.is_hourly()
     }
 
     fn range(&self) -> Result<(i64, i64, u32), Error> {
@@ -263,14 +263,15 @@ impl Config {
         };
         let (first, last, second) = self.range()?;
         let schedule = if self.hourly() {
-            DailyCivilSchedule::hourly_utc(
+            DailyCivilSchedule::with_hourly_cadence(
                 &self.trigger,
-                HourlyUtcSpec {
+                HourlySpec {
                     first_hour: first,
                     last_hour: last,
                     second_of_hour: second,
                     max_lateness_seconds: self.max_lateness_seconds,
                 },
+                self.cadence,
                 calendar,
                 &target,
                 LIMITS,

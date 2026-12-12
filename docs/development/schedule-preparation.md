@@ -35,16 +35,24 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_monthly -- --ignored
 ```
 
-The [ordinary hourly UTC slice](../runbooks/local-preview.md#schedule-an-ordinary-sqlite-task-hourly-in-utc)
-uses the same cursor, retained evaluation and native admission. Its pin uses
-the distinct `rustflow/hourly-utc-schedule/v1` domain; the period encoded in its
-cursor is an epoch hour instead of an epoch day. Hourly requires pinned
-zero-offset rules, even outside the selected horizon. In a typical spring
-gap the conservative settlement of a nonexistent label can tie the next
-hour's real tick; the existing cursor requires strictly increasing settlement
-times. With UTC the labels, UTC instants and chronological admission order
-agree. The installed fixture checks bounded pages, deadline equality, original
-pins through lost replies, oldest-first launch, and refusal of a DST calendar:
+The [UTC hourly route](../runbooks/local-preview.md#schedule-an-ordinary-sqlite-task-hourly-in-utc)
+retains the `rustflow/hourly-utc-schedule/v1` pin domain and requires pinned
+zero-offset rules even outside the selected horizon. The
+[civil hourly route](../runbooks/local-preview.md#schedule-an-ordinary-sqlite-task-by-civil-hour)
+uses a separate versioned pin domain binding the explicit `first` fold policy.
+It reuses the page encoding: a header identifies the first civil epoch hour,
+and the position of each decision identifies the following hour. With at most
+one hour between pinned offsets, successive decision instants cannot decrease.
+Equality is possible only for a gap's settlement followed by a real tick.
+Civil-hour resume recomputes every retained entry's exact tag and UTC instant at
+the recorded wake cut and only accepts a tie of that form. Strict timestamp
+ordering continues to apply to UTC and day-based pages.
+
+The installed checks retain UTC deadline equality and original admission
+through lost replies, then cover the pinned Havana spring gap/tick tie and
+autumn fold. The civil tests reopen the original queue, refuse selection of
+the gap, and recover the same skip and native admission/receipt through
+fresh CLI processes:
 
 ```sh
 RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
@@ -53,14 +61,14 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
 
 `flow_core::schedule::DailyCivilSchedule` prepares native trigger evidence for
 one immutable civil schedule and one exact target cut. The internal
-caller supplies the trigger key, full finite local date range, local second of
-day, cadence, `PinnedCalendar`, `CatalogTaskCut`, observed UTC cut, and inherited work
+caller supplies the trigger key, finite day or hour range, second within the
+period, cadence, `PinnedCalendar`, `CatalogTaskCut`, observed UTC cut, and inherited work
 meter. It must authenticate these inputs and supply the **live** native trigger
 cursor; preparation does not discover definitions, verify clocks or authorize
 activation. The whole range must fit in the pinned calendar's proven local
 horizon. There is no host timezone lookup or extrapolation by the planner.
 
-- **Occurrence:** one local clock label per matching civil day. Native identity is deployment
+- **Occurrence:** one clock label per matching civil day or hour. Native identity is deployment
   namespace, trigger key, and `schedule-tick-v1:<local epoch second>`. Neither a
   wake nor a cursor revision is part of that identity. When the pinned calendar
   reports multiple UTC candidates, take the earliest and ignore all later
