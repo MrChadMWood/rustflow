@@ -49,6 +49,16 @@ workers actually committed outcomes, without inferring simultaneous execution
 from shared assignment. The two workers still run on one host; this does not
 measure a shared deployment or tail latency.
 
+Add `--trace-task-bodies` to an installed JSON run to separate wall-clock
+intervals before the first body, with one or more bodies active, between
+bodies with none active, and after the last body. Each span is joined to an
+accepted native attempt and worker slot. Overlapping bodies count once in the
+wall time, not once per worker. The trace adds a per-task write after the
+recorded body ends. The intervals include several kinds of work: pre-body time
+can include CLI startup, admission, spawn and input decoding; gaps can include
+acceptance and dispatch; the final interval can include encoding, commit and
+teardown. They do not isolate those costs or measure steady-state worker reuse.
+
 ### Recorded local JSON worker comparison
 
 The `9b9b2ffe` driver ran the exact maintained `a41b75f3` CPython 3.14.7 wheel
