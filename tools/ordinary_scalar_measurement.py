@@ -274,7 +274,7 @@ def fixed_workload(body_ms, json_objects, width=1, *, trace_task_bodies=False):
     if not json_objects:
         return DAG.format(seconds=body_ms / 1000).encode(), None, EXPECTED
     graph = schedule(SimpleNamespace(
-        seed=32, depth=2, width=width, fan_in=width,
+        seed=32, depth=2, width=width, fan_in=min(width, 8),
         sleep_min_ms=body_ms, sleep_max_ms=body_ms,
         payload_min=4096, payload_max=16384,
     ))
@@ -283,7 +283,7 @@ def fixed_workload(body_ms, json_objects, width=1, *, trace_task_bodies=False):
 
 
 def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False,
-            compare_worker_counts=False, trace_task_bodies=False):
+            compare_worker_counts=False, trace_task_bodies=False, json_width=None):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
@@ -300,8 +300,10 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
     loads = {"before_setup": os.getloadavg()}
     require(not compare_worker_counts or json_objects, "worker comparison requires the JSON fan-out DAG")
     require(not trace_task_bodies or json_objects, "task body tracing requires --json-objects")
+    require(json_width is None or json_objects and 1 <= json_width <= 16,
+            "JSON width requires --json-objects and 1–16 tasks per layer")
     worker_counts = (1, 2) if compare_worker_counts else (1,)
-    width = 2 if compare_worker_counts else 1
+    width = json_width if json_width is not None else (2 if compare_worker_counts else 1)
     workloads = {
         ms: fixed_workload(ms, json_objects, width, trace_task_bodies=trace_task_bodies)
         for ms in BODY_MS
@@ -382,7 +384,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             "sqlite_format": sqlite_format,
             "dag_sha256": {ms: sha(plan[0]) for ms, plan in workloads.items()},
             "expected": workloads[BODY_MS[0]][2],
-            **({"graph_by_body_ms": {ms: plan[1] for ms, plan in workloads.items()}}
+            **({"json_width": width, "graph_by_body_ms": {ms: plan[1] for ms, plan in workloads.items()}}
                if json_objects else {}),
         },
         "startup_samples": probes, "samples": samples, "summary": summaries(samples, worker_counts),
@@ -400,6 +402,8 @@ def main():
                         help="measure the same built-in JSON handoff on both local backends")
     parser.add_argument("--compare-worker-counts", action="store_true",
                         help="with --json-objects, pair one and two workers on the same fan-out DAG")
+    parser.add_argument("--json-width", type=int, metavar="TASKS_PER_LAYER",
+                        help="override the default width of the three-layer JSON DAG (1–16)")
     parser.add_argument("--trace-task-bodies", action="store_true",
                         help="with --json-objects, measure wall time around validated task body spans")
     args = parser.parse_args()
@@ -409,7 +413,7 @@ def main():
             wheel_sha256=args.wheel_sha256, source_commit=args.source_commit,
             sqlite_format=args.sqlite_format, json_objects=args.json_objects,
             compare_worker_counts=args.compare_worker_counts,
-            trace_task_bodies=args.trace_task_bodies,
+            trace_task_bodies=args.trace_task_bodies, json_width=args.json_width,
         )
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar measurement: {error}\n")

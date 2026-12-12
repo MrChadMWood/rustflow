@@ -46,8 +46,12 @@ the same six-task fan-out/fan-in DAG at each configured body duration, with
 the same JSON payloads and database durability. The driver alternates worker
 count and backend order. It reports the configured worker count and how many
 workers actually committed outcomes, without inferring simultaneous execution
-from shared assignment. The two workers still run on one host; this does not
-measure a shared deployment or tail latency.
+from shared assignment. Add `--json-width 8` to measure a 24-task graph with
+eight tasks per layer and eight inputs per non-root task. Above eight tasks
+per layer, each non-root task still uses at most eight inputs. Compare
+worker counts within each width: changing the width can also change the
+dependency count. The two workers still run on one host; this does not measure a shared
+deployment or tail latency.
 
 Add `--trace-task-bodies` to an installed JSON run to separate wall-clock
 intervals before the first body, with one or more bodies active, between
