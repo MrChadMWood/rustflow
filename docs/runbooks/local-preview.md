@@ -995,9 +995,10 @@ Once the SDK writes `wake.json`, keep both directories. On a lost or failed
 reply, run `flow schedule resolve "$owner_dir/wake.json"` against the original
 handoff. An inconclusive result does not authorize a retry. A stale cursor,
 inactive deployment, or overlapping root cannot be bypassed by a timer. Use
-the regular queue and `launch-task` commands for accepted ordinary work.
-For the full [handoff and recovery procedure](../development/schedule-preparation.md#installed-designated-one-shot-timer-handoff),
-including an early hint, a missed deadline and a fall fold, see schedule preparation.
+the regular queue and `launch-task` commands for accepted ordinary work. An
+early or unhealthy observation leaves the designation unused; an observation
+past its window permanently expires it. A pinned timer with no due page
+does not drain an existing backlog.
 
 #### Backfill exact retained daily occurrences
 
