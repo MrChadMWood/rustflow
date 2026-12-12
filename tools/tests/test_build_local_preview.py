@@ -134,6 +134,7 @@ class LocalPreviewPackage(unittest.TestCase):
             "python/flow_sdk/_local_repair.py": "fixture = 'repair'\n",
             "python/flow_sdk/_local_object.py": "fixture = 'object'\n",
             "python/flow_sdk/observations.py": "fixture = 'observations'\n",
+            "python/flow_sdk/schedule_timer.py": "fixture = 'schedule timer'\n",
             "python/flow_sdk/_local_cli.py": (
                 "import subprocess\nfrom pathlib import Path\n"
                 "def main():\n    return subprocess.call([Path(__file__).parent / '_bin/flow-local'])\n"
@@ -228,6 +229,8 @@ class LocalPreviewPackage(unittest.TestCase):
         self.assertTrue(native.is_relative_to(run_dir / "env"))
         self.assertTrue(native.stat().st_mode & stat.S_IXUSR)
         self.assertEqual(run(run_dir / "env/bin/flow").strip(), "fixture native")
+        self.assertEqual(run(python, "-I", "-c", "from flow_sdk import schedule_timer; "
+                             "print(schedule_timer.fixture)").strip(), "schedule timer")
 
     def test_explicit_cli_selection_and_offline_requirement(self):
         out = self.root / "output"
@@ -255,6 +258,7 @@ class LocalPreviewPackage(unittest.TestCase):
         normal = (
             "local.py", "local_config.py", "_local_cli.py", "_local_worker.py",
             "_local_repair.py", "_local_object.py", "_local_deferral_worker.py", "observations.py",
+            "schedule_timer.py",
         )
         native = "flow_sdk/_bin/flow-local"
         manifest = '[package]\nname = "flow-cli"\nversion = "0.0.1-alpha.1"\n'
