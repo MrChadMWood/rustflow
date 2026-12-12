@@ -8,6 +8,40 @@ const HEADER: &str = "schema_version: 1\ndag_id: sample\nproducers:\n";
 const SEED: &str = "  seed: {callable: tasks.seed}\n";
 
 #[test]
+fn projects_stock_named_slots_with_distinct_limits_and_selected_input() {
+    let source = format!(
+        "{HEADER}  seed:\n    callable: tasks.seed\n    outputs:\n      left: {{codec: {{id: json, max_bytes: 8}}}}\n      right: {{codec: {{id: json, version: 1, max_bytes: 48}}}}\n  next: {{callable: tasks.next, inputs: {{value: {{task: seed, output: right}}}}}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(report["source_sha256"], blob_digest(source.as_bytes()));
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name":"next","inputs":{"value":"seed"},"input_slots":{"value":"right"}},
+            {"name":"seed","inputs":{},"named_outputs":{
+                "left":{"id":"json","version":1,"max_bytes":8},
+                "right":{"id":"json","version":1,"max_bytes":48}
+            }}
+        ])
+    );
+    for changed in [
+        source.replace("id: json", "id: pickle"),
+        source.replace("version: 1, max_bytes", "version: 2, max_bytes"),
+        source.replace("max_bytes: 48", "max_bytes: 67108864"),
+        source.replace("left:", "result:"),
+        source.replace("tasks.next, inputs:", "tasks.next, after: [], inputs:"),
+        source.replace(
+            "tasks.next, inputs:",
+            "tasks.next, output_codec: json, inputs:",
+        ),
+        source.replace("tasks.next,", "other.next,"),
+        source.replace("max_bytes: 8}}", "max_bytes: 8}, optional: true}"),
+    ] {
+        assert!(validate_ordinary_yaml(&changed).is_err(), "{changed}");
+    }
+}
+
+#[test]
 fn projects_sorted_flat_graph_with_original_source_identity_and_key_anchors() {
     let source = concat!(
         "# é\r\nschema_version: 1\r\ndag_id: sample\r\nproducers:\r\n",
@@ -389,7 +423,6 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
         ("assets", "{}"),
         ("branch", "false"),
         ("input_windows", "{}"),
-        ("outputs", "{}"),
         (
             "scope",
             "{name: [local], account_scope: local, resource_scope: local}",
@@ -402,6 +435,12 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
             field,
         );
     }
+    assert_rejected(
+        &format!("{HEADER}  seed: {{callable: tasks.seed, outputs: {{}}}}\n"),
+        "UNSUPPORTED_YAML_IMPLEMENTATION",
+        "/producers/seed/outputs",
+        "outputs",
+    );
     for (field, clause) in [
         ("literal", "literal: null"),
         ("asset", "asset: {namespace: sample, path: [raw]}"),

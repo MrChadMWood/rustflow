@@ -136,7 +136,54 @@ corrupt required blob prevents the consumer body from running.
 
 YAML JSON is available on `run` and `resume`, with or without configured
 placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
-YAML does not support body repair or named output slots.
+YAML does not support body repair.
+
+### Pass one slot from two required JSON outputs
+
+On unconfigured SQLite, declare two named outputs on one producer and select
+one exact slot from a scalar consumer:
+
+```yaml
+schema_version: 1
+dag_id: named_pair
+producers:
+  producer:
+    callable: tasks.producer
+    outputs:
+      label: {codec: {id: json, max_bytes: 64}}
+      values: {codec: {id: json, version: 1, max_bytes: 256}}
+  consumer:
+    callable: tasks.consumer
+    inputs:
+      payload: {task: producer, output: values}
+```
+
+In `tasks.py`, define `producer()` and `consumer(payload)` as undecorated
+synchronous functions. For example, the producer returns
+`{"label": "sample", "values": [19, 23]}` and the consumer returns `sum(payload)`.
+Each slot uses built-in JSON v1 and has its own byte limit; their limits
+sum to at most 64 MiB. `codec: json` uses the default 16 MiB. Both keys must
+be present, with no extras, before either output is accepted.
+
+```sh
+flow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
+flow inspect --db named.sqlite
+flow resume tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
+```
+
+Use the same arguments in `flow_sdk.local.run` and `resume` via the `yaml`,
+`db`, and `artifact_root` keywords. `resume` requires the exact original
+manifest and Python source. It reuses the accepted producer receipt and
+refuses missing or corrupt bytes for a pending consumer's selected slot
+before the consumer runs. `inspect` reports both `named_outputs` with
+their codecs even when both authoring files and the CAS are offline.
+
+This route is limited to the two-task pair: PostgreSQL, placement, retries,
+deferral, deadlines, additional tasks or edges, assets, linked rerun, and
+restore are outside its scope. See also the equivalent
+[Python declarations](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite).
+
+### Pass a trusted ordinary managed result
 
 For trusted object handoff on **SQLite**, replace the JSON declaration with
 `output_codec: pickle` (Python protocol 5). Unconfigured SQLite also accepts

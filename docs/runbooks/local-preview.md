@@ -317,7 +317,9 @@ consumer receives only the selected slot from the original producer receipt;
 missing or corrupt selected bytes refuse before replacement workers register.
 Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
-explicit continuation. YAML, PostgreSQL, placement, linked selection,
+explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs)
+uses the same format and requires both exact original authoring files on resume.
+PostgreSQL, placement, linked selection,
 database restore, and `artifact-restore` are outside this named-pair route.
 
 ### Bounded local bytes on SQLite

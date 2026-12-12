@@ -982,7 +982,7 @@ def _yaml_projection(report, raw, digest):
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
-                "output_codec", "deferral",
+                "output_codec", "deferral", "named_outputs", "input_slots",
             }
         ):
             raise invalid
@@ -997,6 +997,25 @@ def _yaml_projection(report, raw, digest):
         ):
             raise invalid
         tasks[name] = {"inputs": dict(sorted(inputs.items()))}
+        if "input_slots" in entry:
+            slots = entry["input_slots"]
+            if (type(slots) is not dict or not slots or not slots.keys() <= inputs.keys()
+                    or any(not _yaml_name(slot) or slot == "result" for slot in slots.values())):
+                raise invalid
+            tasks[name]["input_slots"] = slots
+        if "named_outputs" in entry:
+            slots = entry["named_outputs"]
+            if (type(slots) is not dict or len(slots) != 2
+                    or any(not _yaml_name(slot) or slot == "result" for slot in slots)):
+                raise invalid
+            try:
+                codecs = {slot: _codec_descriptor(codec, normalized=True) for slot, codec in slots.items()}
+            except ValueError:
+                raise invalid from None
+            if (any(codec["id"] != "json" for codec in codecs.values())
+                    or sum(codec["max_bytes"] for codec in codecs.values()) > _OBJECT_BYTES):
+                raise invalid
+            tasks[name]["named_outputs"] = codecs
         if after:
             tasks[name]["after"] = sorted(after)
         if "retry" in entry:
@@ -1169,7 +1188,12 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
             # Preserve established after-only lowering. The Python all_done
             # declaration forbids even an explicit empty inputs argument.
             if options["inputs"] or ("after" in options and "trigger_rule" not in options):
-                arguments.append(f"inputs={options['inputs']!r}")
+                slots = options.get("input_slots", {})
+                inputs = {
+                    parameter: {"task": task, "output": slots[parameter]} if parameter in slots else task
+                    for parameter, task in options["inputs"].items()
+                }
+                arguments.append(f"inputs={inputs!r}")
             if "after" in options:
                 arguments.append(f"after={options['after']!r}")
             if "trigger_rule" in options:
@@ -1182,6 +1206,8 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
                 arguments.append(f"deadline_at_ms={options['deadline_at_ms']}")
             if "output_codec" in options:
                 arguments.append(f"output_codec={options['output_codec']!r}")
+            if "named_outputs" in options:
+                arguments.append(f"outputs={options['named_outputs']!r}")
             if "deferral" in options:
                 arguments.append('deferral="checkpoint_v1"')
             inserts.append(f"@task({', '.join(arguments)})" if arguments else "@task")
@@ -1598,12 +1624,10 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
-    if _has_named(plan["tasks"]) and (
-        not unconfigured_object_sqlite or config is not None or yaml is not None
-    ):
-        raise ValueError("named outputs require unconfigured SQLite Python run or resume with an artifact root")
+    if _has_named(plan["tasks"]) and (not unconfigured_object_sqlite or config is not None):
+        raise ValueError("named outputs require unconfigured SQLite run or resume with an artifact root")
     if yaml is not None and objects != (artifact_root is not None):
-        raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
+        raise ValueError("YAML requires --artifact-root exactly when output_codec or outputs is declared")
     placed_objects = placement is not None and artifact_root is not None
     placed_codecs = ("json",) if postgres else _BUILTIN_OBJECT_CODECS
     if placed_objects and (

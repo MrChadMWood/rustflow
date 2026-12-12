@@ -1,4 +1,4 @@
-"""Installed stock SQLite named return pair, exact continuation and refusal."""
+"""Installed Python and YAML named return pairs, exact continuation and refusal."""
 
 import argparse
 from contextlib import closing
@@ -12,16 +12,13 @@ import tempfile
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_rerun import check_effects, install
 
-DAG = """\
+SOURCE = """\
 from pathlib import Path
-from flow_sdk.local import task
 
 def record(task):
     with Path(task + ".effect").open("a") as log:
         log.write(task + "\\n")
 
-@task(outputs={"left": {"id": "json", "max_bytes": 8},
-               "right": {"id": "json", "max_bytes": 48}})
 def producer():
     record("producer")
     mode = Path("mode").read_text()
@@ -33,20 +30,47 @@ def producer():
         return {"left": False, "right": object()}
     if mode == "over_budget":
         return {"left": False, "right": "x" * 48}
+    if mode == "over_left_budget":
+        return {"left": "x" * 8, "right": None}
     return {"left": False, "right": {"numbers": [19, 23]}}
 
-@task(inputs={"value": {"task": "producer", "output": "right"}})
 def consumer(value):
     record("consumer")
     return sum(value["numbers"])
 """
 
-SDK_RESUME = """\
+DAG = ("from flow_sdk.local import task\n" + SOURCE).replace(
+    "def producer(",
+    '@task(outputs={"left": {"id": "json", "max_bytes": 8},'
+    ' "right": {"id": "json", "max_bytes": 48}})\ndef producer(',
+).replace(
+    "def consumer(",
+    '@task(inputs={"value": {"task": "producer", "output": "right"}})\ndef consumer(',
+)
+
+MANIFEST = """\
+schema_version: 1
+dag_id: named_pair
+producers:
+  producer:
+    callable: tasks.producer
+    outputs:
+      left: {codec: {id: json, max_bytes: 8}}
+      right: {codec: {id: json, version: 1, max_bytes: 48}}
+  consumer:
+    callable: tasks.consumer
+    inputs:
+      value: {task: producer, output: right}
+"""
+
+SDK_EXECUTE = """\
 import json
 import sys
-from flow_sdk.local import resume
-source, db, root = sys.argv[1:]
-print(json.dumps(resume(source, db, artifact_root=root, workers=2)))
+from flow_sdk.local import resume, run
+action, source, db, root, *manifest = sys.argv[1:]
+execute = {"run": run, "resume": resume}[action]
+print(json.dumps(execute(source, db, artifact_root=root, workers=2,
+                         yaml=manifest[0] if manifest else None)))
 """
 
 
@@ -57,12 +81,16 @@ def native(db):
         ).fetchall()
 
 
-def check(root, flow, python, env, mode):
+def check(root, flow, python, env, mode, *, yaml=False):
     root.mkdir()
     cas = root / "cas"
     cas.mkdir(mode=0o700)
     source, db = root / "dag.py", root / "run.sqlite"
-    source.write_text(DAG, encoding="utf-8")
+    source.write_text(SOURCE if yaml else DAG, encoding="utf-8")
+    manifest = root / "dag.yaml"
+    if yaml:
+        manifest.write_bytes(MANIFEST.replace("\n", "\r\n").encode("utf-8"))
+    authoring = [source, "--yaml", manifest] if yaml else [source]
     (root / "mode").write_text(mode, encoding="utf-8")
 
     def invoke(label, argv, code=0):
@@ -73,7 +101,7 @@ def check(root, flow, python, env, mode):
         return json.loads(raw)
 
     store = ["--db", db, "--artifact-root", cas]
-    initial = invoke("producer acceptance", [flow, "run", source, *store, "--max-attempts", "1"], code=1)
+    initial = invoke("producer acceptance", [flow, "run", *authoring, *store, "--max-attempts", "1"], code=1)
     receipts = native(db)
     check_effects(root, {"producer": 1})
     producer, consumer = (initial["tasks"][task] for task in ("producer", "consumer"))
@@ -106,20 +134,47 @@ def check(root, flow, python, env, mode):
     inspect = [flow, "inspect", "--db", db]
     retained = db_snapshot(db, ignore_empty_wal=True)
     source.rename(root / "source-offline.py")
+    if yaml:
+        manifest.rename(root / "manifest-offline")
     cas.rename(root / "cas-offline")
     require(invoke("source-free pending inspection", inspect) == initial, "inspection depended on private files")
     (root / "source-offline.py").rename(source)
+    if yaml:
+        (root / "manifest-offline").rename(manifest)
     (root / "cas-offline").rename(cas)
     (root / "mode").unlink()  # An accidental producer repeat now also fails.
 
-    resume = [flow, "resume", source, *store]
+    resume = [flow, "resume", *authoring, *store]
     drifted = root / "changed.py"
-    for edit in (DAG.replace('"output": "right"', '"output": "left"'), DAG.replace('"max_bytes": 48', '"max_bytes": 49')):
-        drifted.write_text(edit, encoding="utf-8")
-        invoke("refuse changed retained plan", [flow, "resume", drifted, *store], code=2)
     unsupported = root / "unsupported.sqlite"
-    drifted.write_text(DAG.replace('"output": "right"', '"output": "unknown"'), encoding="utf-8")
-    invoke("refuse an unknown named slot", [flow, "run", drifted, "--db", unsupported, "--artifact-root", cas], code=2)
+    fresh_store = ["--db", unsupported, "--artifact-root", cas]
+    if yaml:
+        drifted.write_text(SOURCE + "\n# implementation drift\n", encoding="utf-8")
+        invoke("refuse changed implementation", [flow, "resume", drifted, "--yaml", manifest, *store], code=2)
+        changed_manifest = root / "changed.yaml"
+        changed_authoring = [source, "--yaml", changed_manifest]
+        for label, edit in (
+            ("comment-only manifest drift", MANIFEST + "# changed\n"),
+            ("slot drift", MANIFEST.replace("output: right", "output: left")),
+            ("codec drift", MANIFEST.replace("max_bytes: 48", "max_bytes: 49")),
+        ):
+            changed_manifest.write_bytes(edit.replace("\n", "\r\n").encode("utf-8"))
+            invoke(f"refuse {label}", [flow, "resume", *changed_authoring, *store], code=2)
+        for label, edit in (
+            ("unknown slot", MANIFEST.replace("output: right", "output: unknown")),
+            ("scalar result alias", MANIFEST.replace("output: right", "output: result")),
+            ("mixed named and managed return", MANIFEST.replace("    inputs:", "    output_codec: json\n    inputs:")),
+            ("extra task", MANIFEST + "  record: {callable: tasks.record}\n"),
+        ):
+            changed_manifest.write_text(edit, encoding="utf-8")
+            invoke(f"refuse {label}", [flow, "run", *changed_authoring, *fresh_store], code=2)
+        invoke("refuse a missing artifact root", [flow, "run", *authoring, "--db", unsupported], code=2)
+    else:
+        for edit in (DAG.replace('"output": "right"', '"output": "left"'), DAG.replace('"max_bytes": 48', '"max_bytes": 49')):
+            drifted.write_text(edit, encoding="utf-8")
+            invoke("refuse changed retained plan", [flow, "resume", drifted, *store], code=2)
+        drifted.write_text(DAG.replace('"output": "right"', '"output": "unknown"'), encoding="utf-8")
+        invoke("refuse an unknown named slot", [flow, "run", drifted, *fresh_store], code=2)
     require(not unsupported.exists(), "invalid named authoring created a database")
     right = blobs["right"]
     right.rename(root / "right-backup")
@@ -133,7 +188,9 @@ def check(root, flow, python, env, mode):
     check_effects(root, {"producer": 1})
 
     blobs["left"].unlink()  # The selected input is right, regardless of the sibling's availability.
-    finished = invoke("exact installed SDK continuation", [python, "-I", "-c", SDK_RESUME, source, db, cas])
+    sdk = [python, "-I", "-c", SDK_EXECUTE]
+    sdk_yaml = [manifest] if yaml else []
+    finished = invoke("exact installed SDK continuation", [*sdk, "resume", source, db, cas, *sdk_yaml])
     require(finished["tasks"]["producer"] == producer and finished["tasks"]["consumer"]["value"] == 42,
             "resume did not deliver the original named slot")
     accepted = native(db)
@@ -146,6 +203,15 @@ def check(root, flow, python, env, mode):
     require(invoke("repeat exact resume", resume) == finished and native(db) == accepted,
             "resume changed accepted work")
     check_effects(root, {"producer": 1, "consumer": 1})
+    if yaml:
+        (root / "mode").write_text("ok", encoding="utf-8")
+        sdk_db = root / "sdk.sqlite"
+        sdk_report = invoke("installed YAML SDK run", [*sdk, "run", source, sdk_db, cas, manifest])
+        require(sdk_report["tasks"]["consumer"]["value"] == 42
+                and sdk_report["tasks"]["producer"]["named_outputs"].keys() == outputs.keys(),
+                "installed YAML SDK did not run the named pair")
+        check_effects(root, {"producer": 2, "consumer": 2})
+        manifest.unlink()
     source.unlink()
     cas.rename(root / "cas-offline")
     require(invoke("source-free final inspection", inspect) == finished, "inspection lost the retained pair")
@@ -160,9 +226,10 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        for mode in ("ok", "missing", "extra", "unencodable", "over_budget"):
-            check(root / mode, flow, python, env, mode)
-    print(f"PASS installed ordinary named output handoff: {wheel}")
+        for yaml in (False, True):
+            for mode in ("ok", "missing", "extra", "unencodable", "over_budget", "over_left_budget"):
+                check(root / f"{'yaml' if yaml else 'python'}-{mode}", flow, python, env, mode, yaml=yaml)
+    print(f"PASS installed ordinary Python and YAML named output handoff: {wheel}")
 
 
 if __name__ == "__main__":

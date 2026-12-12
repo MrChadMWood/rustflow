@@ -29,6 +29,7 @@ pub(crate) enum Projection<'a> {
 /// `{task: upstream, output: result}`. Control dependencies wait for success
 /// by default; a control-only task may opt into `all_done`.
 /// An explicit `output_codec` may select a managed codec for `result`.
+/// A bounded stock named pair instead uses `outputs` and a selected slot.
 /// One scalar root may declare `deferral: checkpoint_v1`.
 /// The document cannot declare assets, nested producers or richer bindings.
 pub fn validate_ordinary_yaml(source: &str) -> Result<String, Failure> {
@@ -234,6 +235,40 @@ pub(crate) fn output_codec(node: &Node) -> Result<Value, Error> {
     serde_json::to_value(codec).map_err(|_| asset_authoring::fail(node, "INVALID_FRONTEND_REPORT"))
 }
 
+pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
+    let Kind::Map(outputs) = &node.kind else {
+        return Err(asset_authoring::fail(node, "YAML_EXPECTED_MAPPING"));
+    };
+    let unsupported = |node| asset_authoring::fail(node, "UNSUPPORTED_YAML_IMPLEMENTATION");
+    if outputs.len() != 2 {
+        return Err(unsupported(node));
+    }
+    let mut slots = Map::new();
+    let mut bytes = 0;
+    for (name, output) in outputs {
+        if !named_python(name) || name == "result" {
+            return Err(asset_authoring::at_key(
+                output,
+                "UNSUPPORTED_IDENTIFIER_PROFILE",
+            ));
+        }
+        let fields = asset_authoring::fields(&output.node, &["codec"], &["codec"])?;
+        let descriptor = &fields["codec"].node;
+        let codec = output_codec(descriptor)?;
+        if codec["id"] != "json" {
+            return Err(unsupported(descriptor));
+        }
+        bytes += codec["max_bytes"]
+            .as_u64()
+            .ok_or_else(|| asset_authoring::fail(descriptor, "INVALID_FRONTEND_REPORT"))?;
+        slots.insert(name.clone(), codec);
+    }
+    if bytes > MAX_OBJECT_BYTES {
+        return Err(unsupported(node));
+    }
+    Ok(Value::Object(slots))
+}
+
 pub(crate) fn project(
     producers: &Node,
     dag: &str,
@@ -252,13 +287,24 @@ pub(crate) fn project(
     for producer in &lowered {
         let name = producer["path"].as_str().ok_or_else(invalid)?;
         let mut inputs = BTreeMap::new();
+        let mut input_slots = BTreeMap::new();
         let mut incoming = BTreeSet::new();
         for (parameter, binding) in producer["bindings"].as_object().ok_or_else(invalid)? {
             let upstream = binding["task_path"].as_str().ok_or_else(invalid)?;
+            let slot = binding["output_name"].as_str().ok_or_else(invalid)?;
             inputs.insert(parameter, upstream);
+            if slot != "result" {
+                input_slots.insert(parameter, slot);
+            }
             incoming.insert(upstream);
         }
         let mut task = json!({"name":name,"inputs":inputs});
+        if !input_slots.is_empty() {
+            task["input_slots"] = json!(input_slots);
+        }
+        if let Some(outputs) = producer.get("named_outputs") {
+            task["named_outputs"] = outputs.clone();
+        }
         if let Some(retry) = producer.get("retry") {
             task["retry"] = retry.clone();
         }

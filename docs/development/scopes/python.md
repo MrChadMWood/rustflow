@@ -467,12 +467,14 @@ producer slot. Changing `right` to `left` is a different Definition and
 requires a different review. An asset output with the same owner and name
 is not the reviewed named port.
 
-This is **not** an installed dispatch route. The installed ordinary YAML
-frontend still accepts `{task: producer, output: result}` as a task-only
-binding with undecorated functions, and refuses named slots and `outputs`
-declarations before producing a runnable plan. The stock
-[named-pair SQLite route](../../runbooks/local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite)
-uses static Python declarations. The ordinary single `result`
+The reviewed Definition constructor is separate from installed dispatch. The
+[stock YAML named-pair route](../../runbooks/ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs)
+uses `tasks.NAME` for undecorated functions in one source file. Its passive
+ordinary projection carries normalized codec descriptors and exact slot
+bindings. The SDK lowers them into the same static declarations and stock
+format-87 plan used for Python-authored pairs. It pins the exact manifest
+digest in the lowered source alongside the original Python bytes.
+The ordinary single `result`
 can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)
 with `output_codec`. YAML lowers the normalized codec descriptor to the
 existing Python declaration and shares the ordinary object plan, dispatch,

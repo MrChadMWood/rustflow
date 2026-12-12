@@ -211,7 +211,11 @@ pub(crate) fn render(
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
     };
-    let max_producers = if named {
+    let stock_named = matches!(projection, Some(Projection::Ordinary(_)))
+        && producers.values().any(
+            |entry| matches!(&entry.node.kind, Kind::Map(fields) if fields.contains_key("outputs")),
+        );
+    let max_producers = if named || stock_named {
         2
     } else if ordinary {
         MAX_TASKS
@@ -416,7 +420,7 @@ pub(crate) fn render(
         }
         let properties = fields(
             &entry.node,
-            if named {
+            if named || stock_named {
                 &["callable", "inputs", "outputs", "trigger_rule"]
             } else if ordinary {
                 &[
@@ -460,7 +464,9 @@ pub(crate) fn render(
             .get("trigger_rule")
             .map(|entry| {
                 let rule = text(&entry.node)?;
-                if ordinary && !(rule == "all_success" || !named && rule == "all_done") {
+                if ordinary
+                    && !(rule == "all_success" || !(named || stock_named) && rule == "all_done")
+                {
                     return Err(fail(&entry.node, "UNSUPPORTED_YAML_IMPLEMENTATION"));
                 }
                 if !matches!(
@@ -600,7 +606,7 @@ pub(crate) fn render(
                             .ok_or_else(|| fail(&input.node, "YAML_REQUIRED_FIELD"))?
                             .node,
                     )?;
-                    if ordinary && !named && output != "result" {
+                    if ordinary && !named && !stock_named && output != "result" {
                         return Err(fail(
                             &binding["output"].node,
                             "UNSUPPORTED_YAML_IMPLEMENTATION",
@@ -707,6 +713,8 @@ pub(crate) fn render(
                     "optional":false,"managed":true,"schema_id":null}));
             }
             producer["outputs"] = Value::Array(declarations);
+        } else if let Some(outputs) = properties.get("outputs") {
+            producer["named_outputs"] = crate::ordinary_yaml::named_outputs(&outputs.node)?;
         }
         if let Some(rule) = trigger_rule {
             producer["trigger_rule"] = rule.into();
