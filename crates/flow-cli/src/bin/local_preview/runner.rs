@@ -143,7 +143,7 @@ impl Error {
     fn message(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Usage => {
-                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement TASK (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH"
+                "usage: flow-local {run,resume,resume-linked} (--db PATH | --postgres) --python ABSOLUTE_PATH --workers {1,2} | flow-local run --retained NAME | flow-local rerun --from-db PATH --task TASK... (--db PATH | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local rerun-postgres --task TASK... (--target-database NAME | --dry-run) --python ABSOLUTE_PATH --workers {1,2} | flow-local inspect (--db PATH | --postgres | --retained NAME) | flow-local discover-placement TASK (--db PATH | --postgres) | flow-local inspect-placement RUN REVISION TASK WORKER_INCARNATION (--db PATH | --postgres) | flow-local cancel TASK (--db PATH | --postgres) | flow-local artifact-restore TASK FILE (--db PATH | --postgres) --artifact-root ABSOLUTE_PATH [--slot SLOT]"
             }
             Self::RetainedInspection(error) | Self::RetainedLaunch(error) => {
                 return error.to_string().into();
@@ -291,7 +291,7 @@ enum Args {
 }
 
 enum RestoreTarget {
-    Task(String),
+    Task { task: String, slot: Option<String> },
     Materialization(String),
 }
 
@@ -531,7 +531,7 @@ impl Args {
             .filter(|value| !value.is_empty())
             .ok_or(Error::Usage)?
             .into();
-        let (mut backend, mut root) = (None, None);
+        let (mut backend, mut root, mut slot) = (None, None, None);
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
@@ -548,17 +548,30 @@ impl Args {
                 }
                 Some("--postgres") if backend.is_none() => backend = Some(Backend::Postgres),
                 Some("--artifact-root") if root.is_none() => root = Some(absolute_path(value()?)?),
+                Some("--slot") if !materialization && slot.is_none() => {
+                    slot = Some(
+                        value()?
+                            .into_string()
+                            .ok()
+                            .filter(|name| name != "result" && wire::identifier(name))
+                            .ok_or(Error::Usage)?,
+                    );
+                }
                 _ => return Err(Error::Usage),
             }
+        }
+        let backend = backend.ok_or(Error::Usage)?;
+        if slot.is_some() && !matches!(backend, Backend::Sqlite(_)) {
+            return Err(Error::Usage);
         }
         Ok(Self::RestoreArtifact {
             target: if materialization {
                 RestoreTarget::Materialization(key)
             } else {
-                RestoreTarget::Task(key)
+                RestoreTarget::Task { task: key, slot }
             },
             file,
-            backend: backend.ok_or(Error::Usage)?,
+            backend,
             root: root.ok_or(Error::Usage)?,
         })
     }
@@ -885,6 +898,11 @@ mod selection_args_tests {
                 ..
             })
         ));
+        assert!(matches!(
+            parse(&["--db", "run.sqlite", "--slot", "right", "--artifact-root", "/cas"]),
+            Ok(Args::RestoreArtifact { target: RestoreTarget::Task { task, slot: Some(slot) }, .. })
+                if task == "producer" && slot == "right"
+        ));
         for options in [
             &["--postgres", "--artifact-root", "relative"][..],
             &[
@@ -895,6 +913,25 @@ mod selection_args_tests {
                 "/cas",
             ],
             &["--db", "--postgres", "--artifact-root", "/cas"],
+            &["--postgres", "--slot", "right", "--artifact-root", "/cas"],
+            &[
+                "--db",
+                "run.sqlite",
+                "--artifact-root",
+                "/cas",
+                "--slot",
+                "result",
+            ],
+            &[
+                "--db",
+                "run.sqlite",
+                "--artifact-root",
+                "/cas",
+                "--slot",
+                "right",
+                "--slot",
+                "left",
+            ],
         ] {
             assert!(matches!(parse(options), Err(Error::Usage)));
         }
@@ -919,6 +956,20 @@ mod selection_args_tests {
             }) if key == "ns:key"
         ));
         assert!(parse("producer", &sqlite).is_err());
+        assert!(
+            parse(
+                "ns:key",
+                &[
+                    "--db",
+                    "run.sqlite",
+                    "--artifact-root",
+                    "/cas",
+                    "--slot",
+                    "left"
+                ]
+            )
+            .is_err()
+        );
         let postgres = ["--postgres", "--artifact-root", "/cas"];
         assert!(matches!(
             parse("ns:key", &postgres),
@@ -1021,7 +1072,9 @@ fn command() -> Result<u8> {
             backend,
             root,
         } => match target {
-            RestoreTarget::Task(task) => restore_artifact(&task, &file, &backend, &root),
+            RestoreTarget::Task { task, slot } => {
+                restore_artifact(&task, slot.as_deref(), &file, &backend, &root)
+            }
             RestoreTarget::Materialization(asset) => {
                 let (task, commit, artifact) = match &backend {
                     Backend::Sqlite(db) => store::open_sqlite_read_only(db)?
@@ -1556,15 +1609,40 @@ fn authoring_yaml(input: impl Read) -> Result<u8> {
     }
 }
 
-fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> Result<u8> {
+fn restore_artifact(
+    task: &str,
+    slot: Option<&str>,
+    path: &Path,
+    backend: &Backend,
+    root: &Path,
+) -> Result<u8> {
     let view = backend.snapshot()?;
     let state = view
         .tasks
         .into_iter()
         .find(|row| row.name == task)
         .map(|row| row.state);
-    let report = match (view.placement_revision, state) {
-        (None, Some(TaskState::Succeeded { bundle, .. })) => {
+    let report = match (slot, view.placement_revision, state) {
+        (
+            Some(slot),
+            None,
+            Some(TaskState::StockNamedSucceeded {
+                bundle, contract, ..
+            }),
+        ) if matches!(backend, Backend::Sqlite(_)) => {
+            // The stock snapshot authenticates the whole bundle and codec
+            // contract. Repair opens only the selected slot's CAS entry.
+            let artifact = bundle.proposal().slots().get(slot).ok_or(Error::Artifact)?;
+            let codec = contract.slots().get(slot).ok_or(Error::Artifact)?;
+            restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;
+            serde_json::json!({
+                "version": 1,
+                "task": task,
+                "slot": slot,
+                "object": ReportObject { artifact: artifact.to_value(), codec: codec.clone() },
+            })
+        }
+        (None, None, Some(TaskState::Succeeded { bundle, .. })) => {
             let artifact = preview_artifact(&bundle).ok_or(Error::Artifact)?;
             restore_artifact_bytes(artifact, path, root, MAX_ARTIFACT_BYTES)?;
             serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()})
@@ -1572,7 +1650,7 @@ fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> 
         // The native snapshots verify the accepted bundle and retained codec.
         // Repair only copies the exact accepted bytes; decoding belongs to
         // a compatible worker. PostgreSQL placement still admits only JSON.
-        (Some(_), Some(TaskState::ObjectSucceeded { bundle, codec, .. }))
+        (None, Some(_), Some(TaskState::ObjectSucceeded { bundle, codec, .. }))
             if codec.is_valid()
                 && match codec.id {
                     CodecId::Json => true,
@@ -1588,7 +1666,7 @@ fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> 
                 "object": ReportObject { artifact: artifact.to_value(), codec },
             })
         }
-        (Some(_), _) => return Err(Error::PlacementUnsupported),
+        (None, Some(_), _) => return Err(Error::PlacementUnsupported),
         _ => return Err(Error::Artifact),
     };
     write_response(&report)?;

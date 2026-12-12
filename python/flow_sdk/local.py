@@ -1946,9 +1946,11 @@ def _cancel_request(task, db, *, postgres=False):
     return ["cancel", task, *_backend_args(db, postgres)], None
 
 
-def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
+def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root, slot=None):
     if not _identifier(task):
         raise ValueError("task must be an ASCII identifier up to 64 characters")
+    if slot is not None and (not _identifier(slot) or slot == "result" or postgres):
+        raise ValueError("slot must be a named output identifier on SQLite")
     file = _absolute_path(file, "FILE requires a nonempty path")
     root = _absolute_path(artifact_root, "--artifact-root requires a nonempty path")
     return [
@@ -1958,6 +1960,7 @@ def _restore_artifact_request(task, file, db, *, postgres=False, artifact_root):
         *_backend_args(db, postgres),
         "--artifact-root",
         root,
+        *(("--slot", slot) if slot is not None else ()),
     ], None
 
 
@@ -3240,7 +3243,7 @@ def cancel(task, db=None, *, postgres=False):
     return reply
 
 
-def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
+def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot=None):
     """Restore missing local bytes for one task's accepted artifact.
 
     Select the existing SQLite db or postgres=True for the local database
@@ -3253,12 +3256,15 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
     ``artifact`` reference. A configured task with built-in JSON v1 on either
     backend or trusted pickle v1 on SQLite returns ``object`` containing its
     retained ``artifact`` and ``codec``. The engine verifies and restores those
-    bytes without decoding them or changing placement. LocalCommandError means
+    bytes without decoding them or changing placement. For a stock SQLite
+    named producer, pass the exact ``slot``. The report includes ``slot`` and
+    ``object`` for that slot; other slots are not read or restored.
+    LocalCommandError means
     no usable report was received, not that nothing changed. The SDK never
     automatically retries.
     """
     request = _restore_artifact_request(
-        task, file, db, postgres=postgres, artifact_root=artifact_root
+        task, file, db, postgres=postgres, artifact_root=artifact_root, slot=slot
     )
     result = _native(request, capture=True)
     if result.returncode != 0:
@@ -3270,7 +3276,11 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
         report = _decode(result.stdout)
         if not _version_one(report) or report.get("task") != task:
             raise ValueError
-        if report.keys() == {"version", "task", "artifact"}:
+        if slot is not None:
+            if report.keys() != {"version", "task", "slot", "object"} or report["slot"] != slot:
+                raise ValueError
+            _check_object_reference(report["object"], json_only=True)
+        elif report.keys() == {"version", "task", "artifact"}:
             _check_artifact(report["artifact"])
         elif report.keys() == {"version", "task", "object"}:
             codec = _check_object_reference(report["object"], json_only=postgres)

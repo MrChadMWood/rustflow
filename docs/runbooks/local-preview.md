@@ -321,8 +321,10 @@ explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-r
 uses the same format and requires both exact original authoring files on resume.
 After both tasks succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
-PostgreSQL, placement, linked selection, recovery activation and
-`artifact-restore` are outside this named-pair route.
+Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
+to restore exact bytes for one accepted slot before resume or passive copy.
+PostgreSQL, placement, linked selection, and recovery activation are outside
+this named-pair route.
 
 ### Bounded local bytes on SQLite
 

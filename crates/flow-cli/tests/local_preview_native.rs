@@ -339,6 +339,19 @@ fn assert_ordinary_inspect_refuses_private_named_graph(with_consumer: bool) {
     let incarnation = store.deployment().incarnation.clone();
     assert!(store.local_preview_recovery_status().is_err());
     assert!(store.deactivate_local_preview(&incarnation).is_err());
+    let backup = fixture.0.join("exact-backup");
+    fs::write(&backup, b"false").unwrap();
+    let restore = Command::new(env!("CARGO_BIN_EXE_flow-local"))
+        .args(["artifact-restore", "producer"])
+        .arg(backup)
+        .arg("--db")
+        .arg(fixture.db())
+        .args(["--slot", "left", "--artifact-root"])
+        .arg(&fixture.0)
+        .output()
+        .unwrap();
+    assert_eq!(restore.status.code(), Some(2), "{restore:?}");
+    assert!(restore.stdout.is_empty(), "{restore:?}");
     assert_eq!(
         store.lookup(&receipt.completion.commit).unwrap(),
         Some(receipt)

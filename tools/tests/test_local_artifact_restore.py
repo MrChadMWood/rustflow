@@ -109,11 +109,15 @@ class LocalArtifactRestore(unittest.TestCase):
                     self.assertEqual(_local_cli.main(["artifact-restore", *args]), 0)
                 self.assertEqual(json.loads(stdout.getvalue()), report)
 
+            unsupported_codecs = [{"id": "custom", "module": "example_codec"}]
+            if backend.get("postgres"):
+                unsupported_codecs.append({"id": "pickle"})
             for invalid in (
                 {**report, "artifact": artifact},
                 {**report, "object": {**obj, "artifact": {**artifact, "backend": "s3"}}},
                 {**report, "object": {**obj, "codec": {**codec, "max_bytes": 4095}}},
-                {**report, "object": {**obj, "codec": {**codec, "id": "pickle"}}},
+                *({**report, "object": {**obj, "codec": {**codec, **changed}}}
+                  for changed in unsupported_codecs),
                 {**report, "object": {**obj, "codec": {**codec, "version": 2}}},
                 {**report, "object": {**obj, "extra": True}},
             ):
@@ -124,6 +128,49 @@ class LocalArtifactRestore(unittest.TestCase):
                 ):
                     local.restore_artifact(_TASK, "copy", artifact_root="root", **backend)
                 run.assert_called_once()
+
+    def test_named_acknowledgement_is_bound_to_requested_slot_and_json_codec(self):
+        obj = {"artifact": _REF, "codec": {"id": "json", "version": 1, "max_bytes": 2048}}
+        report = {"version": 1, "task": _TASK, "slot": "right", "object": obj}
+        with patch.object(local.subprocess, "run", return_value=_result(report)) as run:
+            self.assertEqual(
+                local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot="right"),
+                report,
+            )
+            self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
+            with redirect_stdout(StringIO()) as stdout:
+                self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS, "--slot", "right"]), 0)
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+            self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
+            with self.assertRaises(local.LocalCommandError):
+                local.restore_artifact(_TASK, "copy", "db", artifact_root="root")
+        for invalid in (
+            _REPORT,
+            {**report, "slot": "left"},
+            {**report, "object": {**obj, "codec": {**obj["codec"], "id": "pickle"}}},
+            {**report, "object": {**obj, "codec": {**obj["codec"], "max_bytes": 2047}}},
+        ):
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(local.subprocess, "run", return_value=_result(invalid)),
+                self.assertRaises(local.LocalCommandError),
+            ):
+                local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot="right")
+
+    def test_invalid_or_duplicate_slot_refuses_before_native_launch(self):
+        with patch.object(local.subprocess, "run") as run:
+            for invalid in ("", "result", "with-dash", False):
+                with self.subTest(slot=invalid), self.assertRaises(ValueError):
+                    local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot=invalid)
+            with self.assertRaises(ValueError):
+                local.restore_artifact(_TASK, "copy", postgres=True, artifact_root="root", slot="right")
+            for args in (
+                [*_ARGS, "--slot", "right", "--slot", "right"],
+                [*_PG_ARGS, "--slot", "right"],
+            ):
+                with redirect_stderr(StringIO()):
+                    self.assertEqual(_local_cli.main(["artifact-restore", *args]), 2)
+            run.assert_not_called()
 
     def test_cli_refuses_invalid_options_and_values_before_launch(self):
         with patch.object(local.subprocess, "run") as run:

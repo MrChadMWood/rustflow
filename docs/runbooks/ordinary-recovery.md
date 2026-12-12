@@ -125,6 +125,10 @@ the slot the consumer did not select. Missing, corrupt, or crossed evidence
 prevents a copy from being published. Queued, held, cancelled, or failed
 named pairs are ineligible.
 
+If you have an exact backup for a missing slot, use
+[`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
+before retrying the copy.
+
 Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS

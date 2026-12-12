@@ -552,11 +552,12 @@ def main(argv=None):
     _add_backend(cancel, db_help="existing SQLite database")
     restore = commands.add_parser(
         "artifact-restore",
-        help="restore exact bytes for an accepted local artifact or placed object (JSON or SQLite pickle)",
+        help="restore exact bytes for an accepted local artifact, placed object, or SQLite named slot",
         allow_abbrev=False,
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")
     restore.add_argument("file", metavar="FILE", help="file containing an exact copy")
+    restore.add_argument("--slot", action="append", metavar="SLOT", help="exact SQLite named output slot")
     _add_backend(restore, db_help="existing SQLite database")
     restore.add_argument(
         "--artifact-root",
@@ -903,12 +904,16 @@ def main(argv=None):
             print(json.dumps(_recover(options), separators=(",", ":")))
             return 0
         if options.command == "artifact-restore":
+            slots = options.slot or []
+            if len(slots) > 1:
+                raise ValueError("specify --slot only once")
             report = local.restore_artifact(
                 options.task,
                 options.file,
                 options.db,
                 postgres=options.postgres,
                 artifact_root=options.artifact_root,
+                slot=slots[0] if slots else None,
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
