@@ -147,6 +147,25 @@ the launch (including PostgreSQL schema creation), but exclude creation
 of the empty database. They do not isolate dispatch and commit, and the
 two widths are different graphs, not a bound on graph size or throughput.
 
+### 48-task local worker comparison
+
+The exact `d3488898` CPython 3.14.7 wheel ran the same three-layer JSON
+workload at `--json-width 16`, with five samples per store, worker count, and
+body duration (40 runs). SQLite used format 85; PostgreSQL 16.4 used a
+dedicated local Unix socket. Both worker slots committed outcomes in every
+two-worker sample. All runs verified exact values, first-attempt receipts,
+completed resume, and source-free inspection.
+
+| Store | Body sleep | Median run, one worker | Median run, two workers |
+| --- | ---: | ---: | ---: |
+| SQLite | 5 ms | 5.43 s | 3.00 s |
+| SQLite | 150 ms | 12.42 s | 6.80 s |
+| Local PostgreSQL | 5 ms | 6.80 s | 3.92 s |
+| Local PostgreSQL | 150 ms | 13.07 s | 7.48 s |
+
+These are end-to-end times for a waiting-heavy workload on one host.
+They measure neither sustained throughput nor independently deployed workers.
+
 ### Installed ordinary plan task-count boundary
 
 The exact `2a593c9d` wheels each ran a 64-task, four-layer ordinary
