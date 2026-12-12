@@ -148,6 +148,15 @@ class PublicScheduleBinding(unittest.TestCase):
                             daily_source.read_text(),
                             rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_monthly_{name}\(\)',
                         )
+                    hourly_source = target.with_suffix('') / 'ordinary_hourly.rs'
+                    for name in (
+                        'drains_original_pinned_occurrences',
+                        'refuses_dst_calendar_before_acceptance',
+                    ):
+                        self.assertRegex(
+                            hourly_source.read_text(),
+                            rf'#\[ignore = "[^"]+"\]\s+fn wheel_installed_ordinary_hourly_{name}\(\)',
+                        )
                     expected += (
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
                         '-p flow-cli --test schedule_operator wheel_installed_ordinary_daily -- --ignored'
@@ -155,6 +164,8 @@ class PublicScheduleBinding(unittest.TestCase):
                          '-p flow-cli --test schedule_operator wheel_installed_ordinary_weekly -- --ignored'
                          ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
                          '-p flow-cli --test schedule_operator wheel_installed_ordinary_monthly -- --ignored'
+                        ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
+                        '-p flow-cli --test schedule_operator wheel_installed_ordinary_hourly -- --ignored'
                         ' && RF_M405_INSTALLED_FLOW="$FLOW" cargo test --locked --offline -j 2 '
                         f'-p flow-cli --test schedule_operator installed_public_batch_capture::{capture_backfill} '
                         '-- --ignored --exact'
