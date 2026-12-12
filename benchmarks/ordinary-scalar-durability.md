@@ -169,6 +169,21 @@ These verify the plan-count boundary for the exercised graph. They do not
 measure a latency distribution or qualify other payload, fan-in, or
 shared deployment limits.
 
+### Installed JSON output byte boundary
+
+On the exact `32b37f84` wheels for CPython 3.13.15 and 3.14.7, a producer
+declared a built-in JSON `max_bytes` of 4 MiB and returned a string whose
+encoding was exactly 4,194,304 bytes. The consumer checked the whole
+value on SQLite format 85 and dedicated-socket PostgreSQL 16.4. Completed
+resume and source-free inspection preserved the original invocation,
+attempts and receipts. The same producer returning one additional byte
+recorded `size_limit`, published no object and did not run the consumer.
+The limit counts encoded bytes, including the JSON quotation marks.
+
+This was one run per case, interpreter and store. It verifies an
+explicitly configured limit for this codec and payload, without
+establishing a maximum supported object size or a throughput distribution.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
