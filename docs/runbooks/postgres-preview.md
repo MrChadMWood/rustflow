@@ -66,6 +66,52 @@ profile and its current expected revision.
 The continuation needs the original database and source; a future wake returns
 incomplete and can be resumed after the reported eligibility time.
 
+## Pre-provision one ordinary JSON first run
+
+To move native schema creation ahead of a latency-sensitive launch, provision
+an empty dedicated PostgreSQL 16+ database through a private local Unix socket.
+Point `RUSTFLOW_POSTGRES_DSN` at that database. Prepare a private persistent
+artifact root and use the same root throughout:
+
+```sh
+mkdir -m 700 /absolute/private/cas
+flow provision-postgres --artifact-root /absolute/private/cas
+# Save the incarnation from the JSON report, then explicitly use it at launch.
+flow run dag.py --postgres --artifact-root /absolute/private/cas \
+  --expect-incarnation "$incarnation"
+flow inspect --postgres
+flow resume dag.py --postgres --artifact-root /absolute/private/cas
+```
+
+The SDK equivalents are `flow_sdk.local.provision_postgres(artifact_root)`
+and `flow_sdk.local.run(..., postgres=True, artifact_root=artifact_root,
+expected_incarnation=incarnation)`. Provisioning initializes the durable
+native schema and active deployment but submits no tasks and registers no
+workers. The version-1 report gives the deployment `namespace`, `incarnation`
+and `active` state. The launch pin applies only to the first unconfigured
+ordinary built-in JSON v1 graph; inline scalar tasks can participate in
+that graph. The ordinary local worker, graph and result restrictions still
+apply, including no configured placement, retry, cutoff, or shared artifact
+provider on this route.
+
+The exact active incarnation must still be pristine when the native
+transaction admits the graph. Competing launches can commit at most one
+plan. Normal `flow run` without the pin still requires a fresh database.
+After admission, inspect and resume use the normal retained-plan path;
+resume takes the exact original source (and manifest for YAML), without the
+first-run pin. If an acknowledgement is lost, check `flow recovery-status
+--postgres` against the intended deployment and inspect the retained graph
+before resuming. A missing report alone does not establish that the
+original transaction aborted.
+
+Earlier exact-wheel diagnostics at `4889f798` on stock PostgreSQL 16.4
+matched all 14 schema and preview-marker batches in three runs of a six-task
+generated DAG. Those batches took 685.64–702.38 ms of 880.9–919.3 ms to first
+task body; logging-off controls took 875.8–906.0 ms. This motivated moving
+the DDL earlier. Provisioning still pays that cost and uses the same database
+durability. The route targets time from an explicit launch to the first
+body; it does not imply improved total throughput.
+
 ## Renewal and lost replies
 
 Unconfigured scalar, configured checkpoint, and configured built-in JSON `flow run` and `flow resume`

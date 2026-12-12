@@ -49,6 +49,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         workers: 1,
         stop_after_attempt: false,
         environment: None,
+        expected_incarnation: None,
     } = Args::parse(std::iter::once(OsString::from("run")).chain(args))?
     else {
         return Err(Error::Usage);

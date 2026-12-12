@@ -81,6 +81,10 @@ impl PostgresTasks {
     /// checks the settled metadata, without reading the artifact root.
     pub fn local_preview_recovery_status(client: &mut Client) -> Result<(Deployment, bool), Error> {
         let mut tx = read_transaction(client)?;
+        if let Some(status) = super::preprovision::status(&mut tx)? {
+            tx.commit()?;
+            return Ok(status);
+        }
         let preview = recovery_identity(&mut tx)?;
         if preview.passive_only() {
             preview.validate_history(&mut tx)?;

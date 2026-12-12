@@ -113,6 +113,30 @@ struct Report {
     source_incarnation: Option<String>,
 }
 
+pub(super) fn provision_postgres(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
+    if args.next().as_deref() != Some(OsStr::new("--artifact-root")) {
+        return Err(Error::Usage);
+    }
+    let root = absolute_path(args.next().ok_or(Error::Usage)?)?;
+    if args.next().is_some() {
+        return Err(Error::Usage);
+    }
+    let endpoint = SocketEndpoint::from_env()?;
+    endpoint.require_fresh()?;
+    LocalArtifacts::initialize(&root, NAMESPACE).map_err(|_| Error::Artifact)?;
+    let deployment = PostgresTasks::provision_local_json_preview(endpoint.connect(false)?)
+        .map_err(|_| Error::PostgresProvision)?;
+    write_response(&Report {
+        version: 1,
+        namespace: deployment.namespace,
+        incarnation: deployment.incarnation,
+        active: true,
+        source_incarnation: None,
+    })
+    .map_err(|_| Error::PostgresProvision)?;
+    Ok(0)
+}
+
 pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result<u8> {
     let Request {
         backend,

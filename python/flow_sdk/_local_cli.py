@@ -393,6 +393,10 @@ def main(argv=None):
                 "--retained", metavar="NAME", action="append",
                 help="launch one owner-approved retained named execution (Linux SQLite)",
             )
+            run.add_argument(
+                "--expect-incarnation", metavar="ID", action="append",
+                help="explicit first run in the exact deployment from provision-postgres",
+            )
         _add_artifact_root(command)
         command.add_argument(
             "--config", metavar="FILE", action="append",
@@ -567,6 +571,14 @@ def main(argv=None):
         metavar="ROOT",
         required=True,
         help="original private artifact store",
+    )
+    provision = commands.add_parser(
+        "provision-postgres",
+        help="prepare one empty dedicated Unix-socket PostgreSQL deployment for its first JSON run",
+        allow_abbrev=False,
+    )
+    provision.add_argument(
+        "--artifact-root", metavar="ABS", required=True, help="existing private artifact root"
     )
     for verb, help_text in _RECOVERY_HELP.items():
         recovery = commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -749,9 +761,14 @@ def main(argv=None):
             getattr(options, option) is not None
             for option in (
                 "source", "yaml", "workers", "placement", "artifact_root", "max_attempts", "config",
+                "expect_incarnation",
             )
         ):
             run.error("retained run requires exactly one name without ordinary run options")
+        if options.expect_incarnation is not None and (
+            len(options.expect_incarnation) != 1 or options.config is not None
+        ):
+            run.error("--expect-incarnation requires one ID and no --config")
     if options.command == "plan" and options.yaml is None and options.json:
         plan.error("--json requires --yaml")
     if options.command == "materialize":
@@ -798,6 +815,10 @@ def main(argv=None):
     try:
         if getattr(options, "config", None) is not None:
             return _configured_execution(options)
+        if options.command == "provision-postgres":
+            report = local.provision_postgres(options.artifact_root)
+            print(json.dumps(report, separators=(",", ":")))
+            return 0
         if options.command == "environment":
             print(json.dumps(local.environment(db=options.db), separators=(",", ":")))
             return 0
@@ -922,6 +943,7 @@ def main(argv=None):
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
         elif options.command in ("run", "resume"):
+            expected = getattr(options, "expect_incarnation", None)
             request = local._run_request(
                 options.source,
                 options.db,
@@ -933,6 +955,7 @@ def main(argv=None):
                 placement=local._read_placement(options.placement)
                 if options.placement is not None else None,
                 max_attempts=options.max_attempts,
+                expected_incarnation=expected[0] if expected is not None else None,
             )
         elif options.command == "resume-linked":
             request = local._resume_linked_request(

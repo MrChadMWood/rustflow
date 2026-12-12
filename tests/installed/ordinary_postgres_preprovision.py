@@ -1,0 +1,218 @@
+"""Verify and time explicit first-run admission on a stock PostgreSQL 16.4 wheel."""
+
+import argparse
+import json
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from time import monotonic, monotonic_ns
+
+from postgres_preview import ROOT, Journey, require
+
+sys.path.insert(0, str(ROOT / "tools"))
+from ordinary_object_workload import (  # noqa: E402
+    PROBE, TRACE_DIR, file_sha, verify_install, verify_report,
+)
+from ordinary_postgres_microbatch import fixture_settings, new_database  # noqa: E402
+from ordinary_scalar_measurement import IMAGE, IMAGE_ID, fixed_workload, postgres_evidence  # noqa: E402
+
+FIRST_RUN_REFUSAL = "preprovisioned PostgreSQL admission not confirmed"
+
+
+def make_case(journey, label, source):
+    cwd = journey.root / label
+    cwd.mkdir()
+    (cwd / "dag.py").write_bytes(source)
+    (cwd / TRACE_DIR).mkdir(mode=0o700)
+    (cwd / "cas").mkdir(mode=0o700)
+    return cwd
+
+
+def provision(journey, db, cwd):
+    return json.loads(journey.command(
+        "provision", [journey.flow, "provision-postgres", "--artifact-root", cwd / "cas"],
+        cwd=cwd, env=journey.flow_env(db),
+    ))
+
+
+def run_args(journey, cwd, operation="run", incarnation=None, cas=None):
+    args = [journey.flow, operation, cwd / "dag.py", "--postgres", "--artifact-root", cas or cwd / "cas"]
+    if incarnation is not None:
+        args.extend(("--expect-incarnation", incarnation))
+    return args
+
+
+def check_report(journey, db, cwd, graph, expected, report):
+    receipts = postgres_evidence(journey, db, report, expected, 1)
+    initial_objects = verify_report(report, cwd / "cas", graph, expected)
+    env = journey.flow_env(db)
+    resumed = journey.command("normal resume", run_args(journey, cwd, "resume"), cwd=cwd, env=env)
+    require(json.loads(resumed) == report, "resume did not preserve original report")
+    (cwd / "dag.py").unlink()
+    old_cas = (cwd / "cas").rename(cwd / "offline-cas")
+    inspected = journey.command("passive inspect", [journey.flow, "inspect", "--postgres"], cwd=cwd, env=env)
+    require(json.loads(inspected) == report, "source-free inspect did not preserve original report")
+    require(receipts == postgres_evidence(journey, db, report, expected, 1),
+            "resume or inspect changed original attempts or receipts")
+    require(initial_objects == verify_report(report, old_cas, graph, expected),
+            "resume changed accepted object bytes")
+
+
+def measure(journey, workload, pairs):
+    source, graph, expected = workload
+    rows = []
+    for pair in range(1, pairs + 1):
+        for prepared in ((False, True) if pair % 2 else (True, False)):
+            db = new_database(journey, f"pair_{pair}")
+            cwd = make_case(journey, f"pair-{pair}-{prepared}", source)
+            env = journey.flow_env(db)
+            provision_ns = 0
+            incarnation = None
+            if prepared:
+                start = monotonic_ns()
+                identity = provision(journey, db, cwd)
+                provision_ns = monotonic_ns() - start
+                incarnation = identity["incarnation"]
+                current = journey.command(
+                    "provisioned identity", [journey.flow, "recovery-status", "--postgres"], env=env,
+                )
+                require(identity == json.loads(current) and identity["active"],
+                        "provision report did not match the retained active deployment")
+            args = run_args(journey, cwd, incarnation=incarnation)
+            start = monotonic_ns()
+            raw = journey.command("timed first run", args, cwd=cwd, env=env)
+            finished = monotonic_ns()
+            if prepared:
+                require(identity == json.loads(journey.command(
+                    "admitted identity", [journey.flow, "recovery-status", "--postgres"], env=env,
+                )), "admission changed the exact provisioned deployment identity")
+            traces = {name: json.loads((cwd / TRACE_DIR / name).read_text()) for name in graph}
+            require(all(name == span[0] and start <= span[1] < span[2] <= finished
+                        for name, span in traces.items()), "body trace outside launch window")
+            require(set(path.name for path in (cwd / TRACE_DIR).iterdir()) == graph.keys(),
+                    "unexpected task body trace")
+            first = min(span[1] for span in traces.values()) - start
+            check_report(journey, db, cwd, graph, expected, json.loads(raw))
+            rows.append({
+                "pair": pair, "preprovisioned": prepared,
+                "provision_ns": provision_ns, "launch_to_first_body_ns": first,
+                "provision_plus_launch_to_first_body_ns": provision_ns + first,
+                "launch_to_report_ns": finished - start,
+                "provision_plus_launch_to_report_ns": provision_ns + finished - start,
+            })
+    return rows
+
+
+def check_refusals(journey, source):
+    cwd = make_case(journey, "refusals", source)
+    db = new_database(journey, "refusals")
+    incarnation = provision(journey, db, cwd)["incarnation"]
+    pinned = run_args(journey, cwd, incarnation=incarnation)
+
+    def refused(label, args, error, *, target=db):
+        before = journey.snapshot(target)
+        artifacts = sorted((cwd / "cas").rglob("*"))
+        journey.command(label, args, cwd=cwd, env=journey.flow_env(target), code=2, error=error)
+        require(before == journey.snapshot(target), f"{label}: changed SQL state")
+        require(artifacts == sorted((cwd / "cas").rglob("*")), f"{label}: changed artifact root")
+        require(not list((cwd / TRACE_DIR).iterdir()), f"{label}: dispatched a task")
+
+    refused("default run cannot reuse deployment", run_args(journey, cwd), "local PostgreSQL")
+    refused("wrong incarnation", run_args(journey, cwd, incarnation="wrong"), FIRST_RUN_REFUSAL)
+    wrong_db = new_database(journey, "wrong")
+    refused("wrong database", pinned, FIRST_RUN_REFUSAL, target=wrong_db)
+    journey.sql(db, "ALTER TABLE flow_native_v1.local_preview_v1 DISABLE TRIGGER ordinary_inputs_immutable")
+    refused("incompatible schema", pinned, FIRST_RUN_REFUSAL)
+    journey.sql(db, "ALTER TABLE flow_native_v1.local_preview_v1 ENABLE TRIGGER ordinary_inputs_immutable")
+    journey.sql(db, "INSERT INTO flow_native_v1.worker (deployment, logical_id) "
+                    "SELECT incarnation, 'prior-worker' FROM flow_native_v1.deployment")
+    refused("occupied without a plan", pinned, FIRST_RUN_REFUSAL)
+    journey.sql(db, "DELETE FROM flow_native_v1.worker")
+    # Empty deployments are outside the supported restore/deactivation routes.
+    journey.sql(db, "UPDATE flow_native_v1.deployment SET active = false WHERE singleton")
+    refused("inactive deployment", pinned, FIRST_RUN_REFUSAL)
+
+
+def check_race(journey, workload):
+    source, graph, expected = workload
+    db = new_database(journey, "race")
+    first = make_case(journey, "race-first", source)
+    second = make_case(journey, "race-second", source)
+    env = journey.flow_env(db)
+    identity = provision(journey, db, first)
+    # Both launches use the same private CAS; body traces show which cwd won.
+    args = [run_args(journey, cwd, incarnation=identity["incarnation"], cas=first / "cas")
+            for cwd in (first, second)]
+    blocker = [
+        *journey.docker, "exec", "-i", journey.name, "psql",
+        "-h", "/run/rustflow", "-U", "postgres", "-d", db, "-XqAt", "-v", "ON_ERROR_STOP=1",
+    ]
+    with subprocess.Popen(blocker, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
+        lock.stdin.write("BEGIN;\nSELECT 'locked' FROM flow_native_v1.deployment FOR UPDATE;\n")
+        lock.stdin.flush()
+        require(select.select([lock.stdout], [], [], 5)[0] and lock.stdout.readline().strip() == "locked",
+                "could not lock deployment for the race")
+        with (
+            subprocess.Popen(args[0], cwd=first, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as a,
+            subprocess.Popen(args[1], cwd=second, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as b,
+        ):
+            try:
+                limit = monotonic() + 3
+                waiters = 0
+                while waiters != 2 and monotonic() < limit:
+                    waiters = int(journey.sql(
+                        db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND wait_event_type = 'Lock' AND query LIKE '%flow_native_v1.deployment%FOR UPDATE'",
+                    ).strip())
+            finally:
+                lock.stdin.write("COMMIT;\n\\q\n")
+                lock.stdin.flush()
+            require(waiters == 2, "both first runs did not contend at the native deployment lock")
+            outputs = [(task, cwd, *task.communicate(timeout=30)) for task, cwd in ((a, first), (b, second))]
+        require(lock.wait(timeout=5) == 0, "race barrier did not release")
+
+    winner, loser = sorted(outputs, key=lambda row: row[0].returncode)
+    require(winner[0].returncode == 0 and loser[0].returncode == 2 and not loser[2]
+            and FIRST_RUN_REFUSAL.encode() in loser[3], "native race did not yield one admitted plan")
+    require(len(list((winner[1] / TRACE_DIR).iterdir())) == len(graph)
+            and not list((loser[1] / TRACE_DIR).iterdir()), "loser dispatched or winner missed a task")
+    report = json.loads(winner[2])
+    retained = postgres_evidence(journey, db, report, expected, 1)
+    require(retained["retained"]["deployment"]["incarnation"] == identity["incarnation"],
+            "admission changed the provisioned identity")
+    verify_report(report, first / "cas", graph, expected)
+    before = journey.snapshot(db)
+    journey.command("consumed pin", args[0], cwd=first, env=env, code=2, error=FIRST_RUN_REFUSAL)
+    require(before == journey.snapshot(db), "consumed pin changed retained database")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("--wheel-sha256", required=True)
+    parser.add_argument("--pairs", type=int, default=3, choices=range(1, 11))
+    options = parser.parse_args()
+    wheel = options.wheel.resolve()
+    require(file_sha(wheel) == options.wheel_sha256, "wrong wheel SHA-256")
+    workload = fixed_workload(5, True, width=2, trace_task_bodies=True)
+    docker = shutil.which("docker")
+    require(docker is not None, "Docker and cached postgres:16.4 are required")
+    with tempfile.TemporaryDirectory(prefix="rf-pgp-") as path:
+        journey = Journey(Path(path), docker)
+        journey.install(wheel)
+        runtime = json.loads(journey.command("installed runtime", [journey.flow.with_name("python"), "-IB", "-c", PROBE]))
+        artifact = verify_install(wheel, journey.flow.parents[1], runtime)
+        with journey.server(IMAGE, persistent=True, expected_major=16) as version:
+            fixture = fixture_settings(journey, IMAGE_ID, version)
+            rows = measure(journey, workload, options.pairs)
+            check_refusals(journey, workload[0])
+            check_race(journey, workload)
+    print(json.dumps({"artifact": artifact, "fixture": fixture, "samples": rows,
+                      "installed_refusals_and_race": "PASS"}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

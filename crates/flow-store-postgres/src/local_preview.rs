@@ -14,6 +14,7 @@ mod ordinary_ancestry;
 #[cfg(target_os = "linux")]
 pub(super) use ordinary_ancestry::read_ordinary_ancestry_at;
 pub(super) mod ordinary_inputs;
+mod preprovision;
 #[cfg(target_os = "linux")]
 mod recovery;
 mod rerun_source;

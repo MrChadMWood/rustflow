@@ -67,15 +67,7 @@ impl PostgresTasks {
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<(), Error> {
         let plan = ObjectPlanPins::local_json(&self.deployment, tasks, objects)?;
-        self.command(|tx| {
-            plan.install(tx)?;
-            local_preview::ordinary_inputs::pin(
-                tx,
-                &self.deployment,
-                &tasks[0].invocation.id.revision,
-                inputs,
-            )
-        })
+        self.command(|tx| submit_local_json_in(tx, plan, inputs))
     }
 
     /// Verify the exact tagged local JSON graph on an active deployment and
@@ -164,6 +156,17 @@ impl PostgresTasks {
         )?;
         self.inspect_preview(|tx| pins.verify_retained(tx))
     }
+}
+
+pub(super) fn submit_local_json_in(
+    tx: &mut impl TransactionSql,
+    plan: ObjectPlanPins<'_, '_>,
+    inputs: Option<&OrdinaryInputBindings>,
+) -> Result<(), Error> {
+    let deployment = plan.deployment;
+    let revision = &plan.tasks[0].invocation.id.revision;
+    plan.install(tx)?;
+    local_preview::ordinary_inputs::pin(tx, deployment, revision, inputs)
 }
 
 /// Exact graph and codec pins shared by fresh submission and retained verification.

@@ -103,6 +103,8 @@ pub(crate) enum Error {
     RepairMismatch,
     DatabasePath,
     Postgres,
+    PostgresProvision,
+    PostgresFirstRun,
     Native,
     CancelNotFound,
     CancelExclusionReleased,
@@ -157,6 +159,8 @@ impl Error {
             Self::RepairMismatch => "repair requires distinct explicitly selected tasks and changes confined to exactly those bodies",
             Self::DatabasePath => "run requires a fresh private database path",
             Self::Postgres => "local PostgreSQL configuration, connection or native store failed",
+            Self::PostgresProvision => "PostgreSQL provisioning not confirmed; check recovery-status for the selected database",
+            Self::PostgresFirstRun => "preprovisioned PostgreSQL admission not confirmed; check the exact incarnation and inspect before attempting normal resume",
             Self::Native => "native task coordination or inspection failed",
             Self::CancelNotFound => "no matching task in the existing local preview",
             Self::CancelExclusionReleased => {
@@ -252,6 +256,7 @@ enum Args {
         workers: usize,
         stop_after_attempt: bool,
         environment: Option<PreviewEnvironment>,
+        expected_incarnation: Option<String>,
     },
     Inspect {
         backend: Backend,
@@ -386,6 +391,7 @@ impl Args {
         };
         let (mut backend, mut python, mut workers, mut artifact_root) = (None, None, None, None);
         let mut environment = None;
+        let mut expected_incarnation = None;
         let mut stop_after_attempt = false;
         while let Some(flag) = args.next() {
             let mut value = || {
@@ -394,6 +400,17 @@ impl Args {
                     .ok_or(Error::Usage)
             };
             match flag.to_str() {
+                Some("--expect-incarnation")
+                    if matches!(mode, Some(Mode::Run)) && expected_incarnation.is_none() =>
+                {
+                    expected_incarnation = Some(
+                        value()?
+                            .into_string()
+                            .ok()
+                            .filter(|id| valid_key(id))
+                            .ok_or(Error::Usage)?,
+                    );
+                }
                 Some("--environment-json")
                     if matches!(mode, Some(Mode::Run)) && environment.is_none() =>
                 {
@@ -456,6 +473,11 @@ impl Args {
         if environment.is_some() && !matches!(backend, Backend::Sqlite(_)) {
             return Err(Error::Usage);
         }
+        if expected_incarnation.is_some()
+            && (!matches!(backend, Backend::Postgres) || artifact_root.is_none() || stop_after_attempt)
+        {
+            return Err(Error::Usage);
+        }
         if let Some(mode) = mode {
             Ok(Self::Execute {
                 mode,
@@ -465,6 +487,7 @@ impl Args {
                 workers: workers.ok_or(Error::Usage)?,
                 stop_after_attempt,
                 environment,
+                expected_incarnation,
             })
         } else if let Some(task) = task {
             Ok(Self::Cancel { backend, task })
@@ -936,6 +959,10 @@ pub fn main() -> ExitCode {
 fn command() -> Result<u8> {
     let mut args = std::env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("provision-postgres") => {
+            args.next();
+            return recovery::provision_postgres(args);
+        }
         Some("capture") => {
             args.next();
             return inbox_delivery::workspace::execute(args, io::stdin().lock()).map_err(|error| {
@@ -1224,6 +1251,7 @@ fn command() -> Result<u8> {
             workers,
             stop_after_attempt,
             environment,
+            expected_incarnation,
         } => {
             let input = io::stdin().lock();
             let plan = if matches!(mode, Mode::Run | Mode::Resume)
@@ -1238,6 +1266,11 @@ fn command() -> Result<u8> {
                 Plan::read(input)?
             };
             let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
+            if expected_incarnation.is_some()
+                && (!pg_local_json || !plan.artifacts || plan.placement.is_some())
+            {
+                return Err(Error::Contract);
+            }
             if (plan.has_objects() && artifact_root.is_none())
                 || (stop_after_attempt && (!plan.has_objects() || workers != 1 || pg_local_json))
                 || (pg_local_json
@@ -1330,6 +1363,29 @@ fn command() -> Result<u8> {
                 }
                 Backend::Postgres => {
                     let endpoint = SocketEndpoint::from_env()?;
+                    if let Some(incarnation) = expected_incarnation {
+                        let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
+                        let store = PostgresTasks::launch_preprovisioned_local_json(
+                            endpoint.connect(false)?,
+                            Deployment {
+                                namespace: NAMESPACE.into(),
+                                incarnation,
+                            },
+                            &graph.submissions(),
+                            graph.objects.as_ref().ok_or(Error::Contract)?,
+                            &graph.input_bindings(),
+                        )
+                        .map_err(|_| Error::PostgresFirstRun)?;
+                        return run_workers(
+                            &store,
+                            &python,
+                            Workers::Unconfigured(workers),
+                            &graph,
+                            None,
+                            cas.as_ref(),
+                            |deployment| endpoint.open_worker(deployment),
+                        );
+                    }
                     if prepared.is_none()
                         && !graph.artifacts
                         && graph.objects.is_none()

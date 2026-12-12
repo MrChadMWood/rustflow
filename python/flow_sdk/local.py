@@ -1591,7 +1591,21 @@ def _run_request(
     placement=None,
     max_attempts=None,
     config=None,
+    expected_incarnation=None,
 ):
+    if expected_incarnation is not None and (
+        not _native_key(expected_incarnation)
+        or command != "run"
+        or not postgres
+        or artifact_root is None
+        or placement is not None
+        or max_attempts is not None
+        or config is not None
+    ):
+        raise ValueError(
+            "expected_incarnation requires an unconfigured PostgreSQL JSON first run "
+            "with its provisioned artifact root"
+        )
     if config is not None and placement is not None:
         raise ValueError(_CONFIG_SCOPE_ERROR)
     if placement is not None:
@@ -1640,7 +1654,9 @@ def _run_request(
             and artifact_root is not None
         ),
     )
-    if command == "run" and not postgres and placement is None:
+    if expected_incarnation is not None:
+        args.extend(("--expect-incarnation", expected_incarnation))
+    elif command == "run" and not postgres and placement is None:
         report = environment()
         if not _valid_environment(report):
             raise LocalCommandError("cannot collect a usable launch environment report")
@@ -2294,12 +2310,15 @@ def _report(
 
 def run(
     source, db=None, *, workers=1, postgres=False, artifact_root=None, placement=None,
-    yaml=None, max_attempts=None, config=None,
+    yaml=None, max_attempts=None, config=None, expected_incarnation=None,
 ):
     """Run a trusted UTF-8 source file with a new SQLite path or postgres=True.
 
     PostgreSQL requires a dedicated fresh local database configured in the
     native engine's process environment. Select exactly one backend.
+    For an unconfigured built-in JSON first run, ``expected_incarnation``
+    selects the exact deployment from ``provision_postgres``. Use the same
+    private artifact root. Normal resume needs no first-run pin.
     Pass ``yaml=PATH`` to use an ordinary YAML DAG over unadorned functions.
     YAML can explicitly declare built-in JSON v1 ``output_codec`` with a
     private artifact root, with or without placement. ``deadline_at_ms``
@@ -2344,6 +2363,7 @@ def run(
                 placement=placement,
                 max_attempts=max_attempts,
                 config=config,
+                expected_incarnation=expected_incarnation,
             ),
             capture=True,
         ),
@@ -3198,8 +3218,9 @@ def _recovery(
     target_db=None,
     artifact_root=None,
 ):
-    args = [command, *_backend_args(db, postgres)]
-    status = command == "recovery-status"
+    provision = command == "provision-postgres"
+    args = [command] if provision else [command, *_backend_args(db, postgres)]
+    status = command == "recovery-status" or provision
     activate = command == "recovery-activate"
     if not status:
         if not _native_key(expected_incarnation):
@@ -3220,7 +3241,7 @@ def _recovery(
 
     unknown = (
         "; outcome unknown, inspect recovery status before taking further action"
-        if command in ("recovery-deactivate", "recovery-copy", "recovery-activate")
+        if provision or command in ("recovery-deactivate", "recovery-copy", "recovery-activate")
         else ""
     )
     result = _native((args, None), capture=True)
@@ -3243,7 +3264,10 @@ def _recovery(
             or type(report["active"]) is not bool
         ):
             raise ValueError
-        if activate:
+        if provision:
+            if not report["active"]:
+                raise ValueError
+        elif activate:
             if not report["active"] or report["incarnation"] == expected_incarnation:
                 raise ValueError
         elif rekeyed_copy:
@@ -3261,6 +3285,13 @@ def _recovery(
             f"local engine returned an invalid {command} report{unknown}"
         ) from None
     return report
+
+
+def provision_postgres(artifact_root):
+    """Provision a dedicated empty socket-only PostgreSQL database for its first JSON run."""
+    if artifact_root is None:
+        raise ValueError("provision_postgres requires a private artifact root")
+    return _recovery("provision-postgres", None, artifact_root=artifact_root)
 
 
 def recovery_status(db=None, *, postgres=False):
