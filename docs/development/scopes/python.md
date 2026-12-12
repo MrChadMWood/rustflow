@@ -173,6 +173,12 @@ equality on reopen. The typed consumer asserts:
   distinct from null, and nullable zoned datetimes with exact epoch nanoseconds
   and winter/summer offsets.
 
+Add `--placed` to exercise the same object on configured SQLite. The consumer
+starts with only an offline profile, remains at epoch zero, and resumes in a
+replacement slot under revision 2. The fixture checks both retained worker
+admissions. Both slots use the same trusted package environment; this does
+not establish cross-version decoder compatibility.
+
 Use a fresh venv for each of these glibc Linux x86_64 lanes, with regular
 (GIL-enabled) CPython and an original wheelhouse. pandas uses the host's
 `America/New_York` zoneinfo and no optional extras. Lock filenames are
@@ -262,8 +268,8 @@ pip_offline freeze
 Retain the exact source revision, wheel/manifest and dependency hashes, actual
 interpreter and package versions, platform/timezone inputs and journey log per
 row. The fixture fails on missing dependencies. It is outside the maintained
-qualification inventory and does not cover shared/configured workers,
-retry/checkpoint re-entry or broader R32-A acceptance. An older source cut's
+qualification inventory and does not cover shared workers, retry/checkpoint
+re-entry or broader R32-A acceptance. An older source cut's
 result is not evidence for a successor wheel.
 
 ### Named ordinary returns: SDK authoring boundary (R32-M4-02)

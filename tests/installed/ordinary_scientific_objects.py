@@ -177,7 +177,7 @@ def environment(root, cases):
     return flow, env
 
 
-def check_journey(root, flow, name, env):
+def check_journey(root, flow, name, env, *, placed=False):
     root.mkdir()
     produce, consume = (
         indent(dedent(body).strip("\n"), "    ") for body in CASES[name]
@@ -188,14 +188,31 @@ def check_journey(root, flow, name, env):
     cas = root / "cas"
     cas.mkdir(mode=0o700)
     storage = ["--db", db, "--artifact-root", cas]
+    run_options = ["--workers", "1", "--max-attempts", "1"]
+    resume_options = ["--workers", "1"]
+    if placed:
+        policy_path = root / "placement.json"
+        policy = {
+            "groups": {"encode": {"tasks": ["producer"]}, "decode": {"tasks": ["consumer"]}},
+            "group_routes": {"encode": ["writer"], "decode": ["reader"]},
+            "profiles": {"writer": {}, "reader": {"online": False}},
+            "retain_offline": True,
+        }
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        run_options = resume_options = ["--placement", policy_path]
 
-    def invoke(action, args, code=0):
+    def invoke(action, args, code=0, *, placement_revision=None):
         print(f"{name} {action}: {shlex.join(map(str, [flow, *args]))}", flush=True)
         report = json.loads(
             command(f"{name} {action}", [flow, *args], root, env, code=code)
         )
+        fields = {"version", "tasks"}
+        if placement_revision is not None:
+            fields.add("placement_revision")
+            require(report.get("placement_revision") == placement_revision,
+                    "wrong placement revision")
         require(
-            report.keys() == {"version", "tasks"}
+            report.keys() == fields
             and type(report["version"]) is int
             and report["version"] == 1,
             "wrong report envelope",
@@ -206,9 +223,10 @@ def check_journey(root, flow, name, env):
         return report
 
     stopped = invoke(
-        "one attempt",
-        ["run", source, *storage, "--workers", "1", "--max-attempts", "1"],
+        "offline consumer" if placed else "one attempt",
+        ["run", source, *storage, *run_options],
         code=1,
+        placement_revision=1 if placed else None,
     )
     first = stopped["tasks"]
     check_effects(root, {"producer": 1})
@@ -256,10 +274,23 @@ def check_journey(root, flow, name, env):
     require(
         receipts.keys() == {"producer"}, "expected just the original producer receipt"
     )
+    if placed:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+            require(connection.execute("SELECT task, epoch FROM invocation ORDER BY task").fetchall()
+                    == [("consumer", 0), ("producer", 1)], "offline consumer acquired an attempt")
+            require(connection.execute("SELECT logical_id FROM worker").fetchall() == [("writer",)],
+                    "offline reader was registered")
+        policy.pop("retain_offline")
+        policy["expected_revision"] = 1
+        policy["group_routes"]["decode"] = ["replacement"]
+        policy["profiles"] = {"writer": {}, "replacement": {}}
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
 
     # A new CLI process must use the accepted predecessor, not recompute it.
     (root / "producer-unavailable").touch()
-    finished = invoke("exact resume", ["resume", source, *storage, "--workers", "1"])
+    final_placement = 2 if placed else None
+    finished = invoke("exact resume", ["resume", source, *storage, *resume_options],
+                      placement_revision=final_placement)
     final = finished["tasks"]
     require(
         final["producer"] == producer, "resume replaced the producer's accepted object"
@@ -278,9 +309,18 @@ def check_journey(root, flow, name, env):
         and end_receipts["producer"] == receipts["producer"],
         "resume did not preserve the original run and producer receipt",
     )
+    if placed:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+            claims = connection.execute(
+                "SELECT a.task, a.epoch, a.placement_revision, w.logical_id "
+                "FROM attempt a JOIN worker w ON a.worker = w.incarnation ORDER BY a.task"
+            ).fetchall()
+        require(claims == [("consumer", 1, 2, "replacement"), ("producer", 1, 1, "writer")],
+                "replacement did not preserve exact worker admissions")
     check_effects(root, {"producer": 1, "consumer": 1})
     require(
-        invoke("reopen", ["inspect", "--db", db]) == finished, "reopened report changed"
+        invoke("reopen", ["inspect", "--db", db], placement_revision=final_placement) == finished,
+        "reopened report changed",
     )
     print(f"PASS {name}: exact SQLite resume preserved the scientific object")
 
@@ -293,6 +333,8 @@ def main():
         action="append",
         help="run the selected library (repeatable; default: NumPy and pandas)",
     )
+    parser.add_argument("--placed", action="store_true",
+                        help="resume the original object in a replacement worker slot")
     args = parser.parse_args()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -305,7 +347,7 @@ def main():
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             flow, env = environment(root, cases)
             for name in cases:
-                check_journey(root / name, flow, name, env)
+                check_journey(root / name, flow, name, env, placed=args.placed)
     except (
         AssertionError,
         KeyError,
