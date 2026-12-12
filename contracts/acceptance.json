@@ -915,8 +915,8 @@
       "current_binding": {
         "command": "python3.14 -B tests/installed/incremental_capture.py \"$wheel\"",
         "inputs": "Linux, CPython 3.14, and the path to the matching preview wheel. The test installs it offline into a fresh isolated environment.",
-        "covers": "The installed reader derives the exact second source schema from a sealed empty interval and exposes the changed pin on its original receipt with no landing. The earlier batch still has its first schema and reader at both cuts.",
-        "limitations": "Local source schema evidence only. No target schema observation, catalog history, OpenLineage replay or shared deployment."
+        "covers": "The installed reader derives the exact second source schema from a sealed empty interval and exposes the changed pin on its original receipt with no landing. The earlier batch still has its first schema and reader at both cuts. Exact capture materialization recency reuses the original native acceptance clock after a lost reply and the later empty interval; the empty receipt cannot acquire a landing clock.",
+        "limitations": "Local SQLite source schema and materialization recency at an explicit Unix-millisecond evaluation cut. No event-time freshness, target schema observation, catalog history, OpenLineage replay or shared deployment."
       }
     },
     {
