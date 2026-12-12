@@ -643,6 +643,37 @@ def echo(obj):
                         with self.assertRaises(local.LocalCommandError):
                             local.inspect(postgres=True)
 
+    def test_restore_report_accepts_only_supported_builtin_codecs_for_backend(self):
+        artifact = {
+            "format": "artifact-ref-v1", "backend": "local",
+            "workspace_id": "workspace:r128:" + "a" * 32,
+            "blob_digest": "sha256:" + "a" * 64, "byte_count": "4096",
+        }
+        pickle = {**_JSON, "id": "pickle"}
+        for codec, allowed in (
+            (_JSON, (False, True)),
+            (pickle, (False,)),
+            ({**pickle, "version": 2}, ()),
+            ({**pickle, "max_bytes": 2048}, ()),
+            ({**_JSON, "id": "custom", "module": "example.codec"}, ()),
+        ):
+            report = {"version": 1, "task": "root", "object": {"artifact": artifact, "codec": codec}}
+            native = SimpleNamespace(returncode=0, stdout=local._encode(report))
+            for postgres in (False, True):
+                backend = {"postgres": True} if postgres else {"db": "example.sqlite"}
+                with (
+                    self.subTest(codec=codec, postgres=postgres),
+                    patch.object(local, "_native", return_value=native),
+                ):
+                    if postgres in allowed:
+                        self.assertEqual(
+                            local.restore_artifact("root", "backup", artifact_root="/cas", **backend),
+                            report,
+                        )
+                    else:
+                        with self.assertRaises(local.LocalCommandError):
+                            local.restore_artifact("root", "backup", artifact_root="/cas", **backend)
+
 
 if __name__ == "__main__":
     unittest.main()

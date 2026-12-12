@@ -1566,11 +1566,16 @@ fn restore_artifact(task: &str, path: &Path, backend: &Backend, root: &Path) -> 
             restore_artifact_bytes(artifact, path, root, MAX_ARTIFACT_BYTES)?;
             serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()})
         }
-        // The native snapshots project ObjectSucceeded only for local CAS.
-        // PostgreSQL verifies the tagged provider, codec and accepted bundle
-        // in the same read-only snapshot as the installed placement revision.
+        // The native snapshots verify the accepted bundle and retained codec.
+        // Repair only copies the exact accepted bytes; decoding belongs to
+        // a compatible worker. PostgreSQL placement still admits only JSON.
         (Some(_), Some(TaskState::ObjectSucceeded { bundle, codec, .. }))
-            if codec.id == CodecId::Json && codec.is_valid() =>
+            if codec.is_valid()
+                && match codec.id {
+                    CodecId::Json => true,
+                    CodecId::Pickle => matches!(backend, Backend::Sqlite(_)),
+                    CodecId::Custom => false,
+                } =>
         {
             let artifact = object_reference(&bundle)?;
             restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;

@@ -3142,11 +3142,12 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
     change the accepted result, or run tasks.
 
     Return a version-1 report with the exact task name and its retained local
-    ``artifact`` reference. A configured local built-in JSON v1 task instead
-    returns ``object`` containing its retained ``artifact`` and ``codec``.
-    The engine verifies and restores those bytes without decoding them or
-    changing placement. LocalCommandError means no usable report was received,
-    not that nothing changed. The SDK never automatically retries.
+    ``artifact`` reference. A configured task with built-in JSON v1 on either
+    backend or trusted pickle v1 on SQLite returns ``object`` containing its
+    retained ``artifact`` and ``codec``. The engine verifies and restores those
+    bytes without decoding them or changing placement. LocalCommandError means
+    no usable report was received, not that nothing changed. The SDK never
+    automatically retries.
     """
     request = _restore_artifact_request(
         task, file, db, postgres=postgres, artifact_root=artifact_root
@@ -3164,7 +3165,9 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root):
         if report.keys() == {"version", "task", "artifact"}:
             _check_artifact(report["artifact"])
         elif report.keys() == {"version", "task", "object"}:
-            _check_object_reference(report["object"], json_only=True)
+            codec = _check_object_reference(report["object"], json_only=postgres)
+            if codec["id"] not in {"json", "pickle"}:
+                raise ValueError
         else:
             raise ValueError
     except (ValueError, RecursionError):

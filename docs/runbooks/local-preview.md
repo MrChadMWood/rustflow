@@ -242,11 +242,12 @@ again. Existing admitted attempts keep their fences. `inspect` reads the
 accepted object references and current policy revision without loading source
 or opening the artifact root.
 
-If an accepted JSON object is missing, use
+If an accepted JSON object or a trusted SQLite pickle object is missing, use
 [`artifact-restore`](ordinary-rerun.md#restore-missing-bytes-from-an-exact-backup)
 with an independent copy of the exact bytes, then retry the placed resume. The
-restore command needs no source or placement file, cannot overwrite a corrupt
-occupied slot, and does not rerun the producer or replace the policy.
+restore command needs no source, placement file, or Python class definitions,
+cannot overwrite a corrupt occupied slot, and does not rerun the producer or
+replace the policy.
 
 Pass `artifact_root=...` and `placement=...` together for the same SDK route.
 On SQLite, a task can opt in with `retry={"delay_ms": 1000, "max_retries": 2,
@@ -267,8 +268,8 @@ profiles, and the same private artifact root. Use a compatible Python and the
 same compatible installed classes and packages on both commands. Every worker
 in a command uses its invoking Python environment; placement does not certify
 packages or make a pickle safe to decode. A missing class or failing decoder
-records a `decode` failure before the consumer body runs. PostgreSQL and
-`artifact-restore` on this route remain JSON-only.
+records a `decode` failure before the consumer body runs. PostgreSQL placement
+and artifact restoration remain JSON-only.
 Settled configured SQLite objects, including pickle, support
 [passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
 

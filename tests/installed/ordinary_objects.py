@@ -589,8 +589,11 @@ def check_yaml_codecs(root, flow, python, env):
     return completed, missing
 
 
-def restore_placed_json(case, target, blob, backup, object_result):
+def restore_placed_object(
+    case, target, blob, backup, object_result, *, unaccepted_task="wait_gate", sdk_first=False,
+):
     require(not case.source.exists(), "placed object restore fixture still has its source")
+    untouched = set(case.cas.rglob("*"))
     exact = backup.read_bytes()
     corrupt = bytes([exact[0] ^ 1]) + exact[1:]
     short = case.cwd / "short-object"
@@ -609,7 +612,7 @@ def restore_placed_json(case, target, blob, backup, object_result):
 
     refuse("short object backup", cli(short))
     refuse("crossed digest at exact object length", cli(wrong))
-    refuse("crossed retained task", cli(task="wait_gate"))
+    refuse("unaccepted task", cli(task=unaccepted_task))
     require(not blob.exists(), "bad backup or selector installed an object")
 
     blob.symlink_to(backup)
@@ -619,23 +622,26 @@ def restore_placed_json(case, target, blob, backup, object_result):
     blob.write_bytes(corrupt)
     blob.chmod(0o400)
     before = blob.stat()
-    refuse("corrupt occupied JSON object", cli())
+    refuse("corrupt occupied object", cli())
     after = blob.stat()
     require(
         blob.read_bytes() == corrupt
         and (after.st_ino, after.st_mode, after.st_mtime_ns)
         == (before.st_ino, before.st_mode, before.st_mtime_ns),
-        "restore modified a corrupt occupied JSON object",
+        "restore modified a corrupt occupied object",
     )
     blob.unlink()
 
     expected = {"version": 1, "task": "producer", "object": object_result}
-    require(case.invoke("source-free placed JSON restore", cli()) == expected, "wrong CLI restore report")
-    installed = blob.stat()
+    require(set(case.cas.rglob("*")) == untouched, "refused restore changed unrelated CAS entries")
     sdk = [case.python, "-I", "-c", SDK, "restore", target[-1], "producer", backup, case.cas]
-    require(case.invoke("source-free placed JSON SDK replay", sdk) == expected, "wrong SDK restore report")
+    restore, replay = (sdk, cli()) if sdk_first else (cli(), sdk)
+    require(case.invoke("source-free placed object restore", restore) == expected, "wrong restore report")
+    installed = blob.stat()
+    require(case.invoke("exact placed object restore replay", replay) == expected, "wrong replay report")
     require(blob.stat().st_ino == installed.st_ino and blob.read_bytes() == exact,
             "exact restore replay changed the accepted object")
+    require(set(case.cas.rglob("*")) == untouched | {blob}, "restore changed unrelated CAS entries")
 
 
 def placed_native_facts(case, postgres):
@@ -788,7 +794,7 @@ def wait_gate():
                 if postgres is not None:
                     require(postgres.sql(database, "SHOW transaction_read_only").strip() == "on",
                             "restore fixture database is not read-only")
-                restore_placed_json(case, target, blob, saved, first["tasks"]["producer"]["object"])
+                restore_placed_object(case, target, blob, saved, first["tasks"]["producer"]["object"])
                 require(native_facts() == before, "object restore changed authority, attempts, or receipts")
             finally:
                 if postgres is not None:
@@ -855,7 +861,7 @@ def wait_gate():
         require(native_facts() == after, "inspect changed retained PostgreSQL state")
 
 
-def check_offline_placed_object(case, postgres=None, *, codec="json", missing_model=None):
+def check_offline_placed_object(case, postgres=None, *, codec="json", missing_model=None, repair_package=None):
     if codec == "json":
         case.input.write_text(PAYLOAD, encoding="utf-8")
     target = ["--db", case.db] if postgres is None else ["--postgres"]
@@ -944,16 +950,6 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
 
     saved = case.cwd / "saved-object"
     blob.rename(saved)
-    hidden = []
-    for path in (case.source, policy_file, *manifests):
-        unavailable = path.with_suffix(path.suffix + ".saved")
-        path.rename(unavailable)
-        hidden.append((path, unavailable))
-    require(case.invoke("stopped offline object report", inspect) == first, "stopped report changed")
-    require(case.invoke("stopped SDK offline object report", [*sdk, "inspect", target[-1]]) == first,
-            "stopped SDK report changed")
-    for path, unavailable in hidden:
-        unavailable.rename(path)
     require_placed_refusal(case, "missing retained input", resume, b"verified bytes in a trusted root")
     require(placed_native_facts(case, postgres) == before, "missing input changed native authority")
     blob.write_bytes(b"{" + b"!" * (len(exact) - 1))
@@ -962,7 +958,44 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
     require(placed_native_facts(case, postgres) == before, "malformed input changed native authority")
     case.bodies(consumed=False)
     blob.unlink()
-    saved.rename(blob)
+
+    authors = [case.source, policy_file, *manifests]
+    if manifests:
+        authors.append(case.decorated)
+    authoring = {path: path.read_bytes() for path in authors}
+    for path in authors:
+        path.unlink()
+    require(case.invoke("stopped offline object report", inspect) == first, "stopped report changed")
+    require(case.invoke("stopped SDK offline object report", [*sdk, "inspect", target[-1]]) == first,
+            "stopped SDK report changed")
+    if repair_package is None:
+        saved.rename(blob)
+    else:
+        hidden_package = repair_package.with_name(repair_package.name + "-unavailable")
+        repair_package.rename(hidden_package)
+        try:
+            command("verify installed pickle class package is absent",
+                    [case.python, "-I", "-c",
+                     f"from importlib.util import find_spec; assert find_spec({PROJECT!r}) is None"],
+                    case.cwd, case.env)
+            snapshot = db_snapshot(case.db, ignore_empty_wal=True)
+            probes = case.probes()
+            restore_placed_object(
+                case, target, blob, saved, first["tasks"]["producer"]["object"],
+                unaccepted_task="consumer", sdk_first=bool(manifests),
+            )
+            require(case.invoke("stopped offline object report after repair", inspect) == first,
+                    "pickle restore changed the accepted result")
+            require(db_snapshot(case.db, ignore_empty_wal=True) == snapshot
+                    and placed_native_facts(case, postgres) == before,
+                    "pickle restore changed native history")
+            require(case.probes() == probes, "pickle restore loaded or decoded the object")
+            case.bodies(consumed=False)
+        finally:
+            hidden_package.rename(repair_package)
+        saved.unlink()
+    for path, contents in authoring.items():
+        path.write_bytes(contents)
 
     case.input.write_text("different if recomputed", encoding="utf-8")
     replacement = resume if postgres is not None else [*sdk, "placed-resume", *sdk_args]
@@ -1206,7 +1239,7 @@ def check_journey(root, flow, python, env):
     package = Path(purelib) / PROJECT
     for name, authoring in (("placed-offline-pickle", Case), ("placed-offline-pickle-yaml", YamlCase)):
         placed = authoring(root / name, flow, python, env, "pickle", PICKLE_PRODUCE, PICKLE_CONSUME)
-        report, blob, policy = check_offline_placed_object(placed, codec="pickle")
+        report, blob, policy = check_offline_placed_object(placed, codec="pickle", repair_package=package)
         check_passive_placed_pickle_copy(placed, report, blob, policy, package)
     check_offline_placed_object(
         case("placed-offline-pickle-missing-class", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME),
