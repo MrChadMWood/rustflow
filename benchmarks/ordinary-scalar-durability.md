@@ -24,7 +24,10 @@ art=/absolute/path/to/r32-beta-reported-declaration-154b16d9/cp314
 scratch=$(mktemp -d /tmp/opencode/r32-scalar.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS)
 python3.14 -B tools/ordinary_scalar_measurement.py \
-  --wheel "$art"/*.whl --temp-parent "$scratch" \
+  --wheel "$art"/*.whl \
+  --wheel-sha256 "$(awk '$2 ~ /\.whl$/ {print $1}' "$art/SHA256SUMS")" \
+  --source-commit 154b16d905e938f90b962c4d6b856af0985 \
+  --sqlite-format 79 --temp-parent "$scratch" \
   >"$scratch/observations.json" 2>"$scratch/fixture.log"
 ```
 
@@ -35,6 +38,16 @@ values and checks the native database for one first-attempt acceptance per
 task. Completed `resume` and source-free `inspect` must return the same report
 and retain the same attempt and receipt identities. A failed check produces no
 success report.
+
+For a one-versus-two-worker comparison, use a verified wheel that supports
+built-in JSON on both stores, pass its actual source commit and SQLite format,
+and add `--json-objects --compare-worker-counts`. Each worker count receives
+the same six-task fan-out/fan-in DAG at each configured body duration, with
+the same JSON payloads and database durability. The driver alternates worker
+count and backend order. It reports the configured worker count and how many
+workers actually committed outcomes, without inferring simultaneous execution
+from shared assignment. The two workers still run on one host; this does not
+measure a shared deployment or tail latency.
 
 ## What the clocks include
 

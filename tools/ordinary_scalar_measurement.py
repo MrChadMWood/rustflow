@@ -64,7 +64,7 @@ def check_report(report):
                 f"{task}: wrong scalar result")
 
 
-def sqlite_evidence(db, report, sqlite_format, expected):
+def sqlite_evidence(db, report, sqlite_format, expected, workers):
     summary, receipts = receipt_oracle(db, expected)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         marker, = connection.execute("PRAGMA user_version").fetchone()
@@ -72,11 +72,11 @@ def sqlite_evidence(db, report, sqlite_format, expected):
     require(marker == sqlite_format, "unexpected native SQLite format")
     return {
         **summary, "user_version": marker, "page_size": page_size,
-        "assignments": trace_assignments(db, report, receipts, workers=1),
+        "assignments": trace_assignments(db, report, receipts, workers=workers),
     }
 
 
-def postgres_evidence(journey, db, report, expected):
+def postgres_evidence(journey, db, report, expected, workers):
     evidence = db_json(journey, db, f"""
         SELECT json_build_object(
             'logged_relations', (
@@ -91,12 +91,13 @@ def postgres_evidence(journey, db, report, expected):
     require(evidence["logged_relations"], "native PostgreSQL relations must be persistent and WAL-logged")
     retained = evidence["retained"]
     verify_retained(retained, report, expected)
-    require({row["logical_id"] for row in retained["attempts"]} == {"local-worker-1"},
-            "unexpected PostgreSQL worker slot")
+    slots = {f"local-worker-{number}" for number in range(1, workers + 1)}
+    require({row["logical_id"] for row in retained["attempts"]} <= slots,
+            "accepted PostgreSQL attempts used an unconfigured worker slot")
     return evidence
 
 
-def sample(journey, index, pair, backend, body_ms, workload, sqlite_format):
+def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, workers):
     source, graph, expected = workload
     setup_started = perf_counter_ns()
     cwd = journey.root / f"sample-{index:02d}"
@@ -116,7 +117,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format):
         cas = cwd / "cas"
         cas.mkdir(mode=0o700)
     setup_ns = perf_counter_ns() - setup_started
-    args = (dag, *storage, "--workers", "1")
+    args = (dag, *storage, "--workers", str(workers))
     if cas is not None:
         args += ("--artifact-root", cas)
     raw, run_ns = command(journey.flow, ("run", *args), cwd, env, TIMEOUT, f"{backend} run")
@@ -128,8 +129,8 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format):
 
     def retained():
         if backend == "postgres":
-            return postgres_evidence(journey, db, report, expected)
-        return sqlite_evidence(db, report, sqlite_format, expected)
+            return postgres_evidence(journey, db, report, expected, workers)
+        return sqlite_evidence(db, report, sqlite_format, expected, workers)
 
     before_resume = retained()
     raw, resume_ns = command(journey.flow, ("resume", *args), cwd, env, TIMEOUT, f"{backend} resume")
@@ -147,6 +148,8 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format):
         before_resume["verified_objects"] = artifacts
     return {
         "index": index, "pair": pair, "backend": backend, "body_ms_per_task": body_ms,
+        "configured_workers": workers,
+        "workers_with_acceptances": len({task["worker"] for task in report["tasks"].values()}),
         "setup_ns": setup_ns, "fresh_run_ns": run_ns, "completed_resume_ns": resume_ns,
         "source_free_inspect_ns": inspect_ns, "fresh_completions": len(expected),
         "fresh_completions_per_second": len(expected) * 1e9 / run_ns,
@@ -200,22 +203,28 @@ def describe(values):
     return {"n": len(values), "min": min(values), "median": median(values), "max": max(values)}
 
 
-def summaries(samples):
+def summaries(samples, worker_counts):
+    groups = {}
+    for sample in samples:
+        prefix = sample["backend"]
+        if len(worker_counts) > 1:
+            prefix += f"/{sample['configured_workers']}-worker"
+        groups.setdefault(f"{prefix}/{sample['body_ms_per_task']}ms", []).append(sample)
+    metrics = (
+        "setup_ns", "fresh_run_ns", "completed_resume_ns", "source_free_inspect_ns",
+        "fresh_completions_per_second", "workers_with_acceptances",
+    )
     return {
-        f"{backend}/{duration}ms": {
-            key: describe([s[key] for s in samples if s["backend"] == backend and s["body_ms_per_task"] == duration])
-            for key in ("setup_ns", "fresh_run_ns", "completed_resume_ns", "source_free_inspect_ns",
-                        "fresh_completions_per_second")
-        }
-        for backend in ("sqlite", "postgres") for duration in BODY_MS
+        name: {key: describe([sample[key] for sample in group]) for key in metrics}
+        for name, group in groups.items()
     }
 
 
-def fixed_workload(body_ms, json_objects):
+def fixed_workload(body_ms, json_objects, width=1):
     if not json_objects:
         return DAG.format(seconds=body_ms / 1000).encode(), None, EXPECTED
     graph = schedule(SimpleNamespace(
-        seed=32, depth=2, width=1, fan_in=1,
+        seed=32, depth=2, width=width, fan_in=width,
         sleep_min_ms=body_ms, sleep_max_ms=body_ms,
         payload_min=4096, payload_max=16384,
     ))
@@ -223,7 +232,8 @@ def fixed_workload(body_ms, json_objects):
     return source, graph, expected
 
 
-def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False):
+def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False,
+            compare_worker_counts=False):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
@@ -238,7 +248,10 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
     from postgres_preview import Journey
 
     loads = {"before_setup": os.getloadavg()}
-    workloads = {ms: fixed_workload(ms, json_objects) for ms in BODY_MS}
+    require(not compare_worker_counts or json_objects, "worker comparison requires the JSON fan-out DAG")
+    worker_counts = (1, 2) if compare_worker_counts else (1,)
+    width = 2 if compare_worker_counts else 1
+    workloads = {ms: fixed_workload(ms, json_objects, width) for ms in BODY_MS}
     samples = []
     with tempfile.TemporaryDirectory(prefix="scalar-", dir=parent) as tmp:
         root = Path(tmp)
@@ -271,10 +284,12 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
                 for duration in durations:
                     backends = ("sqlite", "postgres") if (pair + BODY_MS.index(duration)) % 2 == 0 else ("postgres", "sqlite")
                     for backend in backends:
-                        samples.append(sample(
-                            journey, len(samples) + 1, pair + 1, backend, duration,
-                            workloads[duration], sqlite_format,
-                        ))
+                        counts = worker_counts if pair % 2 == 0 else worker_counts[::-1]
+                        for workers in counts:
+                            samples.append(sample(
+                                journey, len(samples) + 1, pair + 1, backend, duration,
+                                workloads[duration], sqlite_format, workers,
+                            ))
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == wheel_digest, "wheel changed during collection")
     return {
@@ -306,14 +321,15 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
         "setup_ns": {"offline_install_and_help_checks": install_ns, "postgres_start_to_ready": server_ns},
         "workload": {
             "kind": "json_objects" if json_objects else "scalar",
-            "workers": 1, "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
+            **({"worker_counts": worker_counts} if compare_worker_counts else {"workers": 1}),
+            "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
             "sqlite_format": sqlite_format,
             "dag_sha256": {ms: sha(plan[0]) for ms, plan in workloads.items()},
             "expected": workloads[BODY_MS[0]][2],
             **({"graph_by_body_ms": {ms: plan[1] for ms, plan in workloads.items()}}
                if json_objects else {}),
         },
-        "startup_samples": probes, "samples": samples, "summary": summaries(samples),
+        "startup_samples": probes, "samples": samples, "summary": summaries(samples, worker_counts),
     }
 
 
@@ -326,12 +342,15 @@ def main():
     parser.add_argument("--temp-parent", required=True, type=Path)
     parser.add_argument("--json-objects", action="store_true",
                         help="measure the same built-in JSON handoff on both local backends")
+    parser.add_argument("--compare-worker-counts", action="store_true",
+                        help="with --json-objects, pair one and two workers on the same fan-out DAG")
     args = parser.parse_args()
     try:
         data = collect(
             args.wheel.resolve(), args.temp_parent.resolve(),
             wheel_sha256=args.wheel_sha256, source_commit=args.source_commit,
             sqlite_format=args.sqlite_format, json_objects=args.json_objects,
+            compare_worker_counts=args.compare_worker_counts,
         )
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar measurement: {error}\n")
