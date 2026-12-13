@@ -1,4 +1,4 @@
-//! Passive restore validation for up to two settled strict sensor histories.
+//! Passive restore validation for bounded strict sensor histories.
 use super::*;
 use flow_model::protected_admission::WriteScope;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,14 +11,16 @@ struct Progress {
     writes: WriteSet,
 }
 
-pub(in crate::native_task) fn validate_settled_history(
+pub(in crate::native_task) fn validate_passive_history(
     conn: &Connection,
     deployment: &Deployment,
-    evaluator: Option<&InvocationId>,
-) -> Result<()> {
+    checked: Option<&PreviewLocalTextCheckBinding>,
+    allow_held: bool,
+) -> Result<Option<InvocationId>> {
     // The other invocations are approved scheduled captures, checked by
     // preview recovery and schedule history. Refuse orphaned or unrelated
     // trigger rows as well as every unsettled or differently routed writer.
+    let evaluator = checked.map(|binding| &binding.evaluation.id);
     let triggered_invocations: i64 = conn.query_row(
         "SELECT count(*) FROM invocation WHERE ?1 IS NULL
            OR (run,revision,task) <> (?1,?2,?3)",
@@ -53,25 +55,27 @@ pub(in crate::native_task) fn validate_settled_history(
         |r| r.get::<_, bool>(0),
     )?)?;
     let namespace = &deployment.namespace;
-    let checked = capture::read_bound_check(conn, deployment)?;
     let mut evaluations = conn.prepare(
-        "SELECT e.trigger_key, e.evaluation_id, e.revision, a.run, a.revision, a.task
+        "SELECT e.trigger_key, e.evaluation_id, e.revision, i.run, i.revision, i.task,
+                a.commit_id IS NULL
          FROM trigger_evaluation e
          JOIN trigger_evaluation_request q USING (trigger_key, evaluation_id)
          JOIN trigger_logical_run r USING (trigger_key, request_key)
-         JOIN accepted a ON a.run = r.run_id
-         JOIN invocation i ON (i.run,i.revision,i.task) = (a.run,a.revision,a.task)
+         JOIN invocation i ON i.run = r.run_id
+         LEFT JOIN accepted a USING (run, revision, task)
          WHERE substr(e.trigger_key, 1, length(?1)) = ?1 AND i.gated_dispatch = 1
            AND i.gated_recipe IS NOT NULL AND i.scope_count = 1 AND i.predecessors = '[]'
            AND i.placement IS NULL AND i.deadline_at_ms IS NULL
            AND i.combined_plan IS NULL AND i.once_only = 0
-           AND a.consumption IS NOT NULL AND a.succeeded = 1 AND a.bundled = 0
-           AND a.epoch = 1 AND q.ordinal = 0
+           AND q.ordinal = 0 AND i.epoch = 1
+           AND ((a.consumption IS NOT NULL AND a.succeeded = 1 AND a.bundled = 0 AND a.epoch = 1)
+             OR (a.commit_id IS NULL AND i.state IN ('held', 'cancel_held')) )
          ORDER BY e.trigger_key, e.revision",
     )?;
     let mut rows = evaluations.query([SENSOR_TRIGGER_PREFIX])?;
-    let mut confirmed = BTreeSet::new();
+    let mut admitted = BTreeSet::new();
     let mut progress: BTreeMap<String, Progress> = BTreeMap::new();
+    let mut held: Option<(String, InvocationId)> = None;
     while let Some(row) = rows.next()? {
         let trigger: String = row.get(0)?;
         let evaluation_id: String = row.get(1)?;
@@ -82,7 +86,7 @@ pub(in crate::native_task) fn validate_settled_history(
             revision: row.get(4)?,
             task: row.get(5)?,
         };
-        require(confirmed.insert(id.clone()))?;
+        require(admitted.insert(id.clone()))?;
         let retained =
             read_evaluation(conn, &trigger, &evaluation_id)?.ok_or(CommandError::Format)?;
         let cursor: Cursor =
@@ -97,6 +101,10 @@ pub(in crate::native_task) fn validate_settled_history(
             consumption::read_intent_pins(conn, &id, namespace)?.ok_or(CommandError::Format)?;
         let scope = intent.scope();
         let scope_digest = scope.digest();
+        require(
+            held.as_ref()
+                .is_none_or(|(scope, _)| scope != &scope_digest),
+        )?;
         let prior = progress.get(&scope_digest);
         // An unseen scope must own revision 1, which is unique per trigger.
         // Successors must retain that trigger and the scope's own frontier.
@@ -106,7 +114,7 @@ pub(in crate::native_task) fn validate_settled_history(
         // Recover the policy from the validated scope and accepted evaluator,
         // never from the recipe or a replacement sidecar. Recheck the exact
         // PASS against the original selection, not today's pending frontier.
-        let required = scope_pass(conn, scope, checked.as_ref())?;
+        let required = scope_pass(conn, scope, checked)?;
         require(matches_recipe_pass(
             conn,
             deployment,
@@ -170,6 +178,11 @@ pub(in crate::native_task) fn validate_settled_history(
                     Some(OrderedSensorDecision::Admit(_, None))
                 ),
         )?;
+        if row.get::<_, bool>(6)? {
+            require(allow_held && scope_count == 2 && checked.is_none() && held.is_none())?;
+            validate_dispatched_hold(conn, deployment, &prepared, &writes)?;
+            held = Some((scope_digest.clone(), id));
+        }
         progress.insert(
             scope_digest,
             Progress {
@@ -182,13 +195,13 @@ pub(in crate::native_task) fn validate_settled_history(
         );
     }
     // Each proved evaluation has one ordinal-zero request, one delivered run,
-    // and one distinct confirmation. Exhaust the sensor partition independently
+    // and one distinct confirmation or the one proved hold. Exhaust the sensor partition independently
     // of the schedule proof so an orphan row cannot balance another trigger's
-    // missing row. Every bound scope must have at least one confirmation.
+    // missing row. Every bound scope must have native progress.
     require(
         progress.len() as i64 == scope_count
             && conn.query_row(
-                "SELECT ?2 = (SELECT count(*) FROM accepted WHERE consumption IS NOT NULL)
+                "SELECT ?2 - ?3 = (SELECT count(*) FROM accepted WHERE consumption IS NOT NULL)
                 AND ?2 = (SELECT count(*) FROM invocation WHERE gated_recipe IS NOT NULL)
                 AND ?2 = (SELECT count(*) FROM trigger_evaluation
                     WHERE substr(trigger_key, 1, length(?1)) = ?1)
@@ -198,8 +211,52 @@ pub(in crate::native_task) fn validate_settled_history(
                     WHERE substr(trigger_key, 1, length(?1)) = ?1)
                 AND ?2 = (SELECT count(*) FROM trigger_logical_run
                     WHERE substr(trigger_key, 1, length(?1)) = ?1)",
-                params![SENSOR_TRIGGER_PREFIX, confirmed.len() as i64],
+                params![
+                    SENSOR_TRIGGER_PREFIX,
+                    admitted.len() as i64,
+                    i64::from(held.is_some())
+                ],
                 |row| row.get::<_, bool>(0),
             )?,
-    )
+    )?;
+    Ok(held.map(|(_, id)| id))
+}
+
+fn validate_dispatched_hold(
+    conn: &Connection,
+    deployment: &Deployment,
+    prepared: &OrderedSubmission,
+    writes: &WriteSet,
+) -> Result<()> {
+    let id = &prepared.invocation.id;
+    // Native held inspection proves an unreleased reservation, held attempt,
+    // authorized dispatch gate, and the original pinned protected intent.
+    let held =
+        consumption::read_held(conn, id, &deployment.namespace)?.ok_or(Rejection::Conflict)?;
+    let hold = &held.hold.summary;
+    let [input] = held.intent.inputs() else {
+        return Err(CommandError::Format);
+    };
+    require(
+        held.intent == prepared.intent
+            && hold.invocation == *id
+            && hold.epoch == 1
+            && &held.hold.writes == writes
+            && consumption::lookup_input(conn, &held.intent.scope_digest(), input)?.is_none(),
+    )?;
+    let worker: String = conn.query_row(
+        "SELECT a.worker FROM attempt a JOIN worker w ON w.incarnation = a.worker AND w.deployment = a.deployment
+         WHERE a.id = ?1 AND (a.run, a.revision, a.task) = (?2, ?3, ?4)
+           AND a.epoch = ?5 AND a.deployment = ?6 AND a.state = 'held'
+           AND a.deadline > 0 AND a.placement_revision IS NULL",
+        params![hold.attempt, id.run, id.revision, id.task, hold.epoch, deployment.incarnation],
+        |row| row.get(0),
+    )?;
+    require(valid_fence(&Fence {
+        deployment: deployment.clone(),
+        invocation: id.clone(),
+        worker_incarnation: worker,
+        attempt: hold.attempt.clone(),
+        epoch: hold.epoch,
+    }))
 }

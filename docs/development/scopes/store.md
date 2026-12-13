@@ -997,7 +997,7 @@ confirmed it. Status and deactivation check metadata;
 copy and validation require the trusted local CAS. No destination lookup is
 performed.
 
-Pending requests, unresolved holds, unapproved captures, unrelated work,
+Pending requests, unapproved captures, unrelated work,
 mixed incarnations, and unsupported formats refuse. The supported sensor
 history uses an initial source origin followed by strict adjacent nonempty
 batches, without daily predecessor decisions or retention gaps. The generic
@@ -1006,6 +1006,17 @@ Fresh activation needs a deployment-owner handoff that fences the original
 sidecar authority, establishes the same destination for the new incarnation,
 and issues new dispatch bindings without replaying the original operations.
 Retained confirmations do not establish that handoff or external finality.
+
+The two-scope form without an evaluator also accepts one exact, already-held
+terminal dispatch. The passive proof checks the original invocation, fence,
+authorized dispatch gate, unreleased reservation, recipe and sensor admission
+and requires the other scope to retain its own confirmations. It exempts only
+that proved hold from the settled schedule checks. No active attempt or second
+hold is exempted. The inactive copy preserves the hold and its scope unchanged;
+it cannot reconcile, release or resume it. Source landing repair remains
+settled-only. The mapped-role `orders_merge_split_roles` fixture's
+`--two-ordered-held-passive FLOW` mode exercises this copy with both
+destinations and source exports offline.
 
 One accepted scheduled landing check may coexist with a single strict sensor
 scope. The ordered binding commits to the full accepted check proof in

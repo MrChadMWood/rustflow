@@ -17,7 +17,7 @@ pub(in crate::native_task) fn is_sensor_trigger(trigger: &str) -> bool {
 #[cfg(target_os = "linux")]
 mod recovery;
 #[cfg(target_os = "linux")]
-pub(in crate::native_task) use recovery::validate_settled_history;
+pub(in crate::native_task) use recovery::validate_passive_history;
 
 /// Logical run chosen before deployment-owner approval of the exact binding.
 pub fn ordered_sensor_run_id(

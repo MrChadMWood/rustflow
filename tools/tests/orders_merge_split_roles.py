@@ -227,7 +227,10 @@ def run(detached):
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
     checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
     independent = len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-consumers-static"
-    two_consumers = independent or (len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers")
+    held_passive = len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-held-passive"
+    two_consumers = held_passive or independent or (
+        len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers"
+    )
     detached_catalog = cross_run_static or independent
     exact_pass = pass_catalog or (len(sys.argv) == 5 and sys.argv[3] == "--exact-pass-sensor")
     ordered_sensor = (
@@ -243,6 +246,7 @@ def run(detached):
         "[--sparse | --sparse-associated [--installed-capture FLOW_LOCAL] "
         "| [--ordered-sensor | --checked-ordered-sensor | --exact-pass-sensor] FLOW_LOCAL "
         "| --two-ordered-consumers FLOW (or FLOW_LOCAL for the direct-daily control) "
+        "| --two-ordered-held-passive FLOW "
         "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
@@ -319,7 +323,8 @@ def run(detached):
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
         public_flow = (pass_catalog or two_consumers or recency) and Path(sys.argv[4]).name == "flow"
-        check(not (independent or recency) or public_flow, "the view requires the installed flow console")
+        check(not (held_passive or independent or recency) or public_flow,
+              "the fixture requires the installed flow console")
         if public_flow:
             flow = Path(sys.argv[4])
             check(flow.is_absolute() and flow.is_file(), "expected the installed flow console")
@@ -434,6 +439,8 @@ def run(detached):
             env["RUSTFLOW_TEST_ORDERED_PASS_CONSOLE"] = "/installed-flow"
         if public_flow and two_consumers:
             env["RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE"] = "/installed-flow"
+        if held_passive:
+            env["RUSTFLOW_TEST_TWO_ORDERED_HELD_PASSIVE"] = "1"
         if recency:
             env["RUSTFLOW_TEST_CAPTURE_RECENCY_CONSOLE"] = "/installed-flow"
         subprocess.run(

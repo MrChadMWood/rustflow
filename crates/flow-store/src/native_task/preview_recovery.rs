@@ -264,7 +264,7 @@ fn validate_existing_preview(
         return Err(Rejection::Conflict.into());
     }
     if deployment.namespace != NAMESPACE {
-        return validate_capture_preview(conn, deployment);
+        return validate_capture_preview(conn, deployment, true);
     }
     let check = super::preview_materialization::read_bound_preview_check(conn, deployment)?;
     let tasks = if check.is_some() {
@@ -361,12 +361,23 @@ fn validate_stock_named_graph(
 fn validate_capture_preview(
     conn: &Connection,
     deployment: &Deployment,
+    allow_ordered_hold: bool,
 ) -> Result<Vec<ArtifactRef>> {
     // Each registration has exactly one accepted capture or one explicit
     // stock cancellation. The history validator proves the latter's shape.
     let ordered = super::ordered_consumption::present(conn)?;
     let check = capture::read_bound_check(conn, deployment)?;
     let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
+    let held = if ordered {
+        super::ordered_consumption::validate_passive_history(
+            conn,
+            deployment,
+            check.as_ref(),
+            allow_ordered_hold,
+        )?
+    } else {
+        None
+    };
     let approved_routes: bool = conn.query_row(
         "SELECT (SELECT count(*) FROM source_capture) = (
                 SELECT count(*) FROM daily_schedule_registration s
@@ -382,6 +393,7 @@ fn validate_capture_preview(
             AND NOT EXISTS (SELECT 1 FROM invocation i
                 LEFT JOIN accepted a USING (run, revision, task)
                 WHERE (?4 IS NULL OR (i.run, i.revision, i.task) <> (?4, ?5, ?6))
+                  AND (?8 IS NULL OR (i.run, i.revision, i.task) <> (?8, ?9, ?10))
                   AND (a.commit_id IS NULL OR NOT (a.captured = 1 AND a.reconciled = 0
                        AND (i.definition = ?1 OR i.output_contract = ?2)
                        OR (?3 AND a.consumption IS NOT NULL))))",
@@ -393,12 +405,15 @@ fn validate_capture_preview(
             check_id.map(|id| &id.revision),
             check_id.map(|id| &id.task),
             flow_model::identity::blob_digest(flow_model::native_task::STOCK_ORDERS_EMPTY_READER),
+            held.as_ref().map(|id| &id.run),
+            held.as_ref().map(|id| &id.revision),
+            held.as_ref().map(|id| &id.task),
         ],
         |row| row.get(0),
     )?;
     require(approved_routes)?;
     if ordered {
-        restore::validate_ordered_preview_history(conn, deployment, check_id)?;
+        restore::validate_ordered_preview_history(conn, deployment, check_id, held.as_ref())?;
     } else if let Some(id) = check_id {
         restore::validate_checked_capture_preview_history(conn, id)?;
     } else {
@@ -443,7 +458,7 @@ fn read_scheduled_landing_for_repair(
 ) -> Result<ArtifactRef> {
     require(preview_retry::unconfigured_route(conn)?)?;
     // Use recovery's metadata proof, including its checked and ordered branches.
-    validate_capture_preview(conn, deployment)?;
+    validate_capture_preview(conn, deployment, false)?;
     if super::ordered_consumption::present(conn)? || capture::present(conn, &deployment.namespace)?
     {
         // These paths use the inactive recovery cut, including any evaluator

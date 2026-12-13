@@ -18,7 +18,7 @@ mod daily;
 pub use daily::{DailyDecision, DailyDisposition, DailyPredecessorPolicy, DailySchedulePoint};
 mod sensor;
 #[cfg(target_os = "linux")]
-pub(super) use sensor::validate_settled_history;
+pub(super) use sensor::validate_passive_history;
 pub use sensor::{
     OrderedCaptureWake, OrderedSensorDecision, OrderedSensorRequest, ordered_sensor_run_id,
 };

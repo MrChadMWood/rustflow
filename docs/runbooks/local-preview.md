@@ -1043,8 +1043,7 @@ CAS owner. The source export may be offline. The JSON report identifies the
 original landing and artifact reference.
 Exact bytes already in place succeed without replacement. Wrong backups,
 corrupt occupied copies, empty polls, unmatched selectors, and raw histories
-are refused. Ordered workspaces with unresolved loads are outside passive
-recovery and repair. If the occupied
+are refused. Landing repair still requires settled ordered loads. If the occupied
 copy is corrupt, move it out of the CAS under operator control before repair.
 Repair leaves checkpoints, acceptance clocks, checks, holds, receipts, other
 objects and consumer progress unchanged. Run verified copy or validation
@@ -1594,17 +1593,25 @@ recovery. Inspect the verdict with `flow catalog check-sqlite` and use
 
 For a workspace that also contains confirmed loads from the supported
 owner-pinned ordered sensor, use the same commands **through
-`recovery-validate`**. The result is an inactive copy for inspection. Every
-load must be settled, including any original-receipt reconciliation. The
+`recovery-validate`**. The result is an inactive copy for inspection. Loads
+must be settled except for the bounded hold case below. The
 copy retains the original incarnation, approved capture cuts, receipts and
 artifact references. `recovery-activate` refuses this copy; an old sensor
 profile cannot dispatch against either inactive file. The workspace must
-contain only approved scheduled captures and confirmed loads from one or two
-strict ordered sensors, with no unresolved requests. Each scope must have its
-own original trigger and at least one confirmation. The two-scope route
+contain only approved scheduled captures and exact delivery history from one
+or two strict ordered sensors, each with its own original trigger. The two-scope route
 preserves each destination's progress independently, including later source
 batches still pending for only one destination. The optional local check is
 supported with one ordered scope.
+
+With two scopes and no check, inactive copy and validation also support one
+already-dispatched, terminal unresolved hold in one scope alongside confirmed
+work in the other. Deactivate the original under its expected incarnation
+before copying. Deactivation fences metadata; it does not establish that an
+external operation stopped. The copy retains the original hold, cursors and
+receipts without consulting the destinations. It cannot resume or reconcile
+the held operation. A live attempt, a second unresolved hold, later work in
+the held scope, or missing or crossed evidence refuses recovery.
 
 #### Load and inspect the scheduled orders
 

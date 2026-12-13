@@ -935,18 +935,28 @@ pub(in crate::native_task) fn validate_schedule_history(
     tx: &Connection,
     namespace: &str,
 ) -> Result<()> {
-    validate_schedule_history_with_capture_check(tx, namespace, None)
+    validate_schedule_history_with_passive_exception(tx, namespace, None)
 }
 
 #[cfg(target_os = "linux")]
-/// Only checked source preview recovery supplies an exemption, after proving
-/// the exact isolated evaluator invocation, attempt and reservation.
-pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
+pub(in crate::native_task) enum PassiveException<'a> {
+    Check(&'a flow_model::native_task::InvocationId),
+    DispatchedHold(&'a flow_model::native_task::InvocationId),
+}
+
+#[cfg(target_os = "linux")]
+/// Exceptions come from the exact passive preview proofs in the same snapshot.
+pub(in crate::native_task) fn validate_schedule_history_with_passive_exception(
     tx: &Connection,
     namespace: &str,
-    check: Option<&flow_model::native_task::InvocationId>,
+    exception: Option<PassiveException<'_>>,
 ) -> Result<()> {
     use flow_core::schedule::{SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX};
+    let (exempt, held) = match exception {
+        None => (None, false),
+        Some(PassiveException::Check(id)) => (Some(id), false),
+        Some(PassiveException::DispatchedHold(id)) => (Some(id), true),
+    };
     let supports_skip = disposition::enabled(tx)?;
     let (skip_candidates, intent_shape) = if supports_skip {
         (
@@ -1076,10 +1086,11 @@ pub(in crate::native_task) fn validate_schedule_history_with_capture_check(
                  UNION ALL
                  SELECT 1 FROM trigger_logical_run r
                  WHERE NOT EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id)
-                    OR EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id
-                               AND i.state NOT IN ('accepted', 'cancelled'))
-             )",
-            params![check.map(|id| &id.run), check.map(|id| &id.revision), check.map(|id| &id.task)],
+                     OR EXISTS (SELECT 1 FROM invocation i WHERE i.run = r.run_id
+                               AND i.state NOT IN ('accepted', 'cancelled')
+                               AND NOT (?4 AND (i.run, i.revision, i.task) = (?1, ?2, ?3)))
+              )",
+            params![exempt.map(|id| &id.run), exempt.map(|id| &id.revision), exempt.map(|id| &id.task), held],
             |row| row.get::<_, bool>(0),
         )?
     {

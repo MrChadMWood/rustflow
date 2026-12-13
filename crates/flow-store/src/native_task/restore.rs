@@ -282,14 +282,15 @@ pub(super) fn validate_history(conn: &Connection) -> Result<()> {
 }
 
 /// Used only by the selective SQLite preview route after classifying its
-/// approved captures and settled ordered consumers. It does not authorize
-/// generic copy or fresh activation.
+/// approved captures and exact ordered history. It does not authorize generic
+/// copy or fresh activation.
 pub(super) fn validate_ordered_preview_history(
     conn: &Connection,
     deployment: &Deployment,
     check: Option<&InvocationId>,
+    held: Option<&InvocationId>,
 ) -> Result<()> {
-    validate_history_at(conn, Some(deployment), check, None, None)
+    validate_history_at(conn, Some((deployment, held)), check, None, None)
 }
 
 pub(super) fn validate_checked_capture_preview_history(
@@ -353,7 +354,7 @@ enum PassivePreview {
 
 fn validate_history_at(
     conn: &Connection,
-    ordered: Option<&Deployment>,
+    ordered: Option<(&Deployment, Option<&InvocationId>)>,
     check: Option<&InvocationId>,
     placed_objects: Option<&ordinary_object::RetainedPlan>,
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] passive: Option<PassivePreview>,
@@ -421,16 +422,25 @@ fn validate_history_at(
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
-    if ordered.is_none()
-        && let Some(id) = check
-    {
-        trigger::validate_schedule_history_with_capture_check(conn, &namespace, Some(id))?;
+    if let Some((deployment, held)) = ordered {
+        require(deployment.namespace == namespace && (held.is_none() || check.is_none()))?;
+        if let Some(id) = held {
+            trigger::validate_schedule_history_with_passive_exception(
+                conn,
+                &namespace,
+                Some(trigger::PassiveException::DispatchedHold(id)),
+            )?;
+        } else {
+            trigger::validate_schedule_history(conn, &namespace)?;
+        }
+    } else if let Some(id) = check {
+        trigger::validate_schedule_history_with_passive_exception(
+            conn,
+            &namespace,
+            Some(trigger::PassiveException::Check(id)),
+        )?;
     } else {
         trigger::validate_schedule_history(conn, &namespace)?;
-    }
-    if let Some(deployment) = ordered {
-        require(deployment.namespace == namespace)?;
-        super::ordered_consumption::validate_settled_history(conn, deployment, check)?;
     }
     if checkpoint_preview {
         // The checkpoint projection already checked ordinary inputs, attempt
