@@ -344,12 +344,12 @@ Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 On [dedicated Unix-socket PostgreSQL](postgres-preview.md), use `--postgres`
 instead of `--db` (or `postgres=True` in the SDK), with a fresh dedicated
-database for `run` and the same trusted local artifact root. Use exactly one
-scalar consumer and set both slots to JSON v1; for the example above, return
-`[19, 23]` in `values` and omit `label_length`. PostgreSQL supports the same
+database for `run` and the same trusted local artifact root. Use one or two
+scalar consumers and set both slots to JSON v1; the example above can keep
+both consumers with `values` set to `[19, 23]`. PostgreSQL supports the same
 producer-only stop, selected-byte resume checks, exact named-slot repair, and
-metadata-only `inspect`. A settled pair supports
-[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-postgresql-named-json-pair).
+metadata-only `inspect`. After every task succeeds, a pair or fanout supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json).
 Placement, linked selection, and shared workers or storage are outside this
 PostgreSQL route.
 

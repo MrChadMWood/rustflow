@@ -237,11 +237,12 @@ If a local CAS entry is missing, use
 [`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](ordinary-rerun.md#restore-one-named-output-slot)
 to reinstall the exact accepted bytes with the source offline. An occupied
 corrupt entry is refused. Repair before resuming to let a pending consumer use
-the repaired slot without repeating the producer. For a settled one-consumer pair,
-the [passive copy procedure](ordinary-recovery.md#passive-copy-of-a-settled-postgresql-named-json-pair)
-retains both receipts and verifies both slots before staging a fresh inactive
-database identity. PostgreSQL recovery commands currently refuse the two-consumer
-shape.
+the repaired slot without repeating the producer. Once the producer and all
+consumers succeed, the
+[passive copy procedure](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json)
+retains every original receipt and verifies both slots before staging a fresh
+inactive database identity. An independent branch can succeed while another
+fails, but passive copy requires the whole graph to have succeeded.
 
 ## Rerun named tasks in a separate database
 

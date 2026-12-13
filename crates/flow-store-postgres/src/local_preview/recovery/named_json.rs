@@ -1,4 +1,4 @@
-//! Closed stock named pair history for passive read and rekey only.
+//! Closed stock named JSON history for passive read and rekey only.
 use super::*;
 
 #[derive(PartialEq, Eq)]
@@ -31,7 +31,6 @@ pub(super) fn read(
 ) -> Result<Cut, Error> {
     let origin = passive_origin(tx, deployment, active)?;
     let plan = stock_named::read(tx, &origin)?.ok_or(Error::Invariant)?;
-    let consumer = plan.only_consumer()?;
     validate(
         !outbox::local_history_bound(tx)?
             && !ordered_consumption::present(tx)?
@@ -53,48 +52,42 @@ pub(super) fn read(
                 .try_get(0)?,
     )?;
     restore::validate_task_history(tx, &origin)?;
-    let tasks = read_tasks_with_objects(tx, &origin, Some(&consumer), None)?;
-    let mut references = BTreeMap::new();
-    for task in &tasks {
-        match &task.state {
-            TaskState::StockNamedSucceeded { bundle, .. } if task.name == plan.producer_name() => {
-                for reference in bundle.proposal().slots().values() {
-                    remember(&mut references, reference.clone())?;
-                }
-            }
-            TaskState::Succeeded { bundle, .. }
-                if task.name == consumer.task && bundle.is_inline_ordinary() => {}
-            _ => return Err(Rejection::Conflict.into()),
-        }
-    }
-    let (producer_receipt, _, _) = plan.accepted_argument(tx, &origin, &consumer)?;
+    // This projection checks every consumer's original stock fence and
+    // resolves its pinned argument against the exact producer acceptance.
+    let tasks = read_tasks_with_objects(tx, &origin, None, None)?;
     let rows = tx.query(
-        "SELECT c.task, c.commit_id, a.deadline_ms, o.pending
+        "SELECT c.commit_id, a.deadline_ms, o.pending
          FROM flow_native_v1.acceptance c
          JOIN flow_native_v1.outcome_outbox o USING (commit_id)
          JOIN flow_native_v1.attempt a ON a.id = c.attempt
-         WHERE o.history_batch IS NULL ORDER BY c.task LIMIT 3",
-        &[],
+         WHERE o.history_batch IS NULL ORDER BY c.task LIMIT $1",
+        &[&(tasks.len() as i64 + 1)],
     )?;
-    validate(rows.len() == 2)?;
-    let mut outcomes = Vec::with_capacity(2);
-    for row in rows {
-        let task: &str = row.try_get(0)?;
-        let commit: &str = row.try_get(1)?;
-        let receipt =
-            if task == plan.producer_name() && commit == producer_receipt.completion.commit {
-                producer_receipt.clone()
-            } else if task == consumer.task {
-                // The ordinary projection already checked this receipt's exact
-                // stock fence, acceptance and predecessor.
+    validate(rows.len() == tasks.len())?;
+    let mut references = BTreeMap::new();
+    let mut outcomes = Vec::with_capacity(tasks.len());
+    for (task, row) in tasks.iter().zip(rows) {
+        let commit: &str = row.try_get(0)?;
+        let receipt = match &task.state {
+            TaskState::StockNamedSucceeded { bundle, .. } if task.name == plan.producer_name() => {
+                // Retain both declared slots even if only one is consumed.
+                for reference in bundle.proposal().slots().values() {
+                    remember(&mut references, reference.clone())?;
+                }
+                named_returns::read_local_accepted(tx, commit, &origin)?
+                    .ok_or(Error::Invariant)?
+                    .0
+            }
+            TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary() => {
                 lookup_receipt(tx, commit, &origin.namespace)?.ok_or(Error::Invariant)?
-            } else {
-                return Err(Error::Invariant);
-            };
+            }
+            _ => return Err(Rejection::Conflict.into()),
+        };
+        validate(receipt.completion.fence.invocation.task == task.name)?;
         outcomes.push(Outcome {
             receipt,
-            deadline_ms: row.try_get(2)?,
-            pending: row.try_get(3)?,
+            deadline_ms: row.try_get(1)?,
+            pending: row.try_get(2)?,
         });
     }
     Ok(Cut {

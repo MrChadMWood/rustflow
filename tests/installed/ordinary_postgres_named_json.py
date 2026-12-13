@@ -305,8 +305,15 @@ def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
         assert [(node["task"], node["attempt"], node["commit"]) for node in proof["nodes"]] == [
             (name, rows[name][8], rows[name][1]) for name in (task, "producer")
         ]
-    assert not case.cli("fanout has no passive copy proof", "recovery-status", "--postgres",
-                        code=2, error="recovery")
+    if bad_slot:
+        assert not case.cli("failed fanout cannot be passively recovered", "recovery-status",
+                            "--postgres", code=2, error="recovery")
+        assert not case.cli("failed fanout cannot be deactivated for copy", "recovery-deactivate",
+                            "--postgres", "--expect-incarnation", rows["producer"][11],
+                            code=2, error="recovery")
+    else:
+        status = case.report("recovery-status", "--postgres")
+        assert status["active"] and status["incarnation"] == rows["producer"][11]
     assert case.snapshot() == before and case.receipts() == outcomes
     check_effects(case.cwd, effects)
 

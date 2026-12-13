@@ -10,7 +10,7 @@ also supports passive validation of an offline dump/load on local PostgreSQL.
 Settled unconfigured linked JSON also supports
 passive PostgreSQL validation. Settled scalar checkpoints support inactive
 copies under fresh incarnations on both stores, as do stock named JSON pairs
-on dedicated PostgreSQL. Remote workers, S3, high availability
+and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -196,11 +196,11 @@ not expose it to workers until validation and activation succeed. Leave the
 original database inactive. Stop before activation for the passive routes
 below.
 
-### Passive copy of a settled PostgreSQL named JSON pair
+### Passive copy of settled PostgreSQL named JSON
 
 This route takes one unconfigured stock producer with two required JSON v1
-outputs and one scalar consumer. Both tasks must have succeeded; recovery
-commands refuse a two-consumer graph. Stop and
+outputs and one or two scalar consumers, each bound to one exact producer
+slot. The producer and every consumer must have succeeded. Stop and
 isolate the runner and old workers, then get the source identity with
 `recovery-status` and deactivate it with `recovery-deactivate --postgres
 --expect-incarnation "$old"`. Keep the original fenced. Dump and load the
@@ -216,15 +216,16 @@ flow recovery-validate --postgres --expect-incarnation "$fresh" --artifact-root 
 flow inspect --postgres
 ```
 
-Copy verifies both objects, including the unused slot, outside SQL. It
-rechecks the same closed graph, original producer and consumer receipts, and
-outbox entries under the deployment lock before publishing the new inactive
-identity. The receipts and their fences still identify the original
-incarnation. `recovery-status` and `inspect` work with the original database,
-authoring files, and CAS offline. A missing or corrupt object, partial or
-held run, crossed history, or a second rekey is refused. After an ambiguous
-copy acknowledgement, inspect the loaded database's status before taking
-further action. The copy admits no resume, activation, or external replay.
+Copy verifies both objects outside SQL, including any unused slot. It
+rechecks the same closed graph, original producer receipt, each consumer's
+exact slot binding and receipt, and the outbox entries under the deployment
+lock before publishing the new inactive identity. The receipts and their
+fences still identify the original incarnation. `recovery-status` and `inspect`
+work with the original database, authoring files, and CAS offline. Missing,
+corrupt, or invalid CAS entries, pending, failed, or held work, crossed
+history, and a second rekey are refused. After an ambiguous copy
+acknowledgement, inspect the loaded database's status before taking further
+action. The copy admits no resume, activation, or external replay.
 
 ### Passive validation of settled scalar cutoffs
 

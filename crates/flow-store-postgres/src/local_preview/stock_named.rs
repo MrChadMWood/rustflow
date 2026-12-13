@@ -177,18 +177,6 @@ impl Retained {
         Ok(self.pin.consumer_id(task))
     }
 
-    pub(super) fn only_consumer(&self) -> Result<InvocationId, Error> {
-        if self.pin.consumers.len() != 1 {
-            return Err(Error::UnsupportedFormat);
-        }
-        let (task, _) = self
-            .pin
-            .consumers
-            .first_key_value()
-            .ok_or(Error::Invariant)?;
-        Ok(self.pin.consumer_id(task))
-    }
-
     pub(super) fn ancestry_binding(&self, id: &InvocationId) -> Result<(&str, &str, &str), Error> {
         let binding = self.binding(id)?;
         Ok((self.producer_name(), &binding.parameter, &binding.slot))

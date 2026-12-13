@@ -1,4 +1,4 @@
-"""Stage a settled PostgreSQL stock named pair as a fresh inactive copy."""
+"""Stage settled PostgreSQL stock named JSON pairs and fanout as inactive copies."""
 
 import argparse
 import json
@@ -37,7 +37,7 @@ def recover(case, verb, db, expected=None, *, cas=False, code=0):
     return json.loads(out)
 
 
-def check_cut_change(case, target, original):
+def check_cut_change(case, target, original, task):
     pg = case.journey
     # As a fixture-only fault, change the outbox at the lock boundary after the
     # copy has proved its first snapshot and completed CAS verification.
@@ -67,8 +67,9 @@ def check_cut_change(case, target, original):
                 """).strip() != "t":
                     assert copy.poll() is None and monotonic() < deadline, "copy did not reach native lock"
                     sleep(0.02)
-                blocker.stdin.write("""
-                    UPDATE flow_native_v1.outcome_outbox SET pending = false;
+                blocker.stdin.write(f"""
+                    UPDATE flow_native_v1.outcome_outbox SET pending = false WHERE commit_id =
+                        (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = '{task}');
                     COMMIT;
                     \\q
                 """)
@@ -82,12 +83,21 @@ def check_cut_change(case, target, original):
                     blocker.stdin.close()
         assert blocker.wait(timeout=10) == 0
     assert identity(pg, target) == original
-    pg.sql(target, "UPDATE flow_native_v1.outcome_outbox SET pending = true")
+    pg.sql(target, f"""
+        UPDATE flow_native_v1.outcome_outbox SET pending = true WHERE commit_id =
+            (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = '{task}')
+    """)
 
 
-def check_unsettled(case):
+def check_unsettled(case, *, fanout=False):
     pg = case.journey
     before = case.report("run", *case.execution, "--max-attempts", "1", code=1)
+    effects = {"producer": 1}
+    if fanout:
+        before = case.report("resume", *case.execution, "--max-attempts", "1", code=1)
+        assert before["tasks"]["a_left"]["status"] == "succeeded"
+        assert before["tasks"]["a_left"]["value"] == 17
+        effects["a_left"] = 1
     assert before["tasks"]["consumer"] == {"status": "pending"}
     source = case.pg
     active = identity(pg, source)
@@ -106,43 +116,28 @@ def check_unsettled(case):
         INSERT INTO flow_native_v1.attempt (id, run, revision, task, epoch, worker, deadline_ms, state)
           SELECT 'fixture-held', i.run, i.revision, i.task, 1, a.worker, a.deadline_ms, 'held'
           FROM flow_native_v1.invocation i CROSS JOIN flow_native_v1.attempt a
-          WHERE i.task = 'consumer';
+          WHERE i.task = 'consumer' AND a.task = 'producer';
         UPDATE flow_native_v1.invocation SET epoch = 1, state = 'held' WHERE task = 'consumer';
     """)
     held = pg.snapshot(target)
     recover(case, "copy", target, old, cas=True, code=2)
     recover(case, "validate", target, old, cas=True, code=2)
     assert pg.snapshot(target) == held
-    check_effects(case.cwd, {"producer": 1})
+    check_effects(case.cwd, effects)
 
 
-def check_fanout_refused(case):
-    pg = case.journey
-    assert len(case.report("run", *case.execution)["tasks"]) == 3
-    original = identity(pg, case.pg)
-    old = original["incarnation"]
-    before = pg.snapshot(case.pg)
-    recover(case, "deactivate", case.pg, old, code=2)
-    assert pg.snapshot(case.pg) == before
-    target = f"{case.pg}_copy"
-    pg.sql("postgres", f"CREATE DATABASE {target}")
-    copy_postgres(pg, case.pg, target)
-    # Fixture only: even a forced inactive copy with both valid slots and
-    # all receipts is outside the closed pair rekey proof.
-    pg.sql(target, "UPDATE flow_native_v1.deployment SET active = false")
-    staged = pg.snapshot(target)
-    recover(case, "copy", target, old, cas=True, code=2)
-    recover(case, "validate", target, old, cas=True, code=2)
-    assert pg.snapshot(target) == staged
-    check_effects(case.cwd, {"producer": 1, "consumer": 1, "a_left": 1})
-
-
-def check_copy(case):
+def check_copy(case, *, fanout=False):
     pg = case.journey
     source = case.pg
     target = f"{source}_copy"
     completed = case.report("run", *case.execution)
-    assert completed["tasks"]["consumer"]["value"] == 42
+    values = {"consumer": 42, "a_left": 17} if fanout else {"consumer": 42}
+    assert set(completed["tasks"]) == {"producer", *values}
+    for name, value in values.items():
+        assert completed["tasks"][name]["status"] == "succeeded"
+        assert completed["tasks"][name]["value"] == value
+    effects = {name: 1 for name in completed["tasks"]}
+    tested_consumer = "a_left" if fanout else "consumer"
     active = recover(case, "status", source)
     old = active["incarnation"]
     recover(case, "copy", source, old, cas=True, code=2)
@@ -155,7 +150,7 @@ def check_copy(case):
     # Stop access to the source database, independent of selecting the copy.
     pg.sql("postgres", f"ALTER DATABASE {source} ALLOW_CONNECTIONS false")
     assert recover(case, "status", target) == inactive
-    check_cut_change(case, target, inactive)
+    check_cut_change(case, target, inactive, tested_consumer)
 
     recover(case, "copy", target, old, code=2)
     recover(case, "copy", target, "stale", cas=True, code=2)
@@ -169,39 +164,73 @@ def check_copy(case):
         try:
             recover(case, "copy", target, old, cas=True, code=2)
             recover(case, "validate", target, old, cas=True, code=2)
+            blob.mkdir()
+            try:
+                recover(case, "copy", target, old, cas=True, code=2)
+                assert blob.is_dir()
+            finally:
+                blob.rmdir()
             exact = offline.read_bytes()
-            blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+            corrupt = bytes([exact[0] ^ 1]) + exact[1:]
+            blob.write_bytes(corrupt)
             blob.chmod(0o400)
             recover(case, "copy", target, old, cas=True, code=2)
             recover(case, "validate", target, old, cas=True, code=2)
+            assert blob.read_bytes() == corrupt
             assert retained_rows(pg, target) == original
         finally:
             offline.replace(blob)
 
-    # Missing outbox and crossed original receipt fences refuse before rekey.
-    pg.sql(target, """
+    # Missing outbox/receipt and crossed original fences refuse before rekey.
+    pg.sql(target, f"""
         DELETE FROM flow_native_v1.outcome_outbox WHERE commit_id =
-            (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'consumer')
+            (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = '{tested_consumer}')
     """)
     recover(case, "copy", target, old, cas=True, code=2)
-    worker = pg.sql(target, """
-        SELECT worker FROM flow_native_v1.attempt WHERE task = 'consumer'
+    pg.sql(target, f"""
+        CREATE TABLE receipt_fixture AS SELECT * FROM flow_native_v1.acceptance
+            WHERE task = '{tested_consumer}';
+        DELETE FROM flow_native_v1.acceptance WHERE task = '{tested_consumer}';
+    """)
+    recover(case, "copy", target, old, cas=True, code=2)
+    recover(case, "validate", target, old, cas=True, code=2)
+    worker = pg.sql(target, f"""
+        SELECT worker FROM flow_native_v1.attempt WHERE task = '{tested_consumer}'
     """).strip()
-    pg.sql(target, """
-        INSERT INTO flow_native_v1.outcome_outbox (commit_id)
-            SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'consumer';
+    pg.sql(target, f"""
+        INSERT INTO flow_native_v1.acceptance SELECT * FROM receipt_fixture;
+        DROP TABLE receipt_fixture;
         INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ('crossed');
         INSERT INTO flow_native_v1.worker (incarnation, deployment, logical_id)
             VALUES ('crossed-worker', 'crossed', 'fixture');
-        UPDATE flow_native_v1.attempt SET worker = 'crossed-worker' WHERE task = 'consumer';
+        UPDATE flow_native_v1.attempt SET worker = 'crossed-worker' WHERE task = '{tested_consumer}';
     """)
     recover(case, "copy", target, old, cas=True, code=2)
     recover(case, "status", target, code=2)
     pg.sql(target, f"""
-        UPDATE flow_native_v1.attempt SET worker = '{worker}' WHERE task = 'consumer';
+        UPDATE flow_native_v1.attempt SET worker = '{worker}' WHERE task = '{tested_consumer}';
         DELETE FROM flow_native_v1.worker WHERE incarnation = 'crossed-worker';
         DELETE FROM flow_native_v1.deployment_incarnation WHERE id = 'crossed';
     """)
+    if fanout:
+        pin = pg.sql(target, """
+            SELECT encode(ordinary_input_bindings, 'hex') FROM flow_native_v1.local_preview_v1
+        """).strip()
+        pg.sql(target, """
+            ALTER TABLE flow_native_v1.local_preview_v1 DISABLE TRIGGER ordinary_inputs_immutable;
+            UPDATE flow_native_v1.local_preview_v1 SET ordinary_input_bindings = convert_to(
+                replace(convert_from(ordinary_input_bindings, 'UTF8'), '"slot":"left"', '"slot":"right"'),
+                'UTF8');
+            ALTER TABLE flow_native_v1.local_preview_v1 ENABLE TRIGGER ordinary_inputs_immutable;
+        """)
+        assert retained_rows(pg, target)["local_preview_v1"] != original["local_preview_v1"]
+        recover(case, "copy", target, old, cas=True, code=2)
+        recover(case, "validate", target, old, cas=True, code=2)
+        pg.sql(target, f"""
+            ALTER TABLE flow_native_v1.local_preview_v1 DISABLE TRIGGER ordinary_inputs_immutable;
+            UPDATE flow_native_v1.local_preview_v1 SET ordinary_input_bindings = decode('{pin}', 'hex');
+            ALTER TABLE flow_native_v1.local_preview_v1 ENABLE TRIGGER ordinary_inputs_immutable;
+        """)
     assert retained_rows(pg, target) == original
 
     staged = recover(case, "copy", target, old, cas=True)
@@ -221,21 +250,29 @@ def check_copy(case):
     assert recover(case, "validate", target, fresh, cas=True) == final
     assert not pg.command("inactive resume", [pg.flow, "resume", *case.execution],
                           cwd=case.cwd, env=pg.flow_env(target), code=2)
-    check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    check_effects(case.cwd, effects)
 
     case.source.unlink()
     case.manifest.unlink()
     case.cas.rename(case.cas.with_name("cas-offline"))
-    pg.sql(target, """
-        CREATE ROLE named_passive_reader LOGIN;
-        GRANT USAGE ON SCHEMA flow_native_v1 TO named_passive_reader;
-        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO named_passive_reader;
+    reader = f"{source}_reader"
+    pg.sql(target, f"""
+        CREATE ROLE {reader} LOGIN;
+        GRANT USAGE ON SCHEMA flow_native_v1 TO {reader};
+        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO {reader};
     """)
     env = pg.flow_env(target)
-    env[DSN] = env[DSN].replace("user=postgres", "user=named_passive_reader")
+    env[DSN] = env[DSN].replace("user=postgres", f"user={reader}")
     for verb, report in (("inspect", completed), ("recovery-status", final)):
         out = pg.command(f"passive {verb}", [pg.flow, verb, "--postgres"], cwd=case.cwd, env=env)
         assert json.loads(out) == report
+    out = pg.command(
+        "SDK passive inspect",
+        [pg.flow.with_name("python"), "-I", "-c",
+         "import json; from flow_sdk.local import inspect; print(json.dumps(inspect(postgres=True)))"],
+        cwd=case.cwd, env=env,
+    )
+    assert json.loads(out) == completed
     pg.sql(target, "INSERT INTO flow_native_v1.deployment_incarnation (id) VALUES ('extra')")
     recover(case, "status", target, code=2)
     assert not pg.command("ambiguous origin", [pg.flow, "inspect", "--postgres"],
@@ -263,8 +300,9 @@ def main():
             stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
             check_unsettled(NamedCase(journey, "named_unsettled"))
+            check_unsettled(NamedCase(journey, "fanout_unsettled", fanout=True), fanout=True)
             check_copy(NamedCase(journey, "named_settled", yaml=True))
-            check_fanout_refused(NamedCase(journey, "fanout_settled", fanout=True))
+            check_copy(NamedCase(journey, "fanout_settled", fanout=True), fanout=True)
     print("PASS passive PostgreSQL stock named JSON copy under a fresh inactive identity")
 
 
