@@ -1070,8 +1070,10 @@ class Gate:
                         for flags in (
                             (),
                             ("--linked",),
+                            ("--inactive-linked",),
                             ("--postgres",),
                             ("--postgres", "--linked"),
+                            ("--postgres", "--inactive-linked"),
                             ("--postgres", "--passive-copy"),
                         ):
                             self.command(
