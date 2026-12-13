@@ -276,14 +276,28 @@ impl SqliteTaskStore {
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
-        if ordinary_deferral::present(&tx)?
-            && tx.query_row("SELECT NOT active FROM deployment", [], |row| {
-                row.get::<_, bool>(0)
-            })?
-        {
-            let tasks = super::preview_recovery::read_checkpoint_history(&tx, &self.deployment)?;
-            tx.commit()?;
-            return Ok(tasks);
+        if tx.query_row("SELECT NOT active FROM deployment", [], |row| {
+            row.get::<_, bool>(0)
+        })? {
+            let passive = if ordinary_deferral::present(&tx)? {
+                Some(super::preview_recovery::read_checkpoint_history(
+                    &tx,
+                    &self.deployment,
+                )?)
+            } else if super::preview_placement::installed(&tx)?.is_some()
+                && super::named_returns::local_graph(&tx)?
+            {
+                Some(super::preview_recovery::read_inactive_placed_named_history(
+                    &tx,
+                    &self.deployment,
+                )?)
+            } else {
+                None
+            };
+            if let Some(tasks) = passive {
+                tx.commit()?;
+                return Ok(tasks);
+            }
         }
         let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, None)), now(&tx)?)?;
         if tasks.is_empty() {

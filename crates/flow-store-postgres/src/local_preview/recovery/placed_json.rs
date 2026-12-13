@@ -24,7 +24,7 @@ pub(super) fn validate_settled(
     // bundles and the fixed retry's exact stored timing and successor epoch.
     let tasks = read_tasks_with_objects(tx, deployment, None, Some(&plan))?;
     let names = tasks.iter().map(|task| task.name.clone()).collect();
-    validate_admissions(tx, deployment, &names, head)?;
+    validate_admissions(tx, deployment, &names, &plan.revision, head)?;
     let mut references = BTreeMap::new();
     for task in tasks {
         if let TaskState::ObjectSucceeded { bundle, .. } = task.state {
@@ -39,6 +39,7 @@ pub(super) fn validate_admissions(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     tasks: &BTreeSet<String>,
+    graph_revision: &str,
     head: i64,
 ) -> Result<(), Error> {
     tx.batch_execute(
@@ -62,6 +63,7 @@ pub(super) fn validate_admissions(
                     && &policy.tasks == tasks
                     && policy.encode_for_activation()? == bytes,
             )?;
+            policy.verify_offline_definitions(graph_revision)?;
             previous = revision;
             let workers: Vec<_> = policy.workers.keys().cloned().collect();
             let registered = tx.query(

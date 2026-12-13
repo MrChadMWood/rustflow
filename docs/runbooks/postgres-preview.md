@@ -232,8 +232,10 @@ On a fresh dedicated Unix-socket database, the same JSON shape also supports
 An offline consumer can stay pending while the producer and online sibling
 finish. Resume with the original source and artifact root and the exact
 accepted placement revision. The admitted consumer verifies just its selected
-slot. Placed named runs support stopped `inspect` and `discover-placement`;
-the artifact repair, linked rerun, ancestry, and passive copy paths below
+slot. Placed named runs support stopped `inspect` and `discover-placement`.
+Once all tasks succeed, use
+[passive validation of the configured offline load](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+The artifact repair, linked rerun, ancestry, and named-only rekey paths below
 remain for unconfigured runs.
 
 `inspect` needs only PostgreSQL and reports the retained references and codecs.

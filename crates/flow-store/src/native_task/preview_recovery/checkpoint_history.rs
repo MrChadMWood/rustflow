@@ -67,9 +67,15 @@ pub(in crate::native_task) fn read(
             tasks.len(),
         )),
     )?;
-    if let Some((_, head)) = placement {
+    if let Some((installed, head)) = placement {
         let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_objects::validate_admissions(conn, &history, &names, head)?;
+        placed_objects::validate_admissions(
+            conn,
+            &history,
+            &names,
+            &installed.graph_revision,
+            head,
+        )?;
     }
     restore::validate_checkpoint_preview_history(conn)?;
     Ok(tasks)

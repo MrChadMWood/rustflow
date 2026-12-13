@@ -464,6 +464,92 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
     check_effects(root, effects)
 
 
+def check_placed_passive(root, flow, python, env, db, cas, authoring, config, report, *, faults):
+    def invoke(verb, database, *args, code=0):
+        raw = command(verb, [flow, verb, "--db", database, *args], root, env, code=code)
+        if code == 2:
+            require(not raw, f"{verb} returned a report on refusal")
+            return None
+        return json.loads(raw)
+
+    active = invoke("recovery-status", db)
+    inactive = {**active, "active": False}
+    storage = ["--artifact-root", cas]
+    expect = ["--expect-incarnation", active["incarnation"]]
+    target = root / "placed-passive.sqlite"
+    invoke("recovery-copy", db, *expect, *storage, "--target-db", target, code=2)
+    require(not target.exists(), "copy published from active source")
+    require(invoke("recovery-deactivate", db, *expect) == inactive, "wrong deactivated identity")
+    original = history(db)
+    outputs = report["tasks"]["producer"]["named_outputs"]
+    for output in outputs.values():
+        ref = output["artifact"]
+        blob = cas / ref["workspace_id"] / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
+        saved = blob.with_name("saved-" + blob.name)
+        blob.rename(saved)
+        try:
+            invoke("recovery-copy", db, *expect, *storage, "--target-db", target, code=2)
+            exact = saved.read_bytes()
+            blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+            blob.chmod(0o400)
+            invoke("recovery-copy", db, *expect, *storage, "--target-db", target, code=2)
+            require(not target.exists(), "bad slot published a copy")
+        finally:
+            saved.replace(blob)
+    require(invoke("recovery-copy", db, *expect, *storage, "--target-db", target) == inactive,
+            "copy did not retain original inactive authority")
+    require(history(target) == original, "copy changed receipts, registrations or admissions")
+    invoke("recovery-validate", target, *expect, code=2)
+    require(invoke("recovery-validate", target, *expect, *storage) == inactive,
+            "exact named bytes and history did not validate")
+    invoke("recovery-activate", target, *expect, *storage, code=2)
+    config_data = json.loads(config.read_bytes())
+    config.write_text(json.dumps(config_data | {"expected_revision": report["placement_revision"]}))
+    command("refuse inactive placed named resume",
+            [flow, "resume", *authoring, "--db", target, *storage, "--placement", config],
+            root, env, code=2)
+    command("refuse inactive linked resume",
+            [flow, "resume-linked", *authoring, "--db", target, *storage], root, env, code=2)
+
+    for path in [*filter(lambda arg: isinstance(arg, Path), authoring), config, cas]:
+        path.rename(path.with_name(path.name + ".offline"))
+    require(invoke("recovery-status", target) == inactive
+            and invoke("inspect", target) == report, "source/CAS-free inspection changed the report")
+    sdk = command("SDK inspect verified placed named copy",
+                  [python, "-I", "-c", SDK_INSPECT, target], root, env)
+    require(json.loads(sdk) == report and history(target) == history(db) == original,
+            "passive reads or refused mutation changed the exact history")
+    cas.with_name(cas.name + ".offline").rename(cas)
+
+    if faults:
+        remove = """DELETE FROM outcome_outbox WHERE commit_id IN
+            (SELECT commit_id FROM accepted WHERE task = 'a_left');
+            DELETE FROM accepted WHERE task = 'a_left'; """
+        for name, sql in (
+            ("wrong-admission", "UPDATE attempt SET placement_revision = 2 WHERE task = 'producer'"),
+            ("crossed-slot", "UPDATE accepted SET named_input = (SELECT named_input FROM accepted "
+             "WHERE task = 'consumer') WHERE task = 'a_left'"),
+            ("bad-bundle", "UPDATE accepted SET bundle = x'00' WHERE task = 'producer'"),
+            ("held", remove + "UPDATE attempt SET state = 'held' WHERE task = 'a_left'; "
+             "UPDATE invocation SET state = 'held' WHERE task = 'a_left'"),
+        ):
+            damaged = root / (name + ".sqlite")
+            if name == "held":
+                with (closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as reader,
+                      closing(sqlite3.connect(damaged)) as copy):
+                    reader.backup(copy)
+                    copy.execute("PRAGMA journal_mode=WAL")
+                    copy.executescript(sql)
+            else:
+                mutate_copy(target, damaged, sql)
+            before = history(damaged)
+            invoke("recovery-validate", damaged, *expect, *storage, code=2)
+            invoke("inspect", damaged, code=2)
+            absent = root / (name + "-copy.sqlite")
+            invoke("recovery-copy", damaged, *expect, *storage, "--target-db", absent, code=2)
+            require(not absent.exists() and history(damaged) == before, "damaged history was changed or copied")
+
+
 def check_placed(root, flow, python, env, *, yaml, damage):
     root.mkdir()
     source, manifest, db, config, cas = (root / name for name in (
@@ -524,6 +610,10 @@ def check_placed(root, flow, python, env, *, yaml, damage):
             and initial["tasks"]["consumer"]["value"] == 42,
             "offline branch interfered with accepted online work")
     before = history(db)
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+        (incarnation,) = reader.execute("SELECT incarnation FROM deployment").fetchone()
+    invoke("refuse deactivation with offline pending consumer",
+           [flow, "recovery-deactivate", "--db", db, "--expect-incarnation", incarnation], 2)
     original_receipts = native(db)
     require([row[0] for row in original_receipts] == ["consumer", "producer"],
             "offline consumer obtained a receipt")
@@ -580,6 +670,7 @@ def check_placed(root, flow, python, env, *, yaml, damage):
     sibling_blob = cas / sibling["workspace_id"] / (
         "blob-" + sibling["blob_digest"].removeprefix("sha256:")
     )
+    sibling_bytes = sibling_blob.read_bytes()
     sibling_blob.unlink()
     if damage:
         blob.unlink()
@@ -615,8 +706,12 @@ def check_placed(root, flow, python, env, *, yaml, damage):
                [flow, "rerun", *authoring, "--from-db", db, "--artifact-root", cas,
                 "--db", target, "--task", "a_left"], 2)
         require(not target.exists(), "refused linked rerun created a target")
-    invoke("placed named graph has no passive authority",
-           [flow, "recovery-status", "--db", db], 2)
+        invoke("failed named graph has no passive authority",
+               [flow, "recovery-status", "--db", db], 2)
+    else:
+        sibling_blob.write_bytes(sibling_bytes)
+        sibling_blob.chmod(0o400)
+        check_placed_passive(root, flow, python, env, db, cas, authoring, config, final, faults=not yaml)
 
 
 def main():
@@ -642,7 +737,8 @@ def main():
         _, decorated, _ = authoring_sources(mixed=False)
         (pair / "tasks.py").write_text(decorated, encoding="utf-8")
         (pair / "mode").write_text("ok", encoding="utf-8")
-        (pair / "placement.json").write_text('{"profiles":{"reader":{}}}', encoding="utf-8")
+        pair_policy = pair / "placement.json"
+        pair_policy.write_text('{"profiles":{"reader":{}}}', encoding="utf-8")
         (pair / "cas").mkdir(mode=0o700)
         report = json.loads(command(
             "placed named pair",
@@ -652,6 +748,8 @@ def main():
         ))
         require(report["placement_revision"] == 1 and report["tasks"]["consumer"]["value"] == 42,
                 "placed named pair did not use its selected slot")
+        check_placed_passive(pair, flow, python, env, pair / "run.sqlite", pair / "cas",
+                            [pair / "tasks.py"], pair_policy, report, faults=False)
     print(f"PASS installed SQLite Python/YAML named-slot fanout and passive linked recovery: {wheel}")
 
 

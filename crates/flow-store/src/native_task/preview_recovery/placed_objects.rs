@@ -31,7 +31,7 @@ pub(super) fn validate(
     let (revision, tasks) = read_ordinary_graph(conn, true)?;
     require(revision.as_deref() == Some(&plan.revision))?;
     let names = tasks.iter().map(|task| task.name.clone()).collect();
-    validate_admissions(conn, deployment, &names, head)?;
+    validate_admissions(conn, deployment, &names, &installed.graph_revision, head)?;
     restore::validate_passive_object_history(conn, &plan)?;
 
     let mut references = Vec::new();
@@ -52,6 +52,7 @@ pub(super) fn validate_admissions(
     conn: &Connection,
     deployment: &Deployment,
     tasks: &BTreeSet<String>,
+    graph_revision: &str,
     head: i64,
 ) -> Result<()> {
     let mut snapshots =
@@ -74,6 +75,7 @@ pub(super) fn validate_admissions(
                 && &policy.tasks == tasks
                 && policy.encode_for_activation()? == bytes,
         )?;
+        policy.verify_offline_definitions(graph_revision)?;
         previous = revision;
         for (worker, facts) in policy.workers {
             require(

@@ -108,8 +108,9 @@ original artifact root, and a replacement policy with the inspected
 only its pinned slot from the original producer receipt. A missing or corrupt
 selected slot produces a terminal `input_read` failure before the body. Later
 replacement preserves that failure, the producer bundle, and the sibling's
-receipt. The configured named route does not grant linked rerun or passive
-recovery authority.
+receipt. Once all tasks succeed, the configured named graph supports
+[passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+Linked rerun remains outside this route.
 
 ### Explain a proposed placement before launch
 

@@ -256,7 +256,8 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Previe
             .map(PreviewEvidence::Artifacts);
     }
     if super::named_returns::local_graph(conn)? {
-        return validate_stock_named_graph(conn, deployment).map(PreviewEvidence::Artifacts);
+        return read_stock_named_graph(conn, deployment)
+            .map(|(_, references)| PreviewEvidence::Artifacts(references));
     }
     if super::capture_event_time::present(conn)? {
         let proof = super::capture_event_time::read_recovery_history(conn, deployment)?;
@@ -383,12 +384,16 @@ fn validate_linked_named_graph(
     ])
 }
 
-fn validate_stock_named_graph(
+fn read_stock_named_graph(
     conn: &Connection,
     deployment: &Deployment,
-) -> Result<Vec<ArtifactRef>> {
-    require(deployment.namespace == NAMESPACE && preview_retry::unconfigured_route(conn)?)?;
-    let (_, tasks) = SqliteTaskStore::read_local_preview(conn)?;
+) -> Result<(Vec<super::local_preview::TaskSnapshot>, Vec<ArtifactRef>)> {
+    require(deployment.namespace == NAMESPACE)?;
+    let placement = preview_placement::mode(conn)?;
+    if placement.is_none() {
+        require(preview_retry::unconfigured_route(conn)?)?;
+    }
+    let (revision, tasks) = SqliteTaskStore::read_local_preview(conn)?;
     // StockNamedSucceeded requires the sealed plan, a complete pinned bundle,
     // and verification of each retained consumer link when a receipt exists.
     let producer = tasks
@@ -401,8 +406,30 @@ fn validate_stock_named_graph(
     require(tasks.iter().filter(|row| row.name != producer.name).all(|row|
         matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
     ))?;
-    validate_settled_stock_named_metadata(conn, deployment)?;
-    Ok(bundle.artifacts().cloned().collect())
+    if let Some((installed, head)) = &placement {
+        require(revision.as_deref() == Some(installed.graph_revision.as_str()))?;
+        let names = tasks.iter().map(|task| task.name.clone()).collect();
+        placed_objects::validate_admissions(
+            conn,
+            deployment,
+            &names,
+            &installed.graph_revision,
+            *head,
+        )?;
+    }
+    check_settled_stock_named_metadata(conn, deployment, placement.is_some())?;
+    let references = bundle.artifacts().cloned().collect();
+    Ok((tasks, references))
+}
+
+pub(super) fn read_inactive_placed_named_history(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<Vec<super::local_preview::TaskSnapshot>> {
+    require_inactive(conn, deployment, &deployment.incarnation)?;
+    validate_preview_schema(conn)?;
+    require(preview_placement::mode(conn)?.is_some())?;
+    Ok(read_stock_named_graph(conn, deployment)?.0)
 }
 
 /// Checks shared by stock named passive copy and selected source planning
@@ -410,6 +437,14 @@ fn validate_stock_named_graph(
 pub(super) fn validate_settled_stock_named_metadata(
     conn: &Connection,
     deployment: &Deployment,
+) -> Result<()> {
+    check_settled_stock_named_metadata(conn, deployment, false)
+}
+
+fn check_settled_stock_named_metadata(
+    conn: &Connection,
+    deployment: &Deployment,
+    placed: bool,
 ) -> Result<()> {
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
@@ -426,7 +461,7 @@ pub(super) fn validate_settled_stock_named_metadata(
         [&deployment.incarnation],
         |row| row.get::<_, bool>(0),
     )?)?;
-    check_ordinary_graph(conn, false, false, true)?;
+    check_ordinary_graph(conn, placed, false, true)?;
     restore::validate_stock_named_history(conn)
 }
 

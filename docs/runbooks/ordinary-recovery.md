@@ -5,13 +5,13 @@ local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
 targets and bounded local artifacts. Settled configured JSON and trusted
 pickle graphs and settled ordinary named-output graphs support passive copy and
 validation on SQLite, as does the bounded typed manual orders capture below.
-Configured JSON
-also supports passive validation of an offline dump/load on local PostgreSQL.
+Configured JSON, including settled configured named JSON, also supports
+passive validation of an offline dump/load on local PostgreSQL.
 Settled unconfigured linked JSON also supports passive PostgreSQL validation,
 and a settled [selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
 supports passive SQLite copy and validation. Settled scalar checkpoints support inactive
-copies under fresh incarnations on both stores, as do stock named JSON pairs
-and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
+copies under fresh incarnations on both stores, as do unconfigured stock
+named JSON pairs and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -130,12 +130,36 @@ named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
-before retrying the copy.
+before retrying an unconfigured copy.
 
 Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Activation and resume on either inactive database are refused.
+
+### Passive recovery of configured named JSON
+
+On stock SQLite and dedicated Unix-socket PostgreSQL, one configured stock
+producer with two required JSON slots and one or two scalar consumers is
+eligible after all tasks succeed. This includes a consumer that was retained
+offline and subsequently admitted under an exact replacement policy. Status,
+deactivation and validation match each original attempt to the policy revision
+and worker registration that admitted it, and check each consumer against its
+selected producer slot. Pending, held, cancelled, failed, or crossed history
+is refused.
+
+On SQLite, use the named copy commands above. On PostgreSQL, follow the
+[configured offline dump and load](#passive-validation-of-configured-postgresql-json)
+and validate the isolated load under the **original** incarnation. The
+PostgreSQL `recovery-copy` rekey command refuses configured named history.
+Copy and validation require exact bytes for **both** named slots in the
+trusted local artifact root, even when only one slot was consumed.
+
+After verification, `flow inspect` can read either backend's inactive copy
+with source, placement file and CAS offline. The copy retains the original
+inactive incarnation, producer bundle, all consumer receipts, and the policy
+and admission history. Activation, ordinary resume, and linked resume are
+refused.
 
 ### Passive copy of a settled SQLite linked named consumer
 

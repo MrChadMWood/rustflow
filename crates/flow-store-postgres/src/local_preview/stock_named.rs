@@ -262,6 +262,10 @@ impl Retained {
         &self.pin.producer.task
     }
 
+    pub(super) fn revision(&self) -> &str {
+        &self.pin.producer.revision
+    }
+
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
         self.pin.producer == *id
     }

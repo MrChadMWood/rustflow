@@ -25,11 +25,20 @@ struct Outcome {
     pending: bool,
 }
 
+enum NamedHistory<'a> {
+    Unconfigured { failed_consumer: Option<&'a str> },
+    Placed { head: i64 },
+}
+
 pub(in crate::local_preview) fn read_tasks(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
 ) -> Result<Vec<TaskSnapshot>, Error> {
-    Ok(read(tx, deployment, false)?.tasks)
+    let cut = match placement::read_head_state(tx)?.preview_revision()? {
+        Some(head) => read_placed(tx, deployment, head)?,
+        None => read(tx, deployment, false)?,
+    };
+    Ok(cut.tasks)
 }
 
 pub(super) fn read(
@@ -37,17 +46,41 @@ pub(super) fn read(
     deployment: &Deployment,
     active: bool,
 ) -> Result<Cut, Error> {
-    read_cut(tx, deployment, active, None)
+    let origin = passive_origin(tx, deployment, active)?;
+    read_cut(
+        tx,
+        origin,
+        NamedHistory::Unconfigured {
+            failed_consumer: None,
+        },
+    )
+}
+
+/// Configured history has one original incarnation; a passive load never rekeys it.
+pub(super) fn read_placed(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    head: i64,
+) -> Result<Cut, Error> {
+    let origin = passive_origin(tx, deployment, false)?;
+    validate(origin == *deployment)?;
+    read_cut(tx, origin, NamedHistory::Placed { head })
 }
 
 fn read_cut(
     tx: &mut Transaction<'_>,
-    deployment: &Deployment,
-    active: bool,
-    failed_consumer: Option<&str>,
+    origin: Deployment,
+    history: NamedHistory<'_>,
 ) -> Result<Cut, Error> {
-    let origin = passive_origin(tx, deployment, active)?;
-    let plan = stock_named::read(tx, &origin)?.ok_or(Error::Invariant)?;
+    let (plan, head, failed_consumer) = match history {
+        NamedHistory::Unconfigured { failed_consumer } => {
+            (stock_named::read(tx, &origin)?, None, failed_consumer)
+        }
+        NamedHistory::Placed { head } => {
+            (stock_named::read_execution(tx, &origin)?, Some(head), None)
+        }
+    };
+    let plan = plan.ok_or(Error::Invariant)?;
     validate(
         !outbox::local_history_bound(tx)?
             && !ordered_consumption::present(tx)?
@@ -55,7 +88,10 @@ fn read_cut(
             && !has_cutoff_evidence(tx)?
             && !ordinary_deferral::has_evidence(tx)?
             && tx
-                .query_one(include_str!("../recovery.sql"), &[&false, &false, &false])?
+                .query_one(
+                    include_str!("../recovery.sql"),
+                    &[&false, &head.is_some(), &false],
+                )?
                 .try_get(0)?
             && tx
                 .query_one(
@@ -120,6 +156,10 @@ fn read_cut(
             pending: row.try_get(2)?,
         });
     }
+    if let Some(head) = head {
+        let names = tasks.iter().map(|task| task.name.clone()).collect();
+        placed_json::validate_admissions(tx, &origin, &names, plan.revision(), head)?;
+    }
     Ok(Cut {
         origin,
         plan,
@@ -148,7 +188,14 @@ impl PostgresTasks {
             .ok_or(Rejection::Invalid)?;
         self.inspect_preview(|tx| {
             require_preview_socket(tx)?;
-            let cut = read_cut(tx, &self.deployment, true, Some(selected))?;
+            let origin = passive_origin(tx, &self.deployment, true)?;
+            let cut = read_cut(
+                tx,
+                origin,
+                NamedHistory::Unconfigured {
+                    failed_consumer: Some(selected),
+                },
+            )?;
             cut.plan.verify_expected(producer, contract, dependencies)?;
             let completion = |name| {
                 cut.outcomes
