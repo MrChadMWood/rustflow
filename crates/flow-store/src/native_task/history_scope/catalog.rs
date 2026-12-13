@@ -258,7 +258,6 @@ type Publication = std::result::Result<ObjectPin, CatalogPublicationError>;
 pub(super) enum Boundary {
     Captured,
     Intent,
-    ResumedIntent,
     Renaming,
     Renamed,
     Synced,
@@ -315,6 +314,7 @@ impl ScopeGuard {
                 Ok((run, ()))
             },
             |read, (), manifests| render(read, manifests),
+            None,
             boundary,
         )
     }
@@ -350,6 +350,7 @@ impl ScopeGuard {
                 )
             },
             render,
+            None,
             |_| Ok(()),
         )
     }
@@ -395,6 +396,7 @@ impl ScopeGuard {
             |read, (window, confirmation, hold), manifests| {
                 render((read, window, confirmation, hold), manifests)
             },
+            None,
             |_| Ok(()),
         )
     }
@@ -428,6 +430,7 @@ impl ScopeGuard {
             &request,
             |reader| reader.read_catalog_ordered_pass(&request.run, &request.batches, selection),
             render,
+            None,
             |_| Ok(()),
         )
     }
@@ -450,7 +453,7 @@ impl ScopeGuard {
         profile_digest: &str,
         selection: &CatalogAttestedCaptureSelection,
         render: impl FnOnce(CatalogAcceptedRun, Value, &[Vec<u8>]) -> Result<CatalogCandidate>,
-        mut boundary: impl FnMut(Boundary) -> Result<()>,
+        boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         let [batch] = request.batches.as_slice() else {
             return Err(CommandError::Format.into());
@@ -472,15 +475,11 @@ impl ScopeGuard {
             &request,
             |reader| reader.read_attested_capture_catalog(selection, batch),
             render,
-            |at| {
-                if at == Boundary::ResumedIntent {
-                    // A retained intent can still become visible. Reopen the
-                    // original holds before granting a resumed head switch.
-                    self.open_active_native(true)?
-                        .read_attested_capture_catalog(selection, batch)?;
-                }
-                boundary(at)
-            },
+            Some(&|reader| {
+                reader.read_attested_capture_catalog(selection, batch)?;
+                Ok(())
+            }),
+            boundary,
         )
     }
 
@@ -489,6 +488,7 @@ impl ScopeGuard {
         request: &CatalogRequest,
         read_snapshot: impl FnOnce(&SqliteTaskStore) -> Result<(CatalogAcceptedRun, T)>,
         render: impl FnOnce(CatalogAcceptedRun, T, &[Vec<u8>]) -> Result<CatalogCandidate>,
+        before_resume: Option<&dyn Fn(&SqliteTaskStore) -> Result<()>>,
         mut boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         request.validate()?;
@@ -584,8 +584,13 @@ impl ScopeGuard {
         self.opened.control.sync_all().map_err(io_error)?;
         if new_intent {
             boundary(Boundary::Intent)?;
-        } else if !complete && !head_matches(dst, Some(&candidate.root))? {
-            boundary(Boundary::ResumedIntent)?;
+        } else if let Some(reverify) = before_resume
+            && !complete
+            && !head_matches(dst, Some(&candidate.root))?
+        {
+            // A retained intent can still become visible. Reopen any external
+            // evidence required for its head switch without rendering again.
+            reverify(&reader)?;
         }
 
         let batches = request
