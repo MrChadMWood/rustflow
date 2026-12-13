@@ -62,7 +62,7 @@ pub(in crate::native_task) fn validate_passive_history(
          JOIN trigger_evaluation_request q USING (trigger_key, evaluation_id)
          JOIN trigger_logical_run r USING (trigger_key, request_key)
          JOIN invocation i ON i.run = r.run_id
-         LEFT JOIN accepted a USING (run, revision, task)
+         LEFT JOIN accepted a ON (a.run, a.revision, a.task) = (i.run, i.revision, i.task)
          WHERE substr(e.trigger_key, 1, length(?1)) = ?1 AND i.gated_dispatch = 1
            AND i.gated_recipe IS NOT NULL AND i.scope_count = 1 AND i.predecessors = '[]'
            AND i.placement IS NULL AND i.deadline_at_ms IS NULL
@@ -195,9 +195,9 @@ pub(in crate::native_task) fn validate_passive_history(
         );
     }
     // Each proved evaluation has one ordinal-zero request, one delivered run,
-    // and one distinct confirmation or the one proved hold. Exhaust the sensor partition independently
-    // of the schedule proof so an orphan row cannot balance another trigger's
-    // missing row. Every bound scope must have native progress.
+    // and one distinct confirmation or the one proved hold. Exhaust the sensor
+    // partition independently so an orphan row cannot balance another
+    // trigger's missing row. Every bound scope must have native progress.
     require(
         progress.len() as i64 == scope_count
             && conn.query_row(
