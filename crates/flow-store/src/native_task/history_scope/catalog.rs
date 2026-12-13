@@ -253,6 +253,7 @@ struct Candidate {
 }
 
 type Publication = std::result::Result<ObjectPin, CatalogPublicationError>;
+type ResumeValidation<'a> = &'a dyn Fn(&SqliteTaskStore) -> Result<()>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Boundary {
@@ -488,7 +489,7 @@ impl ScopeGuard {
         request: &CatalogRequest,
         read_snapshot: impl FnOnce(&SqliteTaskStore) -> Result<(CatalogAcceptedRun, T)>,
         render: impl FnOnce(CatalogAcceptedRun, T, &[Vec<u8>]) -> Result<CatalogCandidate>,
-        before_resume: Option<&dyn Fn(&SqliteTaskStore) -> Result<()>>,
+        before_resume: Option<ResumeValidation<'_>>,
         mut boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         request.validate()?;
