@@ -32,6 +32,10 @@ pub(crate) fn read_ordinary_ancestry_at(
     catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
     inactive_placed: bool,
 ) -> Result<OrdinaryAncestry, Error> {
+    // The projection below proves required-success control edges.
+    if predecessors::has_controls(tx)? {
+        return Err(Error::UnsupportedFormat);
+    }
     let head = placement::read_head_state(tx)?.preview_revision()?;
     if let Some(named) = stock_named::read_execution(tx, deployment)? {
         let root = named.consumer_id(task)?;

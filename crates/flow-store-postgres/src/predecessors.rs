@@ -68,15 +68,6 @@ pub(super) fn has_controls(tx: &mut impl TransactionSql) -> Result<bool, Error> 
         .try_get(0)?)
 }
 
-pub(super) fn is_all_done(tx: &mut impl TransactionSql, id: &InvocationId) -> Result<bool, Error> {
-    Ok(tx
-        .query_opt(
-            "SELECT 1 FROM flow_native_v1.preview_all_done WHERE (run, revision, task) = ($1, $2, $3)",
-            &params(id),
-        )?
-        .is_some())
-}
-
 pub(super) fn all_done(
     tx: &mut impl TransactionSql,
     id: &InvocationId,

@@ -322,7 +322,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             require(check_receipts(read_receipts, accepted) == retained, "cancel changed receipts")
         if b_succeeds:
             (cwd / "ready").touch()
-        wait_until_eligible(deadline)
+        wait_until_eligible(deadline, max_delay_ms=delay_ms)
         before = snapshot()
         source.write_text(
             dag.replace('record("cleanup")', 'record("changed")'), encoding="utf-8"
@@ -360,6 +360,15 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)
             manifest.write_text(declaration, encoding="utf-8")
+        elif postgres:
+            source.write_text(dag.replace(JOIN, JOIN.split(", trigger_rule=")[0]), encoding="utf-8")
+            require(not invoke(
+                "refuse eligible PostgreSQL resume with a success-only join",
+                *resume, code=2, error="resume plan does not match the retained ordinary DAG",
+            ).strip(), "changed-rule refusal returned a report")
+            require(snapshot() == before, "changed-rule refusal mutated the store")
+            check_effects(cwd, 1, joined=False)
+            source.write_text(dag, encoding="utf-8")
         finished = invoke("resume with exact source after eligibility", *resume, code=1)
     elif postgres and held:
         require(not first.strip(), "unconfirmed PostgreSQL loss returned a run report")
@@ -413,8 +422,16 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         if not cancelled:
             require(states["required_success"] == ["ready", 0, False],
                     "default control consumer was dispatched")
+            require(states["data_consumer"] == ["ready", 0, False],
+                    "success-only data consumer was dispatched")
+        else:
+            require(states["cancel_parent"] == ["cancelled", 0, False],
+                    "cancelled parent had a dispatch")
+        if held:
+            require(states["b_parent"] == ["held", 1, False],
+                    "lost attempt did not retain its original hold")
         if name == "definitive_failure":
-            check_postgres_refused(journey, invoke, source, snapshot)
+            check_postgres_refused(journey, db, invoke, source, snapshot)
     elif name == "definitive_failure":
         check_rerun_refused(journey, cwd, source_args, db, snapshot)
 
@@ -425,7 +442,7 @@ def bare_functions(dag):
     ).replace("from flow_sdk.local import RetryTask, task", "from flow_sdk.local import RetryTask")
 
 
-def check_postgres_refused(journey, invoke, source, snapshot):
+def check_postgres_refused(journey, db, invoke, source, snapshot):
     before = snapshot()
     target = "control_dag_link_refused"
     journey.sql("postgres", f"CREATE DATABASE {target}")
@@ -440,10 +457,12 @@ def check_postgres_refused(journey, invoke, source, snapshot):
         "refuse linked resume of a PostgreSQL all_done graph",
         "resume-linked", source, "--postgres", code=2, error=UNSUPPORTED,
     ).strip(), "linked resume refusal returned a report")
-    require(not invoke(
-        "refuse passive restore of a PostgreSQL all_done graph",
-        "recovery-status", "--postgres", code=2, error="recovery",
-    ).strip(), "recovery refusal returned a report")
+    incarnation = journey.sql(db, "SELECT incarnation FROM flow_native_v1.deployment").strip()
+    for command in (("recovery-status",), ("recovery-deactivate", "--expect-incarnation", incarnation)):
+        require(not invoke(
+            "refuse passive restore of a PostgreSQL all_done graph",
+            *command, "--postgres", code=2, error="recovery",
+        ).strip(), "recovery refusal returned a report")
     require(journey.snapshot(target) == target_before, "linked refusal initialized its target")
     require(snapshot() == before, "unsupported operation changed retained state")
 

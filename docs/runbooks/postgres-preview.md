@@ -61,7 +61,8 @@ cancellation, or a blocked parent cannot satisfy it. Use `flow resume
 dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
 original source and database. Success-only consumers stay blocked by failed
 parents, and the run still reports incomplete if any task failed. This route
-excludes YAML, placement, artifacts, linked execution and passive restore.
+excludes YAML, placement, artifacts, linked execution, ancestry projection
+and passive restore.
 
 After `flow run` has exited, leave PostgreSQL running. A fresh `flow inspect`
 reads retained state without the DAG source, starting any workers, or rerunning

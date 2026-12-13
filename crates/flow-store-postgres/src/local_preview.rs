@@ -252,15 +252,14 @@ pub(super) fn submit_plan_in(
     })?;
     let revision = &tasks[0].invocation.id.revision;
     ordinary_inputs::pin(tx, deployment, revision, inputs)?;
-    if !all_done.is_empty() {
-        if tx.execute(
+    if !all_done.is_empty()
+        && tx.execute(
             "INSERT INTO flow_native_v1.preview_all_done (run, revision, task)
              SELECT $1, $2, task FROM unnest($3::text[]) AS task",
             &[&RUN, revision, &all_done],
         )? != all_done.len() as u64
-        {
-            return Err(Error::Invariant);
-        }
+    {
+        return Err(Error::Invariant);
     }
     Ok(())
 }
@@ -320,7 +319,7 @@ pub(super) fn verify_plan_in(
     Ok(())
 }
 
-pub(super) fn empty_control_input_pin() -> Result<String, Error> {
+fn empty_control_input_pin() -> Result<String, Error> {
     input_bindings_digest(&BTreeMap::new()).map_err(|_| Error::Invariant)
 }
 
