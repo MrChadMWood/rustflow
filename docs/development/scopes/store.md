@@ -1013,10 +1013,14 @@ authorized dispatch gate, unreleased reservation, recipe and sensor admission
 and requires the other scope to retain its own confirmations. It exempts only
 that proved hold from the settled schedule checks. No active attempt or second
 hold is exempted. The inactive copy preserves the hold and its scope unchanged;
-it cannot reconcile, release or resume it. Source landing repair remains
-settled-only. The mapped-role `orders_merge_split_roles` fixture's
-`--two-ordered-held-passive FLOW` mode exercises this copy with both
-destinations and source exports offline.
+it cannot reconcile, release or resume it. Source landing repair uses the
+same proof on the already inactive workspace, then restores only the exact
+selected CAS object. The mapped-role `orders_merge_split_roles` fixture's
+`--two-ordered-held-passive FLOW` mode verifies that missing landing bytes
+block copy, repairs them from an exact backup, and validates the copy with
+both destinations and source exports offline. The `--two-ordered-held-passive-static`
+variant also detaches the exact hold and independent confirmation from the
+validated copy for GET-only browsing.
 
 One accepted scheduled landing check may coexist with a single strict sensor
 scope. The ordered binding commits to the full accepted check proof in

@@ -15,7 +15,6 @@ pub(in crate::native_task) fn validate_passive_history(
     conn: &Connection,
     deployment: &Deployment,
     checked: Option<&PreviewLocalTextCheckBinding>,
-    allow_held: bool,
 ) -> Result<Option<InvocationId>> {
     // The other invocations are approved scheduled captures, checked by
     // preview recovery and schedule history. Refuse orphaned or unrelated
@@ -179,7 +178,7 @@ pub(in crate::native_task) fn validate_passive_history(
                 ),
         )?;
         if row.get::<_, bool>(6)? {
-            require(allow_held && scope_count == 2 && checked.is_none() && held.is_none())?;
+            require(scope_count == 2 && checked.is_none() && held.is_none())?;
             validate_dispatched_hold(conn, deployment, &prepared, &writes)?;
             held = Some((scope_digest.clone(), id));
         }

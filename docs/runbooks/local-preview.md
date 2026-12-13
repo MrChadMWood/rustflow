@@ -1022,9 +1022,9 @@ The copy verifies every original landing without the source snapshots.
 
 For `sample-orders-v1`, repair supports 2–32 settled manual windows and stock
 scheduled captures supported by [local recovery](#restore-a-settled-scheduled-capture-workspace).
-This includes an inactive capture workspace with the supported local check
-or up to two settled strict ordered sensors. Use the workspace under the incarnation
-that accepted the landing. Fence checked or ordered workspaces with
+This includes an inactive capture workspace with the supported local check,
+settled strict ordered sensors, or the [bounded ordered hold](#restore-a-settled-scheduled-capture-workspace).
+Use the workspace under the incarnation that accepted the landing. Fence checked or ordered workspaces with
 `recovery-deactivate` before repair. Supply the original revision, commit and
 sole materialization ID from the nonempty capture. Use a regular file
 containing the exact accepted JSON array of changes, such as a backup made
@@ -1043,7 +1043,8 @@ CAS owner. The source export may be offline. The JSON report identifies the
 original landing and artifact reference.
 Exact bytes already in place succeed without replacement. Wrong backups,
 corrupt occupied copies, empty polls, unmatched selectors, and raw histories
-are refused. Landing repair still requires settled ordered loads. If the occupied
+are refused. An unresolved ordered load is eligible only when the inactive
+workspace satisfies the same exact hold proof as passive copy. If the occupied
 copy is corrupt, move it out of the CAS under operator control before repair.
 Repair leaves checkpoints, acceptance clocks, checks, holds, receipts, other
 objects and consumer progress unchanged. Run verified copy or validation
@@ -1609,8 +1610,10 @@ already-dispatched, terminal unresolved hold in one scope alongside confirmed
 work in the other. Deactivate the original under its expected incarnation
 before copying. Deactivation fences metadata; it does not establish that an
 external operation stopped. The copy retains the original hold, cursors and
-receipts without consulting the destinations. It cannot resume or reconcile
-the held operation. A live attempt, a second unresolved hold, later work in
+receipts without consulting the destinations. If a landing needed for the copy
+is missing, use `capture repair-landing` with its exact backup and selectors,
+then retry the copy. The hold remains unresolved; the copy cannot resume or
+reconcile it. A live attempt, a second unresolved hold, later work in
 the held scope, or missing or crossed evidence refuses recovery.
 
 For stopped inspection of the copied hold and independent confirmation, use

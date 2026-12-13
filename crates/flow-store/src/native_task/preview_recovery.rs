@@ -24,7 +24,7 @@ mod checkpoint_history;
 mod placed_objects;
 
 impl SqliteTaskStore {
-    /// Resolve one settled stock manual or scheduled landing for byte repair.
+    /// Resolve one stock manual or scheduled landing for byte repair.
     /// The proof closes its read snapshot before the caller opens any bytes.
     pub fn read_orders_landing_for_repair(
         &self,
@@ -264,7 +264,7 @@ fn validate_existing_preview(
         return Err(Rejection::Conflict.into());
     }
     if deployment.namespace != NAMESPACE {
-        return validate_capture_preview(conn, deployment, true);
+        return validate_capture_preview(conn, deployment);
     }
     let check = super::preview_materialization::read_bound_preview_check(conn, deployment)?;
     let tasks = if check.is_some() {
@@ -361,7 +361,6 @@ fn validate_stock_named_graph(
 fn validate_capture_preview(
     conn: &Connection,
     deployment: &Deployment,
-    allow_ordered_hold: bool,
 ) -> Result<Vec<ArtifactRef>> {
     // Each registration has exactly one accepted capture or one explicit
     // stock cancellation. The history validator proves the latter's shape.
@@ -369,12 +368,7 @@ fn validate_capture_preview(
     let check = capture::read_bound_check(conn, deployment)?;
     let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
     let held = if ordered {
-        super::ordered_consumption::validate_passive_history(
-            conn,
-            deployment,
-            check.as_ref(),
-            allow_ordered_hold,
-        )?
+        super::ordered_consumption::validate_passive_history(conn, deployment, check.as_ref())?
     } else {
         None
     };
@@ -457,14 +451,14 @@ fn read_scheduled_landing_for_repair(
     materialization: &str,
 ) -> Result<ArtifactRef> {
     require(preview_retry::unconfigured_route(conn)?)?;
-    // Use recovery's metadata proof, including its checked and ordered branches.
-    validate_capture_preview(conn, deployment, false)?;
     if super::ordered_consumption::present(conn)? || capture::present(conn, &deployment.namespace)?
     {
-        // These paths use the inactive recovery cut, including any evaluator
-        // fenced by deactivation. Repair does not perform that transition.
+        // Repair uses an already inactive recovery cut. It cannot fence an
+        // evaluator or resolve a retained ordered hold.
         require_inactive(conn, deployment, &deployment.incarnation)?;
     }
+    // Authenticate the complete recovery history before selecting any bytes.
+    validate_capture_preview(conn, deployment)?;
     let (batch, receipt) = SqliteTaskStore::select_capture_landing_at(
         conn,
         deployment,

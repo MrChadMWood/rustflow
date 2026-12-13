@@ -444,6 +444,11 @@ pub(crate) fn check(engine: &Path) {
         };
         let refused_recovery = |out| refused(out, "local recovery could not be confirmed");
         refused_recovery(copy(&deployment.incarnation)); // Still active.
+        let blob = cas.join(namespace).join(landing.local_blob_name().unwrap());
+        refused(
+            repair.repair_landing(p1, &blob),
+            "native task coordination or inspection failed",
+        );
         let inactive = json_reply(
             repair
                 .pinned("recovery-deactivate", &native)
@@ -453,16 +458,100 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(inactive["active"], false);
         assert_eq!(inactive["incarnation"], deployment.incarnation);
         refused_recovery(copy("crossed-incarnation"));
-        let blob = cas.join(namespace).join(landing.local_blob_name().unwrap());
         fs::rename(&blob, &backup).unwrap();
         refused_recovery(copy(&deployment.incarnation));
         assert!(!target.exists());
+
+        let native_before = ordered_restore::native_bytes(&native);
+        let sibling = cas
+            .join(namespace)
+            .join(p3.materializations[0].artifact.local_blob_name().unwrap());
+        let sibling_before = (
+            fs::metadata(&sibling).unwrap().ino(),
+            fs::read(&sibling).unwrap(),
+        );
+        let head = || {
+            catalog
+                .as_ref()
+                .and_then(|root| fs::read(root.join("catalog-v1.json")).ok())
+        };
+        let head_before = head();
+        let mut crossed = p1.clone();
+        crossed.commit = p3.commit.clone();
         refused(
-            repair.repair_landing(p1, &backup),
+            repair.repair_landing(&crossed, &backup),
             "native task coordination or inspection failed",
         );
+        assign_role(&cas, READER);
+        refused(
+            repair.repair_landing(p1, &backup),
+            "local artifacts require",
+        );
+        assign_role(&cas, OPERATOR);
         assert!(!blob.exists());
-        fs::rename(&backup, &blob).unwrap();
+        let wrong_bytes = vec![b'x'; landing.byte_count() as usize];
+        fs::write(&blob, &wrong_bytes).unwrap();
+        assign_role(&blob, OPERATOR);
+        fs::set_permissions(&blob, fs::Permissions::from_mode(0o400)).unwrap();
+        let occupied = fs::metadata(&blob).unwrap().ino();
+        refused(
+            repair.repair_landing(p1, &backup),
+            "local artifacts require",
+        );
+        assert_eq!(fs::read(&blob).unwrap(), wrong_bytes);
+        assert_eq!(fs::metadata(&blob).unwrap().ino(), occupied);
+        fs::rename(&blob, workspace.join("corrupt-backup")).unwrap();
+        refused(
+            repair.repair_landing(p1, &workspace.join("corrupt-backup")),
+            "local artifacts require",
+        );
+        assert!(!blob.exists());
+        let db_mode = fs::metadata(&native).unwrap().permissions();
+        fs::set_permissions(&native, fs::Permissions::from_mode(0o400)).unwrap();
+        let output = match &console {
+            Some(console) => command_as(
+                Path::new("/daily-venv/bin/python"),
+                &private,
+                Some(OPERATOR),
+            )
+            .args(["-I", "-B"])
+            .arg(console)
+            .args(["capture", "repair-landing"])
+            .arg(&workspace)
+            .args([
+                STREAM,
+                "--revision",
+                "1",
+                "--commit",
+                &p1.commit,
+                "--materialization",
+                input1,
+                "--file",
+            ])
+            .arg(&backup)
+            .output()
+            .unwrap(),
+            None => repair.repair_landing(p1, &backup),
+        };
+        fs::set_permissions(&native, db_mode).unwrap();
+        let repaired = json_reply(output);
+        assert_eq!(
+            repaired,
+            json!({
+                "version":1, "source":STREAM, "revision":1,
+                "commit":p1.commit, "materialization":input1, "artifact":landing.to_value(),
+            })
+        );
+        assert_eq!(fs::read(&blob).unwrap(), ORIGINAL_ROWS.as_bytes());
+        assert_eq!(
+            (
+                fs::metadata(&sibling).unwrap().ino(),
+                fs::read(&sibling).unwrap()
+            ),
+            sibling_before
+        );
+        assert_eq!(head(), head_before);
+        assert!(ordered_restore::native_bytes(&native) == native_before);
         assert_eq!(json_reply(copy(&deployment.incarnation)), inactive);
         assert_eq!(json_reply(recover("recovery-validate", &target)), inactive);
         refused_recovery(recover("recovery-activate", &target));
@@ -540,12 +629,34 @@ pub(crate) fn check(engine: &Path) {
         assert!(ordered_restore::native_bytes(&target) == retained_bytes);
         drop(copied);
 
+        let refuse_damaged = |label: &str, mutate: &dyn Fn(&Connection)| {
+            let damaged_workspace = workspace.join(label);
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&damaged_workspace)
+                .unwrap();
+            assign_role(&damaged_workspace, OPERATOR);
+            let damaged = damaged_workspace.join("native.sqlite");
+            repair.alter_copy(&target, &damaged, mutate);
+            refused_recovery(recover("recovery-validate", &damaged));
+            let damaged_cas = damaged_workspace.join("cas");
+            fs::rename(&cas, &damaged_cas).unwrap();
+            let damaged_repair = ordered_restore::Restore {
+                engine,
+                native: &damaged,
+                cas: &damaged_cas,
+                deployment: &deployment,
+            };
+            refused(
+                damaged_repair.repair_landing(p1, &backup),
+                "native task coordination or inspection failed",
+            );
+            fs::rename(damaged_cas, &cas).unwrap();
+        };
         let change = |label, sql: &str| {
-            let damaged = workspace.join(format!("held-{label}.sqlite"));
-            repair.alter_copy(&target, &damaged, |db| {
+            refuse_damaged(label, &|db| {
                 assert_eq!(db.execute(sql, [&a_id.run]).unwrap(), 1);
             });
-            refused_recovery(recover("recovery-validate", &damaged));
         };
         change(
             "not-dispatched",
@@ -567,11 +678,7 @@ pub(crate) fn check(engine: &Path) {
             "active-attempt",
             "UPDATE attempt SET state = 'dispatch' WHERE run = ?1",
         );
-        let multiple = workspace.join("multiple-held.sqlite");
-        repair.alter_copy(&target, &multiple, |db| {
-            remove_confirmation(db, &b_receipt3)
-        });
-        refused_recovery(recover("recovery-validate", &multiple));
+        refuse_damaged("multiple-held", &|db| remove_confirmation(db, &b_receipt3));
 
         // An actual unrelated claim in a disposable active copy must prevent
         // deactivation rather than being implicitly converted into a hold.
@@ -612,7 +719,7 @@ pub(crate) fn check(engine: &Path) {
             destination_bytes
         );
         eprintln!(
-            "two_ordered_held_passive: preserved A's exact unresolved hold and B's independent confirmations; mutation fenced"
+            "two_ordered_held_passive: repaired a missing landing and preserved A's exact unresolved hold and B's independent confirmations; mutation fenced"
         );
         catalog_db = target;
     }
