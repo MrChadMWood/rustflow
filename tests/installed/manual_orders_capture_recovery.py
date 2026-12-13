@@ -233,7 +233,9 @@ def check(root, flow, env, *, extended=False):
         damaged_workspace.mkdir(mode=0o700)
         damaged = damaged_workspace / "native.sqlite"
         mutate_copy(original, damaged, sql, trigger=trigger)
+        damaged.chmod(0o600)
         shutil.copytree(cas, damaged_workspace / "cas")
+        source.invoke("checkpoint", STREAM, state=damaged_workspace)
         repair(source, first, exact, code=2, state=damaged_workspace)
         refuse_copy(damaged, *verified_args)
         recover("recovery-validate", damaged, *expect, *verified_args, code=2)
