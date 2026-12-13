@@ -410,6 +410,32 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     let [member] = batch.materializations.as_slice() else {
         panic!("expected a singleton landing")
     };
+    let repair = |workspace: &Path, revision: &str, commit: &str, backup: &Path, ok| {
+        let backup = backup.to_str().unwrap();
+        let selectors = if group == "schedule" {
+            vec![
+                STREAM,
+                "--revision",
+                revision,
+                "--commit",
+                commit,
+                "--materialization",
+                &member.id,
+                "--file",
+                backup,
+            ]
+        } else {
+            vec![backup, STREAM, revision, commit, &member.id]
+        };
+        run(
+            engine,
+            "capture",
+            "repair-landing",
+            workspace,
+            &selectors,
+            ok,
+        )
+    };
     assert_eq!(member.artifact.blob_digest(), blob_digest(ROWS));
     assert_eq!(member.artifact.byte_count(), ROWS.len() as u64);
     let id = &original.completion.fence.invocation;
@@ -433,6 +459,9 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     let empty_path = write_profile("empty-profile.json", &empty);
     schedule("provision-batch", &empty_path, false);
     schedule("provision-empty", &empty_path, true);
+    let backup = scratch.0.join("landing-backup");
+    write_private(&backup, ROWS);
+    repair(&workspace, "1", commit, &backup, false);
     let empty_selection = backfill.then(|| select(engine, &empty_path, &empty_source, "2"));
     let completed_empty = if let Some(selection) = &empty_selection {
         selection.launch(engine, &empty_path)
@@ -651,6 +680,8 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
                 .len(),
             1
         );
+        fs::rename(workspace.join("offline-cas"), &cas).unwrap();
+        repair(&workspace, "1", commit, &backup, false);
         fs::remove_file(config.join("reference.json")).unwrap();
         fs::remove_dir(config).unwrap();
         return;
@@ -717,6 +748,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
     let restored = scratch.0.join("restored");
     fs::DirBuilder::new().mode(0o700).create(&restored).unwrap();
     let target = restored.join("native.sqlite");
+    let source_cas = workspace.join("cas");
     let cas = restored.join("cas");
     let old = initialized["incarnation"].as_str().unwrap();
     let expect = ["--expect-incarnation", old];
@@ -731,7 +763,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
                 "--target-db",
                 target.to_str().unwrap(),
                 "--artifact-root",
-                cas.to_str().unwrap(),
+                source_cas.to_str().unwrap(),
             ],
             ok,
         )
@@ -742,7 +774,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
         "--artifact-root",
         cas.to_str().unwrap(),
     ];
-    fs::rename(workspace.join("offline-cas"), &cas).unwrap();
+    fs::rename(workspace.join("offline-cas"), &source_cas).unwrap();
     assert_eq!(recover("recovery-status", &db, &[], true)["active"], true);
     copy(false);
     let inactive = recover("recovery-deactivate", &db, &expect, true);
@@ -757,21 +789,104 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
             false,
         );
     }
-    let blob = cas
+    let blob = source_cas
         .join(initialized["namespace"].as_str().unwrap())
         .join(member.artifact.local_blob_name().unwrap());
-    let moved = restored.join("offline-member");
-    fs::rename(&blob, &moved).unwrap();
+    drop(read);
+    let native_bytes = || {
+        (
+            fs::read(&db).unwrap(),
+            fs::read(db.with_extension("sqlite-wal")).unwrap_or_default(),
+        )
+    };
+    let native_before = native_bytes();
+    fs::remove_file(&blob).unwrap();
     copy(false);
     assert!(!target.exists());
-    fs::rename(&moved, &blob).unwrap();
+    repair(&workspace, "2", crossed, &backup, false);
+    repair(&workspace, "1", crossed, &backup, false);
+    repair(&workspace, "3", commit, &backup, false);
+    if group == "schedule" {
+        for (name, sql) in [
+            (
+                "held",
+                "UPDATE attempt SET state = 'held' WHERE run =
+                       (SELECT run FROM accepted WHERE commit_id = ?)",
+            ),
+            (
+                "missing-admission",
+                "DELETE FROM daily_schedule_admission
+                                  WHERE trigger_key = 'daily-batch' AND ? IS NOT NULL",
+            ),
+        ] {
+            let damaged = scratch.0.join(name);
+            fs::DirBuilder::new().mode(0o700).create(&damaged).unwrap();
+            let damaged_db = damaged.join("native.sqlite");
+            let result = Command::new(engine.with_file_name("python"))
+                .args([
+                    "-I",
+                    "-c",
+                    r#"
+import os, sqlite3, sys
+from pathlib import Path
+source, destination, sql, commit = sys.argv[1:]
+os.umask(0o077)
+with sqlite3.connect(Path(source).as_uri() + "?mode=ro", uri=True) as reader:
+    with sqlite3.connect(destination) as copy:
+        reader.backup(copy)
+        copy.execute("PRAGMA journal_mode=WAL")
+        assert copy.execute(sql, [commit]).rowcount == 1
+"#,
+                ])
+                .args([
+                    db.as_os_str(),
+                    damaged_db.as_os_str(),
+                    sql.as_ref(),
+                    commit.as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            fs::rename(&source_cas, damaged.join("cas")).unwrap();
+            run(engine, "capture", "checkpoint", &damaged, &[STREAM], true);
+            repair(&damaged, "1", commit, &backup, false);
+            fs::rename(damaged.join("cas"), &source_cas).unwrap();
+            assert!(!blob.exists());
+        }
+    }
+    let wrong = scratch.0.join("wrong-backup");
+    write_private(&wrong, &[b'x'; ROWS.len()]);
+    repair(&workspace, "1", commit, &wrong, false);
+    assert!(!blob.exists());
+    write_private(&blob, &[b'x'; ROWS.len()]);
+    fs::set_permissions(&blob, fs::Permissions::from_mode(0o400)).unwrap();
+    repair(&workspace, "1", commit, &backup, false);
+    assert_eq!(fs::read(&blob).unwrap(), [b'x'; ROWS.len()]);
+    fs::remove_file(&blob).unwrap();
+    let report = repair(&workspace, "1", commit, &backup, true);
+    assert_eq!(
+        report,
+        json!({"version":1,"source":STREAM,"revision":1,"commit":commit,
+               "materialization":member.id,"artifact":member.artifact.to_value()})
+    );
+    assert_eq!(fs::read(&blob).unwrap(), ROWS);
+    assert_eq!(pending_at(&workspace, "2"), pending);
+    assert!(
+        native_bytes() == native_before,
+        "repair altered source metadata"
+    );
     assert_eq!(copy(true), inactive);
+    fs::rename(&source_cas, &cas).unwrap();
     assert_eq!(inspect_subject(&target, commit, true), approval);
     assert_eq!(
         recover("recovery-validate", &target, &retained, true),
         inactive
     );
 
+    let blob = cas
+        .join(initialized["namespace"].as_str().unwrap())
+        .join(member.artifact.local_blob_name().unwrap());
+    let moved = restored.join("offline-member");
     fs::rename(&blob, &moved).unwrap();
     write_private(&blob, &[b'x'; ROWS.len()]);
     recover("recovery-activate", &target, &retained, false);

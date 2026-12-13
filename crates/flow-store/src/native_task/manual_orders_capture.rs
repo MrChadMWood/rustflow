@@ -36,36 +36,21 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Vec<Art
         .collect())
 }
 
-impl SqliteTaskStore {
-    /// Select a byte-repair reference from the same settled stock history
-    /// accepted for passive copy. Filesystem verification and repair belong
-    /// to the caller, after this read snapshot has closed.
-    pub fn read_manual_orders_landing_for_repair(
-        &self,
-        source: &str,
-        revision: i64,
-        commit: &str,
-        materialization: &str,
-    ) -> Result<ArtifactRef> {
-        require(
-            self.conn.is_readonly(rusqlite::MAIN_DB)?
-                && source == SOURCE
-                && revision > 0
-                && valid_key(commit)
-                && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
-        )?;
-        let tx = self.conn.unchecked_transaction()?;
-        let artifact = read_landings(&tx, &self.deployment)?
-            .into_iter()
-            .find(|batch| batch.commit == commit && batch.capture.revision() == Some(revision))
-            .into_iter()
-            .flat_map(|batch| batch.materializations)
-            .find(|landing| landing.id == materialization)
-            .ok_or(Rejection::Conflict)?
-            .artifact;
-        tx.commit()?;
-        Ok(artifact)
-    }
+pub(super) fn read_landing_for_repair(
+    conn: &Connection,
+    deployment: &Deployment,
+    revision: i64,
+    commit: &str,
+    materialization: &str,
+) -> Result<ArtifactRef> {
+    Ok(read_landings(conn, deployment)?
+        .into_iter()
+        .find(|batch| batch.commit == commit && batch.capture.revision() == Some(revision))
+        .into_iter()
+        .flat_map(|batch| batch.materializations)
+        .find(|landing| landing.id == materialization)
+        .ok_or(Rejection::Conflict)?
+        .artifact)
 }
 
 fn read_landings(conn: &Connection, deployment: &Deployment) -> Result<Vec<AcceptedCaptureBatch>> {

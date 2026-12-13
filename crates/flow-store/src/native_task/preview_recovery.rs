@@ -14,13 +14,55 @@ use super::{
     restore, *,
 };
 use crate::native_artifacts::LocalArtifacts;
-use flow_model::artifact_ref::ArtifactRef;
+use flow_model::{
+    artifact_ref::ArtifactRef, native_task::STOCK_ORDERS_STREAM,
+    result_bundle::stock_capture_landing_slot,
+};
 use std::{io, path::PathBuf, time::Instant};
 
 mod checkpoint_history;
 mod placed_objects;
 
 impl SqliteTaskStore {
+    /// Resolve one settled stock manual or scheduled landing for byte repair.
+    /// The proof closes its read snapshot before the caller opens any bytes.
+    pub fn read_orders_landing_for_repair(
+        &self,
+        source: &str,
+        revision: i64,
+        commit: &str,
+        materialization: &str,
+    ) -> Result<ArtifactRef> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && self.deployment.namespace != NAMESPACE
+                && source == STOCK_ORDERS_STREAM
+                && revision > 0
+                && valid_key(commit)
+                && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        let artifact = if super::manual_orders_capture::present(&tx)? {
+            super::manual_orders_capture::read_landing_for_repair(
+                &tx,
+                &self.deployment,
+                revision,
+                commit,
+                materialization,
+            )?
+        } else {
+            read_scheduled_landing_for_repair(
+                &tx,
+                &self.deployment,
+                revision,
+                commit,
+                materialization,
+            )?
+        };
+        tx.commit()?;
+        Ok(artifact)
+    }
+
     /// Read the current attached authority and active flag for a supported
     /// preview. This validates metadata, not the availability of artifact bytes.
     pub fn local_preview_recovery_status(&self) -> Result<(Deployment, bool)> {
@@ -390,6 +432,42 @@ fn validate_capture_preview(
         references.push(report);
     }
     Ok(references)
+}
+
+fn read_scheduled_landing_for_repair(
+    conn: &Connection,
+    deployment: &Deployment,
+    revision: i64,
+    commit: &str,
+    materialization: &str,
+) -> Result<ArtifactRef> {
+    require(
+        preview_retry::unconfigured_route(conn)?
+            && !super::ordered_consumption::present(conn)?
+            && !capture::present(conn, &deployment.namespace)?,
+    )?;
+    validate_capture_preview(conn, deployment)?;
+    let (batch, receipt) = SqliteTaskStore::select_capture_landing_at(
+        conn,
+        deployment,
+        STOCK_ORDERS_STREAM,
+        revision,
+        commit,
+    )?;
+    let [landing] = batch.materializations.as_slice() else {
+        return Err(CommandError::Format);
+    };
+    let slot = stock_capture_landing_slot(STOCK_ORDERS_STREAM);
+    require(
+        landing.id == materialization
+            && landing.coordinate == slot.coordinate
+            && landing.binding == slot.binding,
+    )?;
+    let producer =
+        read_invocation(conn, &receipt.completion.fence.invocation)?.ok_or(CommandError::Format)?;
+    let asset = trigger::read_stock_batch_asset(conn, &receipt, &producer.invocation)?;
+    require(asset == slot.asset)?;
+    Ok(landing.artifact.clone())
 }
 
 /// Prove the settled source graph before adding the check or upgrading an

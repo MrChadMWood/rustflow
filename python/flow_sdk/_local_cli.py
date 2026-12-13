@@ -231,7 +231,7 @@ def main(argv=None):
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
-        ("repair-landing", "restore exact landing bytes from a backup for settled manual orders polls"),
+        ("repair-landing", "restore exact landing bytes from a backup for settled stock orders capture"),
         ("freshness", "assess one exact landing's recency or owner-attested event-time prefix"),
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)

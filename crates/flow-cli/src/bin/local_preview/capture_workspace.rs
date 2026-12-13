@@ -127,12 +127,8 @@ pub(in crate::runner) fn execute(
         }
         (Some("repair-landing"), [source, revision, commit, materialization]) => {
             let revision: i64 = revision.parse().map_err(|_| Error::InboxConfig)?;
-            let artifact = reader.read_manual_orders_landing_for_repair(
-                source,
-                revision,
-                commit,
-                materialization,
-            )?;
+            let artifact =
+                reader.read_orders_landing_for_repair(source, revision, commit, materialization)?;
             let namespace = reader.deployment().namespace.clone();
             drop(reader);
             restore_artifact_bytes(
