@@ -412,7 +412,10 @@ pub(crate) fn check(engine: &Path) {
             Some((receipt.clone(), confirmation.clone())),
         );
     }
-    if std::env::var_os("RUSTFLOW_TEST_TWO_ORDERED_HELD_PASSIVE").is_some() {
+    let catalog = std::env::var_os("RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG").map(PathBuf::from);
+    let held_passive = std::env::var_os("RUSTFLOW_TEST_TWO_ORDERED_HELD_PASSIVE").is_some();
+    let mut catalog_db = native.clone();
+    if held_passive {
         use flow_model::native_consumption::{
             ProtectedConsumptionReconciliation, ReconcileConsumption,
         };
@@ -611,15 +614,52 @@ pub(crate) fn check(engine: &Path) {
         eprintln!(
             "two_ordered_held_passive: preserved A's exact unresolved hold and B's independent confirmations; mutation fenced"
         );
-    } else if let Some(catalog) = std::env::var_os("RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG") {
-        let catalog = PathBuf::from(catalog);
+        catalog_db = target;
+    }
+    if let Some(catalog) = catalog {
         let console = console
             .as_ref()
             .expect("requires the installed public console");
         let producer = stopped.lookup(&p1.commit).unwrap().unwrap();
         drop(stopped);
+        if held_passive {
+            // Move all original custody out of reach of the mapped publisher.
+            // Its only native input is the verified inactive database copy.
+            let offline = root.0.join("offline-originals");
+            fs::DirBuilder::new().mode(0o700).create(&offline).unwrap();
+            let view = private.join("held-copy-view");
+            fs::DirBuilder::new().mode(0o700).create(&view).unwrap();
+            assign_role(&view, OPERATOR);
+            let copy_name = catalog_db.file_name().unwrap().to_str().unwrap();
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let name = format!("{copy_name}{suffix}");
+                let path = workspace.join(&name);
+                if path.exists() {
+                    fs::rename(path, view.join(name)).unwrap();
+                }
+            }
+            catalog_db = view.join(copy_name);
+            fs::rename(&workspace, offline.join("source-workspace")).unwrap();
+            for consumer in [&a, &b] {
+                fs::rename(
+                    consumer.endpoint.join("offline-target"),
+                    offline.join(consumer.request.target),
+                )
+                .unwrap();
+            }
+            for path in [
+                &native,
+                &cas,
+                &a.target,
+                &b.target,
+                &private.join("orders-4.json"),
+            ] {
+                assert!(!path.exists(), "{path:?} is still available");
+            }
+            fs::set_permissions(&catalog_db, fs::Permissions::from_mode(0o400)).unwrap();
+        }
         let b_id = &b_receipt1.completion.fence.invocation;
-        let catalog_command = |operation: &str| {
+        let catalog_command = |operation: &str, db: &Path| {
             let mut command = command_as(
                 Path::new("/daily-venv/bin/python"),
                 &private,
@@ -629,13 +669,18 @@ pub(crate) fn check(engine: &Path) {
                 .args(["-I", "-B"])
                 .arg(console)
                 .args(["catalog", operation])
-                .arg(&native)
+                .arg(db)
                 .arg(&catalog)
                 .arg(&b_id.run)
                 .stdin(Stdio::null());
             command
         };
-        let old = json_reply(catalog_command("export-sqlite").output().unwrap());
+        let native_before = ordered_restore::native_bytes(&catalog_db);
+        let old = json_reply(
+            catalog_command("export-sqlite", &catalog_db)
+                .output()
+                .unwrap(),
+        );
         let active = catalog.join("catalog-v1.json");
         let old_bytes = fs::read(&active).unwrap();
         let old_root = catalog.join(format!(
@@ -657,10 +702,10 @@ pub(crate) fn check(engine: &Path) {
             "held_attempt": held.hold.summary.attempt, "hold_generation": held.hold.summary.generation,
         });
         let profile = private.join("independent-delivery.json");
-        let export = |pins: &Value| {
+        let export = |db: &Path, pins: &Value| {
             write_config(&profile, pins);
             assign_role(&profile, OPERATOR);
-            catalog_command("export-capture")
+            catalog_command("export-capture", db)
                 .arg("--pins")
                 .arg(&profile)
                 .output()
@@ -668,9 +713,12 @@ pub(crate) fn check(engine: &Path) {
         };
         let mut missing = pins.clone();
         missing.as_object_mut().unwrap().remove("held");
-        refused(export(&missing), "INVALID_CATALOG_CAPTURE_WINDOW_PINS");
+        refused(
+            export(&catalog_db, &missing),
+            "INVALID_CATALOG_CAPTURE_WINDOW_PINS",
+        );
         assert_eq!(fs::read(&active).unwrap(), old_bytes);
-        let published = json_reply(export(&pins));
+        let published = json_reply(export(&catalog_db, &pins));
         assert_ne!(published["generation"], old["generation"]);
         let head = fs::read(&active).unwrap();
         assert_eq!(fs::read(old_root).unwrap(), old_bytes);
@@ -730,15 +778,25 @@ pub(crate) fn check(engine: &Path) {
             ..a.request
         })
         .unwrap();
+        let crossed_scope = ExactCaptureRequest::from_request(&CaptureSelectionRequest {
+            readers: a.request.readers,
+            exact_inputs: Some(std::slice::from_ref(input1)),
+            ..b.request
+        })
+        .unwrap();
         for crossed in [
             ("held", "recipe", pins["confirmed"]["recipe"].clone()),
             ("held", "recipe", json!(crossed_reader.canonical_json())),
+            ("held", "recipe", json!(crossed_scope.canonical_json())),
             ("held", "operation", pins["confirmed"]["operation"].clone()),
             ("held", "producer_commit", json!(p3.commit)),
         ] {
             let mut wrong = pins.clone();
             wrong[crossed.0][crossed.1] = crossed.2;
-            refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+            refused(
+                export(&catalog_db, &wrong),
+                "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+            );
         }
         for (key, value) in [
             ("held_attempt", json!("missing-attempt")),
@@ -748,13 +806,34 @@ pub(crate) fn check(engine: &Path) {
         ] {
             let mut wrong = pins.clone();
             wrong[key] = value;
-            refused(export(&wrong), "CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
+            refused(
+                export(&catalog_db, &wrong),
+                "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+            );
+        }
+        if held_passive {
+            let missing_hold = catalog_db.with_file_name("missing-published-hold.sqlite");
+            repair.alter_copy(&catalog_db, &missing_hold, |db| {
+                assert_eq!(
+                    db.execute("DELETE FROM write_reservation WHERE run = ?1", [&a_id.run])
+                        .unwrap(),
+                    1
+                );
+            });
+            refused(
+                export(&missing_hold, &pins),
+                "CATALOG_CAPTURE_WINDOW_UNAVAILABLE",
+            );
+            assert!(ordered_restore::native_bytes(&catalog_db) == native_before);
+            eprintln!(
+                "Independent delivery published from the validated inactive copy with original native custody offline"
+            );
         }
         assert_eq!(fs::read(&active).unwrap(), head);
         eprintln!(
             "Independent delivery publication retained the original scoped hold and exact confirmation; crossed and missing pins preserved the serving head"
         );
-    } else {
+    } else if !held_passive {
         drop(stopped);
         fs::rename(root.0.join("offline-cas"), &cas).unwrap();
         let [offline_a, offline_b] =

@@ -1613,6 +1613,13 @@ receipts without consulting the destinations. It cannot resume or reconcile
 the held operation. A live attempt, a second unresolved hold, later work in
 the held scope, or missing or crossed evidence refuses recovery.
 
+For stopped inspection of the copied hold and independent confirmation, use
+`flow catalog export-capture "$restored/native.sqlite" "$catalog" "$consumer_run" --pins "$profile"`.
+Supply the original exact independent delivery pins and the confirmed
+consumer's run. Publication reads the copy; it does not need the original
+database, source exports, CAS, or destinations. Serve only the sealed static
+export for browser inspection.
+
 #### Load and inspect the scheduled orders
 
 The separately built `orders_merge_operator` can wake an exact owner-approved

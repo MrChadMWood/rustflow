@@ -418,6 +418,11 @@ and set the following fields in the owner-private profile:
 | `confirmation_commit` | Original accepted native confirmation commit in `run`. |
 | `held_attempt`, `hold_generation` | Original unresolved native attempt and its positive integer reservation generation. |
 
+The same profile works against a verified inactive copy that retained the exact
+hold and confirmation. Supply the copy's database path and keep the original
+incarnation, run, scope, attempt, and receipt pins. The original database, source
+exports, CAS, and both destinations can be offline during publication.
+
 The exporter verifies both recipes and admissions, the common producer receipt,
 the exact native confirmation, and the unresolved scoped hold in one read-only
 SQLite transaction. Missing or crossed evidence refuses publication without
@@ -448,6 +453,13 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
   "$fixture" "$sidecar" --two-ordered-consumers-static "$installed_flow" "$detached"
 "$browser_python" -B web/catalog/independent_delivery_browser_test.py "$detached/catalog"
 ```
+
+For the separate held-copy fixture, replace `--two-ordered-consumers-static`
+with `--two-ordered-held-passive-static` and use a fresh detached output path.
+It first verifies inactive copy and validation, then publishes from that copy
+with the original custody unavailable to the publisher. Missing hold evidence
+and crossed scope pins must preserve the serving head. Run the same browser
+check on the new detached generation.
 
 Use the printed `local_merge_binding` executable, the built `orders_merge_operator`,
 the absolute `flow` from a wheel installed from the same cut, a fresh absolute

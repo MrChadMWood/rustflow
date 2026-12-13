@@ -226,8 +226,13 @@ def run(detached):
     daily_policy = len(sys.argv) == 6 and sys.argv[3] == "--ordered-daily-policy"
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
     checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
-    independent = len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-consumers-static"
-    held_passive = len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-held-passive"
+    held_static = len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-held-passive-static"
+    independent = held_static or (
+        len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-consumers-static"
+    )
+    held_passive = held_static or (
+        len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-held-passive"
+    )
     two_consumers = held_passive or independent or (
         len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers"
     )
@@ -248,6 +253,7 @@ def run(detached):
         "| --two-ordered-consumers FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| --two-ordered-held-passive FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
+        "| --two-ordered-held-passive-static FLOW FRESH_OUTPUT_DIR "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
         "| [--cross-run-static | --cross-run-sensor-static | --checked-ordered-static "
