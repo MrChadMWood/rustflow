@@ -403,8 +403,8 @@ def main():
         parser.error("--passive-copy requires --postgres")
     if args.postgres:
         with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
-            check = check_passive_postgres if args.passive_copy else check_postgres
-            check(Path(scratch).resolve(), wheel)
+            check_pg = check_passive_postgres if args.passive_copy else check_postgres
+            check_pg(Path(scratch).resolve(), wheel)
         mode = " from a fresh inactive copy" if args.passive_copy else ""
         print(f"PostgreSQL Python/YAML named JSON pair and fanout: exact stopped GET-only ancestry{mode} passed")
         return
