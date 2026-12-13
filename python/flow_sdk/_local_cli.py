@@ -676,6 +676,8 @@ def main(argv=None):
             )
         elif verb == "inspect-retention-postgres":
             operation.add_argument("destination", metavar="DESTINATION", help="absolute catalog destination")
+            operation.add_argument("--include-older", action="store_true",
+                                   help="also verify the predecessor's exact predecessor")
         elif verb == "read-ack-postgres":
             selector = operation.add_mutually_exclusive_group(required=True)
             selector.add_argument(
@@ -962,6 +964,8 @@ def main(argv=None):
                 args.append(options.previous_root_pin)
             elif options.operation == "inspect-retention-postgres":
                 args.append(options.destination)
+                if options.include_older:
+                    args.append("--include-older")
             elif options.operation == "read-ack-postgres":
                 if options.commit is not None:
                     if len(options.commit) != 1:

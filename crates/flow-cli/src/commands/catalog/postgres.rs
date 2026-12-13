@@ -1,7 +1,7 @@
 //! One-shot export using an owner-provisioned Unix-socket reader.
 use super::catalog::{
     Details,
-    postgres_archive_retention::{UNAVAILABLE, read_pair},
+    postgres_archive_retention::{UNAVAILABLE, read_chain, verify_head},
     publish_postgres_installed,
 };
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
@@ -355,8 +355,13 @@ fn export_archive(
 }
 
 pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
-    let [profile, destination] = args else {
+    let [profile, destination, option @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let include_older = match option {
+        [] => false,
+        [flag] if flag == "--include-older" => true,
+        _ => return Err(Error("INVALID_ARGUMENTS")),
     };
     let profile = Profile::load(Path::new(profile))?;
     let selection = profile.archive.as_ref().ok_or(UNAVAILABLE)?;
@@ -368,7 +373,8 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
     let guard = UnregisteredGuard::inspect(destination).map_err(|_| UNAVAILABLE)?;
     let binding = archive.binding().map_err(|_| UNAVAILABLE)?;
     let deployment = profile.deployment();
-    let [previous, head] = read_pair(destination, &deployment, &binding)?;
+    let chain = read_chain(destination, &deployment, &binding, include_older)?;
+    let head = &chain[0];
     if head.run != profile.run
         || !head.pins.iter().map(|(id, pin)| (id, pin)).eq(selection
             .batches
@@ -380,11 +386,15 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
     let mut client = profile
         .reader()
         .connect("rustflow_catalog_retention", UNAVAILABLE)?;
-    let [previous_batches, head_batches] = PostgresTasks::read_catalog_archive_retention(
+    let selections: Vec<_> = chain
+        .iter()
+        .map(|item| (item.run.as_str(), item.pins.as_slice()))
+        .collect();
+    let batches = PostgresTasks::read_catalog_archive_retention(
         &mut client,
         &deployment,
         &binding,
-        [(&previous.run, &previous.pins), (&head.run, &head.pins)],
+        &selections,
     )
     .map_err(|_| UNAVAILABLE)?;
     let verify = |batch: &OutcomeBatch| {
@@ -392,15 +402,20 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
             .read_acknowledged_manifest(batch)
             .map_err(|_| UNAVAILABLE)
     };
-    let report = json!({
+    let mut reports = chain.iter().zip(&batches);
+    let mut report = json!({
         "format":"rustflow.postgres-catalog-archive-retention/1",
         "verification":"selected_acknowledged_archive_objects",
-        "previous":previous.report(&previous_batches, verify)?,
-        "head":head.report(&head_batches, verify)?,
     });
+    for side in ["head", "previous", "older"] {
+        if let Some((generation, batches)) = reports.next() {
+            report[side] = generation.report(batches, verify)?;
+        }
+    }
     guard.verify().map_err(|_| UNAVAILABLE)?;
     if archive.binding().map_err(|_| UNAVAILABLE)? != binding {
         return Err(UNAVAILABLE);
     }
+    verify_head(destination, head)?;
     Ok(report)
 }

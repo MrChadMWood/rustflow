@@ -175,13 +175,24 @@ def main():
 
 def check_archive(host, fixture_log):
     expected = json.loads(fixture_log.read_text().split("CATALOG_PG_ARCHIVE ", 1)[1].splitlines()[0])
+    retention = json.loads(fixture_log.read_text().split("CATALOG_PG_RETENTION ", 1)[1].splitlines()[0])
     docroot = host / "catalog"
     pointer = docroot / "catalog-v1.json"
-    repeat_bytes = pointer.read_bytes()
-    assert json.loads(repeat_bytes) == expected["repeat"]
+    head_bytes = pointer.read_bytes()
+    assert json.loads(head_bytes) == expected["head"]
     assert not list(docroot.rglob("*.parquet")) and not list(docroot.rglob("archive-reader.json"))
     assert {path.name for path in host.iterdir()} == {"catalog"}
     batches = {batch["pin"]["sha256"].removeprefix("sha256:"): batch for batch in expected["batches"]}
+    roots = [expected[name] for name in ("original", "previous", "head")]
+    sealed = []
+    for root, side in zip(roots, ("older", "previous", "head"), strict=True):
+        pin = retention[side]["root"]
+        assert pin["path"] == f'generations/{root["generation"]}/root.json'
+        body = (docroot / pin["path"]).read_bytes()
+        assert len(body) == pin["size"] and "sha256:" + sha256(body).hexdigest() == pin["sha256"]
+        assert json.loads(body) == root
+        sealed.append(body)
+    assert sealed[-1] == head_bytes
 
     def install_pointer(body):
         with NamedTemporaryFile(dir=host.parent, delete=False) as temp:
@@ -198,15 +209,20 @@ def check_archive(host, fixture_log):
                 expect(page.locator("#snapshot")).to_contain_text(root["generation"])
                 return page, requests
 
+            views = []
             try:
-                install_pointer(json.dumps(expected["original"]).encode())
-                old = open_view(expected["original"])
+                for body, root in zip(sealed[:-1], roots[:-1], strict=True):
+                    install_pointer(body)
+                    views.append(open_view(root))
             finally:
-                install_pointer(repeat_bytes)
-            fresh = open_view(expected["repeat"])
-            for (page, requests), root in ((old, expected["original"]), (fresh, expected["repeat"])):
+                install_pointer(head_bytes)
+            views.append(open_view(roots[-1]))
+            first, second, third = batches.keys()
+            for (page, requests), root, selected in zip(
+                    views, roots, ({first, second}, {second}, {third}), strict=True):
+                # No run or manifest was loaded before the pointer moved.
+                assert all("/pages/" not in target and "/manifests/" not in target for _, target in requests)
                 refs = root["archives"]
-                selected = batches.keys() if root == expected["original"] else {expected["head_batch"].removeprefix("sha256:")}
                 assert len(refs) == len(selected)
                 assert {ref["sha256"] for ref in refs} == selected
                 assert root["coverage"]["archive_watermark"] is None
@@ -221,7 +237,7 @@ def check_archive(host, fixture_log):
                 page.get_by_role("button", name="Find").click()
                 page.get_by_role("button", name=f"{run} — {run}", exact=True).click()
                 expect(page.locator("#status")).to_contain_text(root["generation"])
-                for task in ("first", "second", "third"):
+                for task in ("first", "second", "third", "fourth"):
                     expect(page.locator("#detail")).to_contain_text(f"accepted success (task {task})")
                 point = expected["invocation"]
                 invocation = page.locator("#detail details").filter(
@@ -248,7 +264,7 @@ def check_archive(host, fixture_log):
                 prefix = url + f'generations/{root["generation"]}/pages/'
                 assert requests.count(("GET", url + "catalog-v1.json")) == 1
                 assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
-    print("Installed PostgreSQL static catalog: exact invocation receipt and both acknowledged pins verified across detached GET-only replay")
+    print("Installed PostgreSQL static catalog: all three sealed generations retained their exact manifest bytes over GET-only replay")
 
 
 if __name__ == "__main__":

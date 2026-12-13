@@ -2511,18 +2511,28 @@ and `archive.manifest` and `archive.parquet` pins for each selected batch.
 Root and catalog-copy paths are relative to the catalog destination; archive
 paths are relative to the enrolled archive.
 
+Add `--include-older` to verify one more retained generation. This requires
+three consecutive qualifying publications. The inspector follows the exact
+previous-root pin sealed inside `previous`, verifies all three selections in
+one SQL snapshot, and adds an `older` entry with the same fields. Retain the
+older-only objects named by that entry even when neither newer root selects
+them. The default pair does not check those objects. There is no path or
+root argument for substituting an older generation.
+
 `HISTORY_POSTGRES_RETENTION_UNAVAILABLE` includes a first publication, a head
 without a qualifying immediate predecessor, crossed or damaged evidence, or
 an unavailable archive or PostgreSQL login. Inspection leaves the serving head
-unchanged. RustFlow workers and publishers can be stopped; PostgreSQL must
+unchanged. A changed serving head during inspection also refuses. RustFlow
+workers and publishers can be stopped; PostgreSQL must
 still be available for this ACK check. A detached static view can verify its
 sealed manifest bytes. A detached `inspect-batch` can verify a separately
 retained pin and Parquet, without checking a live ACK or catalog switch.
 
-This is evidence for the selected acknowledged archive objects of that pair.
+This is evidence for the selected acknowledged archive objects in the pair
+or bounded three-generation chain.
 It does not verify catalog pages, pending exports, actual reader access,
-complete archive coverage or a retention window, and grants no deletion
-authority.
+complete archive coverage, a reader lease or a retention window, and grants
+no deletion authority.
 
 ### Inspect one detached history batch
 
