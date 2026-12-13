@@ -361,7 +361,15 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             check_effects(cwd, 1, joined=False)
             manifest.write_text(declaration, encoding="utf-8")
         elif postgres:
-            source.write_text(dag.replace(JOIN, JOIN.split(", trigger_rule=")[0]), encoding="utf-8")
+            source.write_text(dag.replace(', trigger_rule="all_done"', ""), encoding="utf-8")
+            edited_plan = json.loads(invoke("plan PostgreSQL success-only join", "plan", *source_args))
+            require(
+                edited_plan["tasks"] == [
+                    {key: value for key, value in entry.items() if key != "trigger_rule"}
+                    for entry in plan["tasks"]
+                ],
+                "rule edit did not produce a valid required-success join",
+            )
             require(not invoke(
                 "refuse eligible PostgreSQL resume with a success-only join",
                 *resume, code=2, error="resume plan does not match the retained ordinary DAG",
