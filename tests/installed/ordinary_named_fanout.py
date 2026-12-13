@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import DAG, MANIFEST, SDK_EXECUTE, authoring_sources, native
+from ordinary_named_outputs import SDK_EXECUTE, authoring_sources, native
 from ordinary_named_recovery import history
 from ordinary_placed_json_recovery import mutate_copy
 from ordinary_rerun import check_effects, install
@@ -25,8 +25,10 @@ LEFT_YAML = """\
     inputs:
       label: {task: producer, output: left}
 """
-PYTHON = DAG + LEFT_DECORATOR + LEFT.lstrip()
-YAML = MANIFEST + LEFT_YAML
+
+def fanout_sources(*, mixed):
+    implementation, decorated, manifest = authoring_sources(mixed=mixed)
+    return implementation + LEFT, decorated + LEFT_DECORATOR + LEFT.lstrip(), manifest + LEFT_YAML
 
 
 def check(root, flow, python, env, *, yaml, mode, mixed=False):
@@ -34,11 +36,10 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False):
     cas = root / "cas"
     cas.mkdir(mode=0o700)
     source, manifest, db = (root / name for name in ("tasks.py", "dag.yaml", "run.sqlite"))
-    implementation, decorated, manifest_text = authoring_sources(mixed=mixed)
-    source.write_text(implementation + LEFT if yaml else decorated + LEFT_DECORATOR + LEFT.lstrip(),
-                      encoding="utf-8")
+    implementation, decorated, manifest_text = fanout_sources(mixed=mixed)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
     if yaml:
-        manifest.write_text(manifest_text + LEFT_YAML, encoding="utf-8")
+        manifest.write_text(manifest_text, encoding="utf-8")
     authoring = [source, "--yaml", manifest] if yaml else [source]
     (root / "mode").write_text("missing" if mode == "producer-failure" else "ok", encoding="utf-8")
     db_args = ["--db", db]

@@ -11,25 +11,25 @@ from ordinary_ancestry_browser_test import HEAD, browse, member
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_fanout import LEFT, PYTHON, YAML
-from ordinary_named_outputs import DAG, MANIFEST, SOURCE, native
+from ordinary_named_fanout import fanout_sources
+from ordinary_named_outputs import authoring_sources, native
 from ordinary_placed_json_recovery import mutate_copy
 from ordinary_rerun import check_effects, install
 
 RUN = "local-preview-v1"
 
 
-def check(root, flow, env, *, yaml, fanout):
+def check(root, flow, env, *, yaml, fanout, mixed):
     private = root / "private"
     private.mkdir(parents=True, mode=0o700)
     cas = private / "cas"
     cas.mkdir(mode=0o700)
     source, manifest, db = (private / name for name in ("tasks.py", "dag.yaml", "run.sqlite"))
+    sources = fanout_sources if fanout else authoring_sources
+    implementation, decorated, manifest_text = sources(mixed=mixed)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
     if yaml:
-        source.write_text(SOURCE + (LEFT if fanout else ""), encoding="utf-8")
-        manifest.write_text(YAML if fanout else MANIFEST, encoding="utf-8")
-    else:
-        source.write_text(PYTHON if fanout else DAG, encoding="utf-8")
+        manifest.write_text(manifest_text, encoding="utf-8")
     store = ["--db", db, "--artifact-root", cas]
     authoring = [source, "--yaml", manifest] if yaml else [source]
     (private / "mode").write_text("ok", encoding="utf-8")
@@ -131,10 +131,12 @@ def main():
         root = Path(scratch).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, _ = install(root, wheel, env)
-        for yaml in (False, True):
-            for fanout in (False, True):
-                check(root / f"{yaml=}-{fanout=}", flow, env, yaml=yaml, fanout=fanout)
-    print("SQLite Python/YAML named pair and fanout: exact stopped GET-only ancestry passed")
+        for mixed in (False, True):
+            for yaml in (False, True):
+                for fanout in (False, True):
+                    check(root / f"{mixed=}-{yaml=}-{fanout=}", flow, env,
+                          yaml=yaml, fanout=fanout, mixed=mixed)
+    print("SQLite Python/YAML named pair and fanout, JSON and mixed codecs: exact stopped GET-only ancestry passed")
 
 
 if __name__ == "__main__":
