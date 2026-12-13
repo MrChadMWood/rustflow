@@ -329,6 +329,9 @@ store. `resume` requires the original source and artifact root. Each pending
 consumer receives only its selected slot from the original producer receipt
 and has a separate consumer receipt. With two consumers, missing or corrupt
 bytes fail the affected consumer at `input_read` before its body runs.
+To use [configured placement](ordinary-placement.md#retain-work-for-offline-profiles),
+start a fresh local SQLite run with two JSON v1 slots. Use distinct slots when
+both consumers are present.
 The other consumer can still succeed if its selected bytes verify.
 Restore missing bytes before resuming a pending consumer you want to run;
 restoring bytes does not retry a consumer that has already recorded failure.

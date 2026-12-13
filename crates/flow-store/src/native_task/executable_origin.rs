@@ -712,7 +712,7 @@ fn matches_named_in_state(
         return Err(Rejection::Conflict.into());
     }
     super::preview_retry::verify_pins(conn, producer, &[], None, None)?;
-    input.verify_edge_pins(conn, consumer)?;
+    input.verify_edge_pins(conn, consumer, None)?;
     Ok(true)
 }
 

@@ -1629,16 +1629,30 @@ def _execution_request(
     objects = _has_objects(plan["tasks"])
     named = _has_named(plan["tasks"])
     if named:
+        json_slots = all(
+            codec["id"] == "json"
+            for entry in plan["tasks"]
+            for codec in entry.get("named_outputs", {}).values()
+        )
         linked_named = (
             command in ("rerun", "rerun-postgres", "resume-linked")
             and linked_objects and repair_source is None and max_attempts is None
         )
-        if (object_postgres and placement is None) or linked_named:
-            if any(
-                codec["id"] != "json"
-                for entry in plan["tasks"]
-                for codec in entry.get("named_outputs", {}).values()
+        if placement is not None:
+            slots = [
+                slot for entry in plan["tasks"] for slot in entry.get("input_slots", {}).values()
+            ]
+            if (
+                postgres or command not in ("run", "resume")
+                or artifact_root is None or max_attempts is not None
+                or not json_slots or len(slots) != len(set(slots))
             ):
+                raise ValueError(
+                    "configured named outputs require local SQLite, two JSON slots, "
+                    "distinct consumer slots, and an artifact root without max_attempts"
+                )
+        elif object_postgres or linked_named:
+            if not json_slots:
                 raise ValueError("this named-output route requires two JSON slots")
         elif not unconfigured_object_sqlite or config is not None:
             raise ValueError("named outputs require a supported unconfigured route with an artifact root")
@@ -2381,7 +2395,7 @@ def _report(
             task_fields.update(("object", "stage"))
         if linked_codecs:
             task_fields.discard("artifact")
-        if allow_named and fields == {"version", "tasks"}:
+        if allow_named and "rerun" not in fields:
             task_fields.add("named_outputs")
         named = False
         deferred = False
@@ -2438,13 +2452,14 @@ def _report(
                     raise ValueError
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
-                if (named or not 2 <= len(tasks) <= 3
+                configured_named = "placement_revision" in fields
+                if (named or (configured_named and json_objects_only) or not 2 <= len(tasks) <= 3
                         or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)):
                     raise ValueError
                 codecs = [
-                    _check_object_reference(obj, json_only=json_objects_only)
+                    _check_object_reference(obj, json_only=json_objects_only or configured_named)
                     for obj in outputs.values()
                 ]
                 if (any(codec["id"] not in _BUILTIN_OBJECT_CODECS for codec in codecs)
@@ -2513,7 +2528,9 @@ def run(
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
     or local Unix-socket PostgreSQL, or trusted pickle v1 on SQLite, without
-    max_attempts. Configured objects
+    max_attempts. Local SQLite placement also accepts a stock named JSON
+    producer with one or two scalar consumers selecting distinct slots.
+    Configured single-output objects
     permits classified retries: SQLite supports bounded fixed or exponential
     policies; PostgreSQL supports one fixed-delay retry.
     A configured report includes the active
@@ -2551,7 +2568,7 @@ def run(
         allow_placement=placement is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
-        allow_named=placement is None and artifact_root is not None,
+        allow_named=artifact_root is not None,
     )
 
 
@@ -3565,11 +3582,14 @@ def resume(
     dispatch lease expires.
     For a configured run pass the full placement dict, including the positive
     expected_revision from inspect(). A replacement applies to new claims only.
-    For placed managed objects, use the original artifact root. Replacement
-    verifies required retained bytes and refuses if the task cut has changed.
+    For placed managed objects, use the original artifact root. Single-output
+    object replacement verifies required retained bytes and refuses if the task
+    cut has changed. A placed named JSON consumer verifies its selected slot
+    under its new claim and records ``input_read`` failure before its body
+    if those bytes are missing or corrupt.
     Trusted pickle replacement requires compatible Python and installed packages.
-    SQLite object plans and PostgreSQL named JSON graphs with one worker may
-    use ``max_attempts=1``.
+    Unconfigured SQLite object plans and PostgreSQL named JSON graphs with one
+    worker may use ``max_attempts=1``.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
@@ -3609,7 +3629,7 @@ def resume(
         allow_placement=placement is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
-        allow_named=placement is None and artifact_root is not None,
+        allow_named=artifact_root is not None,
     )
 
 

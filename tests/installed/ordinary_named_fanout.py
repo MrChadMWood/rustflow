@@ -31,24 +31,26 @@ LEFT_YAML = """\
 """
 SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
 
-SDK_PLACEMENT_REFUSAL = """\
+SDK_PLACEMENT = """\
 import json
 from pathlib import Path
 import sys
-from flow_sdk.local import run, resume
+from flow_sdk.local import LocalCommandError, LocalRunIncomplete, run, resume
 
 action, source, db, cas, policy, *yaml = sys.argv[1:]
 try:
-    {"run": run, "resume": resume}[action](
+    report = {"run": run, "resume": resume}[action](
         source, db, artifact_root=cas,
         placement=json.loads(Path(policy).read_bytes()),
         yaml=yaml[0] if yaml else None,
     )
-except ValueError as error:
-    if "named outputs require" not in str(error):
-        raise
+except LocalRunIncomplete as error:
+    print(json.dumps(error.report))
+    sys.exit(1)
+except (ValueError, LocalCommandError) as error:
+    print(error, file=sys.stderr)
     sys.exit(2)
-raise AssertionError("SDK allowed placement on a stock named plan")
+print(json.dumps(report))
 """
 
 def fanout_sources(*, mixed):
@@ -306,7 +308,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
         invoke(f"refuse named placement {action}",
                [flow, action, *authoring, *store, "--placement", config], code=2)
         invoke(f"SDK refuses named placement {action}",
-               [python, "-I", "-c", SDK_PLACEMENT_REFUSAL, action,
+               [python, "-I", "-c", SDK_PLACEMENT, action,
                 source, db, cas, config, *([manifest] if yaml else [])], code=2)
         after = db_snapshot(db, ignore_empty_wal=True) if db.exists() else None
         require(after == before, "refused placement initialized or changed the named run")
@@ -320,7 +322,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
         check_effects(root, {"producer": 1, "a_left": 1, "consumer": 1})
         return
 
-    if mode == "ok" and not mixed:
+    if mode == "ok" and mixed:
         refuse_placement("run")
         check_effects(root, {})
     initial = invoke("producer-only run", [flow, "run", *authoring, *store, "--max-attempts", "1"], code=1)
@@ -461,6 +463,164 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
     check_effects(root, effects)
 
 
+def check_placed(root, flow, python, env, *, yaml, damage):
+    root.mkdir()
+    source, manifest, db, config, cas = (root / name for name in (
+        "tasks.py", "dag.yaml", "run.sqlite", "placement.json", "cas",
+    ))
+    cas.mkdir(mode=0o700)
+    implementation, decorated, manifest_text = fanout_sources(mixed=False)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
+    if yaml:
+        manifest.write_text(manifest_text, encoding="utf-8")
+    (root / "mode").write_text("ok", encoding="utf-8")
+    authoring = [source, "--yaml", manifest] if yaml else [source]
+    storage = ["--db", db, "--artifact-root", cas]
+    discover = [flow, "discover-placement", "a_left", "--db", db]
+    inspect = [flow, "inspect", "--db", db]
+    policy = {
+        "groups": {"left": {"tasks": ["a_left"]}},
+        "group_routes": {"left": ["reader"]},
+        "requires": {"a_left": ["decode"]},
+        "profiles": {
+            "writer": {"exclude": {"tasks": ["a_left"]}},
+            "reader": {"online": False, "capabilities": ["decode"], "allow": {"tasks": ["a_left"]}},
+        },
+        "retain_offline": True,
+    }
+
+    def invoke(label, argv, code=0):
+        result = command(label, argv, root, env, code=code)
+        if code == 2:
+            require(not result, f"{label}: refusal returned a report")
+            return None
+        return json.loads(result)
+
+    def execute(action, config_data, *, sdk=False, code=0):
+        config.write_text(json.dumps(config_data), encoding="utf-8")
+        args = (
+            [python, "-I", "-c", SDK_PLACEMENT, action,
+             source, db, cas, config, *([manifest] if yaml else [])]
+            if sdk else [flow, action, *authoring, *storage, "--placement", config]
+        )
+        return invoke(f"configured named {action}", args, code)
+
+    impossible = policy | {"requires": {"a_left": ["secret"]}}
+    execute("run", impossible, code=2)
+    if not damage:
+        invoke("refuse configured PostgreSQL named graph",
+               [flow, "run", *authoring, "--postgres", "--artifact-root", cas,
+                "--placement", config], 2)
+        authored = manifest if yaml else source
+        original = authored.read_text(encoding="utf-8")
+        slot = "output: left" if yaml else '"output": "left"'
+        require(slot in original, "fixture did not find the selected left slot")
+        authored.write_text(original.replace(slot, slot.replace("left", "right")), encoding="utf-8")
+        execute("run", policy, code=2)
+        authored.write_text(original, encoding="utf-8")
+    require(not db.exists() and not list(cas.iterdir()), "invalid placement created a target")
+    check_effects(root, {})
+    initial = execute("run", policy, sdk=yaml, code=1)
+    require(initial["placement_revision"] == 1
+            and initial["tasks"]["a_left"] == {"status": "pending"}
+            and initial["tasks"]["consumer"]["value"] == 42,
+            "offline branch interfered with accepted online work")
+    before = history(db)
+    original_receipts = native(db)
+    require([row[0] for row in original_receipts] == ["consumer", "producer"],
+            "offline consumer obtained a receipt")
+    check_effects(root, {"producer": 1, "consumer": 1})
+    named = initial["tasks"]["producer"]["named_outputs"]
+    require(named.keys() == {"left", "right"}, "producer lost named output evidence")
+    selected = named["left"]["artifact"]
+
+    files = [source, config, cas, *([manifest] if yaml else [])]
+    for path in files:
+        path.rename(path.with_suffix(".offline"))
+    try:
+        require(invoke("inspect stopped named placement", inspect) == initial,
+                "inspection changed the original named report")
+        pending = invoke("discover offline named consumer", discover)
+        require(pending["placement_revision"] == 1 and pending["attempts"] == []
+                and pending["compatible_registered_workers"] == []
+                and pending["offline_profiles"] == [
+                    {"worker_slot": "reader", "compatible": True, "reasons": []},
+                ], "offline declaration acquired dispatch authority")
+    finally:
+        for path in files:
+            path.with_suffix(".offline").rename(path)
+
+    replacement = {
+        key: value for key, value in policy.items() if key != "retain_offline"
+    } | {
+        "expected_revision": 1,
+        "profiles": policy["profiles"] | {
+            "reader": policy["profiles"]["reader"] | {"online": True},
+        },
+    }
+    execute("resume", replacement | {"expected_revision": 2}, code=2)
+    execute("resume", replacement | {"requires": {}}, code=2)
+    execute("resume", replacement | {
+        "profiles": replacement["profiles"] | {
+            "reader": replacement["profiles"]["reader"] | {"capabilities": []},
+        },
+    }, code=2)
+    original_source = source.read_bytes()
+    source.write_bytes(original_source + b"\n# different exact source\n")
+    execute("resume", replacement, code=2)
+    source.write_bytes(original_source)
+    invoke("refuse unconfigured resume of placed named graph",
+           [flow, "resume", *authoring, *storage], 2)
+    require(history(db) == before and native(db) == original_receipts,
+            "refused replacement changed admitted work")
+
+    blob = cas / selected["workspace_id"] / ("blob-" + selected["blob_digest"].removeprefix("sha256:"))
+    exact = blob.read_bytes()
+    require(exact == b"false", "fixture left slot should be the exact JSON false")
+    sibling = named["right"]["artifact"]
+    # Replacement must not read the already-settled sibling's bytes.
+    sibling_blob = cas / sibling["workspace_id"] / (
+        "blob-" + sibling["blob_digest"].removeprefix("sha256:")
+    )
+    sibling_blob.unlink()
+    if damage:
+        blob.unlink()
+        if damage == "corrupt":
+            blob.write_bytes(b"true ")
+            blob.chmod(0o400)
+    final = execute("resume", replacement, sdk=not yaml, code=1 if damage else 0)
+    require(final["placement_revision"] == 2
+            and all(final["tasks"][task] == initial["tasks"][task]
+                    for task in ("producer", "consumer")), "replacement changed retained results")
+    if damage:
+        require(final["tasks"]["a_left"]["stage"] == "input_read", "bad selected bytes ran the body")
+    else:
+        require(final["tasks"]["a_left"]["value"] == 17, "consumer did not receive selected slot")
+    check_effects(root, {"producer": 1, "consumer": 1} | ({} if damage else {"a_left": 1}))
+    settled = native(db)
+    require(settled[1:] == original_receipts
+            and json.loads(settled[0][-1])["reference"] == selected,
+            "replacement lost original receipts or selected slot")
+    [attempt] = invoke("discover admitted named consumer", discover)["attempts"]
+    require(attempt["attempt_epoch"] == 1 and attempt["placement_revision"] == 2
+            and attempt["worker_slot"] == "reader", "consumer lacked exact replacement admission")
+    if damage:
+        blob.unlink(missing_ok=True)
+        blob.write_bytes(exact)
+        blob.chmod(0o400)
+        replay = execute("resume", replacement | {"expected_revision": 2}, code=1)
+        require(replay["tasks"] == final["tasks"] and native(db) == settled,
+                "replacement requeued an accepted named failure")
+        check_effects(root, {"producer": 1, "consumer": 1})
+        target = root / "linked.sqlite"
+        invoke("refuse linked rerun from a placed named graph",
+               [flow, "rerun", *authoring, "--from-db", db, "--artifact-root", cas,
+                "--db", target, "--task", "a_left"], 2)
+        require(not target.exists(), "refused linked rerun created a target")
+    invoke("placed named graph has no passive authority",
+           [flow, "recovery-status", "--db", db], 2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -475,6 +635,25 @@ def main():
                 for mode in ("fresh", "ok", "missing", "corrupt", "producer-failure"):
                     check(root / f"{mixed}-{'yaml' if yaml else 'python'}-{mode}",
                           flow, python, env, yaml=yaml, mode=mode, mixed=mixed)
+        for yaml in (False, True):
+            for damage in (None, "missing", "corrupt"):
+                check_placed(root / f"placed-{yaml}-{damage}", flow, python, env,
+                             yaml=yaml, damage=damage)
+        pair = root / "placed-pair"
+        pair.mkdir()
+        _, decorated, _ = authoring_sources(mixed=False)
+        (pair / "tasks.py").write_text(decorated, encoding="utf-8")
+        (pair / "mode").write_text("ok", encoding="utf-8")
+        (pair / "placement.json").write_text('{"profiles":{"reader":{}}}', encoding="utf-8")
+        (pair / "cas").mkdir(mode=0o700)
+        report = json.loads(command(
+            "placed named pair",
+            [flow, "run", "tasks.py", "--db", "run.sqlite",
+             "--artifact-root", pair / "cas", "--placement", "placement.json"],
+            pair, env,
+        ))
+        require(report["placement_revision"] == 1 and report["tasks"]["consumer"]["value"] == 42,
+                "placed named pair did not use its selected slot")
     print(f"PASS installed SQLite Python/YAML named-slot fanout and passive linked recovery: {wheel}")
 
 

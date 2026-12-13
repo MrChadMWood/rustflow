@@ -290,7 +290,7 @@ impl SqliteTaskStore {
                     if *stock != retained.is_some() || retained.is_some_and(|plan| !plan.is_producer(id)) {
                         return Err(Rejection::Conflict.into());
                     }
-                    super::preview_retry::verify_pins(tx, expected, &[], None, None)?;
+                    super::preview_retry::verify_pins(tx, expected, &[], None, placement.as_deref())?;
                     true
                 }
                 #[cfg(target_os = "linux")]
@@ -305,7 +305,7 @@ impl SqliteTaskStore {
                     }) {
                         return Err(Rejection::Conflict.into());
                     }
-                    input.verify_pins(tx, expected)?;
+                    input.verify_pins(tx, expected, placement.as_deref())?;
                     true
                 }
                 _ if private => return Ok(None),

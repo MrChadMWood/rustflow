@@ -41,14 +41,16 @@ still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits, configured placement and shared storage are outside it.
 
-The stock SQLite named fanout cannot currently compose with ordinary
-placement. Its producer's `invocation.named_returns` constraint requires
-`placement IS NULL`; when a policy is installed, native admission requires
-an exact invocation placement binding. The sealed stock named graph also
-refuses generic policy activation. A configured route needs a versioned store
-contract that can atomically pin the named graph and placement bindings and
-validate both at replacement, claim and inspection. The existing passive
-named recovery route accepts only unconfigured history.
+Stock Linux SQLite format 88 supports a fresh configured named JSON graph.
+Its policy, real worker incarnations, exact invocation placement bindings,
+named contract and sealed slot selections publish in one transaction. The
+named root accepts a placement binding only inside a fresh configured preview
+install. Replacement compares the exact invocations, bindings and named graph
+against the accepted policy revision. Native named claims retain that revision
+and resolve the selected predecessor receipt through the same ordinary fence.
+Existing unconfigured named graphs still refuse generic activation and
+retrofitting; passive named recovery continues to accept only unconfigured
+history. Private named origins are outside the configured route.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
@@ -456,7 +458,7 @@ neither stock capture route declares that deadline.
 The [source-built `asset freshness` candidate](../../formats/local-event-time-freshness-v1-candidate.md#passive-assessment)
 authenticates a genesis grant, an exact publication acceptance and member,
 and the retained prepared-Python producer. The stock wheel runs `flow-local`
-against the native task store. Stock format 87 admits the bounded
+against the native task store. Stock format 88 admits the bounded
 [`timestamped-sample-orders-v1` first-window route](../../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
 with both independent owner pins. The source snapshot and attestation go to a
 source hold; the pinned policy goes to a separate hold. Both use the normal

@@ -417,7 +417,6 @@ impl Plan {
         if plan.has_named() {
             if (ordinary_execution.is_none() && !allow_linked_named)
                 || !plan.artifacts
-                || plan.placement.is_some()
                 || plan.repair_source.is_some()
                 || plan.has_objects()
                 || plan.tasks.iter().any(|task| {
@@ -438,8 +437,19 @@ impl Plan {
                 return Err(Error::Contract);
             }
             let (producer, consumers) = plan.named_graph()?;
+            let placed = plan.placement.is_some();
+            if placed
+                && (!matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+                    || allow_linked_named
+                    || (consumers.len() == 2
+                        && consumers[0].input_slots.values().next()
+                            == consumers[1].input_slots.values().next()))
+            {
+                return Err(Error::PlacementUnsupported);
+            }
             if (allow_linked_named && consumers.len() != 2)
-                || (allow_linked_named
+                || (placed
+                    || allow_linked_named
                     || matches!(ordinary_execution, Some(OrdinaryExecution::Postgres)))
                     && producer
                         .named_outputs

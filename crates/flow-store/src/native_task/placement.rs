@@ -6,6 +6,8 @@ pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
     NamedConsumer,
     NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
+    #[cfg(target_os = "linux")]
+    PlacedNamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
     #[cfg(target_os = "linux")]
     MappedAdmission,
@@ -504,23 +506,27 @@ impl SqliteTaskStore {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
-        let named =
-            if let Some(CompletionPin::Named(contract) | CompletionPin::NamedPreview(contract)) =
-                &pin
-            {
-                require(
-                    (invocation.id.run == super::named_returns::LOCAL_RUN)
-                        == matches!(pin, Some(CompletionPin::NamedPreview(_)))
-                        && super::named_return_evidence::matches_invocation(contract, invocation)
-                        && placement.is_none()
-                        && predecessors.is_empty()
-                        && writes.is_none()
-                        && output_contract.is_none(),
-                )?;
-                Some(contract.canonical_bytes())
-            } else {
-                None
-            };
+        let named_pin = match &pin {
+            Some(CompletionPin::Named(contract)) => Some((*contract, false, false)),
+            Some(CompletionPin::NamedPreview(contract)) => Some((*contract, true, false)),
+            #[cfg(target_os = "linux")]
+            Some(CompletionPin::PlacedNamedPreview(contract)) => Some((*contract, true, true)),
+            _ => None,
+        };
+        let named = if let Some((contract, preview, placed)) = named_pin {
+            require(
+                (invocation.id.run == super::named_returns::LOCAL_RUN) == preview
+                    && super::named_return_evidence::matches_invocation(contract, invocation)
+                    && placement.is_some() == placed
+                    && (!placed || !origin_required)
+                    && predecessors.is_empty()
+                    && writes.is_none()
+                    && output_contract.is_none(),
+            )?;
+            Some(contract.canonical_bytes())
+        } else {
+            None
+        };
         let named_consumer = matches!(&pin, Some(CompletionPin::NamedConsumer));
         #[cfg(target_os = "linux")]
         let ordered_sensor = sensor_root
@@ -580,7 +586,8 @@ impl SqliteTaskStore {
                 | CompletionPin::FreshPreview(_)
                 | CompletionPin::PreviewMaterialization
                 | CompletionPin::PreviewMaterializationFollower
-                | CompletionPin::PreviewLocalTextCheck,
+                | CompletionPin::PreviewLocalTextCheck
+                | CompletionPin::PlacedNamedPreview(_),
             ) => (None, None, None, None, false, None),
             Some(
                 CompletionPin::LateReport

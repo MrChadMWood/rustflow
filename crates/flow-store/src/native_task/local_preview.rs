@@ -242,8 +242,17 @@ impl SqliteTaskStore {
 
     #[doc(hidden)]
     pub fn local_named_has_work(&self, revision: &str) -> Result<bool> {
+        self.local_named_has_work_except(revision, &BTreeSet::new())
+    }
+
+    #[doc(hidden)]
+    pub fn local_named_has_work_except(
+        &self,
+        revision: &str,
+        uncovered: &BTreeSet<String>,
+    ) -> Result<bool> {
         require(valid_digest(revision))?;
-        self.preview_has_work(Some(revision), &BTreeSet::new())
+        self.preview_has_work(Some(revision), uncovered)
     }
 
     fn preview_has_work(
@@ -382,7 +391,7 @@ impl SqliteTaskStore {
         }
         if named_graph
             && (objects.is_some()
-                || configured.is_some()
+                || (configured.is_some() && stock_named.is_none())
                 || control
                 || deadlines
                 || super::preview_rerun_target::read_link(tx)?.is_some())

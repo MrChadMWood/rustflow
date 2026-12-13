@@ -186,7 +186,7 @@ impl Error {
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run without checkpoints or assets",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control and built-in JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
+            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control and built-in JSON on local SQLite or dedicated-socket PostgreSQL, and stock named JSON and trusted pickle on local SQLite",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
@@ -1397,8 +1397,8 @@ fn command() -> Result<u8> {
                 .placement
                 .as_ref()
                 .map(|config| {
-                    let placed_objects = plan
-                        .is_placed_object_plan(matches!(backend, Backend::Sqlite(_)))
+                    let placed_objects = (plan.has_named()
+                        || plan.is_placed_object_plan(matches!(backend, Backend::Sqlite(_))))
                         && artifact_root.is_some()
                         && !stop_after_attempt;
                     if (!placed_objects && (plan.artifacts || artifact_root.is_some()))
@@ -1990,7 +1990,9 @@ where
     let deadlines = graph.deadlines();
     let workers = match launch {
         Launch::Configured(mut placement) => {
-            let (revision, incarnations) = if let Some(objects) = &graph.objects {
+            let (revision, incarnations) = if let Some(named) = &graph.named {
+                named.configure(store.sqlite_mut()?, graph, &tasks, &placement)?
+            } else if let Some(objects) = &graph.objects {
                 let cut = placement
                     .expected
                     .map(|expected| -> Result<_> {
@@ -3015,8 +3017,16 @@ where
                 let WorkerDb::Standard(store) = &mut store else {
                     return Err(Error::Contract);
                 };
-                let Some(attempt) = named.claim(store, index, entry, &worker)? else {
-                    continue;
+                let attempt = match named.claim(store, index, entry, &worker) {
+                    Ok(Some(attempt)) => attempt,
+                    Ok(None) => continue,
+                    Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+                        if revision.is_some()
+                            && store.local_preview_placement_revision()? != revision =>
+                    {
+                        return Ok(exchange_error);
+                    }
+                    Err(error) => return Err(error),
                 };
                 ran = true;
                 named.execute(
@@ -3169,9 +3179,9 @@ where
             let has_work = match deferred_graph_has_work {
                 Some(has_work) => has_work,
                 None => match (named_revision, &mut store) {
-                    (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => {
-                        store.sqlite()?.local_named_has_work(revision)?
-                    }
+                    (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => store
+                        .sqlite()?
+                        .local_named_has_work_except(revision, offline_only)?,
                     (_, store) => store.has_work(offline_only)?,
                 },
             };

@@ -203,7 +203,7 @@ fn stock_named_graph_cannot_be_retrofitted_with_placement() {
         )
         .unwrap_err();
     assert!(matches!(error, rusqlite::Error::SqliteFailure(error, _)
-            if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK));
+            if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER));
     assert!(
         store
             .verify_stock_named_dependencies(
@@ -213,6 +213,158 @@ fn stock_named_graph_cannot_be_retrofitted_with_placement() {
             )
             .is_ok()
     );
+}
+
+#[test]
+fn configured_stock_named_install_is_atomic_and_claims_use_the_accepted_head() {
+    use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
+    use flow_model::preview_submission::PreviewSubmission;
+
+    let scratch = Scratch::new("configured-stock-named");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("named.sqlite"), NAMESPACE).unwrap();
+    let cas = LocalArtifacts::initialize(scratch.path(), NAMESPACE).unwrap();
+    let fanout = Fanout::new(CodecId::Json);
+    let dependencies = fanout.dependencies();
+    let named = (&fanout.producer, &fanout.contract, dependencies.as_slice());
+    let predecessors = [fanout.producer.id.task.clone()];
+    let tasks = [
+        PreviewSubmission {
+            invocation: &fanout.producer,
+            predecessors: &[],
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: dependencies[0].0,
+            predecessors: &predecessors,
+            retry: None,
+        },
+        PreviewSubmission {
+            invocation: dependencies[1].0,
+            predecessors: &predecessors,
+            retry: None,
+        },
+    ];
+    let bindings: BTreeMap<_, _> = tasks
+        .iter()
+        .map(|task| {
+            let name = task.invocation.id.task.clone();
+            let capabilities = if name == "a_left" {
+                ["decode".into()].into()
+            } else {
+                Default::default()
+            };
+            (
+                name.clone(),
+                TaskPlacement {
+                    task: name,
+                    capabilities,
+                },
+            )
+        })
+        .collect();
+    let snapshot = |decode| PolicySnapshot {
+        tasks: bindings.keys().cloned().collect(),
+        workers: BTreeMap::from([(
+            "worker".into(),
+            WorkerFacts {
+                slot: "worker".into(),
+                supported: tasks
+                    .iter()
+                    .map(|task| DefinitionRevision {
+                        task: task.invocation.id.task.clone(),
+                        revision: task.invocation.definition.clone(),
+                    })
+                    .collect(),
+                capabilities: if decode {
+                    ["decode".into()].into()
+                } else {
+                    Default::default()
+                },
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_named_install BEFORE INSERT ON invocation
+         WHEN NEW.task = 'b_right' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.configure_local_named_placement(&tasks, &bindings, None, &snapshot(false), named),
+        Err(CommandError::Sqlite(_))
+    ));
+    local_preview::require_fresh(&store.conn).unwrap();
+    assert!(ordinary_inputs::read_named(&store.conn).unwrap().is_none());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER fail_named_install")
+        .unwrap();
+    let (first, workers) = store
+        .configure_local_named_placement(&tasks, &bindings, None, &snapshot(false), named)
+        .unwrap();
+    assert_eq!(first, 1);
+    let worker = &workers["worker"];
+    fanout.accept_producer(
+        &mut store,
+        worker,
+        &cas,
+        Instant::now() + Duration::from_secs(15),
+    );
+    let (left, input) = dependencies[0];
+    assert!(matches!(
+        store.claim_stock_named_consumer(left, input, worker, MAX_LEASE_MS),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::Incompatible(_)
+        ))
+    ));
+    assert!(
+        store
+            .discover_local_preview_placement("a_left")
+            .unwrap()
+            .unwrap()
+            .attempts
+            .is_empty()
+    );
+    let (right, right_input) = dependencies[1];
+    let original = store
+        .claim_stock_named_consumer(right, right_input, worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let (head, workers) = store
+        .configure_local_named_placement(&tasks, &bindings, Some(first), &snapshot(true), named)
+        .unwrap();
+    assert_eq!(head, 2);
+    let original_receipt = fanout.accept_sibling(&mut store, &original);
+    assert_eq!(
+        original_receipt.completion.fence,
+        original.admission().fence
+    );
+    assert!(matches!(
+        store.claim_stock_named_consumer(left, input, worker, MAX_LEASE_MS),
+        Err(CommandError::PlacementDenied(
+            PlacementDenial::WorkerNotAccepted
+        ))
+    ));
+    let attempt = store
+        .claim_stock_named_consumer(left, input, &workers["worker"], MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let receipt = fanout.accept_sibling(&mut store, &attempt);
+    assert_eq!(receipt.completion.fence.epoch, 1);
+    let producer = store
+        .discover_local_preview_placement("producer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(producer.attempts[0].placement_revision, first);
+    let consumer = store
+        .discover_local_preview_placement("a_left")
+        .unwrap()
+        .unwrap();
+    assert_eq!(consumer.attempts[0].placement_revision, head);
 }
 
 #[test]

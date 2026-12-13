@@ -39,11 +39,11 @@ The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
 [Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
 Trusted pickle v1 handoff can also use placement on local SQLite.
-Stock named-output producers and slot-selecting consumers, including
-two-slot JSON fanout, use the
-[unconfigured named-output route](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
-`run` and `resume` refuse placement for these plans. An existing named run
-cannot be switched to configured placement.
+Local SQLite also supports placement on a fresh
+[stock named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite)
+with two required JSON v1 slots and one or two scalar consumers. If two
+consumers are present, they select distinct slots. Mixed named codecs and
+configured named graphs on PostgreSQL are outside this route.
 
 - A route applies recursively to its group and names alternative slots. Tasks
   without a route may use any compatible slot. Conflicting inherited routes,
@@ -98,6 +98,18 @@ from the same artifact root; missing or corrupt required bytes refuse
 replacement before the consumer runs. `flow discover-placement` can show why
 the retained task has compatible offline capacity even when the placement
 file is unavailable.
+
+For a stock SQLite named JSON graph, give the producer and sibling an online
+route and the other consumer a compatible offline route. The producer can
+accept both slots and the online sibling can finish while the offline consumer
+remains pending at epoch zero. Use the exact source (and YAML, if used), the
+original artifact root, and a replacement policy with the inspected
+`expected_revision` to start the pending consumer. At admission it resolves
+only its pinned slot from the original producer receipt. A missing or corrupt
+selected slot produces a terminal `input_read` failure before the body. Later
+replacement preserves that failure, the producer bundle, and the sibling's
+receipt. The configured named route does not grant linked rerun or passive
+recovery authority.
 
 ### Explain a proposed placement before launch
 
