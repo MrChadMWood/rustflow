@@ -1084,7 +1084,8 @@ class Gate:
                          "--published-capture-recency", recency / "catalog"),
                         log,
                     )
-                    attested = lane / "attested-capture"
+                    attested = lane / "attested-capture" / "catalog"
+                    attested.parent.mkdir()
                     self.command(
                         (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
                          "--attested-catalog-output", attested),
