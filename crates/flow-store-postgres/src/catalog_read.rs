@@ -140,8 +140,7 @@ impl PostgresTasks {
         deployment: &Deployment,
         root: &InvocationId,
         attempt: &str,
-        receipt_origin_incarnation: Option<&str>,
-        inactive_linked: bool,
+        scope: flow_store::native_task::CatalogAncestryScope<'_>,
     ) -> Result<
         (
             CatalogAcceptedRun,
@@ -149,31 +148,36 @@ impl PostgresTasks {
         ),
         Error,
     > {
+        use flow_store::native_task::CatalogAncestryScope::*;
         validate(
             valid_deployment(deployment)
                 && root.is_valid()
                 && root.run == flow_store::native_task::local_preview::RUN
                 && valid_digest(&root.revision)
                 && valid_key(attempt)
-                && receipt_origin_incarnation.is_none_or(|origin| {
-                    !inactive_linked && valid_key(origin) && origin != deployment.incarnation
-                }),
+                && match scope {
+                    Active => true,
+                    InactiveLinked(pin) | InactivePlacedNamed(pin) => pin == deployment.incarnation,
+                    PassiveNamedCopy(pin) => valid_key(pin) && pin != deployment.incarnation,
+                },
         )?;
         let mut tx = read_transaction(client)?;
-        let captured_at = if inactive_linked {
-            let captured_at = pin_deployment(&mut tx, deployment, false)?;
-            local_preview::validate_inactive_named_link_metadata(&mut tx, deployment)?;
-            captured_at
-        } else if receipt_origin_incarnation.is_some() {
-            pin_deployment(&mut tx, deployment, false)?
-        } else {
-            let captured_at = pin(&mut tx, deployment)?;
-            local_preview::require_preview_server(&mut tx)?;
-            local_preview::require_preview(&mut tx, deployment)?;
-            captured_at
-        };
+        let captured_at = pin_deployment(&mut tx, deployment, matches!(scope, Active))?;
+        match scope {
+            Active => {
+                local_preview::require_preview_server(&mut tx)?;
+                local_preview::require_preview(&mut tx, deployment)?;
+            }
+            InactiveLinked(_) => {
+                local_preview::validate_inactive_named_link_metadata(&mut tx, deployment)?
+            }
+            InactivePlacedNamed(_) => {
+                local_preview::validate_inactive_placed_named_metadata(&mut tx, deployment)?
+            }
+            PassiveNamedCopy(_) => (),
+        }
         let read = read_at(&mut tx, deployment, &root.run, &[], captured_at)?;
-        let ancestry = if let Some(origin) = receipt_origin_incarnation {
+        let ancestry = if let PassiveNamedCopy(origin) = scope {
             local_preview::read_passive_named_ancestry_at(
                 &mut tx, deployment, origin, root, attempt, &read,
             )?
@@ -184,9 +188,10 @@ impl PostgresTasks {
                 &root.task,
                 attempt,
                 Some((root, &read)),
+                matches!(scope, InactivePlacedNamed(_)),
             )?
         };
-        let ancestry = if inactive_linked {
+        let ancestry = if matches!(scope, InactiveLinked(_)) {
             ancestry.with_inactive_linked_target()?
         } else {
             ancestry

@@ -391,6 +391,16 @@ pub(crate) fn validate_inactive_named_link_metadata(
     Ok(())
 }
 
+pub(crate) fn validate_inactive_placed_named_metadata(
+    tx: &mut Transaction<'_>,
+    target: &Deployment,
+) -> Result<(), Error> {
+    let preview = recovery_identity(tx)?;
+    validate(preview.deployment == *target && !preview.active && preview.named_json)?;
+    named_json::read_placed(tx, target, preview.placed.ok_or(Rejection::Conflict)?)?;
+    Ok(())
+}
+
 pub(crate) fn read_passive_named_ancestry_at(
     tx: &mut Transaction<'_>,
     copy: &Deployment,

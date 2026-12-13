@@ -269,6 +269,7 @@ impl Cut {
             attempt,
             &self.tasks,
             self.plan.ancestry_binding(root)?,
+            false,
             |id| {
                 self.outcomes
                     .iter()

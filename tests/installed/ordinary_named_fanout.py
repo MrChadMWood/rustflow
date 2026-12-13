@@ -477,7 +477,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
     check_effects(root, effects)
 
 
-def check_placed_passive(root, flow, python, env, db, cas, authoring, config, report, *, faults):
+def check_placed_passive(root, flow, python, env, db, cas, authoring, config, report, *, faults, inspect_copy=None):
     def invoke(verb, database, *args, code=0):
         raw = command(verb, [flow, verb, "--db", database, *args], root, env, code=code)
         if code == 2:
@@ -540,6 +540,8 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
                     "refuse cancellation on the inactive copy", [flow, "cancel", name, "--db", target],
                     cwd=root, env=env, code=2, error="could not confirm local preview cancellation",
                 )
+        if inspect_copy:
+            inspect_copy(target)
     finally:
         offline_db.rename(db)
     require(json.loads(sdk) == report and history(target) == history(db) == original,
@@ -655,7 +657,7 @@ def repair_placed_slot(root, flow, python, env, storage, cas, paths, outputs, ba
             path.with_name(path.name + ".offline").rename(path)
 
 
-def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
+def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None, inspect_copy=None):
     root.mkdir()
     source, manifest, db, config, cas = (root / name for name in (
         "tasks.py", "dag.yaml", "run.sqlite", "placement.json", "cas",
@@ -831,14 +833,15 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
         sibling_blob.write_bytes(sibling_bytes)
         sibling_blob.chmod(0o400)
         if inspect_placed is None:
-            check_placed_passive(root, flow, python, env, db, cas, authoring, config, final, faults=not yaml)
+            check_placed_passive(root, flow, python, env, db, cas, authoring, config, final,
+                                 faults=not yaml and inspect_copy is None, inspect_copy=inspect_copy)
         else:
             for path in files:
                 path.rename(path.with_name(path.name + ".offline"))
             inspect_placed(db)
 
 
-def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, passive=None):
+def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, passive=None, inspect_copy=None):
     root.mkdir()
     source, manifest, config, cas = (root / name for name in (
         "tasks.py", "dag.yaml", "placement.json", "cas",
@@ -989,9 +992,11 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, p
     require({path: path.read_bytes() for path in exact_bytes} == exact_bytes,
             "cancellation or resume changed accepted slot bytes")
     if passive:
-        passive(db, root, cas, authoring, replay, config, faults=yaml)
+        passive(db, root, cas, authoring, replay, config, faults=yaml and inspect_copy is None,
+                inspect_copy=inspect_copy)
     else:
-        check_placed_passive(root, flow, python, env, db, cas, authoring, config, replay, faults=yaml)
+        check_placed_passive(root, flow, python, env, db, cas, authoring, config, replay,
+                             faults=yaml and inspect_copy is None, inspect_copy=inspect_copy)
     check_effects(root, {"producer": 1, "consumer": 1})
 
 

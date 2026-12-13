@@ -1964,6 +1964,15 @@ requires the active target and rechecks the original admissions under their
 recorded policies. It does not establish current worker liveness or replay
 authority.
 
+For a settled configured named target after
+[passive validation](ordinary-recovery.md#passive-validation-of-configured-postgresql-json),
+point the same SELECT-only profile at the inactive database. Keep the
+original `deployment_incarnation`, put `"inactive_placed_named": true`
+inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
+`inactive_linked`. Export rechecks inactive metadata and historical
+placement only. An epoch-zero cancelled consumer has no attempt to select;
+its accepted sibling can still be selected.
+
 For the exact stock JSON [selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
 point the profile at the **active target** database and pin its incarnation,
 revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
@@ -2226,6 +2235,14 @@ replacement, the later consumer may have a different revision from the
 producer whose slot it was supplied. Both receipts remain under the same
 deployment. This configured selector requires the active, settled database
 at export and does not grant replay or establish current worker liveness.
+For a settled inactive configured copy, append
+`--inactive-placed-named-incarnation "$INCARNATION"` to the exact SQLite
+selector, pinning the original incarnation. It rechecks the inactive
+metadata and shows the same historical placement revisions. A cancelled
+consumer with no attempt does not appear in the attempt list; select its
+successful sibling. This view does not attest to earlier backup validation
+or current artifact availability.
+
 On the linked target page, the attempt list contains only the fresh target
 attempt. The ancestry section separately shows the target result, the retained
 parent producer and slot, and the original failed attempt under the parent

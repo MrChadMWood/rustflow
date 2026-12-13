@@ -603,7 +603,7 @@ def third_consumer(value):
     check_effects(case.cwd, {})
 
 
-def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, faults):
+def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, faults, inspect_copy=None):
     target = f"{source}_copy"
     pg.sql("postgres", f"CREATE DATABASE {target}")
 
@@ -667,6 +667,8 @@ def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, fau
                 pg.command("refuse cancellation on the inactive load", [pg.flow, "cancel", name, "--postgres"],
                            cwd=cwd, env=pg.flow_env(target), code=2,
                            error="local PostgreSQL configuration, connection or native store failed")
+        if inspect_copy:
+            inspect_copy(target)
     finally:
         pg.sql("postgres", f"ALTER DATABASE {source} WITH ALLOW_CONNECTIONS true")
         cas.with_name(cas.name + ".offline").rename(cas)
@@ -706,7 +708,7 @@ def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, fau
             assert pg.snapshot(damaged) == snapshot
 
 
-def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None):
+def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None, inspect_copy=None):
     config = case.cwd / "placement.json"
     policy = {
         "groups": {"left": {"tasks": ["a_left"]}},
@@ -874,7 +876,7 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None):
         sibling.chmod(0o400)
         if inspect_placed is None:
             check_placed_passive(case.journey, case.pg, case.cwd, case.cas, case.authoring,
-                                 final, config, faults=not yaml)
+                                 final, config, faults=not yaml and inspect_copy is None, inspect_copy=inspect_copy)
         else:
             for path in paths:
                 path.rename(path.with_name(path.name + ".offline"))

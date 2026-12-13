@@ -144,6 +144,17 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
             detail = page.locator("#detail")
             expect(detail.get_by_role("heading", name="Supplied DATA ancestry")).to_be_visible()
             expect(detail).to_contain_text("They do not prove actual code reads")
+            if ancestry.get("inactive_placed_named"):
+                expect(detail.locator("dt:text-is('Target state at export') + dd")).to_have_text("Inactive")
+                expect(detail.locator("dt:text-is('Target incarnation') + dd")).to_have_text(
+                    ancestry["deployment"]["incarnation"])
+                expect(detail).to_contain_text("Backup validation and artifact availability are not established")
+                expect(detail.get_by_text("Inactive copy incarnation", exact=True)).to_have_count(0)
+                if ancestry["root"]["task"] == "consumer":
+                    expect(detail.locator("h3:text-is('Attempts') + ul > li")).to_have_text([
+                        f"{node['attempt']}: accepted success (task {node['task']})" for node in ancestry["nodes"]
+                    ])
+                    expect(detail).not_to_contain_text("a_left")
             if "receipt_origin" in ancestry:
                 expect(detail.locator("dt:text-is('Inactive copy incarnation') + dd")).to_have_text(
                     ancestry["deployment"]["incarnation"])

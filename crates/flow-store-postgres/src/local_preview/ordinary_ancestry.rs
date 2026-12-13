@@ -14,7 +14,7 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         require_preview_server(&mut tx)?;
         let deployment = preview_deployment(&mut tx)?;
-        let graph = read_ordinary_ancestry_at(&mut tx, &deployment, task, attempt, None)?;
+        let graph = read_ordinary_ancestry_at(&mut tx, &deployment, task, attempt, None, false)?;
         tx.commit()?;
         Ok(graph)
     }
@@ -30,6 +30,7 @@ pub(crate) fn read_ordinary_ancestry_at(
     task: &str,
     attempt: &str,
     catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
+    inactive_placed: bool,
 ) -> Result<OrdinaryAncestry, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
     if let Some(named) = stock_named::read_execution(tx, deployment)? {
@@ -38,14 +39,22 @@ pub(crate) fn read_ordinary_ancestry_at(
         let tasks = read_tasks_with_objects(tx, deployment, Some(&root), None)?;
         let (producer, _, _) = named.accepted_argument(tx, deployment, &root)?;
         let binding = named.ancestry_binding(&root)?;
-        return OrdinaryAncestry::project_named(deployment, root, attempt, &tasks, binding, |id| {
-            let named_producer = named.is_producer(id);
-            let (completion, revision) = accepted(tx, deployment, id, head, named_producer)?;
-            if named_producer {
-                validate(completion == producer.completion)?;
-            }
-            Ok((check_catalog_receipt(catalog, completion)?, revision))
-        });
+        return OrdinaryAncestry::project_named(
+            deployment,
+            root,
+            attempt,
+            &tasks,
+            binding,
+            inactive_placed,
+            |id| {
+                let named_producer = named.is_producer(id);
+                let (completion, revision) = accepted(tx, deployment, id, head, named_producer)?;
+                if named_producer {
+                    validate(completion == producer.completion)?;
+                }
+                Ok((check_catalog_receipt(catalog, completion)?, revision))
+            },
+        );
     }
     let objects = ordinary_object::read(tx, deployment)?;
     let inputs = ordinary_inputs::read(tx, deployment, objects.as_ref())?;

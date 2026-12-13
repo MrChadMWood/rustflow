@@ -44,8 +44,8 @@ pub use catalog_read::{
 };
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
-    CatalogAcceptedRun, CatalogAcceptedTask, CatalogBoundCaptureCheck, CatalogCaptureWindow,
-    CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
+    CatalogAcceptedRun, CatalogAcceptedTask, CatalogAncestryScope, CatalogBoundCaptureCheck,
+    CatalogCaptureWindow, CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
     CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,

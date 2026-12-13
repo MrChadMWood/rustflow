@@ -43,7 +43,10 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
         field(anchor, "Retained parent revision", retained.revision);
     }
-    if (ancestry.inactive_linked) {
+    if (ancestry.inactive_placed_named) {
+        field(anchor, "Target incarnation", ancestry.deployment.incarnation);
+    }
+    if (ancestry.inactive_linked || ancestry.inactive_placed_named) {
         field(anchor, "Target state at export", "Inactive");
         add(parent, "p", "Retained metadata under the original target incarnation. Backup validation and artifact availability are not established by this view.");
     }

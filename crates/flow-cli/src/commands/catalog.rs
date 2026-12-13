@@ -4,8 +4,8 @@ use flow_model::{Error, identity, native_history::OutcomeBatch, native_task::Inv
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
-        CatalogAcceptedRun, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, OrdinaryAncestry,
-        SqliteTaskStore,
+        CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputs, MAX_CATALOG_BATCHES,
+        OrdinaryAncestry, SqliteTaskStore,
         history_scope::{CatalogFrontend, UnregisteredGuard},
     },
 };
@@ -18,6 +18,15 @@ use std::{
 };
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
+const INACTIVE_LINKED: &str = "--inactive-linked-incarnation";
+const INACTIVE_PLACED_NAMED: &str = "--inactive-placed-named-incarnation";
+
+fn has_ordinary_ancestry(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        arg == "--ordinary-ancestry" || arg == INACTIVE_LINKED || arg == INACTIVE_PLACED_NAMED
+    })
+}
+
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 const FRONTEND: CatalogFrontend = CatalogFrontend {
@@ -116,11 +125,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    if verb == "export-sqlite"
-        && rest
-            .iter()
-            .any(|arg| arg == "--ordinary-ancestry" || arg == "--inactive-linked-incarnation")
-    {
+    if verb == "export-sqlite" && has_ordinary_ancestry(rest) {
         return export_sqlite(Path::new(db), Path::new(destination), run, rest, false);
     }
     if verb == "export-sqlite"
@@ -194,10 +199,7 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
-    if rest
-        .iter()
-        .any(|arg| arg == "--ordinary-ancestry" || arg == "--inactive-linked-incarnation")
-    {
+    if has_ordinary_ancestry(rest) {
         let [flag, revision, task, attempt, inactive @ ..] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));
         };
@@ -206,10 +208,15 @@ fn export_sqlite(
         }
         let [run, revision, task, attempt] = [run, revision, task, attempt]
             .map(|word| word.to_str().ok_or(Error("INVALID_ARGUMENTS")));
-        let inactive_incarnation = match inactive {
-            [] => None,
-            [flag, incarnation] if flag == "--inactive-linked-incarnation" => {
-                Some(incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?)
+        let scope = match inactive {
+            [] => CatalogAncestryScope::Active,
+            [flag, incarnation] if flag == INACTIVE_LINKED => CatalogAncestryScope::InactiveLinked(
+                incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+            ),
+            [flag, incarnation] if flag == INACTIVE_PLACED_NAMED => {
+                CatalogAncestryScope::InactivePlacedNamed(
+                    incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+                )
             }
             _ => return Err(Error("INVALID_ARGUMENTS")),
         };
@@ -221,7 +228,7 @@ fn export_sqlite(
         let store =
             SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
         let (read, ancestry) = store
-            .read_catalog_export_with_ordinary_ancestry(&root, attempt?, inactive_incarnation)
+            .read_catalog_export_with_ordinary_ancestry(&root, attempt?, scope)
             .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
         drop(store);
         return export_selected_with_invocations(

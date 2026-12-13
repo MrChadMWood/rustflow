@@ -16,6 +16,8 @@ pub struct OrdinaryAncestry {
     receipt_origin: Option<Deployment>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     inactive_linked: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    inactive_placed_named: bool,
     root: InvocationId,
     nodes: Vec<OrdinaryNode>,
     edges: Vec<DataEdge>,
@@ -84,7 +86,11 @@ struct DataEdge {
 enum GraphScope<'a> {
     SameRun,
     Linked(&'a PreviewRerun),
-    Named { producer: &'a str, slot: &'a str },
+    Named {
+        producer: &'a str,
+        slot: &'a str,
+        inactive_placed: bool,
+    },
 }
 
 impl SqliteTaskStore {
@@ -94,7 +100,7 @@ impl SqliteTaskStore {
         require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let ancestry = self.read_ordinary_ancestry_at(&tx, task, attempt, None)?;
+        let ancestry = self.read_ordinary_ancestry_at(&tx, task, attempt, None, false)?;
         tx.commit()?;
         Ok(ancestry)
     }
@@ -105,6 +111,7 @@ impl SqliteTaskStore {
         task: &str,
         attempt: &str,
         catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
+        inactive_placed: bool,
     ) -> Result<OrdinaryAncestry> {
         require(self.deployment.namespace == NAMESPACE && valid_key(task) && valid_key(attempt))?;
         let link = preview_rerun_target::read_validated_link(tx)?;
@@ -162,6 +169,7 @@ impl SqliteTaskStore {
                         attempt,
                         &read.tasks,
                         (&named.producer, &binding.parameter, &binding.slot),
+                        inactive_placed,
                         |id| {
                             let (completion, revision) =
                                 accepted(tx, &self.deployment, id, head, Some(named))?;
@@ -280,6 +288,7 @@ impl OrdinaryAncestry {
         attempt: &str,
         tasks: &[TaskSnapshot],
         (producer, parameter, slot): (&str, &str, &str),
+        inactive_placed: bool,
         accepted: impl FnMut(&InvocationId) -> std::result::Result<(Completion, Option<i64>), E>,
     ) -> std::result::Result<Self, E> {
         let bindings = BTreeMap::from([
@@ -295,7 +304,11 @@ impl OrdinaryAncestry {
             attempt,
             tasks,
             &bindings,
-            GraphScope::Named { producer, slot },
+            GraphScope::Named {
+                producer,
+                slot,
+                inactive_placed,
+            },
             accepted,
         )
     }
@@ -362,10 +375,14 @@ impl OrdinaryAncestry {
         scope: GraphScope<'_>,
         mut accepted: impl FnMut(&InvocationId) -> std::result::Result<(Completion, Option<i64>), E>,
     ) -> std::result::Result<Self, E> {
-        let (link, named) = match scope {
-            GraphScope::SameRun => (None, None),
-            GraphScope::Linked(link) => (Some(link), None),
-            GraphScope::Named { producer, slot } => (None, Some((producer, slot))),
+        let (link, named, inactive_placed) = match scope {
+            GraphScope::SameRun => (None, None, false),
+            GraphScope::Linked(link) => (Some(link), None, false),
+            GraphScope::Named {
+                producer,
+                slot,
+                inactive_placed,
+            } => (None, Some((producer, slot)), inactive_placed),
         };
         let tasks: BTreeMap<_, _> = tasks.iter().map(|row| (row.name.as_str(), row)).collect();
         let linked_tasks: BTreeMap<_, _> = link
@@ -473,9 +490,14 @@ impl OrdinaryAncestry {
             });
         }
         if let Some((producer, _)) = named
-            && nodes.iter().any(|node| node.placement_revision.is_some())
+            && (inactive_placed || nodes.iter().any(|node| node.placement_revision.is_some()))
             && !(nodes.iter().all(|node| node.placement_revision.is_some())
-                && tasks.values().all(|row| succeeded(row, Some(producer))))
+                && tasks.values().all(|row| {
+                    succeeded(row, Some(producer))
+                        || (inactive_placed
+                            && row.name != producer
+                            && matches!(row.state, TaskState::Cancelled))
+                }))
         {
             return Err(Rejection::Conflict.into());
         }
@@ -483,6 +505,7 @@ impl OrdinaryAncestry {
             deployment: deployment.clone(),
             receipt_origin: None,
             inactive_linked: false,
+            inactive_placed_named: inactive_placed,
             root,
             nodes,
             edges,

@@ -182,9 +182,11 @@ async function ordinaryAncestry(run, root) {
     const passive = v != null && Object.hasOwn(v, "receipt_origin");
     const linked = v != null && Object.hasOwn(v, "parent");
     const inactiveLinked = v != null && Object.hasOwn(v, "inactive_linked");
+    const inactivePlaced = v != null && Object.hasOwn(v, "inactive_placed_named");
     if (passive) fields.push("receipt_origin");
     if (linked) fields.push("parent");
     if (inactiveLinked) fields.push("inactive_linked");
+    if (inactivePlaced) fields.push("inactive_placed_named");
     const placed = Array.isArray(v?.nodes)
         && v.nodes.some(n => n != null && Object.hasOwn(n, "placement_revision"));
     const nodeFields = ["task", "attempt", "commit", "outcome", "control_only"];
@@ -205,7 +207,8 @@ async function ordinaryAncestry(run, root) {
         && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
         && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
         && Array.isArray(run.attempts)
-        && (!inactiveLinked || (linked && v.inactive_linked === true)))) return false;
+        && (!inactiveLinked || (linked && v.inactive_linked === true))
+        && (!inactivePlaced || (placed && !linked && !passive && v.inactive_placed_named === true)))) return false;
     if (linked) return !passive && await linkedNamedAncestry(run, native.read_cut);
     if (!(list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task))) return false;

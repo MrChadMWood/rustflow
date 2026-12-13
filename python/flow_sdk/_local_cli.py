@@ -196,9 +196,14 @@ def main(argv=None):
         "--ordinary-ancestry", action="append", nargs=3, metavar=("REVISION", "TASK", "ATTEMPT"),
         help="select exact supplied DATA ancestry for one accepted SQLite named-output consumer",
     )
-    export_sqlite.add_argument(
+    inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
+    inactive_ancestry.add_argument(
         "--inactive-linked-incarnation", action="append", metavar="INCARNATION",
         help="with --ordinary-ancestry, pin the inactive named-rerun target's original incarnation",
+    )
+    inactive_ancestry.add_argument(
+        "--inactive-placed-named-incarnation", action="append", metavar="INCARNATION",
+        help="with --ordinary-ancestry, pin the inactive configured named graph's original incarnation",
     )
     export_postgres = catalog_commands.add_parser(
         "export-postgres", help="publish a retained run from a dedicated PostgreSQL reader",
@@ -1102,7 +1107,8 @@ def main(argv=None):
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
             if any(asset in ("--archive", "--invocations", "--observation",
-                             "--supplied-inputs", "--ordinary-ancestry", "--inactive-linked-incarnation")
+                             "--supplied-inputs", "--ordinary-ancestry", "--inactive-linked-incarnation",
+                             "--inactive-placed-named-incarnation")
                    for asset in options.assets):
                 export_sqlite.error("expected asset keys")
             args = [
@@ -1129,11 +1135,13 @@ def main(argv=None):
                     export_sqlite.error("--ordinary-ancestry requires one exact selection without other selectors")
                 [pins] = options.ordinary_ancestry
                 args.extend(("--ordinary-ancestry", *pins))
-            if options.inactive_linked_incarnation is not None:
-                if options.ordinary_ancestry is None or len(options.inactive_linked_incarnation) != 1:
-                    export_sqlite.error("--inactive-linked-incarnation requires one --ordinary-ancestry selection")
-                [incarnation] = options.inactive_linked_incarnation
-                args.extend(("--inactive-linked-incarnation", incarnation))
+            for flag, pins in (("--inactive-linked-incarnation", options.inactive_linked_incarnation),
+                               ("--inactive-placed-named-incarnation", options.inactive_placed_named_incarnation)):
+                if pins is not None:
+                    if options.ordinary_ancestry is None or len(pins) != 1:
+                        export_sqlite.error(f"{flag} requires one --ordinary-ancestry selection")
+                    [incarnation] = pins
+                    args.extend((flag, incarnation))
             if options.supplied_inputs is not None:
                 if len(options.supplied_inputs) != 1 or options.assets or options.observation or options.invocations:
                     export_sqlite.error("--supplied-inputs requires one exact selection without other selectors")
