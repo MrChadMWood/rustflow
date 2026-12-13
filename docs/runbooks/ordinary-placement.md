@@ -111,6 +111,8 @@ replacement preserves that failure, the producer bundle, and the sibling's
 receipt. Once all tasks succeed, the configured named graph supports
 [passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
 Linked rerun remains outside this route.
+To abandon the pending consumer, use
+[source-free pre-dispatch cancellation](ordinary-cancel.md#configured-stock-named-json-consumers).
 
 ### Explain a proposed placement before launch
 

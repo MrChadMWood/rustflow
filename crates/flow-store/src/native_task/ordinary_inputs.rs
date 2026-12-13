@@ -79,6 +79,10 @@ impl StockNamed {
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
         id.run == RUN && id.revision == self.revision && id.task == self.producer
     }
+
+    pub(super) fn is_consumer(&self, id: &InvocationId) -> bool {
+        id.run == RUN && id.revision == self.revision && self.consumers.contains_key(&id.task)
+    }
     pub(super) fn new(
         producer: &InvocationId,
         dependencies: &[(&Invocation, &LocalNamedInput)],

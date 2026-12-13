@@ -893,7 +893,7 @@ fn register_worker_in_transaction(
 
 fn cancel_in_transaction(
     tx: &Connection,
-    _deployment: &Deployment,
+    deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
@@ -910,11 +910,25 @@ fn cancel_in_transaction(
     let Some(stored) = read_invocation(tx, id)? else {
         return Ok(Cancellation::NotFound);
     };
+    cancel_stored(tx, deployment, stored)
+}
+
+fn cancel_stored(
+    tx: &Connection,
+    _deployment: &Deployment,
+    stored: StoredInvocation,
+) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
     if ordinary_deferral::cancel_waiting(tx, _deployment, &stored)? {
         return Ok(Cancellation::CancelledBeforeDispatch);
     }
-    let StoredInvocation { epoch, state, .. } = stored;
+    let StoredInvocation {
+        invocation,
+        epoch,
+        state,
+        ..
+    } = stored;
+    let id = &invocation.id;
     if matches!(state.as_str(), "held" | "cancel_held") && hold::exclusion_released(tx, id)? {
         return Ok(Cancellation::ExclusionReleased);
     }

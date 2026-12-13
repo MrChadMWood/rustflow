@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
-from ordinary_named_fanout import SDK_PLACEMENT, fanout_sources
+from ordinary_named_fanout import SDK_PLACEMENT, check_placed_named_cancel, fanout_sources
 from ordinary_linked_json import corrupt as corrupt_blob, stage_source
 from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retained_rows
 from ordinary_recovery import copy_postgres
@@ -854,6 +854,11 @@ def main():
         else:
             stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
+            for yaml in (False, True):
+                check_placed_named_cancel(
+                    journey.root / f"cancel-{yaml}", journey.flow, journey.flow.with_name("python"),
+                    journey.env, yaml=yaml, postgres=journey,
+                )
             check_scope(NamedCase(journey, "named_scope"))
             for case in (NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)):
                 check_inactive(case, check_exact_resume(case))

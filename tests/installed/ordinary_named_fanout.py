@@ -10,11 +10,14 @@ import sqlite3
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
+from ordinary_cancel import SDK_READ, check_ack
 from ordinary_linked_json import corrupt
 from ordinary_named_outputs import SDK_EXECUTE, authoring_sources, native
 from ordinary_named_recovery import history
 from ordinary_placed_json_recovery import mutate_copy
+from ordinary_placed_json_cancel import read_cut
 from ordinary_rerun import check_effects, install
+from postgres_preview import Journey
 
 LEFT = """
 def a_left(label):
@@ -719,6 +722,158 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
             inspect_placed(db)
 
 
+def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None):
+    root.mkdir()
+    source, manifest, config, cas = (root / name for name in (
+        "tasks.py", "dag.yaml", "placement.json", "cas",
+    ))
+    db = root / "cancel.sqlite"
+    storage = ["--db", db]
+    if postgres:
+        db = f"named_cancel_{'yaml' if yaml else 'python'}"
+        postgres.sql("postgres", f"CREATE DATABASE {db}")
+        env = postgres.flow_env(db)
+        storage = ["--postgres"]
+    cas.mkdir(mode=0o700)
+    implementation, decorated, manifest_text = fanout_sources(mixed=False)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
+    if yaml:
+        manifest.write_text(manifest_text, encoding="utf-8")
+    (root / "mode").write_text("ok", encoding="utf-8")
+    authoring = [source, "--yaml", manifest] if yaml else [source]
+    # Python retains an already-accepted sibling; YAML leaves that sibling
+    # ready for the replacement to exercise independent progress after cancel.
+    offline = ["a_left", "consumer"] if yaml else ["a_left"]
+    policy = {
+        "retain_offline": True,
+        "profiles": {
+            "writer": {"exclude": {"tasks": offline}},
+            "reader": {"online": False, "allow": {"tasks": offline}},
+        },
+    }
+
+    runner = postgres or Journey(root, None)
+
+    def invoke(label, argv, *, code=0, error=None, selected_env=env):
+        return runner.command(label, argv, cwd=root, env=selected_env, code=code, error=error)
+
+    def execute(action, specification, code=1):
+        config.write_text(json.dumps(specification), encoding="utf-8")
+        raw = invoke(action, [flow, action, *authoring, *storage, "--artifact-root", cas,
+                              "--placement", config], code=code)
+        return json.loads(raw) if code != 2 else raw
+
+    def cut():
+        return read_cut(postgres, db, bool(postgres))
+
+    def inspect():
+        return json.loads(invoke("inspect placed named graph", [flow, "inspect", *storage]))
+
+    def cancel(*, sdk, expected):
+        if sdk:
+            ack, observed = json.loads(invoke(
+                "SDK cancel and inspect offline named consumer",
+                [python, "-I", "-c", SDK_READ, "a_left", *storage],
+            ))
+            require(observed == expected, "SDK inspection changed unrelated named results")
+            raw = json.dumps(ack)
+        else:
+            raw = invoke("cancel offline named consumer", [flow, "cancel", "a_left", *storage])
+        check_ack(raw, "a_left", "cancelled_before_dispatch")
+        require(inspect() == expected, "cancel or its replay changed unrelated named results")
+
+    initial = execute("run", policy)
+    require(initial["placement_revision"] == 1
+            and initial["tasks"]["a_left"] == {"status": "pending"}
+            and initial["tasks"]["consumer"]["status"] == ("pending" if yaml else "succeeded"),
+            "wrong initial named cancellation fixture")
+    original = cut()
+    expected_receipts = {"producer"} if yaml else {"producer", "consumer"}
+    require(set(original["receipts"]) == set(original["attempts"]) == expected_receipts,
+            "pending consumer acquired an attempt or receipt")
+    exact_bytes = {
+        path: path.read_bytes() for path in cas.rglob("blob-*")
+    }
+    require(len(exact_bytes) == 2, "expected both producer slots")
+    files = [source, config, cas, *([manifest] if yaml else [])]
+    for path in files:
+        path.rename(path.with_name(path.name + ".offline"))
+    pending = json.loads(invoke(
+        "discover offline named consumer", [flow, "discover-placement", "a_left", *storage],
+    ))
+    require(pending["attempts"] == [] and pending["compatible_registered_workers"] == []
+            and pending["offline_profiles"] == [
+                {"worker_slot": "reader", "compatible": True, "reasons": []},
+            ], "target was not compatible and intentionally offline")
+    for wrong in ("left", "A_left"):
+        require(not invoke("refuse a slot or a crossed task name", [flow, "cancel", wrong, *storage],
+                           code=2, error="no matching task"), "bad selector returned an acknowledgement")
+    require(cut() == original, "bad selector changed the original run")
+
+    wrong_edge = "SET inputs = (SELECT inputs FROM {schema}invocation WHERE task = 'consumer') WHERE task = 'a_left'"
+    if postgres:
+        crossed = db + "_crossed"
+        postgres.sql("postgres", f"CREATE DATABASE {crossed} TEMPLATE {db}")
+        schema = "flow_native_v1."
+        postgres.sql(crossed, f"UPDATE {schema}invocation " + wrong_edge.format(schema=schema))
+        crossed_state = postgres.snapshot(crossed)
+        require(not invoke("refuse crossed named input", [flow, "cancel", "a_left", *storage],
+                           selected_env=postgres.flow_env(crossed), code=2,
+                           error="could not confirm local preview cancellation"),
+                "crossed input returned an acknowledgement")
+        require(postgres.snapshot(crossed) == crossed_state, "refusal changed crossed history")
+    else:
+        crossed = root / "crossed.sqlite"
+        mutate_copy(db, crossed, "UPDATE invocation " + wrong_edge.format(schema=""))
+        crossed_state = history(crossed)
+        require(not invoke("refuse crossed named input", [flow, "cancel", "a_left", "--db", crossed],
+                           code=2, error="could not confirm local preview cancellation"),
+                "crossed input returned an acknowledgement")
+        require(history(crossed) == crossed_state, "refusal changed crossed history")
+
+    cancelled = {**initial, "tasks": {**initial["tasks"], "a_left": {"status": "cancelled"}}}
+    retained = {**original, "states": {**original["states"], "a_left": ["cancelled", 0]}}
+    cancel(sdk=yaml, expected=cancelled)
+    cancel(sdk=not yaml, expected=cancelled)
+    require(cut() == retained, "epoch-zero cancellation changed a fence or receipt")
+    require(not invoke("cancelled named history is not recoverable",
+                       [flow, "recovery-status", *storage], code=2), "cancelled graph gained passive authority")
+    for path in files:
+        path.with_name(path.name + ".offline").rename(path)
+    replacement = {
+        "expected_revision": 1,
+        "profiles": {**policy["profiles"], "reader": {**policy["profiles"]["reader"], "online": True}},
+    }
+    finished = execute("resume", replacement)
+    require(finished == {**cancelled, "placement_revision": 2, "tasks": {
+        **cancelled["tasks"], "consumer": finished["tasks"]["consumer"],
+    }} and finished["tasks"]["consumer"]["value"] == 42, "replacement changed the cancelled graph")
+    final = cut()
+    require(final["states"]["a_left"] == ["cancelled", 0]
+            and set(final["attempts"]) == set(final["receipts"]) == {"producer", "consumer"}
+            and final["count"] == 2, "cancelled consumer was admitted or received a receipt")
+    for task in expected_receipts:
+        require(final["receipts"][task] == retained["receipts"][task]
+                and final["attempts"][task] == retained["attempts"][task],
+                "replacement changed an original receipt or admission")
+    if yaml:
+        require(final["attempts"]["consumer"][-2:] == ["reader", 2],
+                "independent sibling did not accept under replacement")
+    current = json.loads(invoke(
+        "discover compatible cancelled consumer", [flow, "discover-placement", "a_left", *storage],
+    ))
+    require(current["compatible_registered_workers"] and current["attempts"] == [],
+            "replacement did not distinguish compatible policy from cancelled work")
+    require(not execute("resume", replacement, code=2) and cut() == final,
+            "stale replacement changed the cancelled graph")
+    replay = execute("resume", replacement | {"expected_revision": 2})
+    require(replay == {**finished, "placement_revision": 3}
+            and cut() == {**final, "head": 3}, "exact resume rearmed cancelled named work")
+    require({path: path.read_bytes() for path in exact_bytes} == exact_bytes,
+            "cancellation or resume changed accepted slot bytes")
+    check_effects(root, {"producer": 1, "consumer": 1})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -737,6 +892,7 @@ def main():
             for damage in (None, "missing", "corrupt"):
                 check_placed(root / f"placed-{yaml}-{damage}", flow, python, env,
                              yaml=yaml, damage=damage)
+            check_placed_named_cancel(root / f"cancel-{yaml}", flow, python, env, yaml=yaml)
         pair = root / "placed-pair"
         pair.mkdir()
         _, decorated, _ = authoring_sources(mixed=False)

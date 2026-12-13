@@ -152,6 +152,10 @@ fn stock_named_graph_cannot_be_retrofitted_with_placement() {
     store
         .submit_stock_named_dependencies(&fanout.producer, &fanout.contract, &fanout.dependencies())
         .unwrap();
+    assert!(matches!(
+        store.cancel_local_preview_task("a_left"),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
 
     let worker = store.register_worker("named-worker").unwrap();
     let tasks = [
@@ -316,6 +320,10 @@ fn configured_stock_named_install_is_atomic_and_claims_use_the_accepted_head() {
     );
     let (left, input) = dependencies[0];
     assert!(matches!(
+        store.cancel(&left.id),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert!(matches!(
         store.claim_stock_named_consumer(left, input, worker, MAX_LEASE_MS),
         Err(CommandError::PlacementDenied(
             PlacementDenial::Incompatible(_)
@@ -334,6 +342,10 @@ fn configured_stock_named_install_is_atomic_and_claims_use_the_accepted_head() {
         .claim_stock_named_consumer(right, right_input, worker, MAX_LEASE_MS)
         .unwrap()
         .unwrap();
+    assert!(matches!(
+        store.cancel_local_preview_task("b_right"),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
     let (head, workers) = store
         .configure_local_named_placement(&tasks, &bindings, Some(first), &snapshot(true), named)
         .unwrap();

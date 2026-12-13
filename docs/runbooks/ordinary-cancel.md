@@ -43,6 +43,22 @@ accept that result. SQLite can reject the lease refresh before object
 publication; configured PostgreSQL can reject the completion itself. Inspect
 the retained hold in either case.
 
+### Configured stock named JSON consumers
+
+On local SQLite and dedicated Unix-socket PostgreSQL, use the same `cancel`
+command for a pending scalar consumer in a configured stock named JSON graph.
+Select the exact task name, not its input slot. Cancellation and inspection
+need neither the authoring files, the placement file, nor the local CAS.
+A consumer retained offline can be cancelled even though its declared
+profile is compatible. The acknowledgement is `cancelled_before_dispatch`;
+repeating it leaves the consumer at epoch zero with no attempt or receipt.
+
+With the exact original plan and compatible replacement policy, other tasks
+can still finish. The cancelled consumer stays cancelled, and accepted
+producer and sibling receipts are preserved. This pre-dispatch route makes
+no assertion about physical stop. A configured named graph with a cancelled
+task does not qualify for [passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+
 ## Interpret the acknowledgement
 
 A successful call acknowledges the native decision, for example:
@@ -104,3 +120,10 @@ cannot dispatch after replacement, that missing or changed required bytes refuse
 replacement, and that the new cohort accepts independent work from the exact
 original predecessor while the cancelled body is still running. The installed
 fixture was verified on stock SQLite format 83 and cached PostgreSQL 16.4.
+
+The named cancellation cases use both Python and YAML:
+
+```sh
+python3 -B tests/installed/ordinary_named_fanout.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/preview.whl --image postgres:16.4
+```

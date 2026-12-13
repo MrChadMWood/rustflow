@@ -313,15 +313,28 @@ impl SqliteTaskStore {
     pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation> {
         require(self.deployment.namespace == NAMESPACE && valid_key(task))?;
         self.write(|tx, deployment| {
-            let (revision, tasks, _) = Self::read_preview(tx, Some((deployment, None)), now(tx)?)?;
-            if !tasks.iter().any(|row| row.name == task) {
+            let preview = Self::read_preview_with_inputs(tx, Some((deployment, None)), now(tx)?)?;
+            if !preview.tasks.iter().any(|row| row.name == task) {
                 return Ok(Cancellation::NotFound);
             }
             let id = InvocationId {
                 run: RUN.into(),
-                revision: revision.ok_or(CommandError::Format)?,
+                revision: preview.revision.ok_or(CommandError::Format)?,
                 task: task.into(),
             };
+            if preview
+                .stock_named
+                .is_some_and(|plan| plan.is_consumer(&id))
+                && super::preview_placement::installed(tx)?.is_some()
+            {
+                let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
+                // A sealed configured consumer can be cancelled only before
+                // its first dispatch. Private claims and their fences stay
+                // subject to the existing route.
+                if stored.epoch == 0 && matches!(stored.state.as_str(), "ready" | "cancelled") {
+                    return cancel_stored(tx, deployment, stored);
+                }
+            }
             cancel_in_transaction(tx, deployment, &id)
         })
     }
