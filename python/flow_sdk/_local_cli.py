@@ -561,7 +561,7 @@ def main(argv=None):
     )
     restore.add_argument("task", metavar="TASK", help="exact task name")
     restore.add_argument("file", metavar="FILE", help="file containing an exact copy")
-    restore.add_argument("--slot", action="append", metavar="SLOT", help="exact SQLite named output slot")
+    restore.add_argument("--slot", action="append", metavar="SLOT", help="exact accepted named output slot")
     _add_backend(restore, db_help="existing SQLite database")
     restore.add_argument(
         "--artifact-root",

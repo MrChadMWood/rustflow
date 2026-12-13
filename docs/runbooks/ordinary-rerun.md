@@ -362,7 +362,7 @@ supply the exact original authoring files, a placement policy with the current
 expected revision, and a compatible worker environment. Only that worker
 decodes the trusted pickle for the consumer.
 
-#### Restore one SQLite named output slot
+#### Restore one named output slot
 
 For an [ordinary Python or YAML named pair](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 name the accepted producer and pass its exact slot:
@@ -376,15 +376,20 @@ The SDK equivalent is `local.restore_artifact("producer",
 "/private/backup/values.bytes", "original.sqlite",
 artifact_root="/absolute/private/cas", slot="values")`. A named producer
 requires the selector. The acknowledgement includes `slot` and `object`
-with that slot's retained artifact and JSON or pickle v1 codec. PostgreSQL and private
-named graphs are outside this route.
+with that slot's retained artifact and JSON or pickle v1 codec on SQLite.
+For a [stock named JSON pair on dedicated PostgreSQL](postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task),
+use `--postgres` instead of `--db`, or `postgres=True` instead of the database
+argument in the SDK. Point `RUSTFLOW_POSTGRES_DSN` at the original database over
+its trusted local Unix socket. Private named graphs and shared storage are
+outside this route.
 
 The command verifies the backup against the accepted length, digest, and
 slot-specific byte limit. It needs neither authoring file, decodes no bytes,
 and does not read or restore a separate sibling object or change receipts.
 Identical content shares the same CAS entry. An exact backup of the selected
-slot can unblock resume with the original authoring files; restoring a missing
-unselected slot can make a [passive copy](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
+slot can unblock resume with the original authoring files. On SQLite,
+restoring a missing unselected slot can also make a
+[passive copy](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
 of a settled pair verifiable.
 
 ### Recompute instead of restoring

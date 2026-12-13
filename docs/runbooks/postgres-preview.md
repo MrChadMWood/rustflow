@@ -223,6 +223,13 @@ To stop after the producer accepts both slots, run with `--max-attempts 1`
 and one worker. `resume` verifies the exact plan and selected bytes; `inspect`
 needs only PostgreSQL and reports the retained references and codecs.
 
+If a local CAS entry is missing, use
+[`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](ordinary-rerun.md#restore-one-named-output-slot)
+to reinstall the exact accepted bytes with the source offline. An occupied
+corrupt entry is refused. With the original source restored, resume can run the
+pending consumer without repeating the producer. PostgreSQL named-pair
+database restore remains unsupported.
+
 ## Rerun named tasks in a separate database
 
 Keep `RUSTFLOW_POSTGRES_DSN` pointed at the original database and use the exact

@@ -340,7 +340,7 @@ explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-r
 uses the same format and requires both exact original authoring files on resume.
 After the producer and all consumers succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
-Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
+Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
 On [dedicated Unix-socket PostgreSQL](postgres-preview.md), use `--postgres`
 instead of `--db` (or `postgres=True` in the SDK), with a fresh dedicated

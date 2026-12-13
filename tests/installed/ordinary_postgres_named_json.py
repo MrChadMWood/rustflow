@@ -8,6 +8,7 @@ import shutil
 import tempfile
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
+from ordinary_linked_json import stage_source
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
 from postgres_preview import Journey
@@ -16,9 +17,12 @@ from postgres_preview import Journey
 SDK = """\
 import json
 import sys
-from flow_sdk.local import inspect, resume
+from flow_sdk.local import inspect, restore_artifact, resume
 if len(sys.argv) == 1:
     report = inspect(postgres=True)
+elif sys.argv[1] == "repair":
+    backup, root = sys.argv[2:]
+    report = restore_artifact("producer", backup, postgres=True, artifact_root=root, slot="right")
 else:
     source, root, manifest = sys.argv[1:]
     report = resume(source, postgres=True, artifact_root=root, yaml=manifest or None)
@@ -42,8 +46,11 @@ class NamedCase(Case):
         return self.journey.sql(
             self.pg,
             "SELECT concat_ws('|', a.task, a.commit_id, a.succeeded::int, a.named_bundle::int, "
-            "encode(a.bundle, 'hex'), o.pending::int) FROM flow_native_v1.acceptance a "
-            "JOIN flow_native_v1.outcome_outbox o USING (commit_id) ORDER BY a.task",
+            "encode(a.bundle, 'hex'), o.pending::int, a.run, a.revision, a.attempt, t.epoch, "
+            "t.worker, w.deployment, a.outcome) FROM flow_native_v1.acceptance a "
+            "JOIN flow_native_v1.outcome_outbox o USING (commit_id) "
+            "JOIN flow_native_v1.attempt t ON t.id = a.attempt "
+            "JOIN flow_native_v1.worker w ON w.incarnation = t.worker ORDER BY a.task",
         ).splitlines()
 
     def report(self, verb, *args, code=0):
@@ -54,6 +61,76 @@ class NamedCase(Case):
             "SDK named JSON", [self.journey.flow.with_name("python"), "-I", "-c", SDK, *args],
             cwd=self.cwd, env=self.env,
         ))
+
+
+def repair_selected(case, selected, output, before, *, sdk_first):
+    backup = case.cwd / "right.backup"
+    selected.rename(backup)
+    assert not case.cli("missing selected bytes", "resume", *case.execution, code=2,
+                        error="verified bytes")
+    exact = backup.read_bytes()
+    corrupt = bytes([exact[0] ^ 1]) + exact[1:]
+    selected.write_bytes(corrupt)
+    selected.chmod(0o400)
+    assert not case.cli("corrupt selected bytes", "resume", *case.execution, code=2,
+                        error="verified bytes")
+    selected.unlink()
+    wrong = case.cwd / "wrong.backup"
+    wrong.write_bytes(corrupt)
+    sibling_backup = case.cwd / "left.backup"
+    sibling_backup.write_bytes(b"false")
+
+    files = {path: path.read_bytes() for path in (case.source, case.manifest)}
+    for path in files:
+        path.unlink()
+    # The operation must work even when the server defaults to read-only.
+    pg = case.journey
+    pg.sql("postgres", f"ALTER DATABASE {case.pg} SET default_transaction_read_only = on")
+    assert pg.sql(case.pg, "SHOW transaction_read_only").strip() == "on"
+
+    def args(path, slot=None, task="producer"):
+        selector = ["--slot", slot] if slot is not None else []
+        return ["artifact-restore", task, path, "--postgres", "--artifact-root", case.cas, *selector]
+
+    def entries():
+        return {path: (path.stat().st_ino, path.read_bytes())
+                for path in selected.parent.iterdir() if path.is_file()}
+
+    def refuse(label, *argv):
+        retained = entries()
+        assert not case.cli(label, *argv, code=2, error="artifact")
+        assert entries() == retained
+
+    refuse("missing slot", *args(backup))
+    refuse("unknown slot", *args(backup, "unknown"))
+    refuse("wrong task", *args(backup, "right", task="consumer"))
+    refuse("wrong slot for backup", *args(backup, "left"))
+    refuse("sibling backup for right", *args(sibling_backup, "right"))
+    refuse("wrong digest at exact length", *args(wrong, "right"))
+    selected.write_bytes(corrupt)
+    selected.chmod(0o400)
+    refuse("occupied corrupt CAS object", *args(backup, "right"))
+    selected.unlink()
+    retained = entries()
+
+    def cli():
+        return json.loads(case.cli("CLI slot repair", *args(backup, "right")))
+
+    def sdk():
+        return case.sdk_report("repair", backup, case.cas)
+
+    first, repeat = (sdk, cli) if sdk_first else (cli, sdk)
+    report = {"version": 1, "task": "producer", "slot": "right", "object": output}
+    assert first() == report
+    landed = entries()
+    assert landed == {**retained, selected: (selected.stat().st_ino, exact)}
+    assert repeat() == report and entries() == landed
+    assert case.snapshot() == before
+    check_effects(case.cwd, {"producer": 1})
+
+    pg.sql("postgres", f"ALTER DATABASE {case.pg} RESET default_transaction_read_only")
+    for path, raw in files.items():
+        path.write_bytes(raw)
 
 
 def check_exact_resume(case):
@@ -77,9 +154,9 @@ def check_exact_resume(case):
         assert ref["blob_digest"] == f"sha256:{digest}" and ref["byte_count"] == str(len(data))
         path = case.cas / ref["workspace_id"] / f"blob-{digest}"
         assert path.read_bytes() == data
-        if slot == "left":
+        if slot == "left" and "--yaml" not in case.authoring:
             path.unlink()  # Resume must not require the unselected sibling's bytes.
-        else:
+        if slot == "right":
             selected = path
 
     before = case.snapshot()
@@ -94,16 +171,8 @@ def check_exact_resume(case):
                             error="resume plan does not match")
         case.manifest.write_text(MANIFEST, encoding="utf-8")
     assert selected is not None
-    quarantined = selected.with_name("unavailable")
-    selected.rename(quarantined)
-    assert not case.cli("missing selected bytes", "resume", *case.execution, code=2,
-                        error="verified bytes")
-    selected.write_bytes(b"!" * quarantined.stat().st_size)
-    assert not case.cli("corrupt selected bytes", "resume", *case.execution, code=2,
-                        error="verified bytes")
-    quarantined.replace(selected)
-    assert case.snapshot() == before
-    check_effects(case.cwd, {"producer": 1})
+    repair_selected(case, selected, producer["named_outputs"]["right"], before,
+                    sdk_first="--yaml" in case.authoring)
 
     finished = case.report("resume", *case.execution, "--workers", "2")
     assert finished["tasks"]["producer"] == producer
@@ -121,6 +190,11 @@ def check_exact_resume(case):
     case.cas.rename(case.cas.with_name("cas-offline"))
     assert case.report("inspect", "--postgres") == finished
     assert case.sdk_report() == finished
+    incarnation = case.journey.sql(
+        case.pg, "SELECT incarnation FROM flow_native_v1.deployment WHERE singleton"
+    ).strip()
+    assert not case.cli("named database recovery stays refused", "recovery-deactivate",
+                        "--postgres", "--expect-incarnation", incarnation, code=2, error="recovery")
     assert case.snapshot() == before
     check_effects(case.cwd, {"producer": 1, "consumer": 1})
 
@@ -132,7 +206,7 @@ def check_atomic_failure(case):
     assert failed["tasks"]["producer"]["stage"] == "size_limit"
     assert failed["tasks"]["consumer"] == {"status": "blocked"}
     row, = case.receipts()
-    assert row.startswith("producer|local:") and row.split("|")[2:] == ["0", "0", "1"]
+    assert row.startswith("producer|local:") and row.split("|")[2:5] == ["0", "0", "1"]
     assert not list(case.cas.rglob("blob-*"))
     check_effects(case.cwd, {"producer": 1})
 
@@ -159,21 +233,27 @@ def another_consumer(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wheel", type=Path)
+    parser.add_argument("wheel", type=Path, nargs="?")
+    parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
     parser.add_argument("--image", default="postgres:16.4")
     args = parser.parse_args()
+    if (args.wheel is None) == (args.source_native is None):
+        parser.error("provide a wheel or a source-built executable")
     docker = shutil.which("docker")
     if docker is None:
         parser.error("PostgreSQL fixture requires Docker and a cached image")
     with tempfile.TemporaryDirectory(prefix="rf-pg-named-") as scratch:
         journey = Journey(Path(scratch), docker)
-        journey.install(args.wheel.resolve(strict=True))
+        if args.wheel:
+            journey.install(args.wheel.resolve(strict=True))
+        else:
+            stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
             check_scope(NamedCase(journey, "named_scope"))
             check_exact_resume(NamedCase(journey, "named_python"))
             check_exact_resume(NamedCase(journey, "named_yaml", yaml=True))
             check_atomic_failure(NamedCase(journey, "named_failure"))
-    print("PASS installed ordinary named JSON on dedicated PostgreSQL")
+    print("PASS ordinary named JSON and exact slot repair on dedicated PostgreSQL")
 
 
 if __name__ == "__main__":

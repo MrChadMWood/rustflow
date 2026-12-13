@@ -560,10 +560,6 @@ impl Args {
                 _ => return Err(Error::Usage),
             }
         }
-        let backend = backend.ok_or(Error::Usage)?;
-        if slot.is_some() && !matches!(backend, Backend::Sqlite(_)) {
-            return Err(Error::Usage);
-        }
         Ok(Self::RestoreArtifact {
             target: if materialization {
                 RestoreTarget::Materialization(key)
@@ -571,7 +567,7 @@ impl Args {
                 RestoreTarget::Task { task: key, slot }
             },
             file,
-            backend,
+            backend: backend.ok_or(Error::Usage)?,
             root: root.ok_or(Error::Usage)?,
         })
     }
@@ -903,6 +899,14 @@ mod selection_args_tests {
             Ok(Args::RestoreArtifact { target: RestoreTarget::Task { task, slot: Some(slot) }, .. })
                 if task == "producer" && slot == "right"
         ));
+        assert!(matches!(
+            parse(&["--postgres", "--slot", "right", "--artifact-root", "/cas"]),
+            Ok(Args::RestoreArtifact {
+                target: RestoreTarget::Task { task, slot: Some(slot) },
+                backend: Backend::Postgres,
+                ..
+            }) if task == "producer" && slot == "right"
+        ));
         for options in [
             &["--postgres", "--artifact-root", "relative"][..],
             &[
@@ -913,7 +917,7 @@ mod selection_args_tests {
                 "/cas",
             ],
             &["--db", "--postgres", "--artifact-root", "/cas"],
-            &["--postgres", "--slot", "right", "--artifact-root", "/cas"],
+            &["--postgres", "--slot", "result", "--artifact-root", "/cas"],
             &[
                 "--db",
                 "run.sqlite",
@@ -1626,9 +1630,9 @@ fn restore_artifact(
             Some(TaskState::StockNamedSucceeded {
                 bundle, contract, ..
             }),
-        ) if matches!(backend, Backend::Sqlite(_)) => {
-            // The stock snapshot authenticates the whole bundle and codec
-            // contract. Repair opens only the selected slot's CAS entry.
+        ) => {
+            // The stock snapshot authenticates the whole local bundle and codec
+            // contract (JSON-only on PostgreSQL). Repair opens only this slot.
             let artifact = bundle.proposal().slots().get(slot).ok_or(Error::Artifact)?;
             let codec = contract.slots().get(slot).ok_or(Error::Artifact)?;
             restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;

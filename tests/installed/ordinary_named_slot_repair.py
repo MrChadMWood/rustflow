@@ -98,9 +98,6 @@ def check(root, flow, python, env, *, yaml, mixed=False):
     refuse("non-producing task", cli(backups["right"], "right", task="consumer"))
     refuse("sibling backup for selected slot", cli(backups["left"], "right"))
     refuse("wrong digest at exact length", cli(wrong, "right"))
-    refuse("unsupported PostgreSQL selector",
-           [flow, "artifact-restore", "producer", backups["right"], "--postgres", "--slot", "right",
-            "--artifact-root", cas])
     right.write_bytes(corrupt)
     right.chmod(0o400)
     occupied_inode = right.stat().st_ino

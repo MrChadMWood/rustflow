@@ -132,23 +132,33 @@ class LocalArtifactRestore(unittest.TestCase):
     def test_named_acknowledgement_is_bound_to_requested_slot_and_builtin_codec(self):
         obj = {"artifact": _REF, "codec": {"id": "json", "version": 1, "max_bytes": 2048}}
         report = {"version": 1, "task": _TASK, "slot": "right", "object": obj}
-        for codec in ("json", "pickle"):
+        for codec, args, backend in (
+            ("json", _ARGS, {"db": "db"}),
+            ("pickle", _ARGS, {"db": "db"}),
+            ("json", _PG_ARGS, {"postgres": True}),
+        ):
             valid = {**report, "object": {**obj, "codec": {**obj["codec"], "id": codec}}}
             with (
-                self.subTest(codec=codec),
+                self.subTest(codec=codec, backend=backend),
                 patch.object(local.subprocess, "run", return_value=_result(valid)) as run,
             ):
                 self.assertEqual(
-                    local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot="right"),
+                    local.restore_artifact(_TASK, "copy", artifact_root="root", slot="right", **backend),
                     valid,
                 )
                 self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
                 with redirect_stdout(StringIO()) as stdout:
-                    self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS, "--slot", "right"]), 0)
+                    self.assertEqual(_local_cli.main(["artifact-restore", *args, "--slot", "right"]), 0)
                 self.assertEqual(json.loads(stdout.getvalue()), valid)
                 self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
                 with self.assertRaises(local.LocalCommandError):
-                    local.restore_artifact(_TASK, "copy", "db", artifact_root="root")
+                    local.restore_artifact(_TASK, "copy", artifact_root="root", **backend)
+        pickle_report = {**report, "object": {**obj, "codec": {**obj["codec"], "id": "pickle"}}}
+        with (
+            patch.object(local.subprocess, "run", return_value=_result(pickle_report)),
+            self.assertRaises(local.LocalCommandError),
+        ):
+            local.restore_artifact(_TASK, "copy", postgres=True, artifact_root="root", slot="right")
         for invalid in (
             _REPORT,
             {**report, "slot": "left"},
@@ -168,11 +178,9 @@ class LocalArtifactRestore(unittest.TestCase):
             for invalid in ("", "result", "with-dash", False):
                 with self.subTest(slot=invalid), self.assertRaises(ValueError):
                     local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot=invalid)
-            with self.assertRaises(ValueError):
-                local.restore_artifact(_TASK, "copy", postgres=True, artifact_root="root", slot="right")
             for args in (
                 [*_ARGS, "--slot", "right", "--slot", "right"],
-                [*_PG_ARGS, "--slot", "right"],
+                [*_PG_ARGS, "--slot", "result"],
             ):
                 with redirect_stderr(StringIO()):
                     self.assertEqual(_local_cli.main(["artifact-restore", *args]), 2)

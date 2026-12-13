@@ -127,7 +127,7 @@ prevents a copy from being published. Queued, held, cancelled, or failed
 named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
-[`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
+[`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
 before retrying the copy.
 
 Recovery does not import the source or decode the objects. `flow inspect`
