@@ -1193,11 +1193,17 @@ CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
 
-For catch-up, provision the full range of up to 16 civil days once. Keep
+For catch-up, provision the full range once using inclusive `first_day` and
+`last_day`. The ordinary SQLite limit is 16 civil days, or 64 for monthly
+day-of-month profiles. For example, `"cadence": {"kind":"monthly","day":31}`
+schedules January 31 and March 31 in a range containing both dates, with no
+February occurrence or rollover. Keep
 the original plan and input pins, and give each explicit wake its own
 empty, mode-0700 `commands_dir`. Set `wake.after_revision` to `0` and
-`wake.evaluation_limit` to at least the number of days in the range. One
-wake examines at most one page and admits at most one root.
+`wake.evaluation_limit` to at least the number of days in the range and no
+more than the registration limit for that cadence. Set `wake.page_days`
+between 1 and 64. One wake examines at most one evaluation page and admits
+at most one root.
 After a lost wake reply, `flow schedule pending "$profile" --limit 1` lists
 retained queued occurrences without starting a wake. Entries include the
 original evaluation ID, request key and civil epoch day. Pass each `next`

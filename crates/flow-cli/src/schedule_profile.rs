@@ -1,15 +1,13 @@
 //! Shared parser for the owner-private v1 schedule profile.
 use crate::private_operator_config::{read_private_config, validate_private_database};
-use flow_core::schedule::{
-    CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlySpec,
-    MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
-};
+use flow_core::schedule::{CivilCadence, DailyCivilSchedule, DailyCivilSpec, HourlySpec};
 use flow_model::{
     Error, Limits,
     calendar::PinnedCalendar,
     native_task::{Deployment, valid_digest, valid_key},
     native_trigger::{CatalogTaskCut, MAX_TRIGGER_REQUESTS},
 };
+use flow_store::schedule_wake::sqlite_schedule_discovery_limit;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -106,15 +104,15 @@ impl Orders {
 }
 
 impl Wake {
-    pub(super) fn page_periods(&self, hourly: bool) -> Result<usize, Error> {
-        let periods = match (hourly, self.page_days, self.page_hours) {
+    pub(super) fn page_periods(&self, cadence: CivilCadence) -> Result<usize, Error> {
+        let periods = match (cadence.is_hourly(), self.page_days, self.page_hours) {
             (true, None, Some(hours)) => hours,
             (false, Some(days), None) => days,
             _ => return Err(INVALID),
         };
         if !(1..=MAX_TRIGGER_REQUESTS).contains(&periods)
             || self.after_revision < 0
-            || !(1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&self.evaluation_limit)
+            || !(1..=sqlite_schedule_discovery_limit(cadence)).contains(&self.evaluation_limit)
             || self
                 .expected_cursor_revision
                 .is_some_and(|revision| revision < 0)
@@ -171,6 +169,10 @@ impl Config {
         self.cadence.is_hourly()
     }
 
+    pub(super) fn cadence(&self) -> CivilCadence {
+        self.cadence
+    }
+
     fn range(&self) -> Result<(i64, i64, u32), Error> {
         let days = (self.first_day, self.last_day, self.second_of_day);
         let hours = (self.first_hour, self.last_hour, self.second_of_hour);
@@ -190,7 +192,7 @@ impl Config {
 
     fn ordinary_discovery_covers_range(&self, first: i64, last: i64) -> bool {
         let periods = i128::from(last) - i128::from(first) + 1;
-        (1..=i128::from(MAX_SCHEDULE_DISCOVERY_EVALUATIONS)).contains(&periods)
+        (1..=i128::from(sqlite_schedule_discovery_limit(self.cadence))).contains(&periods)
             && self.wake.as_ref().is_none_or(|wake| {
                 // Each accepted page covers at least one period. The full
                 // bounded scan must see the oldest pending page, even if

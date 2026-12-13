@@ -5,7 +5,7 @@ use super::{
     dispatch::{insert_run, mark_delivered, read_binding},
     *,
 };
-use crate::schedule_wake::{DailyWakeStore, PreparedWake};
+use crate::schedule_wake::{DailyWakeStore, PreparedWake, sqlite_schedule_discovery_limit};
 use flow_core::schedule::{
     CivilCadence, DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
     PendingScheduleOccurrence, PendingSchedulePage, ScheduleAdmission, admission_evidence,
@@ -164,7 +164,10 @@ impl SqliteTaskStore {
         limit: u32,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<PendingSchedulePage> {
-        require(disposition::ordinary_scalar(schedule.target()))?;
+        require(
+            disposition::ordinary_scalar(schedule.target())
+                && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit),
+        )?;
         self.discover_daily(schedule, after_revision, limit, charge)
     }
 
@@ -178,7 +181,9 @@ impl SqliteTaskStore {
         limit: u32,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<PendingSchedulePage> {
-        require(after_revision >= 0 && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit))?;
+        require(
+            after_revision >= 0 && (1..=self.max_discovery_evaluations(schedule)).contains(&limit),
+        )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let trigger = schedule.trigger();
@@ -667,6 +672,10 @@ impl SqliteTaskStore {
 
 impl DailyWakeStore for SqliteTaskStore {
     type Error = CommandError;
+
+    fn max_discovery_evaluations(&self, schedule: &DailyCivilSchedule<'_>) -> u32 {
+        sqlite_schedule_discovery_limit(schedule.cadence())
+    }
 
     fn wake_deployment(&self) -> &super::super::Deployment {
         &self.deployment

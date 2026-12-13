@@ -146,6 +146,7 @@ class PublicScheduleBinding(unittest.TestCase):
                     for name in (
                         'uses_real_dates_and_replays_original_dispositions',
                         'proves_gap_fold_and_cutoff',
+                        'drains_a_multi_month_registration',
                     ):
                         self.assertRegex(
                             daily_source.read_text(),
