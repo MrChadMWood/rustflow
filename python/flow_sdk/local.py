@@ -2405,7 +2405,10 @@ def _report(
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)):
                     raise ValueError
-                codecs = [_check_object_reference(obj) for obj in outputs.values()]
+                codecs = [
+                    _check_object_reference(obj, json_only=json_objects_only)
+                    for obj in outputs.values()
+                ]
                 if (any(codec["id"] not in _BUILTIN_OBJECT_CODECS for codec in codecs)
                         or sum(codec["max_bytes"] for codec in codecs) > _OBJECT_BYTES):
                     raise ValueError
