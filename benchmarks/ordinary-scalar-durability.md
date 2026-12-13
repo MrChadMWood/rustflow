@@ -247,6 +247,141 @@ This was one run per case, interpreter and store. It verifies an
 explicitly configured limit for this codec and payload, without
 establishing a maximum supported object size or a throughput distribution.
 
+## Paired layered JSON smoke and stop/resume
+
+`--json-objects --json-width 4` uses the seeded graph generator and object
+oracle from [the SQLite workload](ordinary-object-workload.md). The graph has
+two four-task object-producing layers and four scalar sinks (12 tasks, four
+inputs per non-root task). The eight generated payloads vary from 4 to 16 KiB
+by seed; every consumer validates decoded predecessor values, including
+`False` and `None` inside each object, and the four sinks alternate inline
+`False` and `None`. Both backends run the same source for each body duration.
+Each sample gets a fresh store and its own private local CAS.
+
+Run from the repository root with stock CPython 3.14 and the cached Docker
+image described above. For the recorded wheel, `art` is the directory
+containing the `f6ffb4bb` wheel and `SHA256SUMS`:
+
+```sh
+set -eu
+art=/absolute/path/to/r32-beta-inactive-placed-named-f6ffb4bb
+scratch=$(mktemp -d /tmp/opencode/r32-json.XXXXXX)
+(cd "$art" && sha256sum -c SHA256SUMS) >"$scratch/manifest.log"
+
+python3.14 -B tools/ordinary_scalar_measurement.py \
+  --wheel "$art"/*.whl \
+  --wheel-sha256 "$(awk '$2 ~ /\.whl$/ {print $1}' "$art/SHA256SUMS")" \
+  --source-commit f6ffb4bbb2a9112c5637322d89106894531872a2 \
+  --sqlite-format 88 --temp-parent "$scratch" \
+  --json-objects --json-width 4 --smoke \
+  >"$scratch/layered-smoke.json" 2>"$scratch/layered-smoke.log"
+```
+
+`--smoke` runs one 5 ms sample per store with one worker and omits timing
+summaries. Each sample checks exact CAS bytes against the logical results and
+native first-attempt successes, then verifies that completed resume and
+source-free inspection with the CAS moved aside leave the report, attempts
+and receipts unchanged.
+
+After the maintained gate and other heavy jobs finish, use a fresh scratch
+directory on the same persistent filesystem and repeat the command without
+`--smoke`. This runs five serial pairs at each of 5 and 150 ms per body,
+alternating order under normal host caches. Keep raw JSON and fixture stderr;
+compare within a duration using the recorded launch-to-report median and
+range. Empty PostgreSQL database provisioning is outside that clock; native
+schema creation is inside it. The [durability boundary](#durability-boundary)
+applies to both commands. These are same-host observations with private
+local CAS, not independent-worker, shared-storage, crash-durability, or tail
+qualification.
+
+### Exact clean stop boundary on this wheel
+
+The layered **single-output** graph supports `--max-attempts 1` on SQLite.
+Dedicated PostgreSQL refuses that option before native writes for this graph;
+ordinary fresh completion and completed resume are the paired layered subset.
+The comparable **partial** stop/resume subset on both stores is an unconfigured
+named graph with one producer, two JSON slots and one scalar consumer (the
+supported named shape allows up to two scalar consumers). Use one worker for
+the initial bounded run. The installed oracles below verify the pending
+frontier, original producer receipt and object reference, no producer repeat,
+successful consumption, and passive inspection. They also exercise exact slot
+repair and drift refusal in the named fixture. Keep these checks outside the
+layered timing batch.
+
+```sh
+python3.14 -B - "$scratch" "$art"/*.whl >"$scratch/continuation.log" 2>&1 <<'PY'
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path[:0] = ["tools", "tests/installed"]
+from ordinary_named_outputs import check as sqlite_named, native
+from ordinary_postgres_named_json import NamedCase, check_exact_resume
+from ordinary_scalar_measurement import IMAGE_ID, fixed_workload, fixture_settings, new_database
+from postgres_preview import Journey
+
+scratch, wheel = map(Path, sys.argv[1:])
+with TemporaryDirectory(prefix="resume-", dir=scratch) as directory:
+    root = Path(directory)
+    journey = Journey(root, Path(shutil.which("docker")).resolve())
+    journey.install(wheel)
+    with (scratch / "sqlite-layered-resume.json").open("w") as log:
+        subprocess.run([
+            sys.executable, "-B", "tools/ordinary_object_workload.py", "--wheel", wheel,
+            "--venv", root / "venv", "--temp-parent", scratch, "--depth", "2", "--width", "4",
+            "--fan-in", "4", "--payload-min", "4096", "--payload-max", "16384",
+            "--sleep-min-ms", "5", "--sleep-max-ms", "5", "--warm-runs", "0", "--exact-resume",
+        ], stdout=log, check=True)
+    print("PASS layered SQLite: --max-attempts 1 and exact resume", flush=True)
+    sqlite_named(root / "named-sqlite", journey.flow, journey.flow.with_name("python"), journey.env, "ok")
+    print("PASS named JSON SQLite; retained rows:", native(root / "named-sqlite/run.sqlite"), flush=True)
+    with journey.server(IMAGE_ID, persistent=True, expected_major=16) as version:
+        fixture_settings(journey, IMAGE_ID, version)
+        db = new_database(journey, "layered")
+        dag, cas = root / "dag.py", root / "cas"
+        dag.write_bytes(fixed_workload(5, True, 4)[0])
+        cas.mkdir(mode=0o700)
+        before = journey.snapshot(db)
+        assert not journey.command(
+            "refuse layered PostgreSQL stop",
+            [journey.flow, "run", dag, "--postgres", "--artifact-root", cas, "--max-attempts", "1"],
+            env=journey.flow_env(db), code=2, error="without retries or --max-attempts",
+        ) and journey.snapshot(db) == before and not list(cas.iterdir())
+        print("PASS layered PostgreSQL refused --max-attempts 1 before SQL or CAS mutation", flush=True)
+        case = NamedCase(journey, "named_pg")
+        check_exact_resume(case)
+        print("PASS named JSON PostgreSQL; retained rows:", case.receipts(), flush=True)
+PY
+```
+
+### Recorded correctness smoke
+
+On the exact `f6ffb4bb` wheel (SHA-256
+`23f129bd1a3cda405393cc64e67e43711b20a19e4f773b473e714fd1277d5b57`),
+CPython 3.14.7 on Linux 6.18.48 x86-64/glibc 2.43, SQLite format 88 and
+socket-only PostgreSQL 16.4 each accepted 12 first-attempt successes. Both
+produced identical eight blob digests and encoded sizes (5,435–15,774 bytes)
+and passed the completed-resume and offline inspection oracles. The 5 ms DAG
+SHA-256 was `1b59a12c8b185655e955d7de045efebda564e58504c5963900eecf70d4028486`.
+Both stores used the same Btrfs filesystem. SQLite's bounded layered run
+preserved its first producer receipt and object with one attempt before and
+after resume. PostgreSQL's layered bounded run exited 2 with no report and left
+the empty SQL destination and CAS unchanged. Both named checks passed with
+their original producer receipts. The maintained gates ran concurrently; no
+timing comparison was made.
+
+Local logs in `/tmp/opencode/r32-json.E6GDkW`:
+
+| Log | SHA-256 |
+| --- | --- |
+| `manifest.log` | `457cda91aca0d76e7b1230cbea1820e4993dec47ca5423d04dbff99c5a8d19ed` |
+| `layered-smoke.json` | `ff52877ec24f53cab934e58a26238e20097be52f454fd0057d077e4e7ac14375` |
+| `layered-smoke.log` | `698971be91d943eb0b26fb7c10adbe59081eeabc5f6b202f94ba9f7d4bd181ce` |
+| `sqlite-layered-resume.json` | `fe5274fd32542dd462d6b70b015de0c5094260e11da106e8f86ef8a917ab3940` |
+| `continuation.log` | `eeec1138b066a2267f53e673f54011bfb31a5dc655989d2d60b385af1116d779` |
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable

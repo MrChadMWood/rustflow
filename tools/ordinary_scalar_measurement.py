@@ -256,10 +256,10 @@ def postgres_storage(journey, fixture, sqlite_mount):
     return pg_mount
 
 
-def startup(journey, version):
+def startup(journey, version, pairs):
     python = journey.flow.with_name("python")
     samples = []
-    for pair in range(PAIRS):
+    for pair in range(pairs):
         raw, import_ns = command(
             python, ("-I", "-B", "-c", "from flow_sdk.local import task; print('ready')"),
             journey.root, journey.env, TIMEOUT, "Python SDK import",
@@ -318,7 +318,7 @@ def fixed_workload(body_ms, json_objects, width=1, *, trace_task_bodies=False):
 
 def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False,
             compare_worker_counts=False, trace_task_bodies=False, json_width=None,
-            measure_postgres_wal=False):
+            measure_postgres_wal=False, smoke=False):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
@@ -335,13 +335,17 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
     loads = {"before_setup": os.getloadavg()}
     require(not compare_worker_counts or json_objects, "worker comparison requires the JSON fan-out DAG")
     require(not trace_task_bodies or json_objects, "task body tracing requires --json-objects")
+    require(not smoke or json_objects and not compare_worker_counts,
+            "--smoke requires --json-objects with one worker per store")
     require(json_width is None or json_objects and 1 <= json_width <= 16,
             "JSON width requires --json-objects and 1–16 tasks per layer")
     worker_counts = (1, 2) if compare_worker_counts else (1,)
     width = json_width if json_width is not None else (2 if compare_worker_counts else 1)
+    pairs = 1 if smoke else PAIRS
+    body_durations = BODY_MS[:1] if smoke else BODY_MS
     workloads = {
         ms: fixed_workload(ms, json_objects, width, trace_task_bodies=trace_task_bodies)
-        for ms in BODY_MS
+        for ms in body_durations
     }
     samples = []
     with tempfile.TemporaryDirectory(prefix="scalar-", dir=parent) as tmp:
@@ -369,9 +373,9 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             require(journey.sql("postgres", "SHOW default_transaction_read_only").strip() == "off",
                     "PostgreSQL cluster default is read-only")
             loads["before_samples"] = os.getloadavg()
-            probes = startup(journey, runtime["distribution"])
-            for pair in range(PAIRS):
-                durations = BODY_MS if pair % 2 == 0 else BODY_MS[::-1]
+            probes = startup(journey, runtime["distribution"], pairs)
+            for pair in range(pairs):
+                durations = body_durations if pair % 2 == 0 else body_durations[::-1]
                 for duration in durations:
                     backends = ("sqlite", "postgres") if (pair + BODY_MS.index(duration)) % 2 == 0 else ("postgres", "sqlite")
                     for backend in backends:
@@ -386,7 +390,8 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == wheel_digest, "wheel changed during collection")
     return {
-        "scope": "local installed comparison; unflushed caches; no tail qualification",
+        "scope": ("local installed correctness smoke; clocks are diagnostic only" if smoke else
+                  "local installed comparison; unflushed caches; no tail qualification"),
         "artifact": identity, "runtime": runtime,
         "inputs_sha256": {name: file_sha(ROOT / name) for name in (
             "tools/ordinary_scalar_measurement.py", "tools/ordinary_object_workload.py",
@@ -417,14 +422,15 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             "trace_task_bodies": trace_task_bodies,
             "measure_postgres_wal": measure_postgres_wal,
             **({"worker_counts": worker_counts} if compare_worker_counts else {"workers": 1}),
-            "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
+            "pairs_per_duration": pairs, "body_ms_per_task": body_durations,
             "sqlite_format": sqlite_format,
             "dag_sha256": {ms: sha(plan[0]) for ms, plan in workloads.items()},
             "expected": workloads[BODY_MS[0]][2],
             **({"json_width": width, "graph_by_body_ms": {ms: plan[1] for ms, plan in workloads.items()}}
                if json_objects else {}),
         },
-        "startup_samples": probes, "samples": samples, "summary": summaries(samples, worker_counts),
+        "startup_samples": probes, "samples": samples,
+        **({} if smoke else {"summary": summaries(samples, worker_counts)}),
     }
 
 
@@ -441,6 +447,8 @@ def main():
                         help="with --json-objects, pair one and two workers on the same fan-out DAG")
     parser.add_argument("--json-width", type=int, metavar="TASKS_PER_LAYER",
                         help="override the default width of the three-layer JSON DAG (1–16)")
+    parser.add_argument("--smoke", action="store_true",
+                        help="with --json-objects, check one paired 5 ms sample without timing summaries")
     parser.add_argument("--trace-task-bodies", action="store_true",
                         help="with --json-objects, measure wall time around validated task body spans")
     parser.add_argument("--measure-postgres-wal", action="store_true",
@@ -450,7 +458,7 @@ def main():
         data = collect(
             args.wheel.resolve(), args.temp_parent.resolve(),
             wheel_sha256=args.wheel_sha256, source_commit=args.source_commit,
-            sqlite_format=args.sqlite_format, json_objects=args.json_objects,
+            sqlite_format=args.sqlite_format, json_objects=args.json_objects, smoke=args.smoke,
             compare_worker_counts=args.compare_worker_counts,
             trace_task_bodies=args.trace_task_bodies, json_width=args.json_width,
             measure_postgres_wal=args.measure_postgres_wal,
