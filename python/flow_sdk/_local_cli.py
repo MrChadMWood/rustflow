@@ -415,7 +415,7 @@ def main(argv=None):
             run = command
             run.epilog = (
                 "Runs with --postgres and --artifact-root support built-in JSON v1 task "
-                "objects without --max-attempts. With --placement, a task may opt in "
+                "objects. With --placement, a task may opt in "
                 "to one fixed-delay retry."
             )
             backend.add_argument(
@@ -433,7 +433,7 @@ def main(argv=None):
         )
         command.add_argument(
             "--max-attempts", type=int, choices=(1,),
-            help="stop after one attempt (unconfigured SQLite object plans with one worker)",
+            help="stop after one attempt (unconfigured local object plans with one worker)",
         )
         worker_selection = command.add_mutually_exclusive_group()
         worker_selection.add_argument("--workers", type=int, choices=(1, 2))

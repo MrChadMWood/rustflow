@@ -1355,7 +1355,9 @@ fn command() -> Result<u8> {
             }
             if ((plan.has_objects() || plan.has_named()) && artifact_root.is_none())
                 || (stop_after_attempt
-                    && (!(plan.has_objects() || plan.has_named()) || workers != 1 || pg_local_json))
+                    && (!(plan.has_objects() || plan.has_named())
+                        || workers != 1
+                        || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
                         || !plan.is_json_object_plan()

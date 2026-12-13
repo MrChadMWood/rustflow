@@ -358,7 +358,7 @@ class LocalPlanSDK(unittest.TestCase):
                     getattr(local, command)(
                         path, postgres=True, artifact_root=folder, placement=placement,
                     )
-                with self.assertRaisesRegex(ValueError, "without retries or --max-attempts"):
+                with self.assertRaisesRegex(ValueError, "no --max-attempts"):
                     getattr(local, command)(
                         path, postgres=True, artifact_root=folder, placement=placement, max_attempts=1,
                     )

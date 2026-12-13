@@ -98,7 +98,7 @@ _PLACED_OBJECT_SCOPE_ERROR = (
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
-    "without retries or --max-attempts on the unconfigured route; "
+    "without retries on the unconfigured route; "
     "placement permits only a fixed one-retry policy and no --max-attempts"
 )
 _LINKED_OBJECT_SCOPE_ERROR = (
@@ -1675,7 +1675,7 @@ def _execution_request(
                 plan["tasks"], json_only=postgres or repair_source is not None,
             )
         elif object_postgres and not named:
-            if max_attempts is not None or any(
+            if any(
                 entry.get("output_codec", {}).get("id", "json") != "json"
                 or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
@@ -2522,8 +2522,9 @@ def run(
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
     Unconfigured local Unix-socket PostgreSQL JSON runs do not support
-    retries or deadlines. ``max_attempts=1`` is available for a named graph
-    with two JSON slots and one or two scalar consumers, using one worker.
+    retries or deadlines. With one worker, ``max_attempts=1`` stops after one
+    attempt on a fresh JSON object graph or a stock named JSON graph. This
+    bound is per command and does not make an uncertain attempt retryable.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
@@ -3588,8 +3589,9 @@ def resume(
     under its new claim and records ``input_read`` failure before its body
     if those bytes are missing or corrupt.
     Trusted pickle replacement requires compatible Python and installed packages.
-    Unconfigured SQLite object plans and PostgreSQL named JSON graphs with one
-    worker may use ``max_attempts=1``.
+    Unconfigured SQLite object plans and local PostgreSQL JSON object or
+    stock named JSON plans with one worker may use ``max_attempts=1`` to
+    bound this resume command.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.

@@ -128,9 +128,15 @@ required accepted inputs before registering a worker, then dispatches only
 never-dispatched work. Held or unresolved attempts are not repeated. Both CLI
 and SDK inspection read the retained codec and reference without source, worker
 processes, or CAS bytes. PostgreSQL object execution does not admit retries,
-deadlines, attempt cuts, YAML, asset or extended routes, pickle/custom
+deadlines, asset or extended routes, pickle/custom
 decoding, rerun, linked resume, or database restore. It does not launch a shared
 provider or authorize cross-host access.
+
+For unconfigured local JSON `run` and `resume`, `--workers 1 --max-attempts 1`
+uses the existing per-command attempt budget. After the attempt completes, the
+runner reports the retained frontier without claiming another task. It does not
+change the retained plan, receipt protocol, or recovery rules. See the
+[operator commands](../../runbooks/postgres-preview.md#stop-and-resume-an-ordinary-json-graph).
 
 [Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
 uses the same tagged JSON plan and CAS with a complete placement file in place

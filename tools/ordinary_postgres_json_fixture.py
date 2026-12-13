@@ -96,16 +96,16 @@ def pre_endpoint_controls(journey, native, python, source, cas):
         storage = ["--postgres", "--artifact-root", cas]
         cli = [journey.flow, "run", source, *storage]
         for args, error in (
-            (cli + ["--max-attempts", "1"], "without retries or --max-attempts"),
+            (cli + ["--max-attempts", "1", "--workers", "2"], "requires output_codec with one worker"),
             ([journey.flow, "run", source, "--postgres"], "output_codec requires"),
             ([journey.flow, "resume", source, "--postgres"], "output_codec requires"),
-            ([journey.flow, "resume", source, *storage, "--max-attempts", "1"],
-             "without retries or --max-attempts"),
+            ([journey.flow, "resume", source, *storage, "--max-attempts", "1", "--workers", "2"],
+             "requires output_codec with one worker"),
             ([journey.flow, "rerun", source, *storage, "--task", "consumer", "--dry-run",
               "--task", "producer", "--repair-task", "consumer", "--repair-task", "producer",
               "--repair-source", source], "at most one repair task"),
             (cli + ["--placement", placement_file, "--max-attempts", "1"],
-             "without retries or --max-attempts"),
+             "no --max-attempts"),
         ):
             journey.command("SDK selector refusal", args, env=env, code=2, error=error)
         for label, options, error in (
@@ -143,7 +143,7 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             ("rerun-postgres", [*storage[1:], "--task", "consumer", "--task", "producer", "--dry-run",
                                 "--repair-task", "consumer", "--repair-task", "producer"],
              {"repair_source": SOURCE}, {}),
-            ("run", [*storage, "--max-attempts", "1"], {}, {}),
+            ("run", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("run", [*storage, "--max-attempts", "1"], {"placement": placement}, {}),
             ("run", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),
             ("run", storage, {}, {"output_codec": {
@@ -151,7 +151,7 @@ def pre_endpoint_controls(journey, native, python, source, cas):
             }}),
             ("run", storage, {}, {"retry": {"delay_ms": 1}}),
             ("run", storage, {}, {"deadline_at_ms": 1}),
-            ("resume", [*storage, "--max-attempts", "1"], {}, {}),
+            ("resume", [*storage, "--max-attempts", "1"], {}, {"retry": {"delay_ms": 1}}),
             ("resume", [*storage, "--max-attempts", "1"],
              {"placement": {**placement, "expected_revision": 1}}, {}),
             ("resume", storage, {}, {"output_codec": {"id": "pickle", "version": 1, "max_bytes": 64}}),

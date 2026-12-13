@@ -66,6 +66,26 @@ profile and its current expected revision.
 The continuation needs the original database and source; a future wake returns
 incomplete and can be resumed after the reported eligibility time.
 
+## Stop and resume an ordinary JSON graph
+
+For a fresh, unconfigured built-in JSON v1 graph, use an empty dedicated
+database, an existing private local CAS directory, and one worker:
+
+```sh
+flow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
+flow inspect --postgres
+flow resume dag.py --postgres --artifact-root /absolute/private/cas
+```
+
+An incomplete bounded run prints its report and exits 1. The SDK equivalents
+are `local.run` and `local.resume` with `postgres=True` and `artifact_root=...`;
+pass `max_attempts=1` to bound either command and catch `LocalRunIncomplete`
+to read its report. Resume uses the original source, database and required
+CAS bytes. It reuses accepted producer receipts and leaves uncertain attempts
+under the normal recovery hold. The bound applies to this command only; it
+does not cancel a dispatch or permit it to be repeated. Configured placement
+and pre-provisioned first launch do not accept this option.
+
 ## Pre-provision one ordinary JSON first run
 
 To move native schema creation ahead of a latency-sensitive launch, provision
