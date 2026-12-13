@@ -308,7 +308,6 @@ pub(crate) fn check(engine: &Path) {
     for consumer in [&a, &b] {
         fs::rename(&consumer.target, consumer.endpoint.join("offline-target")).unwrap();
     }
-    let native_before = ordered_restore::native_bytes(&native);
     let landing = &p1.materializations[0].artifact;
     let blob = cas.join(namespace).join(landing.local_blob_name().unwrap());
     let backup = workspace.join("independent-landing-backup");
@@ -320,6 +319,7 @@ pub(crate) fn check(engine: &Path) {
         deployment: &deployment,
     };
     repair.reject_deactivation();
+    let native_before = ordered_restore::native_bytes(&native);
     refused(
         repair.repair_landing(p1, &backup),
         "native task coordination or inspection failed",
@@ -607,7 +607,6 @@ pub(crate) fn check(engine: &Path) {
                 .output()
                 .unwrap()
         };
-        let native_before = ordered_restore::native_bytes(&native);
         let correction = &p3.materializations[0].artifact;
         let blob = cas
             .join(namespace)
@@ -615,6 +614,7 @@ pub(crate) fn check(engine: &Path) {
         fs::rename(&blob, &backup).unwrap();
         refused(copy(), "local recovery could not be confirmed");
         assert!(!target.exists());
+        let native_before = ordered_restore::native_bytes(&native);
         let repaired = json_reply(repair.repair_landing(p3, &backup));
         assert_eq!(repaired["artifact"], correction.to_value());
         assert_eq!(fs::read(&blob).unwrap(), CORRECTION_ROWS.as_bytes());
