@@ -1,9 +1,9 @@
-"""Browse the installed two-destination export and its sealed predecessor."""
+"""Browse the installed two-destination export, optionally with a sealed predecessor."""
 
+import argparse
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -53,15 +53,16 @@ def browse(browser, url, catalog, old, head):
 
         return page, show_run
 
-    old_page, show_old = start(old)
-    active = catalog / "catalog-v1.json"
-    staged = catalog.parent / "new-root.json"
-    shutil.copyfile(catalog / "generations" / head["generation"] / "root.json", staged)
-    os.replace(staged, active)
-    show_old()
     title = "Independent ordered deliveries"
-    expect(old_page.get_by_role("region", name=title)).to_have_count(0)
-    old_page.close()
+    if old is not None:
+        old_page, show_old = start(old)
+        active = catalog / "catalog-v1.json"
+        staged = catalog.parent / "new-root.json"
+        shutil.copyfile(catalog / "generations" / head["generation"] / "root.json", staged)
+        os.replace(staged, active)
+        show_old()
+        expect(old_page.get_by_role("region", name=title)).to_have_count(0)
+        old_page.close()
 
     new_page, show_new = start(head)
     point = show_new()["independent_delivery"]
@@ -99,24 +100,35 @@ def browse(browser, url, catalog, old, head):
     new_page.close()
 
 
-def main(catalog):
+def main(catalog, *, inactive_copy=False):
     assert __debug__, "browser assertions must be enabled"
     head = json.loads((catalog / "catalog-v1.json").read_bytes())
-    [old] = [path for path in (catalog / "generations").iterdir() if path.name != head["generation"]]
-    old = json.loads((old / "root.json").read_bytes())
+    predecessors = [path for path in (catalog / "generations").iterdir() if path.name != head["generation"]]
+    if inactive_copy:
+        assert not predecessors, "copy publication must contain only its own sealed generation"
+        old = None
+    else:
+        [predecessor] = predecessors
+        old = json.loads((predecessor / "root.json").read_bytes())
     with TemporaryDirectory() as directory:
         detached = Path(directory) / "catalog"
         shutil.copytree(catalog, detached)
-        shutil.copyfile(detached / "generations" / old["generation"] / "root.json",
-                        detached / "catalog-v1.json")
+        if old is not None:
+            shutil.copyfile(detached / "generations" / old["generation"] / "root.json",
+                            detached / "catalog-v1.json")
         with server(directory) as url, sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             try:
                 browse(browser, url, detached, old, head)
             finally:
                 browser.close()
-    print("GET-only independent delivery and pinned predecessor: PASS")
+    source = "from the inactive copy" if inactive_copy else "and pinned predecessor"
+    print(f"GET-only independent delivery {source}: PASS")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("catalog", type=Path)
+    parser.add_argument("--inactive-copy", action="store_true")
+    args = parser.parse_args()
+    main(args.catalog, inactive_copy=args.inactive_copy)

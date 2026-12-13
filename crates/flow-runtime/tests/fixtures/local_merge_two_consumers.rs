@@ -676,17 +676,19 @@ pub(crate) fn check(engine: &Path) {
             command
         };
         let native_before = ordered_restore::native_bytes(&catalog_db);
-        let old = json_reply(
-            catalog_command("export-sqlite", &catalog_db)
-                .output()
-                .unwrap(),
-        );
         let active = catalog.join("catalog-v1.json");
-        let old_bytes = fs::read(&active).unwrap();
-        let old_root = catalog.join(format!(
-            "generations/{}/root.json",
-            old["generation"].as_str().unwrap()
-        ));
+        let predecessor = if held_passive {
+            assert!(!active.exists());
+            None
+        } else {
+            let old = json_reply(
+                catalog_command("export-sqlite", &catalog_db)
+                    .output()
+                    .unwrap(),
+            );
+            let generation = old["generation"].as_str().unwrap().to_owned();
+            Some((generation, fs::read(&active).unwrap()))
+        };
         let selection = |consumer: &Consumer<'_>, id: &InvocationId| {
             json!({
                 "revision": id.revision, "task": id.task, "operation": consumer.intent[0].operation(),
@@ -717,11 +719,19 @@ pub(crate) fn check(engine: &Path) {
             export(&catalog_db, &missing),
             "INVALID_CATALOG_CAPTURE_WINDOW_PINS",
         );
-        assert_eq!(fs::read(&active).unwrap(), old_bytes);
+        assert_eq!(
+            fs::read(&active).ok().as_ref(),
+            predecessor.as_ref().map(|(_, bytes)| bytes)
+        );
         let published = json_reply(export(&catalog_db, &pins));
-        assert_ne!(published["generation"], old["generation"]);
         let head = fs::read(&active).unwrap();
-        assert_eq!(fs::read(old_root).unwrap(), old_bytes);
+        if let Some((generation, bytes)) = predecessor {
+            assert_ne!(published["generation"], generation);
+            assert_eq!(
+                fs::read(catalog.join(format!("generations/{generation}/root.json"))).unwrap(),
+                bytes
+            );
+        }
 
         let read_json =
             |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();

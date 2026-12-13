@@ -6,6 +6,11 @@ use flow_model::{
     protected_admission::MAX_WRITE_SCOPES,
 };
 
+enum CatalogReadCut {
+    Active,
+    AttachedReadOnly,
+}
+
 #[cfg(target_os = "linux")]
 mod capture_freshness;
 #[cfg(target_os = "linux")]
@@ -550,6 +555,29 @@ impl SqliteTaskStore {
         Vec<Option<CatalogInvocationEvidence>>,
         T,
     )> {
+        self.read_catalog_run_selection_at(
+            run,
+            assets,
+            batches,
+            invocations,
+            CatalogReadCut::Active,
+            read_extra,
+        )
+    }
+
+    fn read_catalog_run_selection_at<T>(
+        &self,
+        run: &str,
+        assets: &[String],
+        batches: &[String],
+        invocations: &[InvocationId],
+        cut: CatalogReadCut,
+        read_extra: impl FnOnce(&rusqlite::Transaction<'_>, &CatalogAcceptedRun) -> Result<T>,
+    ) -> Result<(
+        CatalogAcceptedRun,
+        Vec<Option<CatalogInvocationEvidence>>,
+        T,
+    )> {
         require(
             valid_key(run)
                 && assets.len() <= 4
@@ -575,7 +603,13 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         // First read fixes the snapshot and verifies the loaded deployment is
         // still current. Never use a separately read header as a cut.
-        require_active(&tx, &self.deployment)?;
+        match cut {
+            CatalogReadCut::Active => require_active(&tx, &self.deployment)?,
+            CatalogReadCut::AttachedReadOnly => {
+                require(tx.is_readonly(rusqlite::MAIN_DB)?)?;
+                consumption::require_consumption_snapshot(&tx, &self.deployment)?;
+            }
+        }
         let captured_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| CommandError::Format)?

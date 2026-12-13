@@ -484,7 +484,10 @@ def run(detached):
             )
             check(not list((root / "tmp").iterdir()), "native cross-run workspace survived cleanup")
             generation = "ordered-pass" if pass_catalog else "checked-successor" if managed_capture else None
-            predecessor = "independent_delivery" if independent else "capture_recency" if recency else None
+            predecessor = (
+                "independent_delivery" if independent and not held_static
+                else "capture_recency" if recency else None
+            )
             files = sealed_cross_run_members(catalog, managed_generation=generation, predecessor_detail=predecessor)
             removed = root.parent
 

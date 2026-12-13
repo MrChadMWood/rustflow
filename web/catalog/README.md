@@ -459,7 +459,8 @@ with `--two-ordered-held-passive-static` and use a fresh detached output path.
 It first verifies inactive copy and validation, then publishes from that copy
 with the original custody unavailable to the publisher. Missing hold evidence
 and crossed scope pins must preserve the serving head. Run the same browser
-check on the new detached generation.
+check with `--inactive-copy` on the new detached catalog. This variant serves
+only the generation published from the verified copy.
 
 Use the printed `local_merge_binding` executable, the built `orders_merge_operator`,
 the absolute `flow` from a wheel installed from the same cut, a fresh absolute

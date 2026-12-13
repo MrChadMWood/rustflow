@@ -161,8 +161,13 @@ impl SqliteTaskStore {
                 && confirmed.capture.as_request().cut == held.capture.as_request().cut
                 && confirmed.capture.as_request().target != held.capture.as_request().target,
         )?;
-        let (read, _, selected) =
-            self.read_catalog_run_selection(run, &[], &[], &[], |tx, read| {
+        let (read, _, selected) = self.read_catalog_run_selection_at(
+            run,
+            &[],
+            &[],
+            &[],
+            CatalogReadCut::AttachedReadOnly,
+            |tx, read| {
                 let (confirmation, confirmed_plan) =
                     self.read_catalog_consumption_plan_at(tx, confirmed)?;
                 let (unresolved, held_plan) = self.read_catalog_consumption_plan_at(tx, held)?;
@@ -217,7 +222,8 @@ impl SqliteTaskStore {
                     confirmed_reader: original.reader.clone(),
                     held_reader: held_input.reader.clone(),
                 })
-            })?;
+            },
+        )?;
         Ok((read, selected))
     }
 
