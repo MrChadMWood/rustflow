@@ -142,6 +142,80 @@ impl Fanout {
 }
 
 #[test]
+fn stock_named_graph_cannot_be_retrofitted_with_placement() {
+    use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
+
+    let scratch = Scratch::new("named-placement-boundary");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("named.sqlite"), NAMESPACE).unwrap();
+    let fanout = Fanout::new(CodecId::Json);
+    store
+        .submit_stock_named_dependencies(&fanout.producer, &fanout.contract, &fanout.dependencies())
+        .unwrap();
+
+    let worker = store.register_worker("named-worker").unwrap();
+    let tasks = [
+        &fanout.producer,
+        &fanout.consumers[0].0,
+        &fanout.consumers[1].0,
+    ];
+    let policy = PolicySnapshot {
+        tasks: tasks.iter().map(|task| task.id.task.clone()).collect(),
+        workers: BTreeMap::from([(
+            worker,
+            WorkerFacts {
+                slot: "named-worker".into(),
+                supported: tasks
+                    .iter()
+                    .map(|task| DefinitionRevision {
+                        task: task.id.task.clone(),
+                        revision: task.definition.clone(),
+                    })
+                    .collect(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    assert!(policy.encode_for_activation().is_ok());
+    assert!(matches!(
+        store.activate_placement(None, &policy),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(placement::head(&store.conn).unwrap(), None);
+
+    let binding = TaskPlacement {
+        task: fanout.producer.id.task.clone(),
+        capabilities: Default::default(),
+    }
+    .encode_for_submit()
+    .unwrap();
+    let error = store
+        .conn
+        .execute(
+            "UPDATE invocation SET placement = ?1 WHERE (run, revision, task) = (?2, ?3, ?4)",
+            params![
+                binding,
+                fanout.producer.id.run,
+                fanout.producer.id.revision,
+                fanout.producer.id.task
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(error, rusqlite::Error::SqliteFailure(error, _)
+            if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK));
+    assert!(
+        store
+            .verify_stock_named_dependencies(
+                &fanout.producer,
+                &fanout.contract,
+                &fanout.dependencies()
+            )
+            .is_ok()
+    );
+}
+
+#[test]
 fn exact_source_pin_verifies_only_repaired_selected_slot_and_preserves_parent() {
     let scratch = Scratch::new("named-rerun-source");
     let path = scratch.path().join("parent.sqlite");

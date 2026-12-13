@@ -31,6 +31,26 @@ LEFT_YAML = """\
 """
 SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
 
+SDK_PLACEMENT_REFUSAL = """\
+import json
+from pathlib import Path
+import sys
+from flow_sdk.local import run, resume
+
+action, source, db, cas, policy, *yaml = sys.argv[1:]
+try:
+    {"run": run, "resume": resume}[action](
+        source, db, artifact_root=cas,
+        placement=json.loads(Path(policy).read_bytes()),
+        yaml=yaml[0] if yaml else None,
+    )
+except ValueError as error:
+    if "named outputs require" not in str(error):
+        raise
+    sys.exit(2)
+raise AssertionError("SDK allowed placement on a stock named plan")
+"""
+
 def fanout_sources(*, mixed):
     implementation, decorated, manifest = authoring_sources(mixed=mixed)
     return implementation + LEFT, decorated + LEFT_DECORATOR + LEFT.lstrip(), manifest + LEFT_YAML
@@ -266,6 +286,31 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
             return None
         return json.loads(raw)
 
+    def refuse_placement(action):
+        policy = {
+            "groups": {"left": {"tasks": ["a_left"]}},
+            "group_routes": {"left": ["left"]},
+            "requires": {"a_left": ["decode"]},
+            "profiles": {
+                "online": {"exclude": {"tasks": ["a_left"]}},
+                "left": {"capabilities": ["decode"], "online": action == "resume"},
+            },
+        }
+        if action == "run":
+            policy["retain_offline"] = True
+        else:
+            policy["expected_revision"] = 1
+        config = root / "placement.json"
+        config.write_text(json.dumps(policy), encoding="utf-8")
+        before = db_snapshot(db, ignore_empty_wal=True) if db.exists() else None
+        invoke(f"refuse named placement {action}",
+               [flow, action, *authoring, *store, "--placement", config], code=2)
+        invoke(f"SDK refuses named placement {action}",
+               [python, "-I", "-c", SDK_PLACEMENT_REFUSAL, action,
+                source, db, cas, config, *([manifest] if yaml else [])], code=2)
+        after = db_snapshot(db, ignore_empty_wal=True) if db.exists() else None
+        require(after == before, "refused placement initialized or changed the named run")
+
     if mode == "fresh":
         tasks = invoke("uninterrupted two-worker fanout", [flow, "run", *authoring, *store,
                                                            "--workers", "2"])["tasks"]
@@ -275,6 +320,9 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
         check_effects(root, {"producer": 1, "a_left": 1, "consumer": 1})
         return
 
+    if mode == "ok" and not mixed:
+        refuse_placement("run")
+        check_effects(root, {})
     initial = invoke("producer-only run", [flow, "run", *authoring, *store, "--max-attempts", "1"], code=1)
     original_producer, = native(db)
     check_effects(root, {"producer": 1})
@@ -288,6 +336,10 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
     require(tasks["a_left"] == tasks["consumer"] == {"status": "pending"}, "consumer dispatched early")
     producer = tasks["producer"]
     require(original_producer[2:] == (1, 1, None), "producer lacks a complete bundle receipt")
+    if mode == "ok" and not mixed:
+        refuse_placement("resume")
+        require(native(db) == [original_producer], "refused placement changed producer receipt")
+        check_effects(root, {"producer": 1})
     (root / "mode").unlink()
     before = db_snapshot(db, ignore_empty_wal=True)
     inspect = [flow, "inspect", *db_args]

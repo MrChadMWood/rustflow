@@ -39,6 +39,11 @@ The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
 [Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
 Trusted pickle v1 handoff can also use placement on local SQLite.
+Stock named-output producers and slot-selecting consumers, including
+two-slot JSON fanout, use the
+[unconfigured named-output route](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+`run` and `resume` refuse placement for these plans. An existing named run
+cannot be switched to configured placement.
 
 - A route applies recursively to its group and names alternative slots. Tasks
   without a route may use any compatible slot. Conflicting inherited routes,

@@ -41,6 +41,15 @@ still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits, configured placement and shared storage are outside it.
 
+The stock SQLite named fanout cannot currently compose with ordinary
+placement. Its producer's `invocation.named_returns` constraint requires
+`placement IS NULL`; when a policy is installed, native admission requires
+an exact invocation placement binding. The sealed stock named graph also
+refuses generic policy activation. A configured route needs a versioned store
+contract that can atomically pin the named graph and placement bindings and
+validate both at replacement, claim and inspection. The existing passive
+named recovery route accepts only unconfigured history.
+
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
 In an explicitly opted-in native `flow` build, `asset exact-upstream` reads
