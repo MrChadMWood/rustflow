@@ -361,6 +361,31 @@ Local logs in `/tmp/opencode/r32-json.E6GDkW`:
 | `sqlite-layered-resume.json` | `fe5274fd32542dd462d6b70b015de0c5094260e11da106e8f86ef8a917ab3940` |
 | `continuation.log` | `eeec1138b066a2267f53e673f54011bfb31a5dc655989d2d60b385af1116d779` |
 
+### Recorded 12-task timing batch
+
+Driver `0011ea582618e5c5b6b85feb6e4d8ed25077f8ca` ran the command above
+without `--smoke` on the exact `64176d06` CPython 3.14.7 wheel. All 20
+samples verified first-attempt success, exact artifacts, unchanged
+receipts on completed resume, and source-free inspection. One worker ran
+each sample. The batch used SQLite format 88 WAL with `synchronous=FULL`
+and dedicated PostgreSQL 16.4 with synchronous commits, `fsync`, and
+`full_page_writes`. Both stores used the same persistent Btrfs filesystem.
+The maintained gate had finished; ordinary host load remained (one-minute
+load average 1.71 before sampling and 1.67 afterward).
+
+| Backend | Requested sleep per task | Fresh run median (range) | Completed resume median | Source-free inspect median |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 5 ms | 1.38 s (1.28–1.46) | 137 ms | 72 ms |
+| PostgreSQL | 5 ms | 2.46 s (2.35–2.52) | 150 ms | 82 ms |
+| SQLite | 150 ms | 3.33 s (3.26–3.37) | 126 ms | 71 ms |
+| PostgreSQL | 150 ms | 4.44 s (4.10–4.60) | 136 ms | 75 ms |
+
+Raw `observations.json` SHA-256:
+`dc41282e0f65137925c11556795f244871218162bbeecaec5b0ad7f79e6dc8a1`.
+There are five samples per backend and sleep duration, with normal,
+unflushed host caches. This batch times completed resume. The deliberate
+partial-stop checks above are separate correctness evidence.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable
