@@ -323,6 +323,10 @@ fn empty_control_input_pin() -> Result<String, Error> {
     input_bindings_digest(&BTreeMap::new()).map_err(|_| Error::Invariant)
 }
 
+#[cfg(all(
+    unix,
+    any(test, feature = "unix-control", feature = "remote-pg-startup")
+))]
 pub(super) fn validate_control_plan(
     tasks: &[PreviewSubmission<'_>],
     all_done: &[String],
