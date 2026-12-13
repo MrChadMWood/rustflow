@@ -120,6 +120,7 @@ CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revi
     WHERE state = 'ready' AND once_only AND gated_dispatch;
 
 -- Installed as one set after the invocation rows in the fresh preview transaction.
+-- The empty table on other graphs is not an unclaimed write capability.
 CREATE TABLE flow_native_v1.preview_all_done (
     run text COLLATE "C" NOT NULL CHECK (run = 'local-preview-v1'),
     revision text COLLATE "C" NOT NULL,
@@ -131,8 +132,26 @@ CREATE TABLE flow_native_v1.preview_all_done (
 CREATE FUNCTION flow_native_v1.protect_preview_all_done() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
 BEGIN
-    IF TG_OP <> 'INSERT' OR EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done) THEN
+    IF TG_OP <> 'INSERT'
+       OR pg_catalog.inet_client_addr() IS NOT NULL
+       OR pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NULL
+       OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
+                      WHERE oid = TG_RELID AND pg_catalog.pg_get_userbyid(relowner) = current_user)
+       OR EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done)
+    THEN
         RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'ordinary control pins are immutable';
+    END IF;
+    -- The bootstrap inserts the original incarnation in the same transaction.
+    -- Recovery rekeys existing history and cannot open another installation window.
+    IF NOT EXISTS (
+        SELECT 1 FROM flow_native_v1.local_preview_v1 p
+        JOIN flow_native_v1.deployment d USING (singleton, incarnation)
+        JOIN flow_native_v1.deployment_incarnation o ON o.id = d.incarnation
+        WHERE p.singleton AND NOT p.linked AND d.active
+          AND o.xmin = pg_catalog.pg_current_xact_id()::xid
+          AND NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id <> o.id)
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'ordinary control pins require fresh local preview installation';
     END IF;
     RETURN NULL;
 END;

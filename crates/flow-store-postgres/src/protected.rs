@@ -304,7 +304,7 @@ impl<'a> ClaimRequest<'a> {
         };
         let predecessors = if materialization {
             preview_materialization::claim_predecessors(tx, deployment, &invocation, &policy)?
-        } else if invocation.all_done {
+        } else if invocation.all_done.ok_or(Error::Invariant)? {
             local_preview::claim_control(tx, deployment, &invocation, &policy)?
         } else {
             predecessors::successful(tx, id, &invocation.predecessors)?

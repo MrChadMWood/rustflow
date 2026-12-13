@@ -825,6 +825,31 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None, inspect
         GRANT INSERT ON flow_native_v1.invocation TO {writer};
     """)
 
+    if not yaml and not damage:
+        # The ordinary writer may have a broad INSERT grant in other native
+        # fixtures. It still cannot claim an empty control-pin table, and
+        # the owner cannot add a pin after installation has committed.
+        reject_insert = """
+            DO $$
+            BEGIN
+                INSERT INTO flow_native_v1.preview_all_done
+                SELECT run, revision, task FROM flow_native_v1.invocation WHERE task = 'a_left';
+                RAISE EXCEPTION 'accepted a late control pin';
+            EXCEPTION WHEN SQLSTATE 'RF001' THEN
+                IF SQLERRM <> '{}' THEN RAISE; END IF;
+            END;
+            $$;
+        """
+        pg.sql(case.pg, f"""
+            {reject_insert.format('ordinary control pins require fresh local preview installation')}
+            GRANT INSERT ON flow_native_v1.preview_all_done TO {writer};
+            SET LOCAL ROLE {writer};
+            {reject_insert.format('ordinary control pins are immutable')}
+            RESET ROLE;
+            REVOKE INSERT ON flow_native_v1.preview_all_done FROM {writer};
+        """)
+        assert pg.sql(case.pg, "SELECT count(*) FROM flow_native_v1.preview_all_done").strip() == "0"
+
     def role_env(user):
         return case.env | {DSN: case.env[DSN].replace(" user=postgres ", f" user={user} ")}
 

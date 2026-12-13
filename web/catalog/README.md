@@ -1080,12 +1080,15 @@ incarnation passive named route remains separate.
 
 Grant `SELECT` on `flow_native_v1` relations `deployment`, `invocation`,
 `attempt`, `acceptance`, `worker`, `local_preview_v1`, `preview_object_plan`,
-`placement_head`, `placement_policy`, `outcome_outbox`, `ordinary_deferral`,
+`preview_all_done`, `placement_head`, `placement_policy`, `outcome_outbox`, `ordinary_deferral`,
 `declared_write`, `write_reservation`, `protected_key`, and `once_guard`
 to the separate SELECT-only login, in addition to database `CONNECT` and
 schema `USAGE`. Add `SELECT` on `source_capture` for the named route; the
 named receipt verifier checks that it does not carry capture evidence.
-Some relations are read to rule out ineligible routes.
+Some relations are read to rule out ineligible routes. In particular, the
+reader needs `SELECT` on `preview_all_done` even when it is empty: this
+ancestry projection proves required-success control edges and refuses
+tolerant joins.
 
 The v1 run-detail page optionally carries `ordinary_ancestry`, using the
 same `{deployment, root, nodes, edges}` projection as `ordinary-upstream`

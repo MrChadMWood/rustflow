@@ -622,7 +622,7 @@ struct LockedInvocation {
     ordinary: bool,
     deadline_at_ms: Option<i64>,
     checkpoint_v1: bool,
-    all_done: bool,
+    all_done: Option<bool>,
 }
 
 fn cap_lease(lease_until_ms: i64, cutoff: Option<i64>) -> i64 {
@@ -641,16 +641,25 @@ fn read_invocation(
     id: &InvocationId,
     lock: bool,
 ) -> Result<Option<LockedInvocation>, Error> {
+    // Claim reads the control pin with the locked invocation. Generic passive
+    // invocation lookups do not need access to the preview control relation.
+    let (control, lock_clause) = if lock {
+        (
+            "EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done j
+                     WHERE (j.run, j.revision, j.task) = (i.run, i.revision, i.task))",
+            " FOR UPDATE",
+        )
+    } else {
+        ("NULL::boolean", "")
+    };
     let row = tx.query_opt(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
                 NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only,
-                deadline_at_ms, checkpoint_v1, EXISTS (
-                    SELECT 1 FROM flow_native_v1.preview_all_done j
-                    WHERE (j.run, j.revision, j.task) = (i.run, i.revision, i.task))
-         FROM flow_native_v1.invocation i WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
+                deadline_at_ms, checkpoint_v1, {control}
+         FROM flow_native_v1.invocation i WHERE (run, revision, task) = ($1, $2, $3){lock_clause}"),
         &params(id),
     )?;
     row.map(|row| {

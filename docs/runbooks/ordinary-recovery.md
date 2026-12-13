@@ -331,6 +331,12 @@ The load keeps the original incarnation and remains inactive;
 `recovery-activate` refuses it. Neither the source nor the loaded copy can run
 more tasks through this passive workflow.
 
+For SELECT-only validation of configured, linked, or named PostgreSQL JSON
+copies, grant the reviewed login `CONNECT` to the copy, `USAGE` on
+`flow_native_v1`, and `SELECT` on the native tables. This includes the empty
+`preview_all_done` relation, which the validator reads to exclude tolerant
+control graphs. Validation needs no native write grants.
+
 ### Passive validation of linked PostgreSQL JSON
 
 This route covers an unconfigured built-in JSON linked target on a dedicated

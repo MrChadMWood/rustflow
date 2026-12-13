@@ -421,7 +421,8 @@ of a settled pair verifiable.
 The same command works for a configured stock JSON pair or fanout. Run it as
 the owner of the existing local CAS. On dedicated Unix-socket PostgreSQL, use
 a read-only role with `CONNECT` on the database, `USAGE` on `flow_native_v1`,
-and `SELECT` on its tables. The role must have no administrative privileges,
+and `SELECT` on its tables, including the empty `preview_all_done` control-pin
+table. The role must have no administrative privileges,
 role memberships, database `CREATE` or `TEMP`, schema `CREATE`, or native
 write grants. A database owner or writable role is refused for configured
 named slot repair even if its session defaults to read-only.

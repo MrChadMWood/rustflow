@@ -20,7 +20,7 @@ from preview_matrix import POSTGRES_IMAGE
 READER = "stopped_ancestry_reader"
 TABLES = (
     "deployment", "invocation", "attempt", "acceptance", "worker",
-    "local_preview_v1", "preview_object_plan", "placement_head", "placement_policy",
+    "local_preview_v1", "preview_object_plan", "preview_all_done", "placement_head", "placement_policy",
     "outcome_outbox", "ordinary_deferral", "declared_write", "write_reservation",
     "protected_key", "once_guard",
 )

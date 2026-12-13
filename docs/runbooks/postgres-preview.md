@@ -64,6 +64,16 @@ parents, and the run still reports incomplete if any task failed. This route
 excludes YAML, placement, artifacts, linked execution, ancestry projection
 and passive restore.
 
+The native store pins `all_done` during the schema owner's fresh local
+installation transaction. The `preview_all_done` relation is empty for other
+graphs; a worker with ordinary write grants cannot use that empty table to
+add a rule. Give inspection, ancestry, repair and recovery readers only the
+required `SELECT` grants, including `SELECT` on `preview_all_done` even when
+it is empty. Worker roles do not need write grants on this relation. The
+database owner remains trusted to administer the schema;
+changing native records or disabling its guards outside RustFlow bypasses
+these guarantees.
+
 After `flow run` has exited, leave PostgreSQL running. A fresh `flow inspect`
 reads retained state without the DAG source, starting any workers, or rerunning
 tasks. It returns `0` on a successful read even if a task failed. A second
