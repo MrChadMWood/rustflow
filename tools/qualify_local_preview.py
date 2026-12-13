@@ -204,6 +204,12 @@ NATIVE = (
                 databases=(("PREVIEW_JSON_PLACEMENT", "preview_json_placement"),),
                 test_args="--exact",
             ),
+            pg_test(
+                "named-local-and-versioned-acceptance",
+                "native_named_acceptance_postgres",
+                databases=(),
+                test_args="--test-threads=1",
+            ),
         ),
     ),
     (
@@ -412,6 +418,7 @@ JOURNEYS = (
                 (
                     "ordinary_postgres_artifact",
                     "ordinary_postgres_json",
+                    "ordinary_postgres_named_json",
                     "ordinary_postgres_placed_json_retry",
                     "ordinary_postgres_placed_json_renewal",
                     "ordinary_postgres_placed_json_recovery",

@@ -20,12 +20,24 @@ use flow_store_postgres::PostgresTasks;
 use postgres::{Client, Config, NoTls};
 use std::{
     cell::Cell,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 const WS: &str = "workspace:r128:aa23456789abcdef0123456789abcdef";
 const BUCKET: &str = "managed-bucket";
+fn fixture_socket_directory() -> PathBuf {
+    if let Some(path) = std::env::var_os("M402_ISOLATED_PG_SOCKET") {
+        return path.into();
+    }
+    let socket = std::env::var_os("RUSTFLOW_TEST_POSTGRES_SOCKET")
+        .expect("set a dedicated disposable PostgreSQL fixture socket");
+    Path::new(&socket)
+        .parent()
+        .expect("fixture socket must have a parent directory")
+        .to_owned()
+}
+
 fn connect(socket: &Path, db: &str) -> Client {
     Config::new()
         .host_path(socket)
@@ -100,9 +112,8 @@ fn stock_named_local_fence_and_metadata_replay() {
         os::unix::fs::DirBuilderExt,
     };
 
-    let socket = std::env::var_os("M402_ISOLATED_PG_SOCKET")
-        .expect("set to a dedicated disposable PG cluster's socket directory");
-    let socket = Path::new(&socket);
+    let socket_dir = fixture_socket_directory();
+    let socket = socket_dir.as_path();
     let db = format!("m402_named_local_{}", std::process::id());
     let mut cluster = connect(socket, "postgres");
     cluster
@@ -289,9 +300,8 @@ impl<F: Fn()> S3VersionReader for Reader<F> {
 #[test]
 #[ignore = "requires a dedicated disposable PostgreSQL cluster via M402_ISOLATED_PG_SOCKET"]
 fn native_named_acceptance_postgres() {
-    let socket = std::env::var_os("M402_ISOLATED_PG_SOCKET")
-        .expect("set to a dedicated disposable PG cluster's socket directory");
-    let socket = Path::new(&socket);
+    let socket_dir = fixture_socket_directory();
+    let socket = socket_dir.as_path();
     let mut cluster = connect(socket, "postgres");
     let db = format!("m402_named_source_{}", std::process::id());
     let copy_db = format!("m402_named_copy_{}", std::process::id());
@@ -552,9 +562,8 @@ fn native_named_acceptance_postgres() {
 #[ignore = "requires a dedicated disposable PostgreSQL cluster via M402_ISOLATED_PG_SOCKET"]
 fn native_named_pin_and_trigger_integrity_postgres() {
     use flow_store_postgres::Error;
-    let socket =
-        std::env::var_os("M402_ISOLATED_PG_SOCKET").expect("set disposable cluster socket");
-    let socket = Path::new(&socket);
+    let socket_dir = fixture_socket_directory();
+    let socket = socket_dir.as_path();
     let mut cluster = connect(socket, "postgres");
     let db = format!("m402_review_source_{}", std::process::id());
     cluster
