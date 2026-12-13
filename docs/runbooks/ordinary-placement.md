@@ -104,10 +104,13 @@ route and the other consumer a compatible offline route. The producer can
 accept both slots and the online sibling can finish while the offline consumer
 remains pending at epoch zero. Use the exact source (and YAML, if used), the
 original artifact root, and a replacement policy with the inspected
-`expected_revision` to start the pending consumer. At admission it resolves
-only its pinned slot from the original producer receipt. A missing or corrupt
-selected slot produces a terminal `input_read` failure before the body. Later
-replacement preserves that failure, the producer bundle, and the sibling's
+`expected_revision` to start the pending consumer. If its selected object is
+missing, [restore just that slot from an exact backup](ordinary-rerun.md#restore-one-named-output-slot)
+before replacement. Repair works with the source and placement file offline
+and leaves the consumer pending. At admission it resolves only its pinned slot
+from the original producer receipt. A missing or corrupt selected slot produces
+a terminal `input_read` failure before the body. Later repair and replacement
+preserve that failure, the producer bundle, and the sibling's
 receipt. The configured named graph supports
 [passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json)
 after all tasks succeed, or when one fanout consumer was cancelled before

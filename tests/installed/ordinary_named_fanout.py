@@ -57,6 +57,16 @@ except (ValueError, LocalCommandError) as error:
 print(json.dumps(report))
 """
 
+SDK_SLOT_RESTORE = """\
+import json
+import sys
+from flow_sdk.local import restore_artifact
+
+backup, cas, *storage = sys.argv[1:]
+backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
+print(json.dumps(restore_artifact("producer", backup, artifact_root=cas, slot="left", **backend)))
+"""
+
 def fanout_sources(*, mixed):
     implementation, decorated, manifest = authoring_sources(mixed=mixed)
     return implementation + LEFT, decorated + LEFT_DECORATOR + LEFT.lstrip(), manifest + LEFT_YAML
@@ -577,6 +587,74 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
             require(not absent.exists() and history(damaged) == before, "damaged history was changed or copied")
 
 
+def repair_placed_slot(root, flow, python, env, storage, cas, paths, outputs, backup, snapshot,
+                       *, sdk_first, writable_env=None):
+    artifact = outputs["left"]["artifact"]
+    selected = cas / artifact["workspace_id"] / ("blob-" + artifact["blob_digest"].removeprefix("sha256:"))
+    sibling = outputs["right"]["artifact"]
+    sibling_blob = cas / sibling["workspace_id"] / ("blob-" + sibling["blob_digest"].removeprefix("sha256:"))
+    exact = backup.read_bytes()
+    wrong = root / "wrong-digest.backup"
+    wrong.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+    crossed = root / "sibling.backup"
+    before = snapshot()
+    runner = Journey(root, None)
+
+    def cli(file=backup, slot="left", task="producer"):
+        selector = ["--slot", slot] if slot else []
+        return [flow, "artifact-restore", task, file, *storage, "--artifact-root", cas, *selector]
+
+    def refuse(label, args, selected_env=env):
+        require(not runner.command(label, args, cwd=root, env=selected_env, code=2),
+                f"{label} returned an acknowledgement")
+
+    sdk = [python, "-I", "-c", SDK_SLOT_RESTORE, backup, cas, *storage]
+    for path in paths:
+        path.rename(path.with_name(path.name + ".offline"))
+    try:
+        if selected.exists():
+            corrupt = (selected.stat().st_ino, selected.read_bytes())
+            refuse("occupied corrupt CAS object", cli())
+            require((selected.stat().st_ino, selected.read_bytes()) == corrupt,
+                    "restore modified the occupied object")
+            selected.unlink()
+        require(not sibling_blob.exists(), "fixture must keep the sibling object offline")
+        untouched = set(cas.rglob("*"))
+        refuse("no named slot", cli(slot=None))
+        refuse("unknown slot", cli(slot="unknown"))
+        refuse("non-producer task", cli(task="consumer"))
+        refuse("wrong bytes at exact length", cli(wrong))
+        refuse("sibling bytes for selected slot", cli(crossed))
+        refuse("selected bytes for sibling slot", cli(slot="right"))
+        if writable_env is not None:
+            require(json.loads(runner.command("writable role can inspect", [flow, "inspect", *storage],
+                                              cwd=root, env=writable_env))["tasks"]["producer"]["named_outputs"]
+                    == outputs, "writable role refusal fixture could not read the producer")
+            refuse("writable PostgreSQL reader", cli(), writable_env)
+        cas.chmod(0o755)
+        try:
+            refuse("unsafe CAS root", cli())
+        finally:
+            cas.chmod(0o700)
+        require(set(cas.rglob("*")) == untouched and snapshot() == before,
+                "refused repair modified CAS or SQL")
+
+        expected = {"version": 1, "task": "producer", "slot": "left", "object": outputs["left"]}
+        first, repeat = (sdk, cli()) if sdk_first else (cli(), sdk)
+        for args in (first, repeat):
+            baseline = selected.stat().st_ino if selected.exists() else None
+            result = runner.command("restore exact configured slot", args, cwd=root, env=env)
+            require(json.loads(result) == expected and selected.read_bytes() == exact,
+                    "repair did not return or install the pinned object")
+            require(baseline is None or selected.stat().st_ino == baseline,
+                    "repeat replaced the exact CAS object")
+        require(set(cas.rglob("*")) == untouched | {selected} and snapshot() == before,
+                "repair changed the sibling slot, placement, receipt or attempt history")
+    finally:
+        for path in paths:
+            path.with_name(path.name + ".offline").rename(path)
+
+
 def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
     root.mkdir()
     source, manifest, db, config, cas = (root / name for name in (
@@ -699,11 +777,25 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
     )
     sibling_bytes = sibling_blob.read_bytes()
     sibling_blob.unlink()
-    if damage:
-        blob.unlink()
-        if damage == "corrupt":
-            blob.write_bytes(b"true ")
-            blob.chmod(0o400)
+    backup = root / "left.backup"
+    backup.write_bytes(exact)
+    (root / "sibling.backup").write_bytes(sibling_bytes)
+    blob.unlink()
+    if damage == "corrupt":
+        blob.write_bytes(b"true ")
+        blob.chmod(0o400)
+
+    def repair():
+        repair_placed_slot(root, flow, python, env, ["--db", db], cas,
+                           [path for path in files if path != cas], named, backup,
+                           lambda: history(db), sdk_first=yaml)
+
+    if not damage:
+        repair()
+        require(invoke("inspect after pending slot repair", inspect) == initial
+                and invoke("discover after pending slot repair", discover) == pending,
+                "repair changed placement or dispatched pending work")
+        check_effects(root, {"producer": 1, "consumer": 1})
     final = execute("resume", replacement, sdk=not yaml, code=1 if damage else 0)
     require(final["placement_revision"] == 2
             and all(final["tasks"][task] == initial["tasks"][task]
@@ -721,9 +813,9 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
     require(attempt["attempt_epoch"] == 1 and attempt["placement_revision"] == 2
             and attempt["worker_slot"] == "reader", "consumer lacked exact replacement admission")
     if damage:
-        blob.unlink(missing_ok=True)
-        blob.write_bytes(exact)
-        blob.chmod(0o400)
+        repair()
+        require(invoke("inspect after terminal slot repair", inspect) == final,
+                "repair changed the terminal input_read failure")
         replay = execute("resume", replacement | {"expected_revision": 2}, code=1)
         require(replay["tasks"] == final["tasks"] and native(db) == settled,
                 "replacement requeued an accepted named failure")
@@ -940,7 +1032,7 @@ def main():
                 "placed named pair did not use its selected slot")
         check_placed_passive(pair, flow, python, env, pair / "run.sqlite", pair / "cas",
                             [pair / "tasks.py"], pair_policy, report, faults=False)
-    print(f"PASS installed SQLite Python/YAML named-slot fanout, cancellation, and passive recovery: {wheel}")
+    print(f"PASS installed SQLite Python/YAML named fanout, slot repair, cancellation, and passive recovery: {wheel}")
 
 
 if __name__ == "__main__":

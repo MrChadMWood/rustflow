@@ -1639,7 +1639,11 @@ fn restore_artifact(
     backend: &Backend,
     root: &Path,
 ) -> Result<u8> {
-    let view = backend.snapshot()?;
+    let view = if slot.is_some() {
+        backend.snapshot_for_slot_restore()?
+    } else {
+        backend.snapshot()?
+    };
     let state = view
         .tasks
         .into_iter()
@@ -1648,7 +1652,7 @@ fn restore_artifact(
     let report = match (slot, view.placement_revision, state) {
         (
             Some(slot),
-            None,
+            placement,
             Some(TaskState::StockNamedSucceeded {
                 bundle, contract, ..
             }),
@@ -1657,6 +1661,9 @@ fn restore_artifact(
             // contract (JSON-only on PostgreSQL). Repair opens only this slot.
             let artifact = bundle.proposal().slots().get(slot).ok_or(Error::Artifact)?;
             let codec = contract.slots().get(slot).ok_or(Error::Artifact)?;
+            if placement.is_some() && (view.link.is_some() || codec.id != CodecId::Json) {
+                return Err(Error::Artifact);
+            }
             restore_artifact_bytes(artifact, path, root, NAMESPACE, codec.max_bytes)?;
             serde_json::json!({
                 "version": 1,

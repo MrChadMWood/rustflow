@@ -236,8 +236,9 @@ slot. Placed named runs support stopped `inspect` and `discover-placement`.
 Once all tasks succeed, or one fanout consumer is cancelled before dispatch
 and the producer and independent sibling succeed, use
 [passive validation of the configured offline load](ordinary-recovery.md#passive-recovery-of-configured-named-json).
-The artifact repair, linked rerun, ancestry, and named-only rekey paths below
-remain for unconfigured runs.
+Use the same slot repair command below for configured named JSON, with the
+[read-only role and CAS owner requirements](ordinary-rerun.md#restore-one-named-output-slot).
+Linked rerun and named-only rekey remain for unconfigured runs.
 
 `inspect` needs only PostgreSQL and reports the retained references and codecs.
 Use `flow catalog ordinary-upstream --postgres CONSUMER ATTEMPT` for the

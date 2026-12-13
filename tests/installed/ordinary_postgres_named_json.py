@@ -9,13 +9,13 @@ import shutil
 import tempfile
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
-from ordinary_named_fanout import SDK_PLACEMENT, check_placed_named_cancel, fanout_sources
+from ordinary_named_fanout import SDK_PLACEMENT, check_placed_named_cancel, fanout_sources, repair_placed_slot
 from ordinary_linked_json import corrupt as corrupt_blob, stage_source
 from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retained_rows
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
-from postgres_preview import Journey
+from postgres_preview import DSN, Journey
 
 
 SDK = """\
@@ -800,11 +800,42 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None):
     sibling = blob("right")
     sibling_exact = sibling.read_bytes()
     sibling.unlink()  # The already-settled sibling is not an input to this claim.
-    if damage:
-        selected.unlink()
-        if damage == "corrupt":
-            selected.write_bytes(b"true ")
-            selected.chmod(0o400)
+    backup = case.cwd / "left.backup"
+    backup.write_bytes(exact)
+    (case.cwd / "sibling.backup").write_bytes(sibling_exact)
+    selected.unlink()
+    if damage == "corrupt":
+        selected.write_bytes(b"true ")
+        selected.chmod(0o400)
+
+    pg = case.journey
+    role = f"{case.pg}_repair"
+    writer = f"{role}_writer"
+    pg.sql(case.pg, f"""
+        CREATE ROLE {role} LOGIN;
+        CREATE ROLE {writer} LOGIN;
+        ALTER ROLE {role} SET default_transaction_read_only = on;
+        ALTER ROLE {writer} SET default_transaction_read_only = on;
+        REVOKE TEMPORARY ON DATABASE {case.pg} FROM PUBLIC;
+        GRANT CONNECT ON DATABASE {case.pg} TO {role}, {writer};
+        GRANT USAGE ON SCHEMA flow_native_v1 TO {role}, {writer};
+        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO {role}, {writer};
+        GRANT INSERT ON flow_native_v1.invocation TO {writer};
+    """)
+
+    def role_env(user):
+        return case.env | {DSN: case.env[DSN].replace(" user=postgres ", f" user={user} ")}
+
+    def repair():
+        repair_placed_slot(case.cwd, pg.flow, pg.flow.with_name("python"), role_env(role),
+                           ["--postgres"], case.cas, [path for path in paths if path != case.cas],
+                           outputs, backup, case.snapshot, sdk_first=yaml, writable_env=role_env(writer))
+
+    if not damage:
+        repair()
+        assert case.report("inspect", "--postgres") == initial
+        assert json.loads(case.cli("discover after pending slot repair", *discover)) == pending
+        check_effects(case.cwd, {"producer": 1, "consumer": 1})
     final = execute("resume", replacement, sdk=not yaml, code=1 if damage else 0)
     assert final["placement_revision"] == 2
     assert all(final["tasks"][task] == initial["tasks"][task] for task in ("producer", "consumer"))
@@ -830,9 +861,8 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None):
     execute("resume", replacement, code=2)
     assert case.snapshot() == completed
     if damage:
-        selected.unlink(missing_ok=True)
-        selected.write_bytes(exact)
-        selected.chmod(0o400)
+        repair()
+        assert case.report("inspect", "--postgres") == final
         replay = execute("resume", replacement | {"expected_revision": 2}, code=1)
         assert replay["tasks"] == final["tasks"] and case.receipts() == settled
         assert case.journey.sql(case.pg, admissions).splitlines() == rows
@@ -900,7 +930,7 @@ def main():
             ):
                 check_placed_fanout(NamedCase(journey, name, yaml=yaml, fanout=True),
                                     yaml=yaml, damage=damage)
-    print("PASS dedicated PostgreSQL named JSON, configured cancellation and passive recovery, and unconfigured linked recovery")
+    print("PASS dedicated PostgreSQL named JSON: slot repair, cancellation, passive recovery, and unconfigured linked recovery")
 
 
 if __name__ == "__main__":

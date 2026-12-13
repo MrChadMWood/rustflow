@@ -584,6 +584,14 @@ impl Backend {
     }
 
     pub(super) fn snapshot(&self) -> Result<PreviewInspection> {
+        self.read_snapshot(false)
+    }
+
+    pub(super) fn snapshot_for_slot_restore(&self) -> Result<PreviewInspection> {
+        self.read_snapshot(true)
+    }
+
+    fn read_snapshot(&self, slot_restore: bool) -> Result<PreviewInspection> {
         match self {
             Self::Sqlite(db) => {
                 let store = open_sqlite_read_only(db)?;
@@ -594,9 +602,22 @@ impl Backend {
                 })
             }
             Self::Postgres => {
-                let view = PostgresTasks::inspect_local_preview(
-                    &mut SocketEndpoint::from_env()?.connect(true)?,
-                )?;
+                let endpoint = SocketEndpoint::from_env()?;
+                let mut client = endpoint.connect(true)?;
+                let view = PostgresTasks::inspect_local_preview(&mut client)?;
+                // Configured named repair needs a SQL reader even though the
+                // operator owns and writes the local CAS.
+                if slot_restore
+                    && view.placement_revision.is_some()
+                    && !crate::private_postgres_reader::is_read_only_role(
+                        &mut client,
+                        endpoint.0.get_user().ok_or(Error::Postgres)?,
+                        endpoint.0.get_dbname().ok_or(Error::Postgres)?,
+                    )
+                    .map_err(|_| Error::Postgres)?
+                {
+                    return Err(Error::Postgres);
+                }
                 Ok(PreviewInspection {
                     tasks: view.tasks,
                     link: view.link,
