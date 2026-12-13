@@ -395,3 +395,34 @@ inspection checks passed again. Fresh run medians were 419 ms and 1,361 ms
 1,915 ms at 150 ms per task. Keep the runs separate: host load differed and
 neither run flushed caches. Reproduction JSON SHA-256:
 `cbabb4c4904268e582b4a5f17f6604b40091d1bcbb685685707d39516df04b3b`.
+
+## Maintained format-87 run: 48 managed-JSON tasks
+
+The exact `044b7025` CPython 3.14.7 wheel ran with `--json-objects
+--compare-worker-counts --json-width 16 --measure-postgres-wal`. Both
+backends used synchronous commits: SQLite WAL with `synchronous=FULL`, and
+dedicated PostgreSQL 16.4 with `fsync`, `synchronous_commit`, and
+`full_page_writes` enabled. SQLite and the PostgreSQL persistent volume
+were on the same Btrfs filesystem. Each of the 40 fresh runs verified
+48 first-attempt successes, exact objects, and unchanged receipts and
+reports after completed resume and source-free inspection.
+
+Median elapsed times from five runs per condition:
+
+| Backend | Workers | Body sleep | Fresh run | Completed resume | Source-free inspect |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 1 | 5 ms | 5.36 s | 192 ms | 75 ms |
+| SQLite | 2 | 5 ms | 3.03 s | 202 ms | 71 ms |
+| SQLite | 1 | 150 ms | 13.12 s | 199 ms | 70 ms |
+| SQLite | 2 | 150 ms | 7.14 s | 185 ms | 70 ms |
+| PostgreSQL | 1 | 5 ms | 6.86 s | 205 ms | 81 ms |
+| PostgreSQL | 2 | 5 ms | 3.94 s | 228 ms | 80 ms |
+| PostgreSQL | 1 | 150 ms | 15.06 s | 205 ms | 72 ms |
+| PostgreSQL | 2 | 150 ms | 8.09 s | 211 ms | 84 ms |
+
+PostgreSQL cluster WAL position did not advance in 17 of 20
+completed-resume intervals and 19 of 20 source-free inspect intervals.
+Nonzero advances were 128, 6,560, and 120,720 bytes on resume and 408 bytes
+on inspect. These cluster probes cannot attribute writes. The measurements
+describe this local fixture with unflushed caches; they do not qualify
+distributed operation or latency tails.
