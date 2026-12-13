@@ -231,7 +231,9 @@ def main(argv=None):
     )
     publish_managed.add_argument("profile", metavar="PROFILE", help="absolute owner-private history profile")
     publish_managed.add_argument("request", metavar="REQUEST", help="absolute owner-private generation request")
-    publish_managed.add_argument("--capture-pins", metavar="PROFILE", help="exact checked cross-run delivery pins")
+    managed_selection = publish_managed.add_mutually_exclusive_group()
+    managed_selection.add_argument("--capture-pins", metavar="PROFILE", help="exact checked cross-run delivery pins")
+    managed_selection.add_argument("--attested-capture-pins", metavar="PROFILE", help="exact original attested capture and evaluation pins")
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
@@ -1081,6 +1083,8 @@ def main(argv=None):
             args = ["__catalog_publish_managed", options.profile, options.request]
             if options.capture_pins is not None:
                 args.extend(("--capture-pins", options.capture_pins))
+            if options.attested_capture_pins is not None:
+                args.extend(("--attested-capture-pins", options.attested_capture_pins))
             request = args, None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [

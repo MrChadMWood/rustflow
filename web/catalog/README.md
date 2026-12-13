@@ -1538,6 +1538,27 @@ M5 task.
 
 ## Focused checks
 
+- [Original owner-attested capture](../../docs/runbooks/local-preview.md#publish-the-original-attested-assessment-for-stopped-catalog-inspection):
+  the managed SQLite exporter seals one original receipt and the existing passive
+  event-time report as `attested_capture.event_time`, alongside the separate
+  `attested_capture.acceptance_clock.accepted_ms` sample. The ordinary v1 run
+  detail binds it to the one original attempt, deployment and ACKed batch.
+  The browser checks the pinned assessment against the sealed time bounds
+  without using the browser clock or reopening the owner holds. Exercise the
+  exact wheel and then browse the detached files:
+
+  ```sh
+  "$WHEEL_PYTHON" -B tests/installed/incremental_capture.py "$WHEEL" \
+    --attested-catalog-output "$PRIVATE_DIR/catalog"
+  "$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
+    --attested-catalog "$PRIVATE_DIR/catalog"
+  ```
+
+  The installed test verifies publication after a later empty poll with the
+  original source files and landing CAS offline. Crossed evidence, caller
+  reports and missing or corrupt holds leave the published head unchanged.
+  Only sealed files leave the temporary installed fixture; Chromium inspects
+  the selected run via GET after the native workspace is gone.
 - [Installed exact-consumption inspection](installed-consumption-fixture.md)
   checks the separately installed native exporter and matching static files,
   with a stock-wheel refusal control and no native source on the HTTP side.

@@ -470,6 +470,56 @@ function captureRecency(v, batch) {
         && v.status === (at < accepted ? "unknown" : at < deadline ? "fresh" : "stale");
 }
 
+function attestedCapture(point, run, root) {
+    if (!shape(point, "event_time", "acceptance_clock")
+        || !shape(point.acceptance_clock, "accepted_ms")
+        || !positiveI64(point.acceptance_clock.accepted_ms)
+        || run.id !== "local-preview-inbox-capture-v1"
+        || root.native?.cut_kind !== "selected-native-sha256"
+        || root.archives.length !== 1 || root.observation !== null
+        || root.indexes.asset.length || root.indexes.observed.length
+        || root.indexes.run.length !== 1
+        || root.indexes.run[0].first !== run.id || root.indexes.run[0].last !== run.id
+        || run.source_url !== null || run.lineage !== null) return false;
+    const report = point.event_time;
+    const second = value => uint(value) && value <= 253402300799;
+    if (!shape(report, "version", "basis", "evaluated_at", "evidence", "freshness")
+        || report.version !== 1 || report.basis !== "owner_attested_event_time_prefix"
+        || !second(report.evaluated_at)) return false;
+    const {evidence: e, freshness: f, evaluated_at: evaluatedAt} = report;
+    if (!shape(e, "source", "revision", "schema", "window", "cursor", "materialization",
+        "result", "receipt", "closure_commitment")
+        || e.source !== "timestamped-sample-orders-v1" || e.revision !== "1"
+        || ![e.schema, e.window, e.cursor, e.closure_commitment].every(digest)
+        || !contentRef(e.materialization, "materialization") || !contentRef(e.result, "result")
+        || !shape(e.receipt, "completion")) return false;
+    const c = e.receipt.completion;
+    if (!shape(c, "fence", "commit", "status", "outcome") || c.status !== "Succeeded"
+        || !digest(c.outcome)
+        || !shape(c.fence, "deployment", "invocation", "worker_incarnation", "attempt", "epoch")) return false;
+    const {deployment, invocation, attempt, epoch, worker_incarnation: worker} = c.fence;
+    if (!shape(deployment, "namespace", "incarnation")
+        || deployment.namespace !== root.native.workspace || deployment.incarnation !== root.native.incarnation
+        || !invocationId(invocation) || invocation.run !== run.id || invocation.task !== "poll-attested"
+        || !digest(invocation.revision) || c.commit !== `${run.id}:${invocation.revision}`
+        || !nativeKey(attempt) || !nativeKey(worker) || !uint(epoch) || !epoch
+        || run.attempts?.length !== 1 || run.attempts[0].id !== attempt
+        || run.attempts[0].status !== "accepted success (task poll-attested)") return false;
+    if (!shape(f, "assessment", "snapshot_sha256", "attestation_sha256", "policy_sha256",
+        "observed_at", "complete_before", "required_before", "expires_at")
+        || ![f.snapshot_sha256, f.attestation_sha256, f.policy_sha256].every(digest)
+        || ![f.observed_at, f.complete_before, f.required_before, f.expires_at].every(second)
+        || f.complete_before > f.observed_at || f.required_before >= f.expires_at) return false;
+    const a = f.assessment;
+    if (evaluatedAt < f.observed_at || f.observed_at >= f.expires_at) {
+        return shape(a, "status", "reason") && a.status === "UNKNOWN"
+            && a.reason === "OBSERVATION_OUTSIDE_EVALUATION_WINDOW";
+    }
+    const reaches = f.complete_before >= f.required_before;
+    return shape(a, "status", "reaches_horizon") && a.reaches_horizon === reaches
+        && a.status === (evaluatedAt >= f.expires_at ? "EXPIRED" : reaches ? "FRESH" : "SHORT");
+}
+
 function captureCheck(c, confirmation) {
     return shape(c, "scope_digest", "subject_commit", "subject", "evaluator", "evaluation_commit",
         "contract", "verdict", "outcome_digest", "report_digest", "scope_check_pin")
@@ -737,6 +787,7 @@ export async function openCatalog() {
             const hasOrderedPass = runField("ordered_pass");
             const hasPackedHistory = runField("packed_history");
             const hasOrdinaryAncestry = runField("ordinary_ancestry");
+            const hasAttestedCapture = runField("attested_capture");
             const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
                 && Object.hasOwn(v, "supplied_inputs");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
@@ -750,6 +801,7 @@ export async function openCatalog() {
             if (hasOrderedPass) fields.push("ordered_pass");
             if (hasPackedHistory) fields.push("packed_history");
             if (hasOrdinaryAncestry) fields.push("ordinary_ancestry");
+            if (hasAttestedCapture) fields.push("attested_capture");
             const pairedObservation = kind === "observed" && Array.isArray(root.observation);
             if (pairedObservation) fields.push("observation_source");
             if (hasSuppliedInputs) fields.push("supplied_inputs");
@@ -795,6 +847,8 @@ export async function openCatalog() {
                 && orderedPass(v.ordered_pass, v.consumption_evidence, id, root), "Invalid ordered PASS detail");
             if (hasIndependentDelivery) check(fields.length === 7
                 && await independentDelivery(v.independent_delivery, id, root), "Invalid independent delivery detail");
+            if (hasAttestedCapture) check(fields.length === 7 && attestedCapture(v.attested_capture, v, root),
+                "Invalid attested capture detail");
             return v;
         },
     });

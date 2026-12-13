@@ -938,6 +938,49 @@ no post-accept attachment or hold release.
 The regular `--at-ms`/`--max-age-ms` query remains available for acceptance
 recency. This is a manual first-window route for this bounded source.
 
+##### Publish the original attested assessment for stopped catalog inspection
+
+Use the active capture deployment and its original immutable holds to export.
+Enroll its `native.sqlite` in a [managed local history scope](#export-retained-sqlite-history).
+Archive the first attested acceptance on its own, before accepting later polls:
+
+```sh
+flow history export-next "$history_profile" --limit 1 --run local-preview-inbox-capture-v1
+```
+
+Use that acknowledged manifest's `batch_id` as the single `batches` entry in
+the managed request. Set `run` to `local-preview-inbox-capture-v1` and `assets`
+to `[]`, supply a new `generation` and the normal `expected` predecessor pin
+(or `null` for the first publication). The selected ACK batch must contain
+only the original acceptance.
+
+Create an absolute owner-private pins file containing exactly `source`
+(`"timestamped-sample-orders-v1"`), integer `revision` (`1`), `commit`,
+`materialization`, and integer `evaluated_at` (the policy's Unix second).
+Use the commit and materialization from the original poll receipt:
+
+```sh
+flow catalog publish-managed "$history_profile" "$generation_request" \
+  --attested-capture-pins "$capture_pins"
+```
+
+Publication reopens the accepted receipt and verifies the original retained
+snapshot, attestation and policy with the same proof as `flow capture
+freshness`. The original input files and landing CAS may be offline at export.
+Crossed pins or missing or corrupt retained holds refuse a new publication
+without changing the served head. An already completed publication can
+acknowledge its exact retained request without reassessing the holds.
+
+Serve the published files on static HTTP and open the capture run under
+**Runs**. The browser needs no database, source, holds, CAS, or RustFlow
+process. It shows the original landing and receipt, the owner's observation
+and exclusive prefix bound, and the assessment at the policy-pinned second.
+The original native acceptance clock sample appears separately; recency is
+not evaluated in this view. There are no actual-read, version-check,
+consumption, or activation claims. Managed publication uses the active
+deployment; the passive copy below continues to support `flow capture
+freshness` under the original incarnation.
+
 ##### Copy the attested capture for stopped inspection
 
 The first attested landing and any settled completed-empty successors of that

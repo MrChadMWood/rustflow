@@ -5,7 +5,9 @@ use crate::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
     CatalogSuppliedInputSelection, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, TransactionBehavior,
-    outbox::load_batch, require,
+    capture_event_time::{self, CatalogAttestedCaptureSelection},
+    outbox::load_batch,
+    require,
 };
 use flow_model::{
     identity::is_event_id,
@@ -256,6 +258,7 @@ type Publication = std::result::Result<ObjectPin, CatalogPublicationError>;
 pub(super) enum Boundary {
     Captured,
     Intent,
+    ResumedIntent,
     Renaming,
     Renamed,
     Synced,
@@ -429,6 +432,47 @@ impl ScopeGuard {
         )
     }
 
+    /// Seal one owner-attested original and its singleton ACKed batch, with
+    /// no delivery, backlog, evaluation commit, or other capture selected.
+    pub fn publish_attested_capture_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        profile_digest: &str,
+        selection: &CatalogAttestedCaptureSelection,
+        render: impl FnOnce(CatalogAcceptedRun, Value, &[Vec<u8>]) -> Result<CatalogCandidate>,
+    ) -> Publication {
+        let [batch] = request.batches.as_slice() else {
+            return Err(CommandError::Format.into());
+        };
+        require(
+            self.opened.format == SidecarFormat::Managed
+                && request.run == capture_event_time::RUN
+                && request.checked_capture_profile.is_none()
+                && request.assets.is_empty()
+                && request.observation.is_none()
+                && request.packed_layout.is_none()
+                && request.supplied_inputs.is_none(),
+        )?;
+        let request = CatalogRequest {
+            checked_capture_profile: Some(profile_digest.into()),
+            ..request.clone()
+        };
+        self.catalog_with(
+            &request,
+            |reader| reader.read_attested_capture_catalog(selection, batch),
+            render,
+            |boundary| {
+                if boundary == Boundary::ResumedIntent {
+                    // A retained intent can still become visible. Reopen the
+                    // original holds before granting a resumed head switch.
+                    self.open_active_native(true)?
+                        .read_attested_capture_catalog(selection, batch)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     fn catalog_with<T>(
         &self,
         request: &CatalogRequest,
@@ -529,6 +573,8 @@ impl ScopeGuard {
         self.opened.control.sync_all().map_err(io_error)?;
         if new_intent {
             boundary(Boundary::Intent)?;
+        } else if !complete && !head_matches(dst, Some(&candidate.root))? {
+            boundary(Boundary::ResumedIntent)?;
         }
 
         let batches = request

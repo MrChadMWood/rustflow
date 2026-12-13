@@ -42,17 +42,7 @@ pub(super) fn read_capture_recency_at(
 ) -> Result<CaptureRecency> {
     let CaptureRecencyPolicy { at_ms, max_age_ms } = policy;
     require(at_ms >= 0 && max_age_ms > 0)?;
-    let accepted_ms: i64 = tx
-        .query_row(
-            "SELECT accepted_ms FROM capture_landing_clock WHERE commit_id = ?1",
-            [&receipt.completion.commit],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(CommandError::Format)?;
-    if accepted_ms <= 0 {
-        return Err(CommandError::Format);
-    }
+    let accepted_ms = capture_accepted_ms_at(tx, receipt)?;
     let fresh_until_ms = accepted_ms
         .checked_add(max_age_ms)
         .ok_or(Rejection::Invalid)?;
@@ -70,6 +60,24 @@ pub(super) fn read_capture_recency_at(
         fresh_until_ms,
         status,
     })
+}
+
+pub(in crate::native_task) fn capture_accepted_ms_at(
+    conn: &rusqlite::Connection,
+    receipt: &Receipt,
+) -> Result<i64> {
+    let accepted_ms: i64 = conn
+        .query_row(
+            "SELECT accepted_ms FROM capture_landing_clock WHERE commit_id = ?1",
+            [&receipt.completion.commit],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    if accepted_ms <= 0 {
+        return Err(CommandError::Format);
+    }
+    Ok(accepted_ms)
 }
 
 impl SqliteTaskStore {

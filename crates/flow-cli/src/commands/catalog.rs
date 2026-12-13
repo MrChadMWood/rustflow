@@ -381,6 +381,7 @@ pub(crate) struct Details {
     capture_lineage: Option<Value>,
     supplied_inputs: Option<CatalogSuppliedInputs>,
     ordinary_ancestry: Option<OrdinaryAncestry>,
+    attested_capture: Option<Value>,
 }
 
 #[cfg(target_os = "linux")]
@@ -586,6 +587,12 @@ fn project_with_invocations(
     if let Some(point) = details.capture_lineage {
         run_detail["capture_lineage"] = point;
     }
+    let exact_attested_capture = details.attested_capture.is_some();
+    if let Some(point) = details.attested_capture {
+        run_detail["status"] =
+            json!("One original attested acceptance; overall run state not evaluated");
+        run_detail["attested_capture"] = point;
+    }
     let exact_ancestry = details.ordinary_ancestry.is_some();
     if let Some(ancestry) = details.ordinary_ancestry {
         run_detail["ordinary_ancestry"] =
@@ -680,6 +687,8 @@ fn project_with_invocations(
             "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
         } else if exact_capture_window {
             "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."
+        } else if exact_attested_capture {
+            "Original attested source prefix at the pinned evaluation second. No actual reads, version checks, consumption or general lineage evaluated."
         } else if independent_delivery {
             "One exact accepted source input and two independently scoped ordered deliveries. Independent destination finality, backlog, checks and general lineage not evaluated."
         } else if supplied_inputs.is_some() {
@@ -706,6 +715,7 @@ fn project_with_invocations(
         scope = if exact_check
             || exact_consumption
             || exact_capture_window
+            || exact_attested_capture
             || exact_ancestry
             || independent_delivery
         {

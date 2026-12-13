@@ -130,6 +130,7 @@ def export_capture_history(capture, deployment, commits):
     require(set(archive.iterdir()) == files, "an empty cycle changed the archive")
     verify_pin(exported["manifest"])
     verify_pin(manifest["parquet"])
+    return config, history, manifest
 
 
 class Capture:
@@ -708,7 +709,7 @@ def typed_capture_journey(root, flow, env):
     capture.event_time(empty, accepted_ms // 1000, materialization=first_batch["materializations"][0], code=2)
 
 
-def event_time_journey(root, flow, env):
+def event_time_journey(root, flow, env, catalog_output=None):
     root = root / "owner-event-time"
     root.mkdir(mode=0o700)
     capture = Capture(root, flow, env, "timestamped-capture", TIMESTAMPED_SOURCE)
@@ -846,12 +847,19 @@ def event_time_journey(root, flow, env):
         "status": "UNKNOWN", "reason": "NO_ACCEPTED_SOURCE_ATTESTATION",
     } and ordinary.snapshot() == ordinary_state, "proof was attached after ordinary acceptance")
 
+    if catalog_output is not None:
+        profile, history, original_batch = export_capture_history(capture, deployment, (commit,))
     # A later empty poll does not supply testimony or change the original cut.
     later = capture.invoke("record", TIMESTAMPED_SOURCE, *record_options(
         1, "--empty", cursor=digest(b"next"), window=digest(b"later"), schema=evidence["schema"]
     ))
     capture.event_time(later, evaluated_at, materialization=evidence["materialization"], code=2)
-    export_capture_history(capture, deployment, (commit, later["commit"]))
+    if catalog_output is None:
+        export_capture_history(capture, deployment, (commit, later["commit"]))
+    else:
+        exported = history("export-next", "--limit", "1", "--run", CAPTURE_RUN)
+        later_batch = json.loads((root / "history-archive" / exported["manifest"]["path"]).read_bytes())
+        require(later_batch["member_ids"] == [later["commit"]], "wrong later archive selection")
     require(capture.event_time(accepted, evaluated_at) == report, "archive ACK changed the source proof")
     retained = capture.snapshot()
     for path in (snapshot, prefix, policy_file):
@@ -867,7 +875,101 @@ def event_time_journey(root, flow, env):
         parked.rename(hold)
     require(capture.event_time(accepted, evaluated_at) == report, "original holds changed")
     require(capture.snapshot() == retained, "stopped queries or replay changed native history")
+    if catalog_output is not None:
+        sealed = attested_catalog(capture, report, recency, profile, original_batch, later_batch)
     restore_event_time(capture, deployment, accepted, report, canonical([row]))
+    if catalog_output is not None:
+        catalog_output.mkdir(mode=0o700)
+        for name in sealed:
+            target = catalog_output / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / "history-destination" / name, target)
+
+
+def attested_catalog(capture, report, recency, profile, original_batch, later_batch):
+    root = capture.root
+    evidence = report["evidence"]
+    receipt = evidence["receipt"]["completion"]
+    pins = {
+        "source": evidence["source"], "revision": int(evidence["revision"]),
+        "commit": receipt["commit"], "materialization": evidence["materialization"],
+        "evaluated_at": report["evaluated_at"],
+    }
+    selection = {
+        "generation": "original-attested", "expected": None, "run": CAPTURE_RUN,
+        "assets": [], "batches": [original_batch["batch_id"]],
+    }
+    request, pin_file = root / "request.json", root / "capture-pins.json"
+    for path in (request, pin_file):
+        path.touch(mode=0o600, exist_ok=False)
+    destination = root / "history-destination"
+    head = destination / "catalog-v1.json"
+    retained = capture.snapshot()
+
+    def publish(selection, pins, code=0):
+        request.write_bytes(canonical(selection))
+        pin_file.write_bytes(canonical(pins))
+        result = command(
+            "attested capture catalog",
+            [capture.flow, "catalog", "publish-managed", profile, request, "--attested-capture-pins", pin_file],
+            root, capture.env, code=code,
+        )
+        if code:
+            require(not result, "refused export emitted a receipt")
+            return None
+        return json.loads(result)["root"]
+
+    pin = publish(selection, pins)
+    original = head.read_bytes()
+    require(digest(original) == pin["sha256"], "wrong managed root")
+    require(publish(selection, pins) == pin and head.read_bytes() == original, "exact replay changed head")
+    view = json.loads(original)
+    [index] = view["indexes"]["run"]
+    [row] = json.loads((destination / index["ref"]["path"]).read_bytes())["data"]
+    detail = json.loads((destination / row["detail"]["path"]).read_bytes())["data"]
+    require(detail["attested_capture"] == {
+        "event_time": report, "acceptance_clock": {"accepted_ms": recency["accepted_ms"]},
+    }, "catalog did not preserve exact passive evidence")
+    require(detail["attempts"] == [{
+        "id": receipt["fence"]["attempt"], "status": "accepted success (task poll-attested)",
+    }], "catalog projected later or unrelated attempts")
+
+    def refuse(generation, *, selection_changes=None, pins_changes=None):
+        publish(
+            {**selection, "expected": pin, "generation": generation, **(selection_changes or {})},
+            {**pins, **(pins_changes or {})},
+            code=2,
+        )
+        require(head.read_bytes() == original, "refused selection changed served head")
+        require(not (destination / "generations" / generation).exists(), "refusal staged a generation")
+
+    refuse("crossed-source", pins_changes={"source": SOURCE})
+    refuse("crossed-commit", pins_changes={"commit": later_batch["member_ids"][0]})
+    refuse("crossed-materialization", pins_changes={"materialization": "materialization:" + digest(b"other")})
+    refuse("crossed-time", pins_changes={"evaluated_at": pins["evaluated_at"] + 1})
+    refuse("crossed-batch", selection_changes={"batches": [later_batch["batch_id"]]})
+    refuse("caller-report", pins_changes={"report": report})
+    for name, pin_name in (("event-time-source", "attestation_sha256"), ("event-time-policy", "policy_sha256")):
+        hold = capture.workspace / name
+        parked = root / f"parked-{name}"
+        hold.rename(parked)
+        refuse(f"missing-{name}")
+        parked.rename(hold)
+        [held] = hold.glob("*/blob-" + report["freshness"][pin_name][7:])
+        saved = root / f"original-{name}-blob"
+        held.rename(saved)
+        held.write_bytes(b"x" * saved.stat().st_size)
+        held.chmod(0o400)
+        try:
+            refuse(f"corrupt-{name}")
+        finally:
+            saved.replace(held)
+    require(capture.snapshot() == retained, "catalog export or refusal changed native data")
+    [archive] = view["archives"]
+    return (
+        "catalog-v1.json", "index.html", "catalog.js", "source.js", "catalog.css",
+        index["ref"]["path"], row["detail"]["path"], archive["path"],
+    )
 
 
 def restore_event_time(capture, deployment, accepted, report, rows):
@@ -975,7 +1077,14 @@ def restore_event_time(capture, deployment, accepted, report, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--attested-catalog-output", type=Path, help="run only the attested journey; save its sealed catalog")
+    options = parser.parse_args()
+    wheel = options.wheel.resolve()
+    catalog_output = options.attested_catalog_output
+    if catalog_output is not None:
+        catalog_output = catalog_output.resolve()
+        if catalog_output.exists() or catalog_output.is_relative_to(ROOT):
+            parser.error("provide a fresh catalog output directory outside this checkout")
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -992,9 +1101,10 @@ def main():
                 "LANG": "C.UTF-8",
             }
             flow, _ = install(root, wheel, env)
-            capture_journey(root, flow, env)
-            typed_capture_journey(root, flow, env)
-            event_time_journey(root, flow, env)
+            if catalog_output is None:
+                capture_journey(root, flow, env)
+                typed_capture_journey(root, flow, env)
+            event_time_journey(root, flow, env, catalog_output)
     except (
         AssertionError,
         KeyError,

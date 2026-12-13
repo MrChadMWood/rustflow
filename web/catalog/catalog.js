@@ -265,6 +265,48 @@ function showReconciledSensor(parent, v) {
     add(section, "p", "Retained evidence is limited to these scopes and this cut. Independent destination finality was not checked.");
 }
 
+function showAttestedCapture(parent, point) {
+    const {event_time: report, acceptance_clock: clock} = point;
+    const {evidence, freshness, evaluated_at: evaluatedAt} = report;
+    const {completion} = evidence.receipt;
+    const section = add(parent, "section", "");
+    const title = "Original owner-attested capture";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    const fields = (heading, entries) => {
+        add(section, "h4", heading);
+        const values = add(section, "dl", "");
+        for (const [label, value] of entries) field(values, label, String(value));
+    };
+    fields("Original acceptance and capture window", [
+        ["Capture source", evidence.source], ["Source revision", evidence.revision],
+        ["Capture window", evidence.window], ["Source schema", evidence.schema],
+        ["Cursor", evidence.cursor], ["Original receipt commit", completion.commit],
+        ["Original attempt", completion.fence.attempt], ["Outcome digest", completion.outcome],
+        ["Materialization", evidence.materialization], ["Result", evidence.result],
+        ["Accepted closure commitment", evidence.closure_commitment],
+    ]);
+    fields("Owner testimony and observation window", [
+        ["Source snapshot SHA-256", freshness.snapshot_sha256],
+        ["Owner attestation SHA-256", freshness.attestation_sha256],
+        ["Owner policy SHA-256", freshness.policy_sha256],
+        ["Owner observed at (Unix seconds)", freshness.observed_at],
+        ["Owner claims complete before (exclusive Unix seconds)", freshness.complete_before],
+        ["Policy expires at (exclusive Unix seconds)", freshness.expires_at],
+    ]);
+    fields("Pinned event-time prefix assessment", [
+        ["Evaluated at (Unix seconds)", evaluatedAt],
+        ["Required complete before (exclusive Unix seconds)", freshness.required_before],
+        ["Status at pinned evaluation", freshness.assessment.status],
+        ["Assessment detail", freshness.assessment.reason
+            ?? (freshness.assessment.reaches_horizon ? "Reaches required prefix" : "Short of required prefix")],
+    ]);
+    fields("Native materialization recency", [
+        ["Accepted (Unix ms)", clock.accepted_ms], ["Recency status", "Not evaluated"],
+    ]);
+    add(section, "p", "The acceptance clock does not establish event-time freshness. This view shows owner testimony and a pinned policy assessment; it does not establish actual reads, version checks, consumption, or activation authority.");
+}
+
 function showCaptureWindow(parent, point) {
     const title = "Exact source capture window";
     const section = add(parent, "section", "");
@@ -509,6 +551,7 @@ async function start() {
                 });
             });
             else if (v.reconciled_sensor) showReconciledSensor(detail, v.reconciled_sensor);
+            else if (v.attested_capture) showAttestedCapture(detail, v.attested_capture);
             else {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);

@@ -25,6 +25,7 @@ pub enum CatalogAncestryScope<'a> {
 
 #[cfg(target_os = "linux")]
 mod capture_freshness;
+pub(super) use capture_freshness::capture_accepted_ms_at;
 #[cfg(target_os = "linux")]
 pub use capture_freshness::{
     CaptureFreshness, CaptureFreshnessStatus, CaptureRecency, CaptureRecencyPolicy,
