@@ -217,7 +217,8 @@ def check_bound(root, flow, env):
     expect = ["--expect-incarnation", initialized["incarnation"]]
 
     def recover(verb, path, *args, code=0):
-        return command(verb, [flow, verb, "--db", path, *expect, *args], root, env, code=code)
+        authority = [] if verb == "recovery-status" else expect
+        return command(verb, [flow, verb, "--db", path, *authority, *args], root, env, code=code)
 
     for prior in range(33):
         path, args = observed_poll(root, prior, prior, prior + 1, V1, [])
@@ -236,6 +237,11 @@ def check_bound(root, flow, env):
     require(not recover("recovery-status", db, code=2), "over-limit status emitted a report")
     require(not recover("recovery-deactivate", db, code=2), "over-limit deactivation emitted a report")
     require(source.snapshot() == before, "over-limit refusal changed the source")
+    oversized, target = root / "oversized.sqlite", root / "refused.sqlite"
+    mutate_copy(db, oversized, "UPDATE deployment SET active = 0")
+    require(not recover("recovery-copy", oversized, "--target-db", target, code=2),
+            "over-limit copy emitted a report")
+    require(not list(root.glob("refused.sqlite*")), "over-limit copy published a database or sidecar")
 
 
 def main():
