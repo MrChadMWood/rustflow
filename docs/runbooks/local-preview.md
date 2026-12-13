@@ -1020,13 +1020,15 @@ The copy verifies every original landing without the source snapshots.
 
 #### Repair a missing orders landing
 
-For `sample-orders-v1`, repair supports 2–32 settled manual windows and
-settled source-only stock scheduled captures, including a batch followed by an
-empty window. Use the workspace under the incarnation that accepted the
-landing (it may be inactive). Supply the original revision, commit and sole
-materialization ID from the nonempty capture. Use a regular file containing
-the exact accepted JSON array of changes, such as a backup made with
-`capture fetch`:
+For `sample-orders-v1`, repair supports 2–32 settled manual windows and stock
+scheduled captures supported by [local recovery](#restore-a-settled-scheduled-capture-workspace).
+This includes an inactive capture workspace with the supported local check
+or one settled strict ordered sensor. Use the workspace under the incarnation
+that accepted the landing. Fence checked or ordered workspaces with
+`recovery-deactivate` before repair. Supply the original revision, commit and
+sole materialization ID from the nonempty capture. Use a regular file
+containing the exact accepted JSON array of changes, such as a backup made
+with `capture fetch`:
 
 ```sh
 flow capture repair-landing ./orders-polls sample-orders-v1 \
@@ -1036,15 +1038,17 @@ flow capture repair-landing ./orders-polls sample-orders-v1 \
 
 The command verifies the retained typed history, including the original
 admission for a scheduled landing, and restores only the selected object in
-the workspace's existing `cas` namespace. The source export may be offline.
-The JSON report identifies the original landing and artifact reference.
+the workspace's existing `cas` namespace. Run repair as the workspace and
+CAS owner. The source export may be offline. The JSON report identifies the
+original landing and artifact reference.
 Exact bytes already in place succeed without replacement. Wrong backups,
-corrupt occupied copies, empty polls, unmatched selectors, unresolved work,
-and raw, checked, or ordered histories are refused. If the occupied copy is
-corrupt, move it out of the CAS under operator control before repair. Repair
-leaves the applied checkpoint, acceptance clock, original receipts, other
-landing objects and consumer progress unchanged. Run verified copy or
-validation separately after all needed bytes are present.
+corrupt occupied copies, empty polls, unmatched selectors, and raw histories
+are refused. Ordered workspaces with unresolved loads or multiple independent
+ordered scopes are outside passive recovery and repair. If the occupied
+copy is corrupt, move it out of the CAS under operator control before repair.
+Repair leaves checkpoints, acceptance clocks, checks, holds, receipts, other
+objects and consumer progress unchanged. Run verified copy or validation
+separately after all needed bytes are present.
 
 #### Schedule one typed empty orders poll
 
@@ -1563,7 +1567,7 @@ for restore. The restored database retains the workspace namespace, receipts,
 checkpoint, and fixed-cut backlog. Use the returned fresh incarnation for new
 schedule profiles; pre-restore profiles carry stale write authority.
 
-For a missing landing in the settled source-only workspace, use
+For a missing source landing in a workspace covered by this recovery route, use
 [`capture repair-landing`](#repair-a-missing-orders-landing) with the original
 capture selectors and exact backup, then retry verified recovery. No new wake
 or schedule replay is required.

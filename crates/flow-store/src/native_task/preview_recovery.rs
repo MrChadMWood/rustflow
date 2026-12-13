@@ -441,12 +441,15 @@ fn read_scheduled_landing_for_repair(
     commit: &str,
     materialization: &str,
 ) -> Result<ArtifactRef> {
-    require(
-        preview_retry::unconfigured_route(conn)?
-            && !super::ordered_consumption::present(conn)?
-            && !capture::present(conn, &deployment.namespace)?,
-    )?;
+    require(preview_retry::unconfigured_route(conn)?)?;
+    // Use recovery's metadata proof, including its checked and ordered branches.
     validate_capture_preview(conn, deployment)?;
+    if super::ordered_consumption::present(conn)? || capture::present(conn, &deployment.namespace)?
+    {
+        // These paths use the inactive recovery cut, including any evaluator
+        // fenced by deactivation. Repair does not perform that transition.
+        require_inactive(conn, deployment, &deployment.incarnation)?;
+    }
     let (batch, receipt) = SqliteTaskStore::select_capture_landing_at(
         conn,
         deployment,

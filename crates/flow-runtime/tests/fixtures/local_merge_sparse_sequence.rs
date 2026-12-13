@@ -2196,6 +2196,27 @@ fn check_pair_with_policy(
             assert!(!socket.exists());
             if let Some(restore) = &restore {
                 restore.reject_deactivation();
+                let native_before = ordered_restore::native_bytes(&native);
+                let blob = cas
+                    .join(namespace)
+                    .join(input3.artifact.local_blob_name().unwrap());
+                let backup = workspace.join("held-landing-backup");
+                fs::rename(&blob, &backup).unwrap();
+                refused(
+                    restore.repair_landing(&p3.batch, &backup),
+                    "native task coordination or inspection failed",
+                );
+                assert!(!blob.exists());
+                assert!(ordered_restore::native_bytes(&native) == native_before);
+                assert_eq!(
+                    store
+                        .inspect_held_consumption(&successor.id)
+                        .unwrap()
+                        .as_ref(),
+                    Some(&held)
+                );
+                assert_eq!(fs::read(&dest).unwrap(), target_bytes);
+                fs::rename(backup, blob).unwrap();
             }
             let audit = audit_flow.as_deref().map(|flow| {
                 let retained_pair = json_reply(

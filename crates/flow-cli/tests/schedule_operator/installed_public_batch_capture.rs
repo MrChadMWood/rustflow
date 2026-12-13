@@ -651,6 +651,7 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
         let accepted: Value = serde_json::from_slice(&result.stdout).unwrap();
         let receipt: Receipt = serde_json::from_value(accepted["receipt"].clone()).unwrap();
         let expected = initialized["incarnation"].as_str().unwrap();
+        repair(&workspace, "1", commit, &backup, false);
         run(
             engine,
             "recovery-deactivate",
@@ -681,7 +682,50 @@ fn journey(engine: &Path, group: &str, evaluate_check: bool, backfill: bool) {
             1
         );
         fs::rename(workspace.join("offline-cas"), &cas).unwrap();
-        repair(&workspace, "1", commit, &backup, false);
+        let blob = cas
+            .join(member.artifact.workspace_id())
+            .join(member.artifact.local_blob_name().unwrap());
+        fs::remove_file(&blob).unwrap();
+        let copy = scratch.0.join("checked-copy.sqlite");
+        let copy_args = [
+            "--expect-incarnation",
+            expected,
+            "--target-db",
+            copy.to_str().unwrap(),
+            "--artifact-root",
+            cas.to_str().unwrap(),
+        ];
+        run(engine, "recovery-copy", "--db", &db, &copy_args, false);
+        assert!(!copy.exists());
+        let native_before = fs::read(&db).unwrap();
+        let restored = repair(&workspace, "1", commit, &backup, true);
+        assert_eq!(restored["artifact"], member.artifact.to_value());
+        assert_eq!(fs::read(&blob).unwrap(), ROWS);
+        assert!(fs::read(&db).unwrap() == native_before);
+        run(engine, "recovery-copy", "--db", &db, &copy_args, true);
+        assert_eq!(inspect_subject(&copy, commit, true), detail);
+        let validate_args = [
+            "--expect-incarnation",
+            expected,
+            "--artifact-root",
+            cas.to_str().unwrap(),
+        ];
+        run(
+            engine,
+            "recovery-validate",
+            "--db",
+            &copy,
+            &validate_args,
+            true,
+        );
+        run(
+            engine,
+            "recovery-activate",
+            "--db",
+            &copy,
+            &validate_args,
+            false,
+        );
         fs::remove_file(config.join("reference.json")).unwrap();
         fs::remove_dir(config).unwrap();
         return;

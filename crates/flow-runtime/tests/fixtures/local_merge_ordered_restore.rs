@@ -169,6 +169,22 @@ impl Restore<'_> {
         cmd
     }
 
+    pub(super) fn repair_landing(&self, batch: &AcceptedCaptureBatch, backup: &Path) -> Output {
+        let [landing] = batch.materializations.as_slice() else {
+            panic!("expected one capture landing")
+        };
+        let workspace = self.native.parent().unwrap();
+        command_as(self.engine, workspace, Some(OPERATOR))
+            .args(["capture", "repair-landing"])
+            .arg(workspace)
+            .arg(backup)
+            .arg(&batch.capture.source)
+            .arg(batch.capture.revision().unwrap().to_string())
+            .args([&batch.commit, &landing.id])
+            .output()
+            .unwrap()
+    }
+
     pub(super) fn reject_deactivation(&self) {
         refused(
             self.pinned("recovery-deactivate", self.native)
@@ -238,7 +254,14 @@ impl Restore<'_> {
         let capture = original.capture_batches(source, cut, 0, 8).unwrap();
         assert_eq!(capture.batches.len(), 2);
         assert_eq!(original.checkpoint(source).unwrap().revision, cut);
-        let input = &capture.batches[1].materializations[0].artifact;
+        let selected = checked.map_or(&capture.batches[1], |checked| {
+            capture
+                .batches
+                .iter()
+                .find(|batch| checked.config["producer"]["completion"]["commit"] == batch.commit)
+                .unwrap()
+        });
+        let input = &selected.materializations[0].artifact;
         let blob = self
             .cas
             .join(input.workspace_id())
@@ -247,7 +270,38 @@ impl Restore<'_> {
         fs::rename(&blob, &offline).unwrap();
         reject(copy());
         assert!(!target.exists());
-        fs::rename(&offline, &blob).unwrap();
+        let original_bytes = native_bytes(self.native);
+        assign_role(self.cas, READER);
+        refused(
+            self.repair_landing(selected, &offline),
+            "local artifacts require",
+        );
+        assign_role(self.cas, OPERATOR);
+        assert!(!blob.exists());
+        let wrong = vec![b'x'; input.byte_count() as usize];
+        fs::write(&blob, &wrong).unwrap();
+        assign_role(&blob, OPERATOR);
+        fs::set_permissions(&blob, fs::Permissions::from_mode(0o400)).unwrap();
+        refused(
+            self.repair_landing(selected, &offline),
+            "local artifacts require",
+        );
+        assert_eq!(fs::read(&blob).unwrap(), wrong);
+        fs::remove_file(&blob).unwrap();
+        let db_mode = fs::metadata(self.native).unwrap().permissions();
+        fs::set_permissions(self.native, fs::Permissions::from_mode(0o400)).unwrap();
+        let repaired = json_reply(self.repair_landing(selected, &offline));
+        fs::set_permissions(self.native, db_mode).unwrap();
+        assert_eq!(
+            repaired,
+            json!({
+                "version":1, "source":source, "revision":selected.capture.revision().unwrap(),
+                "commit":selected.commit, "materialization":selected.materializations[0].id,
+                "artifact":input.to_value(),
+            })
+        );
+        assert_eq!(fs::read(&blob).unwrap(), fs::read(&offline).unwrap());
+        assert!(native_bytes(self.native) == original_bytes);
         assert_eq!(json_reply(copy()), inactive);
         assert_eq!(status(&target), inactive);
         refused(copy(), "run requires a fresh private database path");
@@ -494,4 +548,16 @@ impl Restore<'_> {
         let conn = Connection::open(target).unwrap();
         change(&conn);
     }
+}
+
+pub(super) fn native_bytes(db: &Path) -> (Vec<u8>, Vec<u8>) {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    (
+        fs::read(db).unwrap(),
+        fs::read(wal).unwrap_or_else(|error| {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            Vec::new()
+        }),
+    )
 }

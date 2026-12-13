@@ -2960,6 +2960,14 @@ without repeating the effect or changing the sealed catalog. Passive history
 retains the keep-held audit, and a new abandon request for the settled
 reservation is stale.
 
+Add `--restore` before the fixture path to exercise the passive recovery
+variant. It refuses landing repair while the original destination attempt is
+held. After the fixture independently settles that attempt and deactivates
+the workspace, the CAS owner repairs the missing scheduled landing with the
+source exports offline, then verifies inactive copy and validation. This also
+checks that a different CAS owner and a corrupt occupied copy refuse. Use
+the matching wheel's `flow-local` for the installed repair proof.
+
 Run with source-built `flow`, `flow-local`, `orders_merge_operator` and the
 `local_merge_binding` test executable at the same source cut:
 

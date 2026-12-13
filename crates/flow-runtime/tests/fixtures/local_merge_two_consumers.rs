@@ -305,10 +305,28 @@ pub(crate) fn check(engine: &Path) {
 
     // Scheduled capture already removed all source snapshots. Leave only the
     // native database available to the reopened retained-progress reads.
-    fs::rename(&cas, root.0.join("offline-cas")).unwrap();
     for consumer in [&a, &b] {
         fs::rename(&consumer.target, consumer.endpoint.join("offline-target")).unwrap();
     }
+    let native_before = ordered_restore::native_bytes(&native);
+    let landing = &p1.materializations[0].artifact;
+    let blob = cas.join(namespace).join(landing.local_blob_name().unwrap());
+    let backup = workspace.join("independent-landing-backup");
+    fs::rename(&blob, &backup).unwrap();
+    let repair = ordered_restore::Restore {
+        engine,
+        native: &native,
+        cas: &cas,
+        deployment: &deployment,
+    };
+    refused(
+        repair.repair_landing(p1, &backup),
+        "native task coordination or inspection failed",
+    );
+    assert!(!blob.exists());
+    assert!(ordered_restore::native_bytes(&native) == native_before);
+    fs::rename(backup, blob).unwrap();
+    fs::rename(&cas, root.0.join("offline-cas")).unwrap();
     let stopped = SqliteTaskStore::open_read_only(&native).unwrap();
     let checkpoint = stopped.checkpoint(STREAM).unwrap();
     assert_eq!(checkpoint.revision, 4);
