@@ -163,7 +163,7 @@ impl Restore<'_> {
         cmd
     }
 
-    fn pinned(&self, action: &str, db: &Path) -> Command {
+    pub(super) fn pinned(&self, action: &str, db: &Path) -> Command {
         let mut cmd = self.command(action, db);
         cmd.args(["--expect-incarnation", &self.deployment.incarnation]);
         cmd
@@ -542,7 +542,12 @@ impl Restore<'_> {
         target
     }
 
-    fn alter_copy(&self, source: &Path, target: &Path, change: impl FnOnce(&Connection)) {
+    pub(super) fn alter_copy(
+        &self,
+        source: &Path,
+        target: &Path,
+        change: impl FnOnce(&Connection),
+    ) {
         fs::copy(source, target).unwrap();
         assign_role(target, OPERATOR);
         let conn = Connection::open(target).unwrap();

@@ -1023,7 +1023,7 @@ The copy verifies every original landing without the source snapshots.
 For `sample-orders-v1`, repair supports 2–32 settled manual windows and stock
 scheduled captures supported by [local recovery](#restore-a-settled-scheduled-capture-workspace).
 This includes an inactive capture workspace with the supported local check
-or one settled strict ordered sensor. Use the workspace under the incarnation
+or up to two settled strict ordered sensors. Use the workspace under the incarnation
 that accepted the landing. Fence checked or ordered workspaces with
 `recovery-deactivate` before repair. Supply the original revision, commit and
 sole materialization ID from the nonempty capture. Use a regular file
@@ -1043,8 +1043,8 @@ CAS owner. The source export may be offline. The JSON report identifies the
 original landing and artifact reference.
 Exact bytes already in place succeed without replacement. Wrong backups,
 corrupt occupied copies, empty polls, unmatched selectors, and raw histories
-are refused. Ordered workspaces with unresolved loads or multiple independent
-ordered scopes are outside passive recovery and repair. If the occupied
+are refused. Ordered workspaces with unresolved loads are outside passive
+recovery and repair. If the occupied
 copy is corrupt, move it out of the CAS under operator control before repair.
 Repair leaves checkpoints, acceptance clocks, checks, holds, receipts, other
 objects and consumer progress unchanged. Run verified copy or validation
@@ -1599,8 +1599,12 @@ load must be settled, including any original-receipt reconciliation. The
 copy retains the original incarnation, approved capture cuts, receipts and
 artifact references. `recovery-activate` refuses this copy; an old sensor
 profile cannot dispatch against either inactive file. The workspace must
-contain only approved scheduled captures and confirmed loads from one
-strict ordered sensor, with no unresolved requests.
+contain only approved scheduled captures and confirmed loads from one or two
+strict ordered sensors, with no unresolved requests. Each scope must have its
+own original trigger and at least one confirmation. The two-scope route
+preserves each destination's progress independently, including later source
+batches still pending for only one destination. The optional local check is
+supported with one ordered scope.
 
 #### Load and inspect the scheduled orders
 

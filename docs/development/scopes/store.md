@@ -983,12 +983,17 @@ on that source after the check is accepted; see the combined boundary below.
 
 The Linux SQLite preview recovery commands also support **inactive copy and
 validation** of a workspace containing accepted stock scheduled captures and
-confirmed loads from one strict ordered capture sensor. This includes exact
+confirmed loads from one or two strict ordered capture sensors, each bound to
+its own exact scope and original trigger. This includes exact
 original-receipt reconciliation and retained keep-held history once the hold is
 settled. Each producer and consumer can be from a distinct run. The preview
 commands verify the original scheduled approvals, ordered scope and receipt
 chain, exact sensor evaluations and acknowledged runs, released reservations,
-and every retained landing reference. Status and deactivation check metadata;
+and every retained landing reference. Recovery checks the ordinals and adjacent
+nonempty predecessor chain separately for each scope and accounts for every
+sensor evaluation, request, run and confirmation. A later accepted source
+batch can remain pending for one settled scope even when the other has
+confirmed it. Status and deactivation check metadata;
 copy and validation require the trusted local CAS. No destination lookup is
 performed.
 
@@ -1002,8 +1007,8 @@ sidecar authority, establishes the same destination for the new incarnation,
 and issues new dispatch bindings without replaying the original operations.
 Retained confirmations do not establish that handoff or external finality.
 
-One accepted scheduled landing check may coexist with this strict sensor
-history. The ordered binding commits to the full accepted check proof in
+One accepted scheduled landing check may coexist with a single strict sensor
+scope. The ordered binding commits to the full accepted check proof in
 the same SQLite transaction that creates the scope. Validation accounts for
 that one exact evaluator separately from the trigger cardinalities and
 verifies its diagnostic artifact alongside every retained landing. Missing

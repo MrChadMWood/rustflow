@@ -319,13 +319,14 @@ pub(crate) fn check(engine: &Path) {
         cas: &cas,
         deployment: &deployment,
     };
+    repair.reject_deactivation();
     refused(
         repair.repair_landing(p1, &backup),
         "native task coordination or inspection failed",
     );
     assert!(!blob.exists());
     assert!(ordered_restore::native_bytes(&native) == native_before);
-    fs::rename(backup, blob).unwrap();
+    fs::rename(&backup, blob).unwrap();
     fs::rename(&cas, root.0.join("offline-cas")).unwrap();
     let stopped = SqliteTaskStore::open_read_only(&native).unwrap();
     let checkpoint = stopped.checkpoint(STREAM).unwrap();
@@ -370,7 +371,7 @@ pub(crate) fn check(engine: &Path) {
     for (((input, receipt), confirmation), intent) in [input1, input3]
         .into_iter()
         .zip([&b_receipt1, &b_receipt3])
-        .zip(b_confirmations)
+        .zip(&b_confirmations)
         .zip(&b.intent)
     {
         let run = stopped
@@ -388,7 +389,7 @@ pub(crate) fn check(engine: &Path) {
             stopped
                 .read_consumed_input_confirmation(&b.scope, input)
                 .unwrap(),
-            Some((receipt.clone(), confirmation)),
+            Some((receipt.clone(), confirmation.clone())),
         );
     }
     if let Some(catalog) = std::env::var_os("RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG") {
@@ -533,6 +534,164 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(fs::read(&active).unwrap(), head);
         eprintln!(
             "Independent delivery publication retained the original scoped hold and exact confirmation; crossed and missing pins preserved the serving head"
+        );
+    } else {
+        drop(stopped);
+        fs::rename(root.0.join("offline-cas"), &cas).unwrap();
+        let [offline_a, offline_b] =
+            [&a, &b].map(|consumer| consumer.endpoint.join("offline-target"));
+        let destination_bytes = [&offline_a, &offline_b].map(|path| fs::read(path).unwrap());
+        fs::rename(&offline_a, &a.target).unwrap();
+        let reader = a.endpoint.join("reader.json");
+        write_config(
+            &reader,
+            &json!({
+                "binding": a.dispatch[0]["binding"], "merge_db": a.target,
+                "target_manifest": a.dispatch[0]["target_manifest"],
+            }),
+        );
+        assign_role(&reader, READER);
+        let server = ReceiptService::start(&merge, &root.0, &reader);
+        let result = json_reply(invoke(
+            "reconcile",
+            &json!({
+                "binding": a.dispatch[0]["binding"], "native_db": native,
+                "attempt": held.hold.summary.attempt, "hold_generation": held.hold.summary.generation,
+                "actor": "independent-receipt-operator", "reason": "confirm-original-a",
+            }),
+            OPERATOR,
+        ));
+        assert_eq!(result["status"], "accepted");
+        assert_eq!(json_reply(server.finish())["status"], "served");
+        fs::rename(&a.target, &offline_a).unwrap();
+        assert_eq!(
+            [&offline_a, &offline_b].map(|path| fs::read(path).unwrap()),
+            destination_bytes
+        );
+
+        let original = SqliteTaskStore::open_read_only(&native).unwrap();
+        let audit = original
+            .lookup_consumption_reconciliation(&a_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.original, held);
+        assert_eq!(audit.confirmation, a_confirmation[0]);
+        assert_eq!(audit.result.receipt.completion.commit, result["commit"]);
+        assert_eq!(a.pending(&original, 4), std::slice::from_ref(p3));
+        assert!(b.pending(&original, 4).is_empty());
+        assert!(original.inspect_held_consumption(&a_id).unwrap().is_none());
+
+        let inactive = json_reply(
+            repair
+                .pinned("recovery-deactivate", &native)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(inactive["active"], false);
+        let target = workspace.join("independent-inactive.sqlite");
+        let copy = || {
+            repair
+                .pinned("recovery-copy", &native)
+                .arg("--target-db")
+                .arg(&target)
+                .arg("--artifact-root")
+                .arg(&cas)
+                .output()
+                .unwrap()
+        };
+        let recover = |op, db: &Path| {
+            repair
+                .pinned(op, db)
+                .arg("--artifact-root")
+                .arg(&cas)
+                .output()
+                .unwrap()
+        };
+        let native_before = ordered_restore::native_bytes(&native);
+        let correction = &p3.materializations[0].artifact;
+        let blob = cas
+            .join(namespace)
+            .join(correction.local_blob_name().unwrap());
+        fs::rename(&blob, &backup).unwrap();
+        refused(copy(), "local recovery could not be confirmed");
+        assert!(!target.exists());
+        let repaired = json_reply(repair.repair_landing(p3, &backup));
+        assert_eq!(repaired["artifact"], correction.to_value());
+        assert_eq!(fs::read(&blob).unwrap(), CORRECTION_ROWS.as_bytes());
+        assert!(ordered_restore::native_bytes(&native) == native_before);
+        assert_eq!(json_reply(copy()), inactive);
+        assert_eq!(json_reply(recover("recovery-validate", &target)), inactive);
+        refused(
+            recover("recovery-activate", &target),
+            "local recovery could not be confirmed",
+        );
+
+        let restored = SqliteTaskStore::open_read_only(&target).unwrap();
+        assert_eq!(restored.checkpoint(STREAM).unwrap(), checkpoint);
+        assert_eq!(
+            restored.capture_batches(STREAM, 4, 0, 2).unwrap().batches,
+            captures
+        );
+        for consumer in [&a, &b] {
+            assert_eq!(
+                restored.trigger_cursor(&consumer.trigger).unwrap(),
+                original.trigger_cursor(&consumer.trigger).unwrap()
+            );
+            assert_eq!(
+                consumer.pending(&restored, 4),
+                consumer.pending(&original, 4)
+            );
+            for input in [input1, input3] {
+                assert_eq!(
+                    restored
+                        .read_consumed_input_confirmation(&consumer.scope, input)
+                        .unwrap(),
+                    original
+                        .read_consumed_input_confirmation(&consumer.scope, input)
+                        .unwrap()
+                );
+            }
+        }
+        assert_eq!(
+            restored.lookup_consumption_reconciliation(&a_id).unwrap(),
+            Some(audit)
+        );
+        assert!(restored.inspect_held_consumption(&a_id).unwrap().is_none());
+        assert!(
+            restored
+                .lookup_trigger_run(&a.trigger, a.intent[1].operation())
+                .unwrap()
+                .is_none()
+        );
+        drop(restored);
+
+        for (name, sql) in [
+            ("crossed-scope", "UPDATE trigger_evaluation SET cursor = CAST(json_set(
+               CAST(cursor AS TEXT), '$.scope', (SELECT json_extract(CAST(cursor AS TEXT), '$.scope')
+                 FROM trigger_evaluation WHERE trigger_key = 'ordered-capture-sensor:orders-b'
+                 AND revision = 1)) AS BLOB) WHERE trigger_key = ?1"),
+            ("wrong-ordinal", "UPDATE trigger_evaluation_request SET ordinal = 1 WHERE trigger_key = ?1"),
+            ("missing-request", "DELETE FROM trigger_evaluation_request WHERE trigger_key = ?1"),
+            ("mixed-scope-recipe", "UPDATE invocation SET gated_recipe = (
+               SELECT i.gated_recipe FROM invocation i JOIN trigger_logical_run r ON r.run_id = i.run
+               JOIN trigger_evaluation_request q USING (trigger_key, request_key)
+               JOIN trigger_evaluation e USING (trigger_key, evaluation_id)
+               WHERE r.trigger_key = 'ordered-capture-sensor:orders-b' AND e.revision = 1)
+               WHERE run = (SELECT run_id FROM trigger_logical_run WHERE trigger_key = ?1)"),
+        ] {
+            let damaged = workspace.join(format!("{name}.sqlite"));
+            repair.alter_copy(&target, &damaged, |db| {
+                // Only copies of genuine receipts are changed, for refusal controls.
+                assert_eq!(db.execute(sql, [&a.trigger]).unwrap(), 1);
+            });
+            refused(recover("recovery-validate", &damaged), "local recovery could not be confirmed");
+        }
+        assert_eq!(
+            [&offline_a, &offline_b].map(|path| fs::read(path).unwrap()),
+            destination_bytes
+        );
+        eprintln!(
+            "two_ordered_passive: A retained its reconciled first receipt and pending correction; B retained both confirmations"
         );
     }
     let source_route = if console.is_some() {

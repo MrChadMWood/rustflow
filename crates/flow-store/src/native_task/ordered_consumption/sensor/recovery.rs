@@ -1,6 +1,15 @@
-//! Passive restore validation for a single settled strict sensor history.
+//! Passive restore validation for up to two settled strict sensor histories.
 use super::*;
 use flow_model::protected_admission::WriteScope;
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Progress {
+    trigger: String,
+    revision: i64,
+    cut: i64,
+    last: Pin,
+    writes: WriteSet,
+}
 
 pub(in crate::native_task) fn validate_settled_history(
     conn: &Connection,
@@ -20,17 +29,27 @@ pub(in crate::native_task) fn validate_settled_history(
         ],
         |r| r.get(0),
     )?;
+    let scope_count: i64 =
+        conn.query_row("SELECT count(*) FROM ordered_capture_scope", [], |row| {
+            row.get(0)
+        })?;
+    require((1..=2).contains(&scope_count))?;
     require(conn.query_row(
-        "SELECT (SELECT count(*) FROM ordered_capture_scope) = 1
-            AND ?2 = (SELECT count(*) FROM trigger_logical_run)
+        "SELECT ?2 = (SELECT count(*) FROM trigger_logical_run)
             AND ?2 = (SELECT count(*) FROM trigger_evaluation)
             AND ?2 = (SELECT count(*) FROM trigger_evaluation_request)
             AND ?2 = (SELECT count(*) FROM trigger_request_intent)
             AND NOT EXISTS (SELECT 1 FROM attempt WHERE deployment != ?1)
             AND NOT EXISTS (SELECT 1 FROM retention_gap)
+            AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration
+                WHERE substr(trigger_key, 1, length(?3)) = ?3)
             AND NOT EXISTS (SELECT 1 FROM catalog_task_cut c WHERE NOT EXISTS (
                 SELECT 1 FROM daily_schedule_registration s WHERE s.target_digest = c.digest))",
-        params![deployment.incarnation, triggered_invocations],
+        params![
+            deployment.incarnation,
+            triggered_invocations,
+            SENSOR_TRIGGER_PREFIX
+        ],
         |r| r.get::<_, bool>(0),
     )?)?;
     let namespace = &deployment.namespace;
@@ -46,22 +65,24 @@ pub(in crate::native_task) fn validate_settled_history(
            AND i.gated_recipe IS NOT NULL AND i.scope_count = 1 AND i.predecessors = '[]'
            AND i.placement IS NULL AND i.deadline_at_ms IS NULL
            AND i.combined_plan IS NULL AND i.once_only = 0
-           AND a.consumption IS NOT NULL AND a.bundled = 0 AND a.epoch = 1
+           AND a.consumption IS NOT NULL AND a.succeeded = 1 AND a.bundled = 0
+           AND a.epoch = 1 AND q.ordinal = 0
          ORDER BY e.trigger_key, e.revision",
     )?;
     let mut rows = evaluations.query([SENSOR_TRIGGER_PREFIX])?;
-    let mut count = 0;
-    let mut prior: Option<(String, Cursor, Pin, WriteSet)> = None;
+    let mut confirmed = BTreeSet::new();
+    let mut progress: BTreeMap<String, Progress> = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        count += 1;
-        require(count <= capture_order::MAX_ORIGIN_CUT && row.get::<_, i64>(2)? == count)?;
         let trigger: String = row.get(0)?;
         let evaluation_id: String = row.get(1)?;
+        let revision: i64 = row.get(2)?;
+        require((1..=capture_order::MAX_ORIGIN_CUT).contains(&revision))?;
         let id = InvocationId {
             run: row.get(3)?,
             revision: row.get(4)?,
             task: row.get(5)?,
         };
+        require(confirmed.insert(id.clone()))?;
         let retained =
             read_evaluation(conn, &trigger, &evaluation_id)?.ok_or(CommandError::Format)?;
         let cursor: Cursor =
@@ -75,6 +96,12 @@ pub(in crate::native_task) fn validate_settled_history(
         let (intent, _) =
             consumption::read_intent_pins(conn, &id, namespace)?.ok_or(CommandError::Format)?;
         let scope = intent.scope();
+        let scope_digest = scope.digest();
+        let prior = progress.get(&scope_digest);
+        // An unseen scope must own revision 1, which is unique per trigger.
+        // Successors must retain that trigger and the scope's own frontier.
+        let expected_revision = prior.map_or(0, |record| record.revision);
+        require(revision == expected_revision + 1)?;
         let active = binding(conn, scope)?.ok_or(CommandError::Format)?;
         // Recover the policy from the validated scope and accepted evaluator,
         // never from the recipe or a replacement sidecar. Recheck the exact
@@ -89,13 +116,13 @@ pub(in crate::native_task) fn validate_settled_history(
         )?)?;
         let writes = hold::read_writes(conn, &id, namespace, 1)?;
         require(matches!(writes.scopes(), [WriteScope::Resource(_)]))?;
-        let (boundary, first) = match (&prior, &recipe.edge) {
+        let (boundary, first) = match (prior, &recipe.edge) {
             (None, None) => (OrderedCaptureBoundary::Initial, active.initial.borrowed()),
-            (Some((previous_trigger, before, pin, previous_writes)), Some((previous, first)))
-                if previous_trigger == &trigger
-                    && before.cut <= cursor.cut
-                    && previous.borrowed() == pin.borrowed()
-                    && previous_writes == &writes =>
+            (Some(record), Some((previous, first)))
+                if record.trigger == trigger
+                    && record.cut <= cursor.cut
+                    && previous.borrowed() == record.last.borrowed()
+                    && record.writes == writes =>
             {
                 (
                     OrderedCaptureBoundary::After(capture_order::CaptureOrderSuffix {
@@ -128,7 +155,7 @@ pub(in crate::native_task) fn validate_settled_history(
             deployment,
             &OrderedCaptureWake {
                 trigger: &trigger,
-                expected_revision: count - 1,
+                expected_revision,
                 source_cut: cursor.cut,
                 daily: None,
                 required_pass: required.as_ref().map(|(_, pass)| pass),
@@ -143,17 +170,36 @@ pub(in crate::native_task) fn validate_settled_history(
                     Some(OrderedSensorDecision::Admit(_, None))
                 ),
         )?;
-        prior = Some((trigger, cursor, first.into(), writes));
+        progress.insert(
+            scope_digest,
+            Progress {
+                trigger,
+                revision,
+                cut: cursor.cut,
+                last: first.into(),
+                writes,
+            },
+        );
     }
-    // Every confirmed ordered invocation must have passed the original
-    // sensor proof. A regular gated or confirmation-only route cannot join.
+    // Each proved evaluation has one ordinal-zero request, one delivered run,
+    // and one distinct confirmation. Exhaust the sensor partition independently
+    // of the schedule proof so an orphan row cannot balance another trigger's
+    // missing row. Every bound scope must have at least one confirmation.
     require(
-        count > 0
-            && count
-                == conn.query_row(
-                    "SELECT count(*) FROM accepted WHERE consumption IS NOT NULL",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )?,
+        progress.len() as i64 == scope_count
+            && conn.query_row(
+                "SELECT ?2 = (SELECT count(*) FROM accepted WHERE consumption IS NOT NULL)
+                AND ?2 = (SELECT count(*) FROM invocation WHERE gated_recipe IS NOT NULL)
+                AND ?2 = (SELECT count(*) FROM trigger_evaluation
+                    WHERE substr(trigger_key, 1, length(?1)) = ?1)
+                AND ?2 = (SELECT count(*) FROM trigger_evaluation_request
+                    WHERE substr(trigger_key, 1, length(?1)) = ?1)
+                AND ?2 = (SELECT count(*) FROM trigger_request_intent
+                    WHERE substr(trigger_key, 1, length(?1)) = ?1)
+                AND ?2 = (SELECT count(*) FROM trigger_logical_run
+                    WHERE substr(trigger_key, 1, length(?1)) = ?1)",
+                params![SENSOR_TRIGGER_PREFIX, confirmed.len() as i64],
+                |row| row.get::<_, bool>(0),
+            )?,
     )
 }
