@@ -72,6 +72,30 @@ or directly comparable to the size of SQLite's reusable `-wal` file.
 Database creation and the receipt verification queries sit outside the
 sampled intervals; first-run native schema setup is inside `run`.
 
+### PostgreSQL WAL on the format-87 development wheel
+
+Driver `d076035a` used the exact maintained `f7330449` CPython 3.14.7 wheel
+with `--json-objects --compare-worker-counts --json-width 8 --measure-postgres-wal`
+and the cached PostgreSQL 16.4 fixture. All 40 SQLite and PostgreSQL runs of the
+24-task graph preserved their original receipts through completed resume and
+source-free inspection. Both slots accepted results in every two-worker run.
+
+Median PostgreSQL WAL position deltas in bytes (five samples per group):
+
+| Workers | Body sleep | Fresh run | Completed resume | Source-free inspect |
+|---|---:|---:|---:|---:|
+| 1 | 5 ms | 1,572,480 | 392 | 0 |
+| 1 | 150 ms | 1,573,136 | 392 | 0 |
+| 2 | 5 ms | 1,576,616 | 896 | 0 |
+| 2 | 150 ms | 1,577,488 | 896 | 0 |
+
+Nineteen of twenty PostgreSQL inspect intervals had zero position advance;
+one advanced by 56 bytes. These cluster-wide observations cannot attribute
+those bytes to inspection. Completed resume registered worker incarnations
+even though the graph had already settled; it did not repeat a body or replace
+a receipt. Fresh run includes schema creation, so the table does not isolate
+steady-state per-task WAL.
+
 ### Recorded local JSON worker comparison
 
 The `9b9b2ffe` driver ran the exact maintained `a41b75f3` CPython 3.14.7 wheel
