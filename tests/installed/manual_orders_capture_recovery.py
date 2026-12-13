@@ -64,6 +64,14 @@ def check(root, flow, env, *, extended=False):
         require(not list(restored.workspace.glob("native.sqlite*")), "refusal published a database or sidecar")
         require(db_snapshot(db, ignore_empty_wal=True) == before, "copy refusal changed source history")
 
+    def repair(capture, receipt, backup, *, source_key=STREAM, materialization=None, code=0, state=None):
+        return capture.invoke(
+            "repair-landing", source_key, "--revision", str(receipt["revision"]),
+            "--commit", receipt["commit"], "--materialization",
+            materialization or receipt["materializations"][0], "--file", backup,
+            code=code, state=state,
+        )
+
     first_file, first_args = observed_poll(root, 0, 0, 4, V1)
     empty_file, empty_args = observed_poll(root, 1, 4, 7, V2)
     first = source.invoke("poll", *first_args)
@@ -141,6 +149,8 @@ def check(root, flow, env, *, extended=False):
         other_expect = ["--expect-incarnation", other_id["incarnation"]]
         recover("recovery-status", other_db, code=2)
         recover("recovery-deactivate", other_db, *other_expect, code=2)
+        raw.write_bytes(LANDING)
+        repair(other, first, raw, code=2)
         require(other.snapshot() == before, "refusal changed raw or mixed history")
         parked = root / f"inactive-{name}.sqlite"
         mutate_copy(other_db, parked, "UPDATE deployment SET active = 0")
@@ -154,22 +164,61 @@ def check(root, flow, env, *, extended=False):
     original_bytes = source.snapshot()
     for path, _, _ in polls:
         path.unlink()
-    shutil.copytree(cas, target_cas)
-    cas.rename(root / "source-landing-offline")
-    verified_args = ["--artifact-root", target_cas]
+    verified_args = ["--artifact-root", cas]
     refuse_copy(original)
-    refuse_copy(original, *original_args)
 
-    for _, landing in landings:
-        blob = target_cas / identity["namespace"] / f"blob-{digest(landing).removeprefix('sha256:')}"
+    def blob_path(landing):
+        return cas / identity["namespace"] / f"blob-{digest(landing).removeprefix('sha256:')}"
+
+    wrong = root / "wrong-landing-backup"
+    exact = root / "exact-landing-backup"
+    for receipt, landing in landings:
+        blob = blob_path(landing)
         require(blob.read_bytes() == landing, "wrong independently provisioned landing")
-        parked = root / "missing-landing"
-        blob.rename(parked)
+        landing_id = receipt["materializations"][0]
+        siblings = {item: (item.stat().st_ino, item.read_bytes())
+                    for item in blob.parent.iterdir() if item != blob}
+        blob.rename(exact)
         refuse_copy(original, *verified_args)
-        blob.write_bytes(b" " + landing[1:])
+        if receipt == first:
+            repair(source, first, exact, source_key="orders", code=2)
+            repair(source, empty, exact, materialization=landing_id, code=2)
+            repair(source, {**first, "revision": head + 1}, exact, code=2)
+            if extended:
+                later = landings[1][0]
+                repair(source, {**first, "commit": later["commit"]}, exact, code=2)
+                repair(source, first, exact, materialization=later["materializations"][0], code=2)
+        wrong.write_bytes(b" " + landing[1:])
+        repair(source, receipt, wrong, code=2)
+        require(not blob.exists(), "refused repair installed bytes")
+        blob.write_bytes(wrong.read_bytes())
         blob.chmod(0o400)
         refuse_copy(original, *verified_args)
-        parked.replace(blob)
+        inode = blob.stat().st_ino
+        repair(source, receipt, exact, code=2)
+        require(blob.stat().st_ino == inode and blob.read_bytes() == wrong.read_bytes(),
+                "repair replaced a corrupt occupied object")
+        blob.unlink()
+
+        report = repair(source, receipt, exact)
+        require(report == {
+            "version": 1, "source": STREAM, "revision": receipt["revision"],
+            "commit": receipt["commit"], "materialization": landing_id,
+            "artifact": {"format": "artifact-ref-v1", "backend": "local",
+                         "workspace_id": identity["namespace"], "blob_digest": digest(landing),
+                         "byte_count": str(len(landing))},
+        }, "repair did not report the original landing reference")
+        inode = blob.stat().st_ino
+        require(repair(source, receipt, exact) == report and blob.stat().st_ino == inode,
+                "exact repair replaced the occupied good object")
+        exact.unlink()
+        source.fetch(receipt["revision"], receipt["commit"], landing_id, expected_bytes=landing)
+        require({item: (item.stat().st_ino, item.read_bytes())
+                 for item in blob.parent.iterdir() if item != blob} == siblings,
+                "repair changed a sibling or leaked an entry")
+        require(source.snapshot() == original_bytes and history(original) == retained,
+                "repair changed native history")
+    exact.write_bytes(LANDING)
     for label, sql, trigger in (
         ("held-attempt", "UPDATE attempt SET state = 'held' WHERE id = "
          "(SELECT t.id FROM attempt t JOIN accepted a USING (run,revision,task,epoch) "
@@ -180,13 +229,21 @@ def check(root, flow, env, *, extended=False):
         ("missing-recency", "DELETE FROM capture_landing_clock WHERE commit_id = "
          "(SELECT commit_id FROM source_capture WHERE revision=1)", "capture_landing_clock_delete"),
     ):
-        damaged = root / f"{label}.sqlite"
+        damaged_workspace = root / label
+        damaged_workspace.mkdir(mode=0o700)
+        damaged = damaged_workspace / "native.sqlite"
         mutate_copy(original, damaged, sql, trigger=trigger)
+        shutil.copytree(cas, damaged_workspace / "cas")
+        repair(source, first, exact, code=2, state=damaged_workspace)
         refuse_copy(damaged, *verified_args)
         recover("recovery-validate", damaged, *expect, *verified_args, code=2)
 
     require(recover("recovery-copy", original, *expect, "--target-db", target, *verified_args) == inactive,
             "typed manual copy did not retain the original inactive incarnation")
+    shutil.copytree(cas, target_cas)
+    cas.rename(root / "source-landing-offline")
+    recover("recovery-validate", target, *expect, *original_args, code=2)
+    verified_args = ["--artifact-root", target_cas]
     require(recover("recovery-validate", target, *expect, *verified_args) == inactive,
             "independent landing did not validate")
     require(history(target) == retained, "passive copy changed the native receipt and checkpoint history")
@@ -256,7 +313,7 @@ def main():
         check(root / "pair", flow, env)
         check(root / "history", flow, env, extended=True)
         check_bound(root, flow, env)
-    print(f"PASS installed passive manual typed orders recovery: {wheel}")
+    print(f"PASS installed exact landing byte repair and passive manual typed orders recovery: {wheel}")
 
 
 if __name__ == "__main__":

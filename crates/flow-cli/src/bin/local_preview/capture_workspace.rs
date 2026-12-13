@@ -1,13 +1,13 @@
 //! Installed local entry points for recording and selecting completed polls.
 use super::{Error, Result, capture, pending, trusted_parents, validate_file, write_response};
-use crate::runner::store;
+use crate::runner::{restore_artifact_bytes, store};
 use crate::{
     capture_batch::stock_capture_landing_slot, private_operator_config::read_private_file,
 };
 use flow_model::{
     identity,
     native_selection::CaptureSelectionRequest,
-    native_task::{Checkpoint, EmptyCapture, TaskCommands},
+    native_task::{Checkpoint, EmptyCapture, STOCK_ORDERS_SNAPSHOT_LIMIT, TaskCommands},
 };
 use flow_runtime::orders_snapshot;
 use flow_store::native_task::capture_event_time::{self, Pins};
@@ -30,7 +30,7 @@ pub(in crate::runner) fn execute(
 ) -> Result<u8> {
     let operation = args.next().ok_or(Error::Usage)?;
     let root = PathBuf::from(args.next().ok_or(Error::Usage)?);
-    let snapshot = if operation == "poll" {
+    let file = if operation == "poll" || operation == "repair-landing" {
         Some(PathBuf::from(args.next().ok_or(Error::Usage)?))
     } else {
         None
@@ -125,6 +125,29 @@ pub(in crate::runner) fn execute(
                 .map_err(|_| Error::Output)?;
             Ok(0)
         }
+        (Some("repair-landing"), [source, revision, commit, materialization]) => {
+            let revision: i64 = revision.parse().map_err(|_| Error::InboxConfig)?;
+            let artifact = reader.read_manual_orders_landing_for_repair(
+                source,
+                revision,
+                commit,
+                materialization,
+            )?;
+            let namespace = reader.deployment().namespace.clone();
+            drop(reader);
+            restore_artifact_bytes(
+                &artifact,
+                &file.ok_or(Error::Usage)?,
+                &artifacts,
+                &namespace,
+                STOCK_ORDERS_SNAPSHOT_LIMIT,
+            )?;
+            write_response(&json!({
+                "version": 1, "source": source, "revision": revision, "commit": commit,
+                "materialization": materialization, "artifact": artifact.to_value(),
+            }))?;
+            Ok(0)
+        }
         (Some("freshness"), [source, revision, commit, materialization, at_ms, max_age_ms]) => {
             let revision: i64 = revision.parse().map_err(|_| Error::InboxConfig)?;
             let at_ms: i64 = at_ms.parse().map_err(|_| Error::InboxConfig)?;
@@ -198,7 +221,7 @@ pub(in crate::runner) fn execute(
             )
         }
         (Some("poll"), [source, revision, after, through, snapshot_pin]) => {
-            let snapshot = snapshot.ok_or(Error::Usage)?;
+            let snapshot = file.ok_or(Error::Usage)?;
             let expected_revision: i64 = revision.parse().map_err(|_| Error::CaptureSnapshot)?;
             let after: u64 = after.parse().map_err(|_| Error::CaptureSnapshot)?;
             let through = through.parse().map_err(|_| Error::CaptureSnapshot)?;
@@ -266,7 +289,7 @@ pub(in crate::runner) fn execute(
             };
             let held = reader.hold_capture_prefix(
                 pins,
-                &read(&snapshot.ok_or(Error::Usage)?)?,
+                &read(&file.ok_or(Error::Usage)?)?,
                 &read(&PathBuf::from(attestation_path))?,
                 &read(&PathBuf::from(policy_path))?,
                 &capture::attested_id(&exact)?,

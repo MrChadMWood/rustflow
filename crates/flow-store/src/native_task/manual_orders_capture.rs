@@ -1,4 +1,4 @@
-//! Passive proof of a bounded stock manual orders capture history.
+//! Passive recovery and byte-repair proof of a bounded stock manual orders capture history.
 
 use super::*;
 use flow_core::capture_order::InitialBoundary;
@@ -6,8 +6,8 @@ use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_task::{
-        MAX_CAPTURE_BATCH_PAGE, STOCK_INBOX_CAPTURE_RUN as RUN, STOCK_MANUAL_ORDERS_POLL,
-        STOCK_ORDERS_SNAPSHOT_LIMIT, STOCK_ORDERS_STREAM as SOURCE,
+        AcceptedCaptureBatch, MAX_CAPTURE_BATCH_PAGE, STOCK_INBOX_CAPTURE_RUN as RUN,
+        STOCK_MANUAL_ORDERS_POLL, STOCK_ORDERS_SNAPSHOT_LIMIT, STOCK_ORDERS_STREAM as SOURCE,
     },
     result_bundle::{MaterializedOutputContract, stock_capture_landing_slot},
 };
@@ -29,6 +29,46 @@ pub(super) fn refuse(conn: &Connection) -> Result<()> {
 }
 
 pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Vec<ArtifactRef>> {
+    Ok(read_landings(conn, deployment)?
+        .into_iter()
+        .flat_map(|batch| batch.materializations)
+        .map(|landing| landing.artifact)
+        .collect())
+}
+
+impl SqliteTaskStore {
+    /// Select a byte-repair reference from the same settled stock history
+    /// accepted for passive copy. Filesystem verification and repair belong
+    /// to the caller, after this read snapshot has closed.
+    pub fn read_manual_orders_landing_for_repair(
+        &self,
+        source: &str,
+        revision: i64,
+        commit: &str,
+        materialization: &str,
+    ) -> Result<ArtifactRef> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && source == SOURCE
+                && revision > 0
+                && valid_key(commit)
+                && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        let artifact = read_landings(&tx, &self.deployment)?
+            .into_iter()
+            .find(|batch| batch.commit == commit && batch.capture.revision() == Some(revision))
+            .into_iter()
+            .flat_map(|batch| batch.materializations)
+            .find(|landing| landing.id == materialization)
+            .ok_or(Rejection::Conflict)?
+            .artifact;
+        tx.commit()?;
+        Ok(artifact)
+    }
+}
+
+fn read_landings(conn: &Connection, deployment: &Deployment) -> Result<Vec<AcceptedCaptureBatch>> {
     require(
         deployment.namespace != local_preview::NAMESPACE
             && preview_retry::unconfigured_route(conn)?
@@ -97,7 +137,7 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Vec<Art
          FROM source_capture WHERE source = ?1 ORDER BY revision",
     )?;
     let mut rows = history.query([SOURCE])?;
-    let mut artifacts = Vec::new();
+    let mut landings = Vec::new();
     while let Some(row) = rows.next()? {
         let revision = row.get(0)?;
         let commit: &str = row.get_ref(1)?.as_str().map_err(|_| CommandError::Format)?;
@@ -118,7 +158,7 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Vec<Art
                         Some(&writes),
                     )?,
             )?;
-            artifacts.push(landing.artifact.clone());
+            landings.push(batch);
         } else {
             let window = row.get_ref(2)?.as_str().map_err(|_| CommandError::Format)?;
             capture_order::completed_empty(
@@ -131,5 +171,5 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Vec<Art
             .ok_or(CommandError::Format)?;
         }
     }
-    Ok(artifacts)
+    Ok(landings)
 }

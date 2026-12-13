@@ -1088,7 +1088,7 @@ fn command() -> Result<u8> {
                         &asset,
                     )?,
                 };
-                restore_artifact_bytes(&artifact, &file, &root, MAX_ARTIFACT_BYTES)?;
+                restore_artifact_bytes(&artifact, &file, &root, NAMESPACE, MAX_ARTIFACT_BYTES)?;
                 write_response(&serde_json::json!({
                     "version": 1, "task": task, "asset": asset, "commit": commit,
                     "artifact": artifact.to_value(),
@@ -1635,7 +1635,7 @@ fn restore_artifact(
             // contract (JSON-only on PostgreSQL). Repair opens only this slot.
             let artifact = bundle.proposal().slots().get(slot).ok_or(Error::Artifact)?;
             let codec = contract.slots().get(slot).ok_or(Error::Artifact)?;
-            restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;
+            restore_artifact_bytes(artifact, path, root, NAMESPACE, codec.max_bytes)?;
             serde_json::json!({
                 "version": 1,
                 "task": task,
@@ -1645,7 +1645,7 @@ fn restore_artifact(
         }
         (None, None, Some(TaskState::Succeeded { bundle, .. })) => {
             let artifact = preview_artifact(&bundle).ok_or(Error::Artifact)?;
-            restore_artifact_bytes(artifact, path, root, MAX_ARTIFACT_BYTES)?;
+            restore_artifact_bytes(artifact, path, root, NAMESPACE, MAX_ARTIFACT_BYTES)?;
             serde_json::json!({"version": 1, "task": task, "artifact": artifact.to_value()})
         }
         // The native snapshots verify the accepted bundle and retained codec.
@@ -1660,7 +1660,7 @@ fn restore_artifact(
                 } =>
         {
             let artifact = object_reference(&bundle)?;
-            restore_artifact_bytes(artifact, path, root, codec.max_bytes)?;
+            restore_artifact_bytes(artifact, path, root, NAMESPACE, codec.max_bytes)?;
             serde_json::json!({
                 "version": 1,
                 "task": task,
@@ -1678,10 +1678,11 @@ fn restore_artifact_bytes(
     artifact: &flow_model::artifact_ref::ArtifactRef,
     path: &Path,
     root: &Path,
+    namespace: &str,
     byte_limit: u64,
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let cas = LocalArtifacts::open(root, NAMESPACE).map_err(|_| Error::Artifact)?;
+    let cas = LocalArtifacts::open(root, namespace).map_err(|_| Error::Artifact)?;
     let bytes = read_artifact_backup(path, artifact.byte_count(), byte_limit, deadline)?;
     cas.restore_exact(artifact, &bytes, byte_limit, deadline)
         .map_err(|_| Error::Artifact)

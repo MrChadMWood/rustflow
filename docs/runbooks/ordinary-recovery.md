@@ -169,6 +169,11 @@ acceptance clock. Checkpoint, pending selection, and acceptance recency remain
 readable with the CAS offline. The copy grants no activation, check admission,
 or consumer replay.
 
+If a landing is missing from the workspace's CAS, use
+[`capture repair-landing`](local-preview.md#repair-a-missing-manual-orders-landing)
+with the original exact selector and backup before retrying verified recovery.
+An inactive workspace can be repaired without reactivating it.
+
 ## PostgreSQL
 
 Keep the source DSN selected while running `recovery-status` and

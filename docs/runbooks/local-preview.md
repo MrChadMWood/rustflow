@@ -1018,6 +1018,31 @@ A contiguous history of 2–32 settled typed manual windows supports
 [passive inactive copy](ordinary-recovery.md#passive-copy-of-settled-manual-orders-polls).
 The copy verifies every original landing without the source snapshots.
 
+#### Repair a missing manual orders landing
+
+For the same 2–32 settled manual windows, use the original revision, commit
+and sole materialization ID from the accepted nonempty poll. Restore from a
+regular file containing the exact accepted landing bytes, such as a backup
+made with `capture fetch`. This is the JSON array of accepted changes, rather
+than the source snapshot:
+
+```sh
+flow capture repair-landing ./orders-polls sample-orders-v1 \
+  --revision "$revision" --commit "$commit" --materialization "$materialization" \
+  --file ./landing-backup.json
+```
+
+The command verifies the retained typed history and restores only the selected
+object in the workspace's existing `cas` namespace. The source export may be
+offline. The JSON report identifies the original landing and artifact
+reference. Exact bytes already in place succeed without replacement. Wrong
+backups, corrupt occupied copies, empty polls, unmatched selectors, and
+histories outside the settled manual typed route are refused. If the occupied
+copy is corrupt, move it out of the CAS under operator control before repair.
+Repair leaves the applied checkpoint, acceptance clock, original receipts,
+other landing objects and consumer progress unchanged. Run verified passive
+copy or validation separately after all needed bytes are present.
+
 #### Schedule one typed empty orders poll
 
 Use the existing capture workspace and the `namespace` and `incarnation`

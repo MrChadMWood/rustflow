@@ -231,6 +231,7 @@ def main(argv=None):
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
+        ("repair-landing", "restore exact landing bytes from a backup for settled manual orders polls"),
         ("freshness", "assess one exact landing's recency or owner-attested event-time prefix"),
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -263,7 +264,7 @@ def main(argv=None):
             operation.add_argument(
                 "--reader", metavar="SCHEMA_SHA256=READER_SHA256", action="append", default=[]
             )
-        elif verb in ("fetch", "freshness"):
+        elif verb in ("fetch", "freshness", "repair-landing"):
             operation.add_argument("--revision", type=int, required=True)
             operation.add_argument("--commit", required=True)
             operation.add_argument("--materialization", required=True)
@@ -272,6 +273,8 @@ def main(argv=None):
                 clock.add_argument("--at-ms", type=int, help="explicit Unix-ms recency clock cut")
                 clock.add_argument("--at-unix-seconds", type=int, help="exact policy event-time evaluation cut")
                 operation.add_argument("--max-age-ms", type=int, help="positive maximum age in ms for recency")
+            elif verb == "repair-landing":
+                operation.add_argument("--file", metavar="BACKUP", required=True, help="exact accepted landing bytes")
     environment = commands.add_parser(
         "environment", help="show local environment diagnostics as JSON", allow_abbrev=False
     )
@@ -1134,6 +1137,8 @@ def main(argv=None):
             frame = None
             if options.operation == "poll":
                 args.append(os.path.abspath(options.snapshot))
+            elif options.operation == "repair-landing":
+                args.append(os.path.abspath(options.file))
             if options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":
@@ -1161,7 +1166,7 @@ def main(argv=None):
                     options.consumer, options.target, options.target_incarnation,
                     options.policy, *options.reader,
                 ))
-            elif options.operation in ("fetch", "freshness"):
+            elif options.operation in ("fetch", "freshness", "repair-landing"):
                 args.extend((str(options.revision), options.commit, options.materialization))
                 if options.operation == "freshness":
                     if options.at_ms is not None and options.max_age_ms is not None:
