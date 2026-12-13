@@ -1029,6 +1029,8 @@ class Gate:
                     ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
                     self.command((*ordered, "--two-ordered-consumers", engine), log)
                     self.command((*ordered, "--two-ordered-pass-sensors", flow), log)
+                    self.command((*ordered, "--two-ordered-pass-correction", flow), log)
+                    self.command((*ordered, "--two-ordered-fail-correction", flow), log)
                     independent = lane / "independent-destinations"
                     self.command((*ordered, "--two-ordered-consumers-static", flow, independent), log)
                     self.command(
