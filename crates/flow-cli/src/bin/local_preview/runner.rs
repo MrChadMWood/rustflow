@@ -1222,7 +1222,7 @@ fn command() -> Result<u8> {
             workers,
             stop_after_attempt,
         } => {
-            let mut plan = Plan::read_linked(io::stdin().lock())?;
+            let mut plan = Plan::read_linked_sqlite(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
@@ -1233,6 +1233,15 @@ fn command() -> Result<u8> {
             }
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
+            }
+            if plan.has_named()
+                && (selected.len() != 1
+                    || !assets.is_empty()
+                    || include_downstream
+                    || include_upstream
+                    || !repair_tasks.is_empty())
+            {
+                return Err(Error::Contract);
             }
             child::verify_declarations(&python, &plan)?;
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
@@ -1249,13 +1258,17 @@ fn command() -> Result<u8> {
             if source.local_preview_placement_revision()?.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
-            let mut link = source.prepare_local_preview_selection(
-                &original.submissions(),
-                &selected,
-                include_downstream,
-                include_upstream,
-                original.objects.as_ref(),
-            )?;
+            let mut link = if let Some(named) = &original.named {
+                named.prepare_rerun(&source, &original, &selected[0])?
+            } else {
+                source.prepare_local_preview_selection(
+                    &original.submissions(),
+                    &selected,
+                    include_downstream,
+                    include_upstream,
+                    original.objects.as_ref(),
+                )?
+            };
             link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
             let mut graph = original.selected(&link, repair, cas.as_ref())?;
@@ -1832,7 +1845,10 @@ fn resume_linked(
     workers: usize,
     root: Option<&Path>,
 ) -> Result<u8> {
-    let mut plan = Plan::read_linked(io::stdin().lock())?;
+    let mut plan = match &backend {
+        Backend::Sqlite(_) => Plan::read_linked_sqlite(io::stdin().lock())?,
+        Backend::Postgres => Plan::read_linked(io::stdin().lock())?,
+    };
     if plan.has_all_done()
         || plan.has_extended_retry()
         || plan.has_deadlines()
@@ -2460,7 +2476,7 @@ impl<'a> Graph<'a> {
         repair: Option<(&[String], &'a str)>,
         cas: Option<&LocalArtifacts>,
     ) -> Result<Self> {
-        if link.objects != self.objects
+        if (link.named_input.is_none() && link.objects != self.objects)
             || (link.artifacts || link.objects.is_some()) != self.artifacts
         {
             return Err(Error::Artifact);
@@ -2485,6 +2501,11 @@ impl<'a> Graph<'a> {
                     .by_name
                     .get(selected.name.as_str())
                     .ok_or(Error::Native)?;
+                match (&self.named, &link.named_input) {
+                    (Some(named), Some(pin)) if named.matches_link(*original, pin) => {}
+                    (None, None) => {}
+                    _ => return Err(Error::LinkedResumeMismatch),
+                }
                 let original = &self.entries[*original];
                 let task = original.task;
                 let resolved: BTreeSet<_> = selected
@@ -3792,6 +3813,15 @@ struct RerunReport {
     objects: Option<ObjectPlan>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     retained_objects: BTreeMap<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named_input: Option<NamedInputReport>,
+}
+
+#[derive(Serialize)]
+struct NamedInputReport {
+    parameter: String,
+    slot: String,
+    original_failure: ReusedReceipt,
 }
 
 #[derive(Serialize)]
@@ -3823,6 +3853,14 @@ impl RerunReport {
         Ok(Self {
             objects: link.objects.clone(),
             retained_objects,
+            named_input: link.named_input.as_ref().map(|pin| NamedInputReport {
+                parameter: pin.parameter().into(),
+                slot: pin.slot().into(),
+                original_failure: ReusedReceipt {
+                    commit: pin.failed_consumer().commit.clone(),
+                    outcome: pin.failed_consumer().outcome.clone(),
+                },
+            }),
             repair: link.repair.clone(),
             asset_selection: link.asset_selection.clone(),
             parent: link.parent.clone(),

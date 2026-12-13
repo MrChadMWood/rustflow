@@ -1629,15 +1629,19 @@ def _execution_request(
     objects = _has_objects(plan["tasks"])
     named = _has_named(plan["tasks"])
     if named:
-        if object_postgres and placement is None:
+        linked_named_sqlite = (
+            command in ("rerun", "resume-linked") and not postgres
+            and linked_objects and repair_source is None and max_attempts is None
+        )
+        if (object_postgres and placement is None) or linked_named_sqlite:
             if any(
                 codec["id"] != "json"
                 for entry in plan["tasks"]
                 for codec in entry.get("named_outputs", {}).values()
             ):
-                raise ValueError("PostgreSQL named outputs require two JSON slots")
+                raise ValueError("this named-output route requires two JSON slots")
         elif not unconfigured_object_sqlite or config is not None:
-            raise ValueError("named outputs require unconfigured local run or resume with an artifact root")
+            raise ValueError("named outputs require a supported unconfigured route with an artifact root")
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
@@ -2165,6 +2169,8 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects, json_only):
         allowed_fields.add("recomputed")
     if allow_objects:
         allowed_fields.update(("objects", "retained_objects"))
+        if not json_only:
+            allowed_fields.add("named_input")
     if type(lineage) is not dict or not (
         required_fields <= lineage.keys() <= allowed_fields
     ):
@@ -2234,6 +2240,30 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects, json_only):
     for producer, ref in retained_objects.items():
         _check_artifact(ref, limit=codecs[producer]["max_bytes"])
         if ref["workspace_id"] != parent["namespace"]:
+            raise ValueError
+
+    if "named_input" in lineage:
+        named = lineage["named_input"]
+        if (
+            type(named) is not dict
+            or named.keys() != {"parameter", "slot", "original_failure"}
+            or not _identifier(named["parameter"])
+            or not _identifier(named["slot"])
+            or named["slot"] == "result"
+            or len(selected) != 1 or reused.keys() != selected
+            or len(receipts) != 1 or receipts.keys() != codecs.keys()
+            or any(codec["id"] != "json" for codec in codecs.values())
+            or lineage.keys() & {"repair", "asset_selection", "recomputed"}
+        ):
+            raise ValueError
+        failed = named["original_failure"]
+        if (
+            type(failed) is not dict
+            or failed.keys() != {"commit", "outcome"}
+            or not _native_key(failed["commit"])
+            or not _digest(failed["outcome"])
+            or failed["commit"] == next(iter(receipts.values()))["commit"]
+        ):
             raise ValueError
 
     if "recomputed" in lineage:

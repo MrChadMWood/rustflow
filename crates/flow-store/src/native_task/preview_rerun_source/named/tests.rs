@@ -276,6 +276,67 @@ fn exact_source_pin_verifies_only_repaired_selected_slot_and_preserves_parent() 
     // The owned pin keeps the receipt and exact byte verification independent
     // of the parent once the source transaction has closed.
     pin.verify_selected_bytes(&cas, deadline).unwrap();
+    let parent_revision = fanout.producer.id.revision.clone();
+    let link = pin.into_link().unwrap();
+    let mut target =
+        SqliteTaskStore::initialize(&scratch.path().join("target.sqlite"), NAMESPACE).unwrap();
+    let mut crossed = link.clone();
+    crossed.tasks[0].retained.get_mut("producer").unwrap().value =
+        bundle.proposal().slots()["right"].to_value();
+    assert!(target.submit_local_preview_rerun(&crossed).is_err());
+    let mut wrong_failure = link.clone();
+    wrong_failure
+        .named_input
+        .as_mut()
+        .unwrap()
+        .failed_consumer
+        .outcome = ObjectFailure::Decode.digest();
+    assert!(target.submit_local_preview_rerun(&wrong_failure).is_err());
+    let mut stripped = link.clone();
+    stripped.named_input = None;
+    assert!(target.submit_local_preview_rerun(&stripped).is_err());
+    assert_eq!(target.ready(None, 2).unwrap().scanned, 0);
+    target.submit_local_preview_rerun(&link).unwrap();
+    assert_eq!(
+        target
+            .verify_local_preview_linked_resume(&parent_revision)
+            .unwrap(),
+        link
+    );
+    let invocation = &link.invocations().unwrap()[0];
+    let worker = target.register_worker("target-worker").unwrap();
+    // A crossed manifest whose marker agrees still cannot admit a claim or
+    // reopen the target. The native read validates proof and invocation pins.
+    let crossed_bytes = serde_json::to_vec(&crossed).unwrap();
+    target
+        .conn
+        .execute_batch("DROP TRIGGER preview_linked_object_no_update")
+        .unwrap();
+    let set_link = |target: &SqliteTaskStore, bytes: &[u8]| {
+        target
+            .conn
+            .execute("UPDATE preview_rerun_link SET plan = ?1", [bytes])
+            .unwrap();
+        target
+            .conn
+            .execute(
+                "UPDATE deployment SET preview_rerun_digest = ?1",
+                [blob_digest(bytes)],
+            )
+            .unwrap();
+    };
+    set_link(&target, &crossed_bytes);
+    assert!(target.local_preview_rerun_link().is_err());
+    assert!(target.claim(&invocation.id, &worker, MAX_LEASE_MS).is_err());
+    set_link(&target, &serde_json::to_vec(&link).unwrap());
+    let claim = target
+        .claim(&invocation.id, &worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&claim.invocation, invocation);
+    assert!(claim.predecessors.is_empty());
+    assert_ne!(claim.fence, failed.completion.fence);
+
     let reopened = SqliteTaskStore::open_read_only(&scratch.path().join("offline.sqlite")).unwrap();
     for receipt in [producer_receipt, failed, sibling_receipt] {
         assert_eq!(

@@ -62,10 +62,29 @@ refused. Do not use rerun to resolve uncertainty or assume a failed ordinary
 task had no external effects. Only repeat work whose effects you can safely
 repeat.
 
-Stock named-output consumers are outside the current linked rerun route.
-`artifact-restore --slot` can restore exact producer bytes; it does not
-reopen an already accepted `input_read` failure. Ordinary resume preserves
-that failure and the sibling's acceptance.
+### Recover one failed named-slot consumer
+
+On SQLite, a stock JSON v1 fanout with two consumers can select the one whose
+original attempt definitively failed with `input_read`, after the other consumer
+has accepted success. Restore the original producer slot from exact bytes and
+start a fresh target using the unchanged Python source (and `--yaml` manifest
+when applicable):
+
+```sh
+flow artifact-restore producer left.backup --slot left --db original.sqlite --artifact-root "$CAS"
+flow rerun dag.py --from-db original.sqlite --db selected.sqlite \
+  --task a_left --artifact-root "$CAS"
+flow resume-linked dag.py --db selected.sqlite --artifact-root "$CAS"
+```
+
+This keeps the original failure and both other accepted receipts. Only the
+selected slot's bytes are required. The `rerun.named_input` report names the
+argument and producer slot and identifies the original failed receipt; `reused`
+identifies the producer's complete accepted outcome. Inspect or trace linked
+ancestry without the parent database or CAS. Exact linked resume also works with
+the parent offline; it verifies input bytes for unfinished work. This selection
+does not accept source or codec changes, selection expansion, mixed codecs,
+unsettled work or PostgreSQL.
 
 ## Execute and inspect both histories
 

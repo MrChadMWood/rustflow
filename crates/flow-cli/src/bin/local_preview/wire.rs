@@ -367,26 +367,36 @@ enum OrdinaryExecution {
 
 impl Plan {
     pub fn read(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, None)
+        Self::read_inner(stdin, false, false, None, false)
     }
 
     /// Ordinary SQLite execution allows RetrySafe and cooperative checkpoints.
     pub fn read_ordinary_sqlite(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, Some(OrdinaryExecution::Sqlite))
+        Self::read_inner(stdin, false, false, Some(OrdinaryExecution::Sqlite), false)
     }
 
     pub fn read_ordinary_postgres(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, false, false, Some(OrdinaryExecution::Postgres))
+        Self::read_inner(
+            stdin,
+            false,
+            false,
+            Some(OrdinaryExecution::Postgres),
+            false,
+        )
     }
 
     pub fn read_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true, None)
+        Self::read_inner(stdin, false, true, None, false)
+    }
+
+    pub fn read_linked_sqlite(stdin: impl Read) -> Result<Self> {
+        Self::read_inner(stdin, false, true, None, true)
     }
 
     pub fn read_materialization(stdin: impl Read) -> Result<Self> {
-        Self::read_inner(stdin, true, false, None)
+        Self::read_inner(stdin, true, false, None, false)
     }
 
     fn read_inner(
@@ -394,6 +404,7 @@ impl Plan {
         materialization: bool,
         allow_object_repair: bool,
         ordinary_execution: Option<OrdinaryExecution>,
+        allow_linked_named: bool,
     ) -> Result<Self> {
         let mut raw = Vec::new();
         stdin
@@ -408,7 +419,7 @@ impl Plan {
                 .map_err(|_| Error::Contract)?;
         plan.validate_deferral(ordinary_execution)?;
         if plan.has_named() {
-            if ordinary_execution.is_none()
+            if (ordinary_execution.is_none() && !allow_linked_named)
                 || !plan.artifacts
                 || plan.placement.is_some()
                 || plan.repair_source.is_some()
@@ -430,12 +441,14 @@ impl Plan {
             {
                 return Err(Error::Contract);
             }
-            let (producer, _) = plan.named_graph()?;
-            if matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
-                && producer
-                    .named_outputs
-                    .values()
-                    .any(|codec| codec.id != CodecId::Json)
+            let (producer, consumers) = plan.named_graph()?;
+            if (allow_linked_named && consumers.len() != 2)
+                || (allow_linked_named
+                    || matches!(ordinary_execution, Some(OrdinaryExecution::Postgres)))
+                    && producer
+                        .named_outputs
+                        .values()
+                        .any(|codec| codec.id != CodecId::Json)
             {
                 return Err(Error::Contract);
             }

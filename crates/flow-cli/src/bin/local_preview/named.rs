@@ -10,8 +10,8 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput,
-        local_preview::{NAMESPACE, TaskState},
+        LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput, SqliteTaskStore,
+        local_preview::{NAMESPACE, PreviewLinkedNamedInput, PreviewRerun, TaskState},
     },
 };
 use std::{collections::BTreeMap, io, os::fd::OwnedFd, path::Path, time::Instant};
@@ -24,6 +24,35 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    pub(super) fn prepare_rerun(
+        &self,
+        source: &SqliteTaskStore,
+        graph: &super::Graph<'_>,
+        selected: &str,
+    ) -> Result<PreviewRerun> {
+        let dependencies = self
+            .consumers
+            .iter()
+            .map(|(&index, input)| (&graph.entries[index].invocation, input))
+            .collect::<Vec<_>>();
+        source
+            .prepare_stock_named_rerun_source(
+                &graph.entries[self.producer].invocation,
+                &self.contract,
+                &dependencies,
+                selected,
+            )?
+            .into_link()
+            .map_err(Into::into)
+    }
+
+    pub(super) fn matches_link(&self, consumer: usize, pin: &PreviewLinkedNamedInput) -> bool {
+        pin.matches_contract(&self.contract)
+            && self.consumers.get(&consumer).is_some_and(|input| {
+                input.parameter() == pin.parameter() && input.slot() == pin.slot()
+            })
+    }
+
     pub(super) fn build(
         plan: &Plan,
         entries: &mut [Entry<'_>],

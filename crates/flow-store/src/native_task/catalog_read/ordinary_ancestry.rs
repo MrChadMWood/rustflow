@@ -367,7 +367,13 @@ impl OrdinaryAncestry {
                             "target"
                         }
                     }),
-                    upstream_slot: named.map(|(_, slot)| slot.into()),
+                    upstream_slot: named
+                        .map(|(_, slot)| slot)
+                        .or_else(|| {
+                            link.and_then(|link| link.named_input.as_ref())
+                                .map(|input| input.slot())
+                        })
+                        .map(str::to_owned),
                 });
             }
             nodes.push(OrdinaryNode {

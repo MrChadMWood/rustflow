@@ -9,8 +9,10 @@ use super::{
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
-    ordinary_object::ObjectPlan,
-    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+    ordinary_object::{CodecId, ObjectFailure, ObjectPlan},
+    result_bundle::{
+        NamedReturnBundle, NamedReturnContract, ProposedOutcome, ResultBundle, ReturnValue,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +42,38 @@ pub struct PreviewRerun {
     /// Captured from verified ordinary parent pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_inputs: Option<PreviewLinkedInputs>,
+    /// SQLite stock named fanout evidence. The object plan is its derived
+    /// decoder projection; the complete named outcome remains the authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_input: Option<PreviewLinkedNamedInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewLinkedNamedInput {
+    pub(super) failed_consumer: Completion,
+    pub(super) parameter: String,
+    pub(super) slot: String,
+    pub(super) contract: Vec<u8>,
+    pub(super) bundle: Vec<u8>,
+}
+
+impl PreviewLinkedNamedInput {
+    pub fn failed_consumer(&self) -> &Completion {
+        &self.failed_consumer
+    }
+
+    pub fn parameter(&self) -> &str {
+        &self.parameter
+    }
+
+    pub fn slot(&self) -> &str {
+        &self.slot
+    }
+
+    pub fn matches_contract(&self, contract: &NamedReturnContract) -> bool {
+        self.contract == contract.canonical_bytes()
+    }
 }
 
 /// Immutable DATA bindings and original accepted receipts for omitted DATA producers.
@@ -189,6 +223,9 @@ impl PreviewRerun {
         )?;
         let selected: BTreeSet<_> = self.tasks.iter().map(|task| task.name.as_str()).collect();
         require(selected.len() == self.tasks.len())?;
+        if let Some(named) = &self.named_input {
+            return self.validate_named_input(named);
+        }
         if let Some(assets) = &self.asset_selection {
             require(
                 (1..=64).contains(&assets.affected.len())
@@ -311,6 +348,91 @@ impl PreviewRerun {
             self.validate_supplied_inputs(inputs, requires_exact_parent)?;
         }
         Ok(())
+    }
+
+    fn validate_named_input(&self, named: &PreviewLinkedNamedInput) -> Result<()> {
+        let [task] = self.tasks.as_slice() else {
+            return Err(Rejection::Invalid.into());
+        };
+        require(
+            identifier(&task.name)
+                && identifier(&named.parameter)
+                && identifier(&named.slot)
+                && task.predecessors.is_empty()
+                && task.retry.is_none()
+                && !self.artifacts
+                && self.recomputed.is_empty()
+                && self.repair.is_none()
+                && self.asset_selection.is_none()
+                && task.retained.len() == 1,
+        )?;
+        let (producer, retained) = task.retained.first_key_value().ok_or(Rejection::Invalid)?;
+        let inputs = self.supplied_inputs.as_ref().ok_or(Rejection::Invalid)?;
+        let receipt = inputs
+            .parent_receipts
+            .get(producer)
+            .ok_or(Rejection::Invalid)?;
+        let original = &named.failed_consumer;
+        let exact_local = |completion: &Completion, name: &str| {
+            let fence = &completion.fence;
+            valid_fence(fence)
+                && fence.deployment == self.parent
+                && fence.invocation.run == RUN
+                && fence.invocation.revision == self.parent_revision
+                && fence.invocation.task == name
+                && fence.epoch == 1
+                && completion.commit == format!("local:{}", fence.attempt)
+        };
+        require(
+            identifier(producer)
+                && producer != &task.name
+                && inputs.parent_receipts.len() == 1
+                && inputs.bindings
+                    == BTreeMap::from([(
+                        task.name.clone(),
+                        BTreeMap::from([(named.parameter.clone(), producer.clone())]),
+                    )])
+                && exact_local(receipt, producer)
+                && receipt.status == OutcomeStatus::Succeeded
+                && exact_local(original, &task.name)
+                && original.status == OutcomeStatus::Failed
+                && original.outcome == ObjectFailure::InputRead.digest()
+                && original.commit != receipt.commit
+                && retained.commit == receipt.commit
+                && retained.outcome == receipt.outcome,
+        )?;
+        let contract =
+            NamedReturnContract::parse(&named.contract).map_err(|_| Rejection::Invalid)?;
+        require(
+            named.matches_contract(&contract)
+                && NamedReturnContract::is_builtin_pair(contract.slots())
+                && contract.slots().iter().all(|(slot, codec)| {
+                    identifier(slot) && slot != "result" && codec.id == CodecId::Json
+                }),
+        )?;
+        let input = LocalNamedInput::new_stock(
+            &named.parameter,
+            &receipt.fence.invocation,
+            &contract,
+            &named.slot,
+        )?;
+        let bundle = NamedReturnBundle::parse_named(&named.bundle, &contract)
+            .map_err(|_| Rejection::Invalid)?;
+        let codec = &contract.slots()[&named.slot];
+        let reference = &bundle.proposal().slots()[&named.slot];
+        require(
+            input.digest() == task.source_inputs
+                && bundle.canonical_bytes() == named.bundle
+                && bundle.workspace() == self.parent.namespace
+                && bundle.outcome_digest() == receipt.outcome
+                && bundle
+                    .artifacts()
+                    .all(|artifact| artifact.s3_object().is_none())
+                && retained.value == reference.to_value()
+                && self.objects.as_ref().is_some_and(|plan| {
+                    plan.outputs.len() == 1 && plan.outputs.get(producer) == Some(codec)
+                }),
+        )
     }
 
     fn validate_supplied_inputs(
@@ -922,6 +1044,7 @@ mod tests {
             asset_selection: None,
             objects: None,
             supplied_inputs: None,
+            named_input: None,
         };
         let before = plan.invocations().unwrap().remove(0);
         plan.tasks[0].retained.get_mut("producer").unwrap().commit = "commit2".into();

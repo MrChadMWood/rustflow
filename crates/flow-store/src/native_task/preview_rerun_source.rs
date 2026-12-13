@@ -299,6 +299,7 @@ pub fn plan_preview_rerun<E: From<PreviewRerunError>>(
         asset_selection: None,
         objects: objects.cloned(),
         supplied_inputs: None,
+        named_input: None,
     })
 }
 

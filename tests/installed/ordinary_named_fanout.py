@@ -25,10 +25,98 @@ LEFT_YAML = """\
     inputs:
       label: {task: producer, output: left}
 """
+SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
 
 def fanout_sources(*, mixed):
     implementation, decorated, manifest = authoring_sources(mixed=mixed)
     return implementation + LEFT, decorated + LEFT_DECORATOR + LEFT.lstrip(), manifest + LEFT_YAML
+
+
+def check_linked_recovery(root, flow, python, authoring, db, cas, producer, backup_bytes, invoke):
+    parent_before = db_snapshot(db, ignore_empty_wal=True)
+    failed, sibling, upstream = native(db)
+    selected = producer["named_outputs"]["left"]
+    target = root / "linked.sqlite"
+    choose = [flow, "rerun", *authoring, "--from-db", db, "--artifact-root", cas]
+    execute = [*choose, "--db", target]
+    invoke("refuse named rerun before byte repair", [*execute, "--task", "a_left"], code=2)
+    require(not target.exists(), "missing retained bytes created a target")
+
+    backup = root / "left-backup"
+    backup.write_bytes(backup_bytes)
+    repaired = invoke("repair after definitive input-read failure",
+                      [flow, "artifact-restore", "producer", backup, "--slot", "left",
+                       "--db", db, "--artifact-root", cas])
+    require(repaired["object"] == selected, "repair selected a different artifact")
+    for selection in (
+        ["--task", "consumer"],
+        ["--task", "producer"],
+        ["--task", "a_left", "--task", "consumer"],
+        ["--task", "a_left", "--include-upstream"],
+    ):
+        invoke("refuse unsupported named selection", [*execute, *selection], code=2)
+        require(not target.exists(), "unsupported selection created a target")
+
+    # Only the selected slot's bytes are required. The complete named bundle
+    # still authenticates this slot and supplies the original producer digest.
+    other = producer["named_outputs"]["right"]["artifact"]
+    other_path = cas / other["workspace_id"] / ("blob-" + other["blob_digest"].removeprefix("sha256:"))
+    other_path.rename(root / "offline-right")
+    dry = invoke("plan exact named input", [*choose, "--task", "a_left", "--dry-run"])["rerun"]
+    report = invoke("rerun only the failed named consumer", [*execute, "--task", "a_left"])
+    require(report["rerun"] == dry and list(report["tasks"]) == ["a_left"]
+            and report["tasks"]["a_left"]["value"] == 17, "wrong selected target outcome")
+    source_link = json.loads(failed[-1])
+    producer_completion = source_link["producer"]["completion"]
+    require(dry["reused"] == {"a_left": {"producer": {
+        "commit": upstream[1], "outcome": producer_completion["outcome"],
+    }}} and dry["retained_objects"] == {"producer": selected["artifact"]}
+            and dry["objects"] == {"outputs": {"producer": selected["codec"]}}
+            and dry["named_input"] == {"parameter": "label", "slot": "left", "original_failure": {
+                "commit": failed[1], "outcome": source_link["consumer"]["outcome"],
+            }}, "linked report lost the producer or original failed receipt")
+    child, = native(target)
+    require(child[1] not in {failed[1], sibling[1], upstream[1]} and child[2:] == (1, 0, None),
+            "target did not accept a fresh ordinary scalar attempt")
+    check_effects(root, {"producer": 1, "consumer": 1, "a_left": 1})
+    offline_parent = root / "offline-parent.sqlite"
+    db.rename(offline_parent)
+    linked_resume = [flow, "resume-linked", *authoring, "--db", target, "--artifact-root", cas]
+    require(invoke("resume exact target with parent offline", linked_resume) == report,
+            "linked resume lost the target outcome or provenance")
+    require(native(target) == [child], "exact resume changed the target receipt")
+    target_before = db_snapshot(target, ignore_empty_wal=True)
+    first = authoring[-1]
+    authored = first.read_text(encoding="utf-8")
+    slot = "output: left" if len(authoring) > 1 else '"output": "left"'
+    size = "max_bytes: 8" if len(authoring) > 1 else '"max_bytes": 8'
+    for old, new in ((slot, slot.replace("left", "right")), (size, size.replace("8", "9"))):
+        require(old in authored, "fixture no longer changes the named pin")
+        first.write_text(authored.replace(old, new), encoding="utf-8")
+        invoke("refuse drift with parent offline", linked_resume, code=2)
+    first.write_text(authored, encoding="utf-8")
+    cas.rename(root / "offline-linked-cas")
+    try:
+        require(invoke("inspect exact target with parent and CAS offline",
+                       [flow, "inspect", "--db", target]) == report, "offline report lost the slot proof")
+        require(invoke("SDK validates the offline named lineage report",
+                       [python, "-I", "-c", SDK_INSPECT, target]) == report,
+                "SDK lost linked named provenance")
+        attempt = child[1].removeprefix("local:")
+        trace = invoke("trace exact linked named slot offline",
+                       [flow, "catalog", "ordinary-upstream", target, "a_left", attempt])["ancestry"]
+        require(trace["edges"] == [{"consumer": "a_left", "input": "label", "upstream": "producer",
+                                    "upstream_scope": "retained-parent", "upstream_slot": "left"}]
+                and [row["commit"] for row in trace["nodes"]] == [child[1]]
+                and [row["commit"] for row in trace["parent"]["nodes"]] == [upstream[1]],
+                "linked ancestry conflated the parent and target or lost the selected slot")
+    finally:
+        (root / "offline-linked-cas").rename(cas)
+        offline_parent.rename(db)
+        (root / "offline-right").rename(other_path)
+    require(db_snapshot(db, ignore_empty_wal=True) == parent_before
+            and db_snapshot(target, ignore_empty_wal=True) == target_before,
+            "rerun or exact resume changed settled history")
 
 
 def check(root, flow, python, env, *, yaml, mode, mixed=False):
@@ -132,19 +220,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False):
         require(failure["status"] == "failed" and failure["stage"] == "input_read"
                 and "value" not in failure, "bad slot received consumer success authority")
         if mode == "missing" and not mixed:
-            settled = db_snapshot(db, ignore_empty_wal=True)
-            backup = root / "left-backup"
-            backup.write_bytes(data)
-            repaired = invoke("repair after definitive input-read failure",
-                              [flow, "artifact-restore", "producer", backup, "--slot", "left", *store])
-            require(repaired["object"] == producer["named_outputs"]["left"],
-                    "repair selected a different artifact")
-            target = root / "unsupported-linked.sqlite"
-            invoke("refuse named-slot linked rerun", [flow, "rerun", *authoring, "--from-db", db,
-                                                      "--db", target, "--task", "a_left",
-                                                      "--artifact-root", cas], code=2)
-            require(not target.exists() and db_snapshot(db, ignore_empty_wal=True) == settled,
-                    "unsupported rerun created a target or changed accepted attempts")
+            check_linked_recovery(root, flow, python, authoring, db, cas, producer, data, invoke)
 
     require(final["tasks"]["producer"] == producer and final["tasks"]["consumer"]["value"] == 42,
             "valid consumer lost its original producer or exact input")
@@ -164,7 +240,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False):
                 and link["parameter"] == parameter, "consumer receipt did not pin its exact port")
     require(links["left"]["producer"] == links["right"]["producer"], "the consumers pinned different producers")
     effects = {"producer": 1, "consumer": 1}
-    if mode == "ok":
+    if mode == "ok" or (mode == "missing" and not mixed):
         effects["a_left"] = 1
     require(invoke("exact settled resume", resume, code=0 if mode == "ok" else 1) == final
             and native(db) == outcomes, "resume changed a settled receipt")

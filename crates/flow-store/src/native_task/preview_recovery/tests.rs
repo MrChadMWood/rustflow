@@ -322,6 +322,7 @@ fn linked_copy_verifies_accepted_and_inherited_bytes_and_rechecks_activation() {
         asset_selection: None,
         objects: None,
         supplied_inputs: None,
+        named_input: None,
     };
     store.submit_local_preview_rerun(&link).unwrap();
     let child = link.invocations().unwrap().remove(0);

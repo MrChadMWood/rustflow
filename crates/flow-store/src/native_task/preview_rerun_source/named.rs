@@ -5,13 +5,15 @@ use super::super::{
     local_preview::{NAMESPACE, TaskState},
     *,
 };
+use super::{PreviewLinkedInputs, PreviewRerun, PreviewRerunTask, PreviewRetained};
 use crate::native_artifacts::LocalArtifacts;
+use crate::native_task::local_preview::PreviewLinkedNamedInput;
 use flow_model::{
     artifact_ref::ArtifactRef,
-    ordinary_object::{CodecId, ObjectCodec, ObjectFailure},
+    ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
     result_bundle::{NamedReturnBundle, NamedReturnContract},
 };
-use std::{io, time::Instant};
+use std::{collections::BTreeMap, io, time::Instant};
 
 /// Exact parent evidence for one settled stock SQLite named consumer.
 /// This read result is neither a linked manifest nor claim authority.
@@ -25,6 +27,57 @@ pub struct StockNamedRerunSource {
 }
 
 impl StockNamedRerunSource {
+    /// Construct a linked scalar target with one retained managed object
+    /// argument. Its decoder projection is validated against the full proof.
+    pub fn into_link(self) -> Result<PreviewRerun> {
+        let failed = self.failed_consumer.completion;
+        let producer = self.resolved.receipt.completion;
+        let task = failed.fence.invocation.task.clone();
+        let upstream = producer.fence.invocation.task.clone();
+        let parameter = self.input.parameter().to_owned();
+        let link = PreviewRerun {
+            parent: producer.fence.deployment.clone(),
+            parent_revision: producer.fence.invocation.revision.clone(),
+            tasks: vec![PreviewRerunTask {
+                name: task.clone(),
+                source_inputs: self.input.digest(),
+                predecessors: vec![],
+                retry: None,
+                retained: BTreeMap::from([(
+                    upstream.clone(),
+                    PreviewRetained {
+                        commit: producer.commit.clone(),
+                        outcome: producer.outcome.clone(),
+                        value: self.resolved.reference.to_value(),
+                    },
+                )]),
+            }],
+            repair: None,
+            artifacts: false,
+            recomputed: BTreeMap::new(),
+            asset_selection: None,
+            objects: Some(ObjectPlan {
+                outputs: BTreeMap::from([(upstream.clone(), self.resolved.codec)]),
+            }),
+            supplied_inputs: Some(PreviewLinkedInputs {
+                bindings: BTreeMap::from([(
+                    task,
+                    BTreeMap::from([(parameter.clone(), upstream.clone())]),
+                )]),
+                parent_receipts: BTreeMap::from([(upstream, producer)]),
+            }),
+            named_input: Some(PreviewLinkedNamedInput {
+                failed_consumer: failed,
+                parameter,
+                slot: self.input.slot().to_owned(),
+                contract: self.contract.canonical_bytes().to_vec(),
+                bundle: self.bundle.canonical_bytes().to_vec(),
+            }),
+        };
+        link.validate()?;
+        Ok(link)
+    }
+
     pub fn failed_consumer(&self) -> &Receipt {
         &self.failed_consumer
     }

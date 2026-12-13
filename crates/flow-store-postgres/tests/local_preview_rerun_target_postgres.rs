@@ -66,6 +66,7 @@ fn link() -> PreviewRerun {
         asset_selection: None,
         objects: None,
         supplied_inputs: None,
+        named_input: None,
     }
 }
 

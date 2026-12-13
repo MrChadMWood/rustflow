@@ -523,7 +523,7 @@ fn read_ordinary_graph(
     SqliteTaskStore::read_local_preview(conn)
 }
 
-fn check_ordinary_graph(
+pub(super) fn check_ordinary_graph(
     conn: &Connection,
     placed: bool,
     checkpoint: bool,

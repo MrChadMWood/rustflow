@@ -209,6 +209,23 @@ pub(super) fn validate_link_graph(tx: &Connection, link: &PreviewRerun) -> Resul
         verify_pins(tx, task.invocation, task.predecessors, task.retry, None)
             .map_err(|_| CommandError::Format)?;
     }
+    if link.named_input.is_some() {
+        super::preview_recovery::check_ordinary_graph(tx, false, false, false)?;
+        super::ordinary_deferral::refuse_present(tx)?;
+        if super::executable_origin::present(tx)?
+            || super::named_returns::local_graph(tx)?
+            || tx.query_row(
+                "SELECT ordinary_input_bindings IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1 OR named_input IS NOT NULL)
+                    OR EXISTS (SELECT 1 FROM accepted WHERE named_input IS NOT NULL OR named_bundle = 1)
+                 FROM deployment WHERE singleton = 1",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(CommandError::Format);
+        }
+    }
     Ok(())
 }
 

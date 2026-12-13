@@ -254,6 +254,7 @@ pub(super) fn read_link(tx: &mut impl TransactionSql) -> Result<Option<PreviewRe
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
+    validate(link.named_input.is_none())?;
     validate(link.objects.as_ref().is_none_or(|objects| {
         objects.is_builtin_json()
             && link
