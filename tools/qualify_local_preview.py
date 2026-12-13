@@ -1052,6 +1052,10 @@ class Gate:
                     self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
                     self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
                     if minor == "3.14":
+                        self.command(
+                            (browser, "-B", catalog / "ordinary_named_ancestry_browser_test.py", wheel),
+                            log,
+                        )
                         for flags in ((), ("--retry",)):
                             self.command(
                                 (browser, "-B", catalog / "ordinary_ancestry_browser_test.py", wheel, *flags),
