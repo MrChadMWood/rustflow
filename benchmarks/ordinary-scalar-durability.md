@@ -63,6 +63,15 @@ can include CLI startup, admission, spawn and input decoding; gaps can include
 acceptance and dispatch; the final interval can include encoding, commit and
 teardown. They do not isolate those costs or measure steady-state worker reuse.
 
+Add `--measure-postgres-wal` to sample the disposable PostgreSQL cluster's
+WAL insert position immediately before and after each `run`, completed
+`resume`, and source-free `inspect`. Position probes sit outside the CLI
+timings. The reported byte deltas include cluster background activity and
+WAL page overhead; they are not per-task attribution, flushed-byte counts,
+or directly comparable to the size of SQLite's reusable `-wal` file.
+Database creation and the receipt verification queries sit outside the
+sampled intervals; first-run native schema setup is inside `run`.
+
 ### Recorded local JSON worker comparison
 
 The `9b9b2ffe` driver ran the exact maintained `a41b75f3` CPython 3.14.7 wheel

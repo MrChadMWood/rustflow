@@ -97,6 +97,12 @@ def postgres_evidence(journey, db, report, expected, workers):
     return evidence
 
 
+def postgres_wal_position(journey, db):
+    return int(journey.sql(
+        db, "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')",
+    ).strip())
+
+
 def phase_breakdown(trace):
     spans = sorted((span["start_ns"], span["end_ns"]) for span in trace["spans"].values())
     first_start = spans[0][0]
@@ -115,7 +121,7 @@ def phase_breakdown(trace):
 
 
 def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, workers, *,
-           trace_task_bodies=False):
+           trace_task_bodies=False, measure_postgres_wal=False):
     source, graph, expected = workload
     setup_started = perf_counter_ns()
     cwd = journey.root / f"sample-{index:02d}"
@@ -141,11 +147,16 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     args = (dag, *storage, "--workers", str(workers))
     if cas is not None:
         args += ("--artifact-root", cas)
+    measure_wal = measure_postgres_wal and backend == "postgres"
+    if measure_wal:
+        before_run_wal = postgres_wal_position(journey, db)
     if trace_task_bodies:
         before_run = monotonic_ns()
     raw, run_ns = command(journey.flow, ("run", *args), cwd, env, TIMEOUT, f"{backend} run")
     if trace_task_bodies:
         after_run = monotonic_ns()
+    if measure_wal:
+        after_run_wal = postgres_wal_position(journey, db)
     report = json.loads(raw)
     if cas is None:
         check_report(report)
@@ -178,19 +189,35 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
             }
         body_trace = verify_body_trace(trace_dir, graph, assignments, workers, before_run, after_run)
         trace = {"task_body_trace": body_trace, **phase_breakdown(body_trace)}
+    if measure_wal:
+        before_resume_wal = postgres_wal_position(journey, db)
     raw, resume_ns = command(journey.flow, ("resume", *args), cwd, env, TIMEOUT, f"{backend} resume")
+    if measure_wal:
+        after_resume_wal = postgres_wal_position(journey, db)
     require(json.loads(raw) == report, "exact completed resume changed the report")
     require(retained() == before_resume, "completed resume changed an attempt or receipt")
     dag.unlink()
     if cas is not None:
         hidden_cas = cas.rename(cwd / "offline-cas")
+    if measure_wal:
+        before_inspect_wal = postgres_wal_position(journey, db)
     raw, inspect_ns = command(journey.flow, ("inspect", *storage), cwd, env, TIMEOUT, f"{backend} inspect")
+    if measure_wal:
+        after_inspect_wal = postgres_wal_position(journey, db)
     require(json.loads(raw) == report and retained() == before_resume,
             "source-free inspection changed the report, attempts or receipts")
     if cas is not None:
         require(not cas.exists() and verify_report(report, hidden_cas, graph, expected) == artifacts,
                 "completed resume or inspection changed retained objects")
         before_resume["verified_objects"] = artifacts
+    wal_intervals = {}
+    if measure_wal:
+        wal_intervals = {
+            "fresh_run_pg_wal_bytes": after_run_wal - before_run_wal,
+            "completed_resume_pg_wal_bytes": after_resume_wal - before_resume_wal,
+            "source_free_inspect_pg_wal_bytes": after_inspect_wal - before_inspect_wal,
+        }
+        require(all(value >= 0 for value in wal_intervals.values()), "PostgreSQL WAL position regressed")
     return {
         "index": index, "pair": pair, "backend": backend, "body_ms_per_task": body_ms,
         "configured_workers": workers,
@@ -198,7 +225,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
         "setup_ns": setup_ns, "fresh_run_ns": run_ns, "completed_resume_ns": resume_ns,
         "source_free_inspect_ns": inspect_ns, "fresh_completions": len(expected),
         "fresh_completions_per_second": len(expected) * 1e9 / run_ns,
-        "report": report, "retained": before_resume, **trace,
+        "report": report, "retained": before_resume, **trace, **wal_intervals,
     }
 
 
@@ -264,8 +291,15 @@ def summaries(samples, worker_counts):
             "before_first_body_ns", "with_body_active_ns",
             "between_bodies_idle_ns", "after_last_body_ns",
         )
+    postgres_metrics = (
+        "fresh_run_pg_wal_bytes", "completed_resume_pg_wal_bytes", "source_free_inspect_pg_wal_bytes",
+    )
     return {
-        name: {key: describe([sample[key] for sample in group]) for key in metrics}
+        name: {
+            key: describe([sample[key] for sample in group])
+            for key in (*metrics, *postgres_metrics)
+            if key in group[0]
+        }
         for name, group in groups.items()
     }
 
@@ -283,7 +317,8 @@ def fixed_workload(body_ms, json_objects, width=1, *, trace_task_bodies=False):
 
 
 def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False,
-            compare_worker_counts=False, trace_task_bodies=False, json_width=None):
+            compare_worker_counts=False, trace_task_bodies=False, json_width=None,
+            measure_postgres_wal=False):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
@@ -346,6 +381,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
                                 journey, len(samples) + 1, pair + 1, backend, duration,
                                 workloads[duration], sqlite_format, workers,
                                 trace_task_bodies=trace_task_bodies,
+                                measure_postgres_wal=measure_postgres_wal,
                             ))
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == wheel_digest, "wheel changed during collection")
@@ -379,6 +415,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
         "workload": {
             "kind": "json_objects" if json_objects else "scalar",
             "trace_task_bodies": trace_task_bodies,
+            "measure_postgres_wal": measure_postgres_wal,
             **({"worker_counts": worker_counts} if compare_worker_counts else {"workers": 1}),
             "pairs_per_duration": PAIRS, "body_ms_per_task": BODY_MS,
             "sqlite_format": sqlite_format,
@@ -406,6 +443,8 @@ def main():
                         help="override the default width of the three-layer JSON DAG (1–16)")
     parser.add_argument("--trace-task-bodies", action="store_true",
                         help="with --json-objects, measure wall time around validated task body spans")
+    parser.add_argument("--measure-postgres-wal", action="store_true",
+                        help="sample cluster WAL position around run, completed resume and inspect")
     args = parser.parse_args()
     try:
         data = collect(
@@ -414,6 +453,7 @@ def main():
             sqlite_format=args.sqlite_format, json_objects=args.json_objects,
             compare_worker_counts=args.compare_worker_counts,
             trace_task_bodies=args.trace_task_bodies, json_width=args.json_width,
+            measure_postgres_wal=args.measure_postgres_wal,
         )
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar measurement: {error}\n")
