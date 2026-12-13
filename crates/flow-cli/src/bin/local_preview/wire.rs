@@ -388,10 +388,6 @@ impl Plan {
     pub fn read_linked(stdin: impl Read) -> Result<Self> {
         // The linked runner also checks the retained codec plan and verifies
         // the exact body-only edit before admitting any worker.
-        Self::read_inner(stdin, false, true, None, false)
-    }
-
-    pub fn read_linked_sqlite(stdin: impl Read) -> Result<Self> {
         Self::read_inner(stdin, false, true, None, true)
     }
 

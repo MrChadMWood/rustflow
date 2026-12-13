@@ -18,7 +18,7 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
-### Stock SQLite named-slot selection (R32-M3-02)
+### Stock named-slot selection (R32-M3-02)
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1
 fanout and a single consumer's accepted `input_read` outcome in one read-only
@@ -34,8 +34,12 @@ against the original producer outcome, the selected slot and decoder, the
 original failed completion, and the target invocation pins. The ordinary linked
 worker stages the verified object as one argument to a scalar task; the target
 has no same-revision producer. Linked ancestry identifies the retained parent's
-slot. This path does not authorize an in-place retry or change the stock named
-claim contract. PostgreSQL, mixed codecs and source edits remain outside it.
+slot. The link binds the source backend; PostgreSQL uses its existing
+dedicated Unix-socket local-JSON target contract and preserves the original
+deployment incarnation and receipt identities. A PostgreSQL passive copy
+still requires all branches to have accepted success. This path does not
+authorize an in-place retry or change the stock named claim contract. Mixed
+codecs, source edits, configured placement and shared storage are outside it.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 

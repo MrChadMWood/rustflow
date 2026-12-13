@@ -1,7 +1,7 @@
 //! Atomically install a selected preview graph and its retained-input link.
 
 use super::*;
-use flow_store::native_task::local_preview::PreviewRerun;
+use flow_store::native_task::local_preview::{NamedRerunBackend, PreviewRerun};
 
 const MAX_LINK_BYTES: i32 = 1_048_576;
 
@@ -23,6 +23,9 @@ impl PostgresTasks {
         let tasks = submissions(link, &invocations)?;
 
         let mut tx = transaction(&mut client)?;
+        if link.named_input.is_some() {
+            require_preview_socket(&mut tx)?;
+        }
         let deployment = initialize_preview(&mut tx, Some(&link.parent))?;
         tx.batch_execute(&format!(
             "CREATE TABLE flow_native_v1.preview_rerun_link (
@@ -106,6 +109,23 @@ pub(super) fn read_validated_link(
     let Some(link) = read_link(tx)? else {
         return Ok(None);
     };
+    if link.named_input.is_some() {
+        require_preview_socket(tx)?;
+        validate(
+            tx.query_one(
+                "SELECT NOT ordinary_inputs_sealed
+                AND NOT EXISTS (SELECT 1 FROM flow_native_v1.invocation
+                    WHERE epoch > 1 OR named_only OR checkpoint_v1)
+                AND NOT EXISTS (SELECT 1 FROM flow_native_v1.attempt
+                    WHERE epoch <> 1 OR placement_revision IS NOT NULL OR dispatch_gate IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM flow_native_v1.acceptance
+                    WHERE captured OR reconciled OR named_bundle OR consumption IS NOT NULL)
+             FROM flow_native_v1.local_preview_v1 WHERE singleton",
+                &[],
+            )?
+            .try_get(0)?,
+        )?;
+    }
     let invocations = target_invocations(&link).map_err(|_| Error::Invariant)?;
     let tasks = submissions(&link, &invocations).map_err(|_| Error::Invariant)?;
     let retained = ordinary_object::read_for_namespace(tx, &link.parent.namespace)?;
@@ -254,7 +274,11 @@ pub(super) fn read_link(tx: &mut impl TransactionSql) -> Result<Option<PreviewRe
 }
 
 fn validate_link(link: &PreviewRerun) -> Result<(), Error> {
-    validate(link.named_input.is_none())?;
+    validate(
+        link.named_input
+            .as_ref()
+            .is_none_or(|pin| pin.backend() == NamedRerunBackend::Postgres),
+    )?;
     validate(link.objects.as_ref().is_none_or(|objects| {
         objects.is_builtin_json()
             && link

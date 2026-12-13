@@ -484,6 +484,16 @@ pub(super) fn require_preview_server(tx: &mut impl TransactionSql) -> Result<(),
     Ok(())
 }
 
+fn require_preview_socket(tx: &mut impl TransactionSql) -> Result<(), Error> {
+    if !tx
+        .query_one("SELECT pg_catalog.inet_client_addr() IS NULL", &[])?
+        .try_get::<_, bool>(0)?
+    {
+        return Err(Error::UnsupportedFormat);
+    }
+    Ok(())
+}
+
 pub(super) fn has_marker(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(

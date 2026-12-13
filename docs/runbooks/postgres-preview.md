@@ -244,6 +244,39 @@ retains every original receipt and verifies both slots before staging a fresh
 inactive database identity. An independent branch can succeed while another
 fails, but passive copy requires the whole graph to have succeeded.
 
+### Recover one failed named-slot consumer
+
+On a dedicated Unix-socket PostgreSQL database, select one consumer of a
+stock JSON v1 fanout whose original attempt definitively failed before its
+body with `input_read`. The producer and the other consumer must have accepted
+success. Restore the selected slot's exact bytes, then rerun only that
+consumer into a precreated empty dedicated database on the same socket:
+
+```sh
+# RUSTFLOW_POSTGRES_DSN points at the original database.
+flow artifact-restore producer left.backup --postgres --slot left --artifact-root "$CAS"
+flow rerun dag.py --postgres --task a_left --target-database flow_repair --artifact-root "$CAS"
+
+# Point RUSTFLOW_POSTGRES_DSN at flow_repair.
+flow resume-linked dag.py --postgres --artifact-root "$CAS"
+```
+
+Use the unchanged source and, for YAML, the same `--yaml dag.yaml` on both
+execution commands. The SDK uses `rerun(..., postgres=True,
+target_database="flow_repair", tasks=["a_left"], artifact_root=...)` and
+`resume_linked(..., postgres=True, artifact_root=...)`. `--dry-run` replaces
+the target option for a plan preview. The linked report retains the selected
+slot and original failed receipt under `rerun.named_input`, and the original
+producer receipt under `rerun.reused`. Only the selected slot's bytes are
+needed; the complete producer bundle authenticates the slot. Resume needs
+no connection to the original database. Inspection and exact ordinary
+ancestry need neither the original database nor the CAS.
+
+An original hold, an unsettled sibling, a changed binding or codec, and
+selection expansion are refused. This route uses only the dedicated local
+artifact store; it does not support placement, versioned storage, or
+protected work.
+
 ## Rerun named tasks in a separate database
 
 Keep `RUSTFLOW_POSTGRES_DSN` pointed at the original database and use the exact

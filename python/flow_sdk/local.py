@@ -1629,11 +1629,11 @@ def _execution_request(
     objects = _has_objects(plan["tasks"])
     named = _has_named(plan["tasks"])
     if named:
-        linked_named_sqlite = (
-            command in ("rerun", "resume-linked") and not postgres
+        linked_named = (
+            command in ("rerun", "rerun-postgres", "resume-linked")
             and linked_objects and repair_source is None and max_attempts is None
         )
-        if (object_postgres and placement is None) or linked_named_sqlite:
+        if (object_postgres and placement is None) or linked_named:
             if any(
                 codec["id"] != "json"
                 for entry in plan["tasks"]
@@ -2168,9 +2168,7 @@ def _check_rerun(lineage, *, allow_recomputed, allow_objects, json_only):
     if allow_recomputed:
         allowed_fields.add("recomputed")
     if allow_objects:
-        allowed_fields.update(("objects", "retained_objects"))
-        if not json_only:
-            allowed_fields.add("named_input")
+        allowed_fields.update(("objects", "retained_objects", "named_input"))
     if type(lineage) is not dict or not (
         required_fields <= lineage.keys() <= allowed_fields
     ):
@@ -3734,6 +3732,13 @@ def rerun(
     linked managed object execution after the first attempt without resetting
     any work. Pickle requires compatible trusted Python packages and does not
     support body repair.
+
+    A stock JSON v1 named fanout can rerun one consumer whose original
+    attempt definitively failed with input_read, after another consumer
+    accepted success and the selected slot's exact bytes have been restored.
+    Use the original source, no selection expansion or body edits, and the
+    local artifact_root. The named_input lineage identifies the slot and
+    original failed receipt; reused identifies the original producer.
 
     The SDK checks the 512 KiB frame, lineage shape, bounded task names, asset
     keys, native keys (1–128 ASCII characters), and SHA-256 digest syntax. It

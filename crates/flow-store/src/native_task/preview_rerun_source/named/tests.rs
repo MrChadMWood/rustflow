@@ -295,6 +295,10 @@ fn exact_source_pin_verifies_only_repaired_selected_slot_and_preserves_parent() 
     let mut stripped = link.clone();
     stripped.named_input = None;
     assert!(target.submit_local_preview_rerun(&stripped).is_err());
+    let mut crossed_backend = link.clone();
+    crossed_backend.named_input.as_mut().unwrap().backend = NamedRerunBackend::Postgres;
+    crossed_backend.validate().unwrap();
+    assert!(target.submit_local_preview_rerun(&crossed_backend).is_err());
     assert_eq!(target.ready(None, 2).unwrap().scanned, 0);
     target.submit_local_preview_rerun(&link).unwrap();
     assert_eq!(

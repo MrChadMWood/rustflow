@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{PreviewLinkedInputs, PreviewRerun, PreviewRerunTask, PreviewRetained};
 use crate::native_artifacts::LocalArtifacts;
-use crate::native_task::local_preview::PreviewLinkedNamedInput;
+use crate::native_task::local_preview::{NamedRerunBackend, PreviewLinkedNamedInput};
 use flow_model::{
     artifact_ref::ArtifactRef,
     ordinary_object::{CodecId, ObjectCodec, ObjectFailure, ObjectPlan},
@@ -30,52 +30,14 @@ impl StockNamedRerunSource {
     /// Construct a linked scalar target with one retained managed object
     /// argument. Its decoder projection is validated against the full proof.
     pub fn into_link(self) -> Result<PreviewRerun> {
-        let failed = self.failed_consumer.completion;
-        let producer = self.resolved.receipt.completion;
-        let task = failed.fence.invocation.task.clone();
-        let upstream = producer.fence.invocation.task.clone();
-        let parameter = self.input.parameter().to_owned();
-        let link = PreviewRerun {
-            parent: producer.fence.deployment.clone(),
-            parent_revision: producer.fence.invocation.revision.clone(),
-            tasks: vec![PreviewRerunTask {
-                name: task.clone(),
-                source_inputs: self.input.digest(),
-                predecessors: vec![],
-                retry: None,
-                retained: BTreeMap::from([(
-                    upstream.clone(),
-                    PreviewRetained {
-                        commit: producer.commit.clone(),
-                        outcome: producer.outcome.clone(),
-                        value: self.resolved.reference.to_value(),
-                    },
-                )]),
-            }],
-            repair: None,
-            artifacts: false,
-            recomputed: BTreeMap::new(),
-            asset_selection: None,
-            objects: Some(ObjectPlan {
-                outputs: BTreeMap::from([(upstream.clone(), self.resolved.codec)]),
-            }),
-            supplied_inputs: Some(PreviewLinkedInputs {
-                bindings: BTreeMap::from([(
-                    task,
-                    BTreeMap::from([(parameter.clone(), upstream.clone())]),
-                )]),
-                parent_receipts: BTreeMap::from([(upstream, producer)]),
-            }),
-            named_input: Some(PreviewLinkedNamedInput {
-                failed_consumer: failed,
-                parameter,
-                slot: self.input.slot().to_owned(),
-                contract: self.contract.canonical_bytes().to_vec(),
-                bundle: self.bundle.canonical_bytes().to_vec(),
-            }),
-        };
-        link.validate()?;
-        Ok(link)
+        PreviewRerun::from_stock_named(
+            NamedRerunBackend::Sqlite,
+            self.failed_consumer.completion,
+            self.resolved.receipt.completion,
+            &self.input,
+            &self.contract,
+            &self.bundle,
+        )
     }
 
     pub fn failed_consumer(&self) -> &Receipt {
@@ -102,6 +64,74 @@ impl StockNamedRerunSource {
         let (codec, reference) = self.selected_slot();
         cas.copy_verified(reference, io::sink(), codec.max_bytes, deadline)
             .map_err(CommandError::Artifact)
+    }
+}
+
+impl PreviewRerun {
+    /// Build a linked scalar target from stock evidence checked in one exact
+    /// source snapshot. The caller verifies the original graph, selected
+    /// failure and sibling success before using this metadata-only builder.
+    #[doc(hidden)]
+    pub fn from_stock_named(
+        backend: NamedRerunBackend,
+        failed: Completion,
+        producer: Completion,
+        input: &LocalNamedInput,
+        contract: &NamedReturnContract,
+        bundle: &NamedReturnBundle,
+    ) -> Result<Self> {
+        let task = failed.fence.invocation.task.clone();
+        let upstream = producer.fence.invocation.task.clone();
+        let parameter = input.parameter().to_owned();
+        let slot = input.slot();
+        let codec = contract.slots().get(slot).ok_or(Rejection::Invalid)?;
+        let reference = bundle
+            .proposal()
+            .slots()
+            .get(slot)
+            .ok_or(Rejection::Invalid)?;
+        let link = Self {
+            parent: producer.fence.deployment.clone(),
+            parent_revision: producer.fence.invocation.revision.clone(),
+            tasks: vec![PreviewRerunTask {
+                name: task.clone(),
+                source_inputs: input.digest(),
+                predecessors: vec![],
+                retry: None,
+                retained: BTreeMap::from([(
+                    upstream.clone(),
+                    PreviewRetained {
+                        commit: producer.commit.clone(),
+                        outcome: producer.outcome.clone(),
+                        value: reference.to_value(),
+                    },
+                )]),
+            }],
+            repair: None,
+            artifacts: false,
+            recomputed: BTreeMap::new(),
+            asset_selection: None,
+            objects: Some(ObjectPlan {
+                outputs: BTreeMap::from([(upstream.clone(), codec.clone())]),
+            }),
+            supplied_inputs: Some(PreviewLinkedInputs {
+                bindings: BTreeMap::from([(
+                    task,
+                    BTreeMap::from([(parameter.clone(), upstream.clone())]),
+                )]),
+                parent_receipts: BTreeMap::from([(upstream, producer)]),
+            }),
+            named_input: Some(PreviewLinkedNamedInput {
+                backend,
+                failed_consumer: failed,
+                parameter,
+                slot: slot.to_owned(),
+                contract: contract.canonical_bytes().to_vec(),
+                bundle: bundle.canonical_bytes().to_vec(),
+            }),
+        };
+        link.validate()?;
+        Ok(link)
     }
 }
 

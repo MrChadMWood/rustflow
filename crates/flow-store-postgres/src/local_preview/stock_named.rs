@@ -164,6 +164,19 @@ fn validate_producer(producer: &Invocation, contract: &NamedReturnContract) -> R
 }
 
 impl Retained {
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_expected(
+        &self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
+    ) -> Result<(), Error> {
+        if &self.contract != contract || self.pin != Pin::new(producer, contract, dependencies)? {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn producer_name(&self) -> &str {
         &self.pin.producer.task
     }
@@ -341,22 +354,25 @@ fn ordinary_member(invocation: &LockedInvocation, predecessors: &[String]) -> bo
 }
 
 pub(crate) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    attachment(tx).map(|(_, named)| named)
+}
+
+fn attachment(tx: &mut impl TransactionSql) -> Result<(bool, bool), Error> {
     if !has_marker(tx)? {
-        return Ok(false);
+        return Ok((false, false));
     }
-    Ok(tx
-        .query_one(
-            "SELECT COALESCE(substring(ordinary_input_bindings FOR $1) = $2
+    let row = tx.query_one(
+        "SELECT linked, COALESCE(substring(ordinary_input_bindings FOR $1) = $2
                          OR substring(ordinary_input_bindings FOR $3) = $4, false)
              FROM flow_native_v1.local_preview_v1 WHERE singleton",
-            &[
-                &(PAIR_PREFIX.len() as i32),
-                &PAIR_PREFIX,
-                &(FANOUT_PREFIX.len() as i32),
-                &FANOUT_PREFIX,
-            ],
-        )?
-        .try_get(0)?)
+        &[
+            &(PAIR_PREFIX.len() as i32),
+            &PAIR_PREFIX,
+            &(FANOUT_PREFIX.len() as i32),
+            &FANOUT_PREFIX,
+        ],
+    )?;
+    Ok((row.try_get(0)?, row.try_get(1)?))
 }
 
 fn route_plan(
@@ -365,7 +381,16 @@ fn route_plan(
     id: &InvocationId,
 ) -> Result<Option<Retained>, Error> {
     // Avoid decoding or fetching ordinary input maps on scalar commands.
-    if id.run != RUN || !present(tx)? {
+    if id.run != RUN {
+        return Ok(None);
+    }
+    let (linked, stock) = attachment(tx)?;
+    if linked {
+        // Linked artifacts (including the normalized named consumer) have
+        // their source authority in the manifest, not a same-revision edge.
+        rerun_target::read_validated_link(tx)?.ok_or(Error::Invariant)?;
+    }
+    if !stock {
         return Ok(None);
     }
     read(tx, deployment)?.ok_or(Error::Invariant).map(Some)
@@ -482,12 +507,9 @@ impl PostgresTasks {
         contract: &NamedReturnContract,
         dependencies: &[(&Invocation, &LocalNamedInput)],
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let expected = Pin::new(producer, contract, dependencies)?;
         self.inspect_preview(|tx| {
             let retained = read(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
-            if retained.pin != expected || &retained.contract != contract {
-                return Err(Rejection::Conflict.into());
-            }
+            retained.verify_expected(producer, contract, dependencies)?;
             snapshot_in(tx, &self.deployment)
         })
     }

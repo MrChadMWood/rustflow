@@ -84,7 +84,8 @@ identifies the producer's complete accepted outcome. Inspect or trace linked
 ancestry without the parent database or CAS. Exact linked resume also works with
 the parent offline; it verifies input bytes for unfinished work. This selection
 does not accept source or codec changes, selection expansion, mixed codecs,
-unsettled work or PostgreSQL.
+or unsettled work. For a separate dedicated PostgreSQL database, use the
+[Unix-socket named-slot recovery commands](postgres-preview.md#recover-one-failed-named-slot-consumer).
 
 ## Execute and inspect both histories
 

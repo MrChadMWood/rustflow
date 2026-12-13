@@ -1,7 +1,7 @@
 //! Create and verify a linked SQLite preview execution without touching the parent store.
 
 use super::{
-    local_preview::PreviewRerun,
+    local_preview::{NamedRerunBackend, PreviewRerun},
     preview_retry::{validate_request, verify_pins},
     *,
 };
@@ -19,6 +19,7 @@ impl SqliteTaskStore {
     /// This operation does not read the parent, dispatch tasks, or allow replay.
     pub fn submit_local_preview_rerun(&mut self, plan: &PreviewRerun) -> Result<()> {
         plan.validate()?;
+        require(sqlite_source(plan))?;
         require(plan.parent != self.deployment)?;
         let invocations = plan.invocations()?;
         let tasks = submissions(plan, &invocations, &self.deployment)?;
@@ -136,6 +137,9 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     }
     let link: PreviewRerun = serde_json::from_slice(bytes).map_err(|_| CommandError::Format)?;
     link.validate().map_err(|_| CommandError::Format)?;
+    if !sqlite_source(&link) {
+        return Err(CommandError::Format);
+    }
     // Reject duplicate map keys, ignored fields, and noncanonical encodings.
     if serde_json::to_vec(&link).map_err(|_| CommandError::Format)? != bytes
         || rows.next()?.is_some()
@@ -143,6 +147,12 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
         return Err(CommandError::Format);
     }
     Ok(Some(link))
+}
+
+fn sqlite_source(link: &PreviewRerun) -> bool {
+    link.named_input
+        .as_ref()
+        .is_none_or(|pin| pin.backend() == NamedRerunBackend::Sqlite)
 }
 
 pub(super) fn validate_history(conn: &Connection) -> Result<()> {

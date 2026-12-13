@@ -1,5 +1,13 @@
-//! Closed stock named JSON history for passive read and rekey only.
+//! Closed stock named JSON history for passive read and selected rerun.
 use super::*;
+
+#[cfg(target_os = "linux")]
+use flow_model::result_bundle::NamedReturnContract;
+#[cfg(target_os = "linux")]
+use flow_store::native_task::{
+    LocalNamedInput,
+    local_preview::{NamedRerunBackend, PreviewRerun, PreviewRerunError},
+};
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Cut {
@@ -28,6 +36,15 @@ pub(super) fn read(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     active: bool,
+) -> Result<Cut, Error> {
+    read_cut(tx, deployment, active, None)
+}
+
+fn read_cut(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    active: bool,
+    failed_consumer: Option<&str>,
 ) -> Result<Cut, Error> {
     let origin = passive_origin(tx, deployment, active)?;
     let plan = stock_named::read(tx, &origin)?.ok_or(Error::Invariant)?;
@@ -78,7 +95,17 @@ pub(super) fn read(
                     .ok_or(Error::Invariant)?
                     .0
             }
-            TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary() => {
+            TaskState::Succeeded { bundle, .. }
+                if failed_consumer != Some(task.name.as_str()) && bundle.is_inline_ordinary() =>
+            {
+                lookup_receipt(tx, commit, &origin.namespace)?.ok_or(Error::Invariant)?
+            }
+            TaskState::ObjectFailed {
+                stage: flow_model::ordinary_object::ObjectFailure::InputRead,
+                ..
+            } if failed_consumer == Some(task.name.as_str())
+                && task.name != plan.producer_name() =>
+            {
                 lookup_receipt(tx, commit, &origin.namespace)?.ok_or(Error::Invariant)?
             }
             _ => return Err(Rejection::Conflict.into()),
@@ -100,6 +127,59 @@ pub(super) fn read(
         outcomes,
         references,
     })
+}
+
+#[cfg(target_os = "linux")]
+impl PostgresTasks {
+    /// Plan one explicitly selected stock named JSON consumer from the exact
+    /// original active fanout. This does not verify CAS bytes or open a target.
+    #[doc(hidden)]
+    pub fn prepare_stock_named_rerun_source(
+        &self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
+        selected: &str,
+    ) -> Result<PreviewRerun, Error> {
+        validate(dependencies.len() == 2)?;
+        let (_, input) = dependencies
+            .iter()
+            .find(|(invocation, _)| invocation.id.task == selected)
+            .ok_or(Rejection::Invalid)?;
+        self.inspect_preview(|tx| {
+            require_preview_socket(tx)?;
+            let cut = read_cut(tx, &self.deployment, true, Some(selected))?;
+            cut.plan.verify_expected(producer, contract, dependencies)?;
+            let completion = |name| {
+                cut.outcomes
+                    .iter()
+                    .find(|outcome| outcome.receipt.completion.fence.invocation.task == name)
+                    .map(|outcome| outcome.receipt.completion.clone())
+                    .ok_or(Error::Invariant)
+            };
+            let bundle = cut
+                .tasks
+                .iter()
+                .find_map(|task| match &task.state {
+                    TaskState::StockNamedSucceeded { bundle, .. }
+                        if task.name == producer.id.task =>
+                    {
+                        Some(bundle)
+                    }
+                    _ => None,
+                })
+                .ok_or(Error::Invariant)?;
+            Ok(PreviewRerun::from_stock_named(
+                NamedRerunBackend::Postgres,
+                completion(selected)?,
+                completion(&producer.id.task)?,
+                input,
+                contract,
+                bundle,
+            )
+            .map_err(PreviewRerunError::from)?)
+        })
+    }
 }
 
 impl Cut {

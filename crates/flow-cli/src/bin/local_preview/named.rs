@@ -24,22 +24,41 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    fn dependencies<'a>(
+        &'a self,
+        graph: &'a super::Graph<'_>,
+    ) -> Vec<(&'a super::Invocation, &'a LocalNamedInput)> {
+        self.consumers
+            .iter()
+            .map(|(&index, input)| (&graph.entries[index].invocation, input))
+            .collect()
+    }
+
+    pub(super) fn prepare_postgres_rerun(
+        &self,
+        source: &super::PostgresTasks,
+        graph: &super::Graph<'_>,
+        selected: &str,
+    ) -> Result<PreviewRerun> {
+        Ok(source.prepare_stock_named_rerun_source(
+            &graph.entries[self.producer].invocation,
+            &self.contract,
+            &self.dependencies(graph),
+            selected,
+        )?)
+    }
+
     pub(super) fn prepare_rerun(
         &self,
         source: &SqliteTaskStore,
         graph: &super::Graph<'_>,
         selected: &str,
     ) -> Result<PreviewRerun> {
-        let dependencies = self
-            .consumers
-            .iter()
-            .map(|(&index, input)| (&graph.entries[index].invocation, input))
-            .collect::<Vec<_>>();
         source
             .prepare_stock_named_rerun_source(
                 &graph.entries[self.producer].invocation,
                 &self.contract,
-                &dependencies,
+                &self.dependencies(graph),
                 selected,
             )?
             .into_link()
@@ -105,11 +124,7 @@ impl Graph {
         cas: &LocalArtifacts,
     ) -> Result<()> {
         let producer = &graph.entries[self.producer].invocation;
-        let dependencies: Vec<_> = self
-            .consumers
-            .iter()
-            .map(|(&index, input)| (&graph.entries[index].invocation, input))
-            .collect();
+        let dependencies = self.dependencies(graph);
         match mode {
             Mode::Run => {
                 store.submit_stock_named_dependencies(producer, &self.contract, &dependencies)?

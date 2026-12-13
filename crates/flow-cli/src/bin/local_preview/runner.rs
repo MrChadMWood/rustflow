@@ -11,10 +11,10 @@ use flow_model::{
 };
 use flow_store::native_artifacts::LocalArtifacts;
 use flow_store::native_task::local_preview::{
-    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, OrdinaryInputBindings, PreviewAssetSelection,
-    PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN, TaskSnapshot,
-    TaskState, artifact_output_contract, failed_outcome, output_contract, preview_artifact,
-    preview_value_artifact, valid_preview_asset_key,
+    MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
+    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
+    TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
+    preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Serialize;
@@ -1162,6 +1162,13 @@ fn command() -> Result<u8> {
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
+            validate_named_selection(
+                &plan,
+                &selected,
+                &assets,
+                include_downstream || include_upstream,
+                &repair_tasks,
+            )?;
             child::verify_declarations(&python, &plan)?;
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
@@ -1177,13 +1184,17 @@ fn command() -> Result<u8> {
             if source.local_preview_placement_revision()?.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
-            let mut link = source.prepare_local_preview_selection(
-                &original.submissions(),
-                &selected,
-                include_downstream,
-                include_upstream,
-                original.objects.as_ref(),
-            )?;
+            let mut link = if let Some(named) = &original.named {
+                named.prepare_postgres_rerun(&source, &original, &selected[0])?
+            } else {
+                source.prepare_local_preview_selection(
+                    &original.submissions(),
+                    &selected,
+                    include_downstream,
+                    include_upstream,
+                    original.objects.as_ref(),
+                )?
+            };
             link.asset_selection = asset_scope(&plan, &link, assets)?;
             pin_repair(&mut link, &python, &plan, repair)?;
             let mut graph = original.selected(&link, repair, cas.as_ref())?;
@@ -1222,7 +1233,7 @@ fn command() -> Result<u8> {
             workers,
             stop_after_attempt,
         } => {
-            let mut plan = Plan::read_linked_sqlite(io::stdin().lock())?;
+            let mut plan = Plan::read_linked(io::stdin().lock())?;
             if plan.has_all_done()
                 || plan.has_extended_retry()
                 || plan.has_deadlines()
@@ -1234,15 +1245,13 @@ fn command() -> Result<u8> {
             if plan.placement.is_some() {
                 return Err(Error::PlacementUnsupported);
             }
-            if plan.has_named()
-                && (selected.len() != 1
-                    || !assets.is_empty()
-                    || include_downstream
-                    || include_upstream
-                    || !repair_tasks.is_empty())
-            {
-                return Err(Error::Contract);
-            }
+            validate_named_selection(
+                &plan,
+                &selected,
+                &assets,
+                include_downstream || include_upstream,
+                &repair_tasks,
+            )?;
             child::verify_declarations(&python, &plan)?;
             let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
             let repaired = plan.repair_source.take();
@@ -1839,16 +1848,28 @@ fn pin_repair(
     Ok(())
 }
 
+fn validate_named_selection(
+    plan: &Plan,
+    selected: &[String],
+    assets: &[String],
+    expand: bool,
+    repair_tasks: &[String],
+) -> Result<()> {
+    if plan.has_named()
+        && (selected.len() != 1 || !assets.is_empty() || expand || !repair_tasks.is_empty())
+    {
+        return Err(Error::Contract);
+    }
+    Ok(())
+}
+
 fn resume_linked(
     backend: Backend,
     python: &Path,
     workers: usize,
     root: Option<&Path>,
 ) -> Result<u8> {
-    let mut plan = match &backend {
-        Backend::Sqlite(_) => Plan::read_linked_sqlite(io::stdin().lock())?,
-        Backend::Postgres => Plan::read_linked(io::stdin().lock())?,
-    };
+    let mut plan = Plan::read_linked(io::stdin().lock())?;
     if plan.has_all_done()
         || plan.has_extended_retry()
         || plan.has_deadlines()
@@ -2490,10 +2511,14 @@ impl<'a> Graph<'a> {
             _ => return Err(Error::RepairMismatch),
         }
         let mut by_name = BTreeMap::new();
-        let invocations = if link.named_input.is_some() {
+        let invocations = if let Some(pin) = &link.named_input {
             // The original named producer contract authenticates the evidence;
             // the target uses the linked managed-object decoder projection.
-            link.invocations()?
+            match pin.backend() {
+                NamedRerunBackend::Sqlite => link.invocations()?,
+                NamedRerunBackend::Postgres => link
+                    .invocations_with_object_contract(PostgresTasks::local_json_output_contract)?,
+            }
         } else {
             link.invocations_with_object_contract(|_| {
                 self.entries[0].invocation.output_contract.clone()

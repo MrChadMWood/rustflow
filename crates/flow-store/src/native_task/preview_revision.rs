@@ -42,7 +42,7 @@ pub struct PreviewRerun {
     /// Captured from verified ordinary parent pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_inputs: Option<PreviewLinkedInputs>,
-    /// SQLite stock named fanout evidence. The object plan is its derived
+    /// Stock named fanout evidence. The object plan is its derived
     /// decoder projection; the complete named outcome remains the authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_input: Option<PreviewLinkedNamedInput>,
@@ -51,6 +51,8 @@ pub struct PreviewRerun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewLinkedNamedInput {
+    #[serde(default, skip_serializing_if = "NamedRerunBackend::is_sqlite")]
+    pub(super) backend: NamedRerunBackend,
     pub(super) failed_consumer: Completion,
     pub(super) parameter: String,
     pub(super) slot: String,
@@ -58,7 +60,25 @@ pub struct PreviewLinkedNamedInput {
     pub(super) bundle: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NamedRerunBackend {
+    #[default]
+    Sqlite,
+    Postgres,
+}
+
+impl NamedRerunBackend {
+    fn is_sqlite(&self) -> bool {
+        *self == Self::Sqlite
+    }
+}
+
 impl PreviewLinkedNamedInput {
+    pub fn backend(&self) -> NamedRerunBackend {
+        self.backend
+    }
+
     pub fn failed_consumer(&self) -> &Completion {
         &self.failed_consumer
     }

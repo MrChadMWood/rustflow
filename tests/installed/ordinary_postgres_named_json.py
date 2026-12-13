@@ -30,6 +30,23 @@ else:
 print(json.dumps(report))
 """
 
+LINKED_SDK = """\
+import json
+import sys
+from flow_sdk.local import inspect, rerun, resume_linked
+action, source, manifest, root, target = sys.argv[1:]
+kwargs = dict(postgres=True, yaml=manifest or None, artifact_root=root)
+if action == "dry":
+    report = rerun(source, tasks=["a_left"], dry_run=True, **kwargs)
+elif action == "rerun":
+    report = rerun(source, tasks=["a_left"], target_database=target, **kwargs)
+elif action == "resume":
+    report = resume_linked(source, **kwargs)
+else:
+    report = inspect(postgres=True)
+print(json.dumps(report))
+"""
+
 
 class NamedCase(Case):
     def __init__(self, journey, name, *, yaml=False, fanout=False):
@@ -50,7 +67,7 @@ class NamedCase(Case):
         return self.journey.sql(
             self.pg,
             "SELECT concat_ws('|', a.task, a.commit_id, a.succeeded::int, a.named_bundle::int, "
-            "encode(a.bundle, 'hex'), o.pending::int, a.run, a.revision, a.attempt, t.epoch, "
+            "coalesce(encode(a.bundle, 'hex'), ''), o.pending::int, a.run, a.revision, a.attempt, t.epoch, "
             "t.worker, w.deployment, a.outcome) FROM flow_native_v1.acceptance a "
             "JOIN flow_native_v1.outcome_outbox o USING (commit_id) "
             "JOIN flow_native_v1.attempt t ON t.id = a.attempt "
@@ -222,9 +239,132 @@ def check_atomic_failure(case, *, consumers=("consumer",)):
         name: {"status": "blocked"} for name in consumers
     }
     row, = case.receipts()
-    assert row.startswith("producer|local:") and row.split("|")[2:5] == ["0", "0", "1"]
+    assert row.startswith("producer|local:") and row.split("|")[2:6] == ["0", "0", "", "1"]
     assert not list(case.cas.rglob("blob-*"))
     check_effects(case.cwd, {"producer": 1})
+
+
+def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt):
+    pg = case.journey
+    target = case.pg + "_linked"
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    parent_before, target_empty = case.snapshot(), pg.snapshot(target)
+    rerun = ["rerun", *case.execution]
+    execute = [*rerun, "--target-database", target]
+    assert not case.cli("refuse absent or corrupt slot", *execute, "--task", "a_left", code=2,
+                        error="verified bytes")
+    if corrupt:
+        blob.unlink()
+    backup = case.cwd / "linked-left.backup"
+    backup.write_bytes(data)
+    selected = producer["named_outputs"]["left"]
+    repair = case.report("artifact-restore", "producer", backup, "--slot", "left",
+                         "--postgres", "--artifact-root", case.cas)
+    assert repair["object"] == selected
+    for selection in (
+        ["--task", "producer"],
+        ["--task", "consumer"],
+        ["--task", "a_left", "--task", "consumer"],
+        ["--task", "a_left", "--include-downstream"],
+    ):
+        assert not case.cli("refuse unsupported named selection", *execute, *selection, code=2)
+    assert pg.snapshot(target) == target_empty and case.snapshot() == parent_before
+
+    def sdk(action, database):
+        return json.loads(pg.command(
+            f"SDK linked named {action}",
+            [pg.flow.with_name("python"), "-I", "-c", LINKED_SDK, action, case.source,
+             case.manifest if yaml else "", case.cas, target],
+            cwd=case.cwd, env=pg.flow_env(database),
+        ))
+
+    def target_cli(*argv, code=0):
+        return pg.command(f"linked {argv[0]}", [pg.flow, *argv], cwd=case.cwd,
+                          env=pg.flow_env(target), code=code)
+
+    # The complete bundle authenticates both slots; execution reads just left.
+    other = producer["named_outputs"]["right"]["artifact"]
+    other_path = case.cas / other["workspace_id"] / f"blob-{other['blob_digest'].removeprefix('sha256:')}"
+    parked = case.cwd / "linked-right.offline"
+    other_path.rename(parked)
+    try:
+        dry = json.loads(case.cli("dry run exact named selection", *rerun, "--task", "a_left",
+                                  "--dry-run"))
+        assert sdk("dry", case.pg) == dry
+        report = sdk("rerun", case.pg) if yaml else json.loads(
+            case.cli("rerun only the failed consumer", *execute, "--task", "a_left")
+        )
+        assert report["tasks"].keys() == {"a_left"} and report["tasks"]["a_left"]["value"] == 17
+        lineage = report["rerun"]
+        assert lineage == dry["rerun"]
+        assert lineage["parent"]["incarnation"] == rows["producer"][11]
+        assert lineage["parent_revision"] == rows["producer"][7]
+        assert lineage["reused"] == {"a_left": {"producer": {
+            "commit": rows["producer"][1], "outcome": rows["producer"][12],
+        }}}
+        assert lineage["named_input"] == {"parameter": "label", "slot": "left", "original_failure": {
+            "commit": rows["a_left"][1], "outcome": rows["a_left"][12],
+        }}
+        assert lineage["retained_objects"] == {"producer": selected["artifact"]}
+        assert lineage["objects"] == {"outputs": {"producer": selected["codec"]}}
+        facts = ("SELECT concat_ws('|', c.task, c.commit_id, c.attempt, w.deployment, c.succeeded::int) "
+                 "FROM flow_native_v1.acceptance c JOIN flow_native_v1.attempt a ON a.id = c.attempt "
+                 "JOIN flow_native_v1.worker w ON w.incarnation = a.worker")
+        cut, = pg.sql(target, facts).splitlines()
+        task, commit, attempt, incarnation, success = cut.split("|")
+        assert (task, success) == ("a_left", "1") and commit == f"local:{attempt}"
+        assert incarnation != rows["producer"][11] and commit not in {row[1] for row in rows.values()}
+        check_effects(case.cwd, {"producer": 1, "consumer": 1, "a_left": 1})
+        assert not case.cli("refuse an occupied linked target", *execute, "--task", "a_left", code=2)
+
+        pg.sql("postgres", f"ALTER DATABASE {case.pg} WITH ALLOW_CONNECTIONS false")
+        try:
+            assert pg.sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname = '{case.pg}'").strip() == "f"
+            resume = ["resume-linked", *case.execution]
+            assert json.loads(target_cli(*resume)) == sdk("resume", target) == report
+            target_settled = pg.snapshot(target)
+            authored = case.manifest if yaml else case.source
+            original = authored.read_text(encoding="utf-8")
+            slot = "output: left" if yaml else '"output": "left"'
+            limit = "max_bytes: 8" if yaml else '"max_bytes": 8'
+            for before, after in ((slot, slot.replace("left", "right")), (limit, limit.replace("8", "9"))):
+                assert before in original
+                authored.write_text(original.replace(before, after), encoding="utf-8")
+                assert not target_cli(*resume, code=2)
+            authored.write_text(original, encoding="utf-8")
+
+            # Native link readers and claims must reject losing source backend attribution.
+            payload = pg.sql(target, "SELECT encode(plan, 'hex') FROM flow_native_v1.preview_rerun_link").strip()
+            wrong_origin = json.loads(bytes.fromhex(payload))
+            assert wrong_origin["named_input"].pop("backend") == "postgres"
+            wrong = json.dumps(wrong_origin, separators=(",", ":")).encode().hex()
+            update = "UPDATE flow_native_v1.preview_rerun_link SET plan = decode('{}', 'hex')"
+            pg.sql(target, update.format(wrong))
+            assert not target_cli("inspect", "--postgres", code=2)
+            assert not target_cli(*resume, code=2)
+            pg.sql(target, update.format(payload))
+
+            offline_cas = case.cas.with_name("linked-cas-offline")
+            case.cas.rename(offline_cas)
+            try:
+                assert json.loads(target_cli("inspect", "--postgres")) == sdk("inspect", target) == report
+                ancestry = json.loads(target_cli("catalog", "ordinary-upstream", "--postgres",
+                                                task, attempt))["ancestry"]
+                assert ancestry["edges"] == [{
+                    "consumer": task, "input": "label", "upstream": "producer",
+                    "upstream_scope": "retained-parent", "upstream_slot": "left",
+                }]
+                assert [node["commit"] for node in ancestry["nodes"]] == [commit]
+                assert [node["commit"] for node in ancestry["parent"]["nodes"]] == [rows["producer"][1]]
+            finally:
+                offline_cas.rename(case.cas)
+        finally:
+            pg.sql("postgres", f"ALTER DATABASE {case.pg} WITH ALLOW_CONNECTIONS true")
+        assert pg.sql(target, facts).splitlines() == [cut]
+        assert pg.snapshot(target) == target_settled
+        assert case.snapshot() == parent_before
+    finally:
+        parked.rename(other_path)
 
 
 def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
@@ -234,6 +374,12 @@ def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
     assert first["tasks"]["a_left"] == first["tasks"]["consumer"] == {"status": "pending"}
     original, = case.receipts()
     check_effects(case.cwd, {"producer": 1})
+
+    if bad_slot:
+        queued = case.snapshot()
+        assert not case.cli("refuse unsettled fanout source", "rerun", *case.execution,
+                            "--task", "a_left", "--dry-run", code=2)
+        assert case.snapshot() == queued
 
     authored = case.manifest if yaml else case.source
     text = authored.read_text(encoding="utf-8")
@@ -279,6 +425,10 @@ def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
     check_effects(case.cwd, effects)
     assert case.report("resume", *case.execution, code=int(bad_slot is not None)) == final
     assert case.receipts() == outcomes
+    if bad_slot == "left":
+        check_linked_consumer(case, yaml=yaml, producer=producer, blob=blob, data=data, rows=rows,
+                              corrupt=corrupt)
+        effects["a_left"] = 1
     before = case.snapshot()
 
     case.source.unlink()
