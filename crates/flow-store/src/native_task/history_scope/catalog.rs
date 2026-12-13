@@ -441,6 +441,17 @@ impl ScopeGuard {
         selection: &CatalogAttestedCaptureSelection,
         render: impl FnOnce(CatalogAcceptedRun, Value, &[Vec<u8>]) -> Result<CatalogCandidate>,
     ) -> Publication {
+        self.attested_capture_catalog(request, profile_digest, selection, render, |_| Ok(()))
+    }
+
+    pub(super) fn attested_capture_catalog(
+        &self,
+        request: &CatalogRequest,
+        profile_digest: &str,
+        selection: &CatalogAttestedCaptureSelection,
+        render: impl FnOnce(CatalogAcceptedRun, Value, &[Vec<u8>]) -> Result<CatalogCandidate>,
+        mut boundary: impl FnMut(Boundary) -> Result<()>,
+    ) -> Publication {
         let [batch] = request.batches.as_slice() else {
             return Err(CommandError::Format.into());
         };
@@ -461,14 +472,14 @@ impl ScopeGuard {
             &request,
             |reader| reader.read_attested_capture_catalog(selection, batch),
             render,
-            |boundary| {
-                if boundary == Boundary::ResumedIntent {
+            |at| {
+                if at == Boundary::ResumedIntent {
                     // A retained intent can still become visible. Reopen the
                     // original holds before granting a resumed head switch.
                     self.open_active_native(true)?
                         .read_attested_capture_catalog(selection, batch)?;
                 }
-                Ok(())
+                boundary(at)
             },
         )
     }
