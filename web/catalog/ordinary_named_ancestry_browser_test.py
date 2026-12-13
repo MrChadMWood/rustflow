@@ -17,10 +17,10 @@ from ordinary_ancestry_browser_test import (
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_fanout import check as check_fanout_recovery, fanout_sources
+from ordinary_named_fanout import check as check_fanout_recovery, check_placed, fanout_sources
 from ordinary_named_outputs import authoring_sources, native
 from ordinary_placed_json_recovery import mutate_copy
-from ordinary_postgres_named_json import NamedCase, check_exact_resume, check_fanout
+from ordinary_postgres_named_json import NamedCase, check_exact_resume, check_fanout, check_placed_fanout
 from ordinary_postgres_named_recovery import recover
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects, install
@@ -274,6 +274,175 @@ def published_cut(destination, trace, result):
     detail = member(destination, row["detail"])
     assert detail["ordinary_ancestry"] == trace and detail["lineage"] is None
     return cut, (index["ref"]["path"], row["detail"]["path"])
+
+
+def placed_selection(deployment, rows):
+    receipts = []
+    nodes = {}
+    for run, revision, task, attempt, commit, outcome, policy in rows:
+        assert run == RUN and commit == f"local:{attempt}"
+        receipts.append([revision, task, commit, outcome, "Succeeded"])
+        nodes[task] = dict(task=task, attempt=attempt, commit=commit, outcome=outcome,
+                           control_only=[], placement_revision=str(policy))
+    assert {task: node["placement_revision"] for task, node in nodes.items()} == {
+        "producer": "1", "consumer": "1", "a_left": "2",
+    }
+    root = dict(run=run, revision=revision, task="a_left")
+    trace = dict(
+        deployment=deployment, root=root, nodes=[nodes["a_left"], nodes["producer"]],
+        edges=[dict(consumer="a_left", input="label", upstream="producer", upstream_slot="left")],
+    )
+    return trace, receipts
+
+
+def placed_cut(destination, trace, result, backend, receipts):
+    cut, pages = published_cut(destination, trace, result)
+    index, = cut["indexes"]["run"]
+    row, = member(destination, index["ref"])
+    detail = member(destination, row["detail"])
+    selection = [f"rustflow.{backend}-accepted-catalog/1", trace["deployment"], detail, receipts, [], []]
+    encoded = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
+    assert cut["native"]["read_cut"] == hashlib.sha256(encoded).hexdigest()
+    return cut, pages
+
+
+def check_placed_sqlite(root, flow, python, env, *, yaml):
+    private = root / "private"
+    destination = root / "catalog"
+    destination.mkdir(parents=True)
+    published = []
+
+    def inspect(db):
+        assert not any((private / name).exists() for name in ("tasks.py", "dag.yaml", "placement.json", "cas"))
+        before = db_snapshot(db, ignore_empty_wal=True)
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+            namespace, incarnation = reader.execute("SELECT namespace, incarnation FROM deployment").fetchone()
+            rows = reader.execute("""
+                SELECT a.run, a.revision, a.task, t.id, a.commit_id, a.digest, t.placement_revision
+                FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
+                ORDER BY a.revision, a.task
+            """).fetchall()
+        trace, receipts = placed_selection(dict(namespace=namespace, incarnation=incarnation), rows)
+        target, producer = trace["nodes"]
+        revision = trace["root"]["revision"]
+        assert json.loads(command("configured named ancestry",
+                                  [flow, "catalog", "ordinary-upstream", db, "a_left", target["attempt"]],
+                                  private, env))["ancestry"] == trace
+
+        def export(source, attempt, *, code=0, selected_revision=revision):
+            return command("publish configured named ancestry",
+                           [flow, "catalog", "export-sqlite", source, destination, RUN,
+                            "--ordinary-ancestry", selected_revision, "a_left", attempt],
+                           private, env, code=code)
+
+        cut, pages = placed_cut(destination, trace, json.loads(export(db, target["attempt"])), "sqlite", receipts)
+        sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+
+        def refuse(source, attempt, **options):
+            assert not export(source, attempt, code=2, **options)
+            assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
+
+        refuse(db, producer["attempt"])
+        refuse(db, "missing-attempt")
+        refuse(db, target["attempt"], selected_revision="sha256:" + "0" * 64)
+        for name, sql in (
+            ("crossed-policy", "UPDATE attempt SET placement_revision=2 WHERE task='producer'"),
+            ("invalid-old-policy", "UPDATE placement_policy SET snapshot=x'7b7d' WHERE revision=1"),
+            ("crossed-slot", "UPDATE accepted SET named_input=(SELECT named_input FROM accepted "
+                             "WHERE task='consumer') WHERE task='a_left'"),
+            ("inactive-target", "UPDATE deployment SET active=0"),
+        ):
+            copy = private / f"{name}.sqlite"
+            mutate_copy(db, copy, sql)
+            copy.chmod(0o600)
+            copy_before = db_snapshot(copy, ignore_empty_wal=True)
+            refuse(copy, target["attempt"])
+            assert db_snapshot(copy, ignore_empty_wal=True) == copy_before
+        assert db_snapshot(db, ignore_empty_wal=True) == before
+        published.append((trace, cut, pages))
+
+    check_placed(private, flow, python, env, yaml=yaml, damage=None, inspect_placed=inspect)
+    private.rename(root.with_name(root.name + "-offline"))
+    (trace, cut, pages), = published
+    browse(root, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
+
+
+def check_placed_postgres(root, wheel):
+    journey = Journey(root, shutil.which("docker") or "docker")
+    journey.install(wheel)
+    published = []
+    with journey.server(POSTGRES_IMAGE, expected_major=16):
+        uid = provision_reader(journey, ())
+        for yaml in (False, True):
+            case = NamedCase(journey, f"placed_{'yaml' if yaml else 'python'}", yaml=yaml, fanout=True)
+            check_placed_fanout(case, yaml=yaml, inspect_placed=lambda case:
+                               published.append(publish_placed_postgres(case, uid)))
+    journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
+    for directory, trace, cut, pages in published:
+        browse(directory, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
+
+
+def publish_placed_postgres(case, uid):
+    pg = case.journey
+    assert not any(path.exists() for path in (case.source, case.manifest, case.cas, case.cwd / "placement.json"))
+    namespace, incarnation = pg.sql(case.pg, "SELECT namespace, incarnation FROM flow_native_v1.deployment").strip().split("|")
+    rows = pg.sql(case.pg, """
+        SELECT concat_ws('|', a.run, a.revision, a.task, a.attempt, a.commit_id, a.outcome, t.placement_revision)
+        FROM flow_native_v1.acceptance a JOIN flow_native_v1.attempt t ON t.id = a.attempt
+        ORDER BY a.revision, a.task
+    """).splitlines()
+    trace, receipts = placed_selection(dict(namespace=namespace, incarnation=incarnation),
+                                       [row.split("|") for row in rows])
+    target, producer = trace["nodes"]
+    assert json.loads(case.cli("configured named ancestry", "catalog", "ordinary-upstream", "--postgres",
+                               "a_left", target["attempt"]))["ancestry"] == trace
+    damage = {
+        "crossed_policy": "UPDATE flow_native_v1.attempt SET placement_revision=2 WHERE task='producer'",
+        "invalid_old_policy": "UPDATE flow_native_v1.placement_policy SET snapshot=decode('7b7d','hex') WHERE revision=1",
+        "inactive_target": "UPDATE flow_native_v1.deployment SET active=false",
+    }
+    copies = [f"{case.pg}_{name}" for name in damage]
+    for db, sql in zip(copies, damage.values(), strict=True):
+        pg.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {case.pg}")
+        pg.sql(db, sql)
+    grant_reader(pg, (case.pg, *copies), tables=(*TABLES, "source_capture"))
+    before = {db: pg.snapshot(db) for db in (case.pg, *copies)}
+    anchor = dict(trace["root"], attempt=target["attempt"])
+    profile = dict(
+        version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432, database=case.pg,
+        reader_role=READER, namespace=namespace, deployment_incarnation=incarnation, run=RUN,
+        assets=[], ordinary_ancestry=anchor,
+    )
+    profile_path = case.cwd / "placed-export.json"
+    profile_path.touch(mode=0o600)
+    directory = pg.root / f"published-{case.pg}"
+    destination = directory / "catalog"
+    destination.mkdir(parents=True, mode=0o700)
+
+    def export(selection, error=None):
+        profile_path.write_text(json.dumps(selection), encoding="utf-8")
+        return pg.command("publish configured named ancestry", [pg.flow, "catalog", "export-postgres",
+                          profile_path, destination], cwd=case.cwd, code=2 if error else 0, error=error)
+
+    cut, pages = placed_cut(destination, trace, json.loads(export(profile)), "postgres", receipts)
+    sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+
+    def refuse(selection, error=UNAVAILABLE):
+        assert not export(selection, error)
+        assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
+
+    for pin in (dict(anchor, attempt=producer["attempt"]), dict(anchor, attempt="missing-attempt"),
+                dict(anchor, revision="sha256:" + "0" * 64)):
+        refuse(dict(profile, ordinary_ancestry=pin))
+    for db in copies:
+        refuse(dict(profile, database=db))
+    pg.sql(case.pg, f"GRANT UPDATE ON flow_native_v1.placement_policy TO {READER}")
+    try:
+        refuse(profile, "CATALOG_SOURCE_FAILED")
+    finally:
+        pg.sql(case.pg, f"REVOKE UPDATE ON flow_native_v1.placement_policy FROM {READER}")
+    assert {db: pg.snapshot(db) for db in before} == before
+    return directory, trace, cut, pages
 
 
 def linked_cut(destination, trace, result, backend):
@@ -640,6 +809,7 @@ def main():
     mode.add_argument("--passive-copy", action="store_true")
     mode.add_argument("--linked", action="store_true")
     mode.add_argument("--inactive-linked", action="store_true")
+    mode.add_argument("--placed", action="store_true")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     require(wheel.is_file() and not wheel.is_relative_to(ROOT), "provide a wheel outside the checkout")
@@ -650,12 +820,16 @@ def main():
     if args.postgres:
         with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
             directory = Path(scratch).resolve()
-            if linked:
+            if args.placed:
+                check_placed_postgres(directory, wheel)
+            elif linked:
                 check_linked_postgres(directory, wheel, inactive=args.inactive_linked)
             else:
                 check_pg = check_passive_postgres if args.passive_copy else check_postgres
                 check_pg(directory, wheel)
-        if linked:
+        if args.placed:
+            print("PostgreSQL Python/YAML configured named replacement: exact stopped GET-only ancestry passed")
+        elif linked:
             print(f"PostgreSQL Python/YAML selected named rerun: exact stopped GET-only ancestry{retained} passed")
         else:
             mode = " from a fresh inactive copy" if args.passive_copy else ""
@@ -665,6 +839,11 @@ def main():
         root = Path(scratch).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
+        if args.placed:
+            for yaml in (False, True):
+                check_placed_sqlite(root / f"placed-{yaml=}", flow, python, env, yaml=yaml)
+            print("SQLite Python/YAML configured named replacement: exact stopped GET-only ancestry passed")
+            return
         if linked:
             for yaml in (False, True):
                 check_linked(root / f"linked-{yaml=}", flow, python, env, yaml=yaml,

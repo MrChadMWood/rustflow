@@ -1957,6 +1957,13 @@ consumers. The named edge shows the selected consumer's slot and original
 producer receipt. A producer attempt cannot
 select the named view.
 
+Settled configured stock named JSON uses the same exact profile. The view
+includes each selected receipt's historical placement revision, even if the
+consumer and its producer were admitted under different revisions. Export
+requires the active target and rechecks the original admissions under their
+recorded policies. It does not establish current worker liveness or replay
+authority.
+
 For the exact stock JSON [selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
 point the profile at the **active target** database and pin its incarnation,
 revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
@@ -2213,6 +2220,12 @@ authoring files and all RustFlow processes offline, open the run page.
 **Supplied DATA ancestry** shows the producer slot, consumer parameter and the
 two exact accepted receipts. The general attempt list may include the sibling
 consumer; its binding and receipt are outside the selected ancestry.
+For settled configured stock named JSON, the same selector also shows the
+producer and consumer's historical placement revisions. In an offline
+replacement, the later consumer may have a different revision from the
+producer whose slot it was supplied. Both receipts remain under the same
+deployment. This configured selector requires the active, settled database
+at export and does not grant replay or establish current worker liveness.
 On the linked target page, the attempt list contains only the fresh target
 attempt. The ancestry section separately shows the target result, the retained
 parent producer and slot, and the original failed attempt under the parent

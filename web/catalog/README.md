@@ -902,10 +902,17 @@ against the target's selected native cut before displaying the three separate
 receipts. Supplied data does not prove actual reads or authorize a retry. This
 view has no joined asset, archive, observation or other invocation evidence.
 
+On the settled active configured stock named JSON route, each selected
+receipt additionally has a decimal `placement_revision`. The exporter
+verifies each admission against that historical policy and worker registration;
+the producer keeps its own revision after replacement. The view does not
+establish worker liveness or permission to replay.
+
 With the exact wheel's Python version and prepared Playwright/Chromium:
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL"
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --placed
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --linked
 ```
 
@@ -1053,6 +1060,8 @@ classified retries on the configured route verify the original audit and
 placement policy for every epoch in the prefix. On the named route, the
 verifier checks the sealed parameter and slot against the original accepted
 producer receipt. No archive, assets or other exact points are included.
+Settled active configured stock named JSON additionally verifies the selected
+producer and consumer admissions and shows both historical placement revisions.
 
 Grant `SELECT` on `flow_native_v1` relations `deployment`, `invocation`,
 `attempt`, `acceptance`, `worker`, `local_preview_v1`, `preview_object_plan`,
@@ -1106,6 +1115,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --placed
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --inactive-linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --passive-copy

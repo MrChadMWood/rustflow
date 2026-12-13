@@ -48,6 +48,9 @@ function showOrdinaryAncestry(parent, ancestry) {
         add(parent, "p", "Retained metadata under the original target incarnation. Backup validation and artifact availability are not established by this view.");
     }
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
+    if (ancestry.nodes[0].placement_revision) {
+        add(parent, "p", "Placement revisions identify historical admissions. They do not establish current worker liveness or permission to replay.");
+    }
     list(parent, "Supplied inputs", ancestry.edges, (li, edge) => {
         const upstream = edge.upstream_slot ? `${edge.upstream} (slot ${edge.upstream_slot})` : edge.upstream;
         add(li, "span", `${upstream} → ${edge.consumer} (${edge.input})`);
@@ -59,6 +62,7 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(pins, "Attempt", node.attempt);
         field(pins, "Commit", node.commit);
         field(pins, "Outcome digest", node.outcome);
+        if (node.placement_revision) field(pins, "Historical placement revision", node.placement_revision);
         if (node.control_only) field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
     };
     list(parent, retained ? "Accepted target result" : "Accepted DATA receipts", ancestry.nodes, showReceipt);

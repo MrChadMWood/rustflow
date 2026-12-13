@@ -550,7 +550,7 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
             require(not absent.exists() and history(damaged) == before, "damaged history was changed or copied")
 
 
-def check_placed(root, flow, python, env, *, yaml, damage):
+def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
     root.mkdir()
     source, manifest, db, config, cas = (root / name for name in (
         "tasks.py", "dag.yaml", "run.sqlite", "placement.json", "cas",
@@ -711,7 +711,12 @@ def check_placed(root, flow, python, env, *, yaml, damage):
     else:
         sibling_blob.write_bytes(sibling_bytes)
         sibling_blob.chmod(0o400)
-        check_placed_passive(root, flow, python, env, db, cas, authoring, config, final, faults=not yaml)
+        if inspect_placed is None:
+            check_placed_passive(root, flow, python, env, db, cas, authoring, config, final, faults=not yaml)
+        else:
+            for path in files:
+                path.rename(path.with_name(path.name + ".offline"))
+            inspect_placed(db)
 
 
 def main():

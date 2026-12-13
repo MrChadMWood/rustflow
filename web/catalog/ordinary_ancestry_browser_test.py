@@ -184,6 +184,9 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
                     expect(section).to_contain_text(node["attempt"])
                     expect(section).to_contain_text(node["commit"])
                     expect(section).to_contain_text(node["outcome"])
+                    if revision := node.get("placement_revision"):
+                        expect(section.locator("dt:text-is('Historical placement revision') + dd")).to_have_text(revision)
+                        expect(detail).to_contain_text("They do not establish current worker liveness or permission to replay.")
                     if "control_only" in node:
                         expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text(
                             ", ".join(node["control_only"]) or "None")

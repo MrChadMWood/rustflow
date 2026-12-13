@@ -201,7 +201,7 @@ impl PostgresTasks {
                 cut.outcomes
                     .iter()
                     .find(|outcome| outcome.receipt.completion.fence.invocation.task == name)
-                    .map(|outcome| outcome.receipt.completion.clone())
+                    .map(|outcome| (outcome.receipt.completion.clone(), None))
                     .ok_or(Error::Invariant)
             };
             let bundle = cut

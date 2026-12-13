@@ -691,7 +691,7 @@ def check_placed_passive(case, report, config, *, faults):
             assert pg.snapshot(damaged) == snapshot
 
 
-def check_placed_fanout(case, *, yaml, damage=None):
+def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None):
     config = case.cwd / "placement.json"
     policy = {
         "groups": {"left": {"tasks": ["a_left"]}},
@@ -827,7 +827,12 @@ def check_placed_fanout(case, *, yaml, damage=None):
     else:
         sibling.write_bytes(sibling_exact)
         sibling.chmod(0o400)
-        check_placed_passive(case, final, config, faults=not yaml)
+        if inspect_placed is None:
+            check_placed_passive(case, final, config, faults=not yaml)
+        else:
+            for path in paths:
+                path.rename(path.with_name(path.name + ".offline"))
+            inspect_placed(case)
     check_effects(case.cwd, expected_effects)
 
 
