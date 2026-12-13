@@ -1083,9 +1083,11 @@ class Gate:
                             (),
                             ("--linked",),
                             ("--inactive-linked",),
+                            ("--placed",),
                             ("--postgres",),
                             ("--postgres", "--linked"),
                             ("--postgres", "--inactive-linked"),
+                            ("--postgres", "--placed"),
                             ("--postgres", "--passive-copy"),
                         ):
                             self.command(
