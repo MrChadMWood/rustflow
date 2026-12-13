@@ -928,7 +928,7 @@ def attested_catalog(capture, report, recency, profile, original_batch, later_ba
     [row] = json.loads((destination / index["ref"]["path"]).read_bytes())["data"]
     detail = json.loads((destination / row["detail"]["path"]).read_bytes())["data"]
     require(detail["attested_capture"] == {
-        "event_time": report, "acceptance_clock": {"accepted_ms": recency["accepted_ms"]},
+        "event_time": report, "acceptance_clock": {"accepted_ms": recency["evidence"]["accepted_ms"]},
     }, "catalog did not preserve exact passive evidence")
     require(detail["attempts"] == [{
         "id": receipt["fence"]["attempt"], "status": "accepted success (task poll-attested)",
