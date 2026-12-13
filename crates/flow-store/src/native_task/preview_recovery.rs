@@ -403,9 +403,15 @@ fn read_stock_named_graph(
     let TaskState::StockNamedSucceeded { bundle, .. } = &producer.state else {
         return Err(Rejection::Conflict.into());
     };
-    require(tasks.iter().filter(|row| row.name != producer.name).all(|row|
-        matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
-    ))?;
+    let mut cancelled = 0;
+    for consumer in tasks.iter().filter(|row| row.name != producer.name) {
+        match &consumer.state {
+            TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary() => {}
+            TaskState::Cancelled if placement.is_some() => cancelled += 1,
+            _ => return Err(Rejection::Conflict.into()),
+        }
+    }
+    require(cancelled == 0 || (cancelled == 1 && tasks.len() == 3))?;
     if let Some((installed, head)) = &placement {
         require(revision.as_deref() == Some(installed.graph_revision.as_str()))?;
         let names = tasks.iter().map(|task| task.name.clone()).collect();
@@ -446,19 +452,22 @@ fn check_settled_stock_named_metadata(
     deployment: &Deployment,
     placed: bool,
 ) -> Result<()> {
+    // Only a placed cancellation may be at epoch zero. The native history
+    // scan below ties every attempt and acceptance to its invocation epoch.
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
             AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
             AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
             AND NOT EXISTS (SELECT 1 FROM preview_environment)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
-            AND NOT EXISTS (SELECT 1 FROM invocation WHERE epoch <> 1)
+            AND NOT EXISTS (SELECT 1 FROM invocation
+                WHERE NOT (epoch = 1 OR (?2 AND state = 'cancelled' AND epoch = 0)))
             AND NOT EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1 OR deployment <> ?1
                 OR state <> 'accepted' OR deadline <= 0 OR named_input IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
                 WHERE a.commit_id <> 'local:' || t.id
                     OR (a.named_input IS NOT NULL) = a.named_bundle)",
-        [&deployment.incarnation],
+        params![&deployment.incarnation, placed],
         |row| row.get::<_, bool>(0),
     )?)?;
     check_ordinary_graph(conn, placed, false, true)?;

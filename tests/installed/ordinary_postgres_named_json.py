@@ -1,6 +1,7 @@
 """Exercise stock named JSON pairs and fanout on dedicated socket-only PostgreSQL."""
 
 import argparse
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -602,28 +603,27 @@ def third_consumer(value):
     check_effects(case.cwd, {})
 
 
-def check_placed_passive(case, report, config, *, faults):
-    pg = case.journey
-    target = f"{case.pg}_copy"
+def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, faults):
+    target = f"{source}_copy"
     pg.sql("postgres", f"CREATE DATABASE {target}")
 
     def invoke(db, verb, *args, code=0):
-        raw = pg.command(verb, [pg.flow, verb, "--postgres", *args], cwd=case.cwd,
+        raw = pg.command(verb, [pg.flow, verb, "--postgres", *args], cwd=cwd,
                          env=pg.flow_env(db), code=code)
         if code == 2:
             assert not raw
             return None
         return json.loads(raw)
 
-    active = identity(pg, case.pg)
+    active = identity(pg, source)
     inactive = {**active, "active": False}
     expected = ["--expect-incarnation", active["incarnation"]]
-    storage = ["--artifact-root", case.cas]
-    assert invoke(case.pg, "recovery-status") == active
-    invoke(case.pg, "recovery-validate", *expected, *storage, code=2)
-    assert invoke(case.pg, "recovery-deactivate", *expected) == inactive
-    copy_postgres(pg, case.pg, target)
-    original = retained_rows(pg, case.pg)
+    storage = ["--artifact-root", cas]
+    assert invoke(source, "recovery-status") == active
+    invoke(source, "recovery-validate", *expected, *storage, code=2)
+    assert invoke(source, "recovery-deactivate", *expected) == inactive
+    copy_postgres(pg, source, target)
+    original = retained_rows(pg, source)
     assert retained_rows(pg, target) == original
     assert invoke(target, "recovery-status") == inactive
     before = pg.snapshot(target)
@@ -631,7 +631,7 @@ def check_placed_passive(case, report, config, *, faults):
     invoke(target, "recovery-validate", "--expect-incarnation", "stale", *storage, code=2)
     for output in report["tasks"]["producer"]["named_outputs"].values():
         ref = output["artifact"]
-        blob = case.cas / ref["workspace_id"] / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
+        blob = cas / ref["workspace_id"] / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
         saved = blob.with_name("saved-" + blob.name)
         blob.rename(saved)
         try:
@@ -642,46 +642,61 @@ def check_placed_passive(case, report, config, *, faults):
         finally:
             saved.replace(blob)
     assert invoke(target, "recovery-validate", *expected, *storage) == inactive
-    sdk = [pg.flow.with_name("python"), "-I", "-c", SDK_VALIDATE, active["incarnation"], case.cas]
-    assert json.loads(pg.command("SDK validate placed named copy", sdk, cwd=case.cwd,
+    sdk = [pg.flow.with_name("python"), "-I", "-c", SDK_VALIDATE, active["incarnation"], cas]
+    assert json.loads(pg.command("SDK validate placed named copy", sdk, cwd=cwd,
                                  env=pg.flow_env(target))) == inactive
     invoke(target, "recovery-copy", *expected, *storage, code=2)  # No rekey of configured history.
     invoke(target, "recovery-activate", *expected, *storage, code=2)
     config_data = json.loads(config.read_bytes())
     config.write_text(json.dumps(config_data | {"expected_revision": report["placement_revision"]}))
-    invoke(target, "resume", *case.authoring, *storage, "--placement", config, code=2)
-    invoke(target, "resume-linked", *case.authoring, *storage, code=2)
+    invoke(target, "resume", *authoring, *storage, "--placement", config, code=2)
+    invoke(target, "resume-linked", *authoring, *storage, code=2)
 
-    paths = [case.source, case.manifest, config, case.cas]
-    pg.sql("postgres", f"ALTER DATABASE {case.pg} WITH ALLOW_CONNECTIONS false")
+    paths = [*(arg for arg in authoring if isinstance(arg, Path)), config, cas]
+    pg.sql("postgres", f"ALTER DATABASE {source} WITH ALLOW_CONNECTIONS false")
     try:
         for path in paths:
             path.rename(path.with_name(path.name + ".offline"))
         assert invoke(target, "recovery-status") == inactive
         assert invoke(target, "inspect") == report
         sdk = [pg.flow.with_name("python"), "-I", "-c", SDK]
-        assert json.loads(pg.command("SDK inspect stopped placed named copy", sdk, cwd=case.cwd,
+        assert json.loads(pg.command("SDK inspect stopped placed named copy", sdk, cwd=cwd,
                                      env=pg.flow_env(target))) == report
+        if report["tasks"].get("a_left", {}).get("status") == "cancelled":
+            for name in ("a_left", "consumer"):
+                pg.command("refuse cancellation on the inactive load", [pg.flow, "cancel", name, "--postgres"],
+                           cwd=cwd, env=pg.flow_env(target), code=2,
+                           error="local PostgreSQL configuration, connection or native store failed")
     finally:
-        pg.sql("postgres", f"ALTER DATABASE {case.pg} WITH ALLOW_CONNECTIONS true")
-        case.cas.with_name(case.cas.name + ".offline").rename(case.cas)
-    assert pg.snapshot(target) == before and retained_rows(pg, target) == retained_rows(pg, case.pg) == original
+        pg.sql("postgres", f"ALTER DATABASE {source} WITH ALLOW_CONNECTIONS true")
+        cas.with_name(cas.name + ".offline").rename(cas)
+    assert pg.snapshot(target) == before and retained_rows(pg, target) == retained_rows(pg, source) == original
 
     if faults:
         remove = """DELETE FROM flow_native_v1.outcome_outbox WHERE commit_id IN
             (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'a_left');
             DELETE FROM flow_native_v1.acceptance WHERE task = 'a_left'; """
-        for name, sql in (
+        mutations = [
             ("wrong_admission", "UPDATE flow_native_v1.attempt SET placement_revision = 2 "
              "WHERE task = 'producer'"),
             ("crossed_slot", "UPDATE flow_native_v1.invocation SET inputs = "
              "(SELECT inputs FROM flow_native_v1.invocation WHERE task = 'consumer') WHERE task = 'a_left'"),
             ("bad_bundle", "UPDATE flow_native_v1.acceptance SET bundle = decode('00','hex') "
              "WHERE task = 'producer'"),
-            ("held", remove + "UPDATE flow_native_v1.attempt SET state = 'held' WHERE task = 'a_left'; "
-             "UPDATE flow_native_v1.invocation SET state = 'held' WHERE task = 'a_left'"),
-        ):
-            damaged = f"placed_named_{name}"
+        ]
+        if report["tasks"]["a_left"]["status"] == "cancelled":
+            mutations.extend([
+                ("pending", "UPDATE flow_native_v1.invocation SET state = 'ready' WHERE task = 'a_left'"),
+                ("nonzero_cancellation", "UPDATE flow_native_v1.invocation SET epoch = 1 WHERE task = 'a_left'"),
+            ])
+        else:
+            mutations.extend([
+                ("held", remove + "UPDATE flow_native_v1.attempt SET state = 'held' WHERE task = 'a_left'; "
+                 "UPDATE flow_native_v1.invocation SET state = 'held' WHERE task = 'a_left'"),
+                ("cancelled_with_attempt", "UPDATE flow_native_v1.invocation SET state = 'cancelled', epoch = 0 WHERE task = 'a_left'"),
+            ])
+        for name, sql in mutations:
+            damaged = f"{source}_{name}"
             pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {target}")
             pg.sql(damaged, sql)
             snapshot = pg.snapshot(damaged)
@@ -828,7 +843,8 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None):
         sibling.write_bytes(sibling_exact)
         sibling.chmod(0o400)
         if inspect_placed is None:
-            check_placed_passive(case, final, config, faults=not yaml)
+            check_placed_passive(case.journey, case.pg, case.cwd, case.cas, case.authoring,
+                                 final, config, faults=not yaml)
         else:
             for path in paths:
                 path.rename(path.with_name(path.name + ".offline"))
@@ -858,6 +874,7 @@ def main():
                 check_placed_named_cancel(
                     journey.root / f"cancel-{yaml}", journey.flow, journey.flow.with_name("python"),
                     journey.env, yaml=yaml, postgres=journey,
+                    passive=partial(check_placed_passive, journey),
                 )
             check_scope(NamedCase(journey, "named_scope"))
             for case in (NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)):
@@ -875,14 +892,15 @@ def main():
             config.write_text('{"profiles":{"reader":{}}}', encoding="utf-8")
             report = pair.report("run", *pair.execution, "--placement", config)
             assert report["placement_revision"] == 1 and report["tasks"]["consumer"]["value"] == 42
-            check_placed_passive(pair, report, config, faults=False)
+            check_placed_passive(journey, pair.pg, pair.cwd, pair.cas, pair.authoring,
+                                 report, config, faults=False)
             for name, yaml, damage in (
                 ("placed_python", False, None), ("placed_yaml", True, None),
                 ("placed_missing", False, "missing"), ("placed_corrupt", True, "corrupt"),
             ):
                 check_placed_fanout(NamedCase(journey, name, yaml=yaml, fanout=True),
                                     yaml=yaml, damage=damage)
-    print("PASS dedicated PostgreSQL named JSON, configured replacement, and unconfigured linked recovery")
+    print("PASS dedicated PostgreSQL named JSON, configured cancellation and passive recovery, and unconfigured linked recovery")
 
 
 if __name__ == "__main__":

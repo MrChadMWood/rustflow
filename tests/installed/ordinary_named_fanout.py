@@ -503,6 +503,7 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
             "copy did not retain original inactive authority")
     require(history(target) == original, "copy changed receipts, registrations or admissions")
     invoke("recovery-validate", target, *expect, code=2)
+    invoke("recovery-validate", target, "--expect-incarnation", "stale", *storage, code=2)
     require(invoke("recovery-validate", target, *expect, *storage) == inactive,
             "exact named bytes and history did not validate")
     invoke("recovery-activate", target, *expect, *storage, code=2)
@@ -516,10 +517,21 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
 
     for path in [*filter(lambda arg: isinstance(arg, Path), authoring), config, cas]:
         path.rename(path.with_name(path.name + ".offline"))
-    require(invoke("recovery-status", target) == inactive
-            and invoke("inspect", target) == report, "source/CAS-free inspection changed the report")
-    sdk = command("SDK inspect verified placed named copy",
-                  [python, "-I", "-c", SDK_INSPECT, target], root, env)
+    offline_db = db.with_suffix(".offline")
+    db.rename(offline_db)
+    try:
+        require(invoke("recovery-status", target) == inactive
+                and invoke("inspect", target) == report, "source/CAS-free inspection changed the report")
+        sdk = command("SDK inspect verified placed named copy",
+                      [python, "-I", "-c", SDK_INSPECT, target], root, env)
+        if report["tasks"].get("a_left", {}).get("status") == "cancelled":
+            for name in ("a_left", "consumer"):
+                Journey(root, None).command(
+                    "refuse cancellation on the inactive copy", [flow, "cancel", name, "--db", target],
+                    cwd=root, env=env, code=2, error="could not confirm local preview cancellation",
+                )
+    finally:
+        offline_db.rename(db)
     require(json.loads(sdk) == report and history(target) == history(db) == original,
             "passive reads or refused mutation changed the exact history")
     cas.with_name(cas.name + ".offline").rename(cas)
@@ -528,14 +540,26 @@ def check_placed_passive(root, flow, python, env, db, cas, authoring, config, re
         remove = """DELETE FROM outcome_outbox WHERE commit_id IN
             (SELECT commit_id FROM accepted WHERE task = 'a_left');
             DELETE FROM accepted WHERE task = 'a_left'; """
-        for name, sql in (
+        mutations = [
             ("wrong-admission", "UPDATE attempt SET placement_revision = 2 WHERE task = 'producer'"),
-            ("crossed-slot", "UPDATE accepted SET named_input = (SELECT named_input FROM accepted "
-             "WHERE task = 'consumer') WHERE task = 'a_left'"),
             ("bad-bundle", "UPDATE accepted SET bundle = x'00' WHERE task = 'producer'"),
-            ("held", remove + "UPDATE attempt SET state = 'held' WHERE task = 'a_left'; "
-             "UPDATE invocation SET state = 'held' WHERE task = 'a_left'"),
-        ):
+        ]
+        cross_edge = "UPDATE invocation SET inputs = (SELECT inputs FROM invocation WHERE task = 'consumer') WHERE task = 'a_left'"
+        if report["tasks"]["a_left"]["status"] == "cancelled":
+            mutations.extend([
+                ("crossed-slot", cross_edge),
+                ("pending", "UPDATE invocation SET state = 'ready' WHERE task = 'a_left'"),
+                ("nonzero-cancellation", "UPDATE invocation SET epoch = 1 WHERE task = 'a_left'"),
+            ])
+        else:
+            mutations.extend([
+                ("crossed-slot", "UPDATE accepted SET named_input = (SELECT named_input FROM accepted "
+                 "WHERE task = 'consumer') WHERE task = 'a_left'"),
+                ("held", remove + "UPDATE attempt SET state = 'held' WHERE task = 'a_left'; "
+                 "UPDATE invocation SET state = 'held' WHERE task = 'a_left'"),
+                ("cancelled-with-attempt", "UPDATE invocation SET state = 'cancelled', epoch = 0 WHERE task = 'a_left'"),
+            ])
+        for name, sql in mutations:
             damaged = root / (name + ".sqlite")
             if name == "held":
                 with (closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as reader,
@@ -722,7 +746,7 @@ def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None):
             inspect_placed(db)
 
 
-def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None):
+def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, passive=None):
     root.mkdir()
     source, manifest, config, cas = (root / name for name in (
         "tasks.py", "dag.yaml", "placement.json", "cas",
@@ -836,8 +860,9 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None):
     cancel(sdk=yaml, expected=cancelled)
     cancel(sdk=not yaml, expected=cancelled)
     require(cut() == retained, "epoch-zero cancellation changed a fence or receipt")
-    require(not invoke("cancelled named history is not recoverable",
-                       [flow, "recovery-status", *storage], code=2), "cancelled graph gained passive authority")
+    if yaml:
+        require(not invoke("pending sibling blocks recovery", [flow, "recovery-status", *storage],
+                           code=2), "incomplete graph gained passive authority")
     for path in files:
         path.with_name(path.name + ".offline").rename(path)
     replacement = {
@@ -871,6 +896,10 @@ def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None):
             and cut() == {**final, "head": 3}, "exact resume rearmed cancelled named work")
     require({path: path.read_bytes() for path in exact_bytes} == exact_bytes,
             "cancellation or resume changed accepted slot bytes")
+    if passive:
+        passive(db, root, cas, authoring, replay, config, faults=yaml)
+    else:
+        check_placed_passive(root, flow, python, env, db, cas, authoring, config, replay, faults=yaml)
     check_effects(root, {"producer": 1, "consumer": 1})
 
 
@@ -911,7 +940,7 @@ def main():
                 "placed named pair did not use its selected slot")
         check_placed_passive(pair, flow, python, env, pair / "run.sqlite", pair / "cas",
                             [pair / "tasks.py"], pair_policy, report, faults=False)
-    print(f"PASS installed SQLite Python/YAML named-slot fanout and passive linked recovery: {wheel}")
+    print(f"PASS installed SQLite Python/YAML named-slot fanout, cancellation, and passive recovery: {wheel}")
 
 
 if __name__ == "__main__":

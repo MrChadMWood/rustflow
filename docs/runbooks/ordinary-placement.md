@@ -108,8 +108,10 @@ original artifact root, and a replacement policy with the inspected
 only its pinned slot from the original producer receipt. A missing or corrupt
 selected slot produces a terminal `input_read` failure before the body. Later
 replacement preserves that failure, the producer bundle, and the sibling's
-receipt. Once all tasks succeed, the configured named graph supports
-[passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+receipt. The configured named graph supports
+[passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json)
+after all tasks succeed, or when one fanout consumer was cancelled before
+dispatch and the producer and independent sibling succeeded.
 Linked rerun remains outside this route.
 To abandon the pending consumer, use
 [source-free pre-dispatch cancellation](ordinary-cancel.md#configured-stock-named-json-consumers).

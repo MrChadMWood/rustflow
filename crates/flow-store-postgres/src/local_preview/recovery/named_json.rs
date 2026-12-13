@@ -108,6 +108,23 @@ fn read_cut(
     // This projection checks every consumer's original stock fence and
     // resolves its pinned argument against the exact producer acceptance.
     let tasks = read_tasks_with_objects(tx, &origin, None, None)?;
+    let accepted_tasks: Vec<_> = tasks
+        .iter()
+        .filter(|task| !matches!(task.state, TaskState::Cancelled))
+        .collect();
+    // The full history scan proves that a cancelled invocation is at epoch
+    // zero and has neither attempts nor acceptance. The sealed plan still
+    // accounts for its input binding and the placement history for its task.
+    validate(
+        accepted_tasks.len() == tasks.len()
+            || (head.is_some()
+                && tasks.len() == 3
+                && accepted_tasks.len() == 2
+                && tasks.iter().any(|task| {
+                    task.name == plan.producer_name()
+                        && matches!(task.state, TaskState::StockNamedSucceeded { .. })
+                })),
+    )?;
     let rows = tx.query(
         "SELECT c.commit_id, a.deadline_ms, o.pending
          FROM flow_native_v1.acceptance c
@@ -116,10 +133,10 @@ fn read_cut(
          WHERE o.history_batch IS NULL ORDER BY c.task LIMIT $1",
         &[&(tasks.len() as i64 + 1)],
     )?;
-    validate(rows.len() == tasks.len())?;
+    validate(rows.len() == accepted_tasks.len())?;
     let mut references = BTreeMap::new();
-    let mut outcomes = Vec::with_capacity(tasks.len());
-    for (task, row) in tasks.iter().zip(rows) {
+    let mut outcomes = Vec::with_capacity(accepted_tasks.len());
+    for (task, row) in accepted_tasks.into_iter().zip(rows) {
         let commit: &str = row.try_get(0)?;
         let receipt = match &task.state {
             TaskState::StockNamedSucceeded { bundle, .. } if task.name == plan.producer_name() => {

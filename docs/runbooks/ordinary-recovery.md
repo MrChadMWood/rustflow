@@ -141,25 +141,27 @@ separately. Activation and resume on either inactive database are refused.
 
 On stock SQLite and dedicated Unix-socket PostgreSQL, one configured stock
 producer with two required JSON slots and one or two scalar consumers is
-eligible after all tasks succeed. This includes a consumer that was retained
-offline and subsequently admitted under an exact replacement policy. Status,
-deactivation and validation match each original attempt to the policy revision
-and worker registration that admitted it, and check each consumer against its
-selected producer slot. Pending, held, cancelled, failed, or crossed history
-is refused.
+eligible after all tasks succeed. A fanout is also eligible if exactly one
+consumer was [cancelled before dispatch](ordinary-cancel.md#configured-stock-named-json-consumers)
+at epoch zero with no attempt or receipt, and the producer and independent
+sibling both succeeded. This includes a sibling that completed under an exact
+replacement policy. Status, deactivation and validation match each original
+attempt to its admission policy and worker registration, and check each
+consumer's binding to its selected producer slot. Pending, held, failed,
+crossed, damaged, or any other cancellation history is refused.
 
 On SQLite, use the named copy commands above. On PostgreSQL, follow the
 [configured offline dump and load](#passive-validation-of-configured-postgresql-json)
 and validate the isolated load under the **original** incarnation. The
 PostgreSQL `recovery-copy` rekey command refuses configured named history.
 Copy and validation require exact bytes for **both** named slots in the
-trusted local artifact root, even when only one slot was consumed.
+trusted local artifact root, including the cancelled consumer's slot.
 
 After verification, `flow inspect` can read either backend's inactive copy
 with source, placement file and CAS offline. The copy retains the original
-inactive incarnation, producer bundle, all consumer receipts, and the policy
-and admission history. Activation, ordinary resume, and linked resume are
-refused.
+inactive incarnation, producer bundle, successful consumer receipts, and the
+policy and admission history. A cancelled consumer remains cancelled with no
+attempt or receipt. Activation, ordinary resume, and linked resume are refused.
 
 ### Passive copy of a settled SQLite linked named consumer
 

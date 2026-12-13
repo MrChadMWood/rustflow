@@ -56,8 +56,9 @@ repeating it leaves the consumer at epoch zero with no attempt or receipt.
 With the exact original plan and compatible replacement policy, other tasks
 can still finish. The cancelled consumer stays cancelled, and accepted
 producer and sibling receipts are preserved. This pre-dispatch route makes
-no assertion about physical stop. A configured named graph with a cancelled
-task does not qualify for [passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+no assertion about physical stop. Once the producer and independent sibling
+have succeeded, a configured fanout with exactly one epoch-zero cancellation
+qualifies for [passive recovery](ordinary-recovery.md#passive-recovery-of-configured-named-json).
 
 ## Interpret the acknowledgement
 
