@@ -1,4 +1,4 @@
-"""Passive recovery of one typed manual stock batch and its empty successor."""
+"""Passive recovery of settled stock manual typed orders windows."""
 
 import argparse
 from contextlib import closing
@@ -23,12 +23,14 @@ ROWS = [
     {"seq": 4, "order": "B-19", "quantity": 3},
 ]
 LANDING = json.dumps(ROWS, separators=(",", ":")).encode()
+CORRECTION = {"seq": 10, "order": "A-17", "quantity": 8, "currency": "USD"}
+CORRECTED_LANDING = json.dumps([CORRECTION], separators=(",", ":")).encode()
 
 
-def observed_poll(root, prior, after, through, columns):
+def observed_poll(root, prior, after, through, columns, changes=ROWS):
     path = root / f"snapshot-{through}.json"
     raw = json.dumps({"stream": STREAM, "sealed_through": through, "columns": columns,
-                      "changes": ROWS}).encode()
+                      "changes": changes}).encode()
     path.write_bytes(raw)
     return path, (
         STREAM, "--snapshot", path, "--snapshot-sha256", digest(raw),
@@ -36,7 +38,8 @@ def observed_poll(root, prior, after, through, columns):
     )
 
 
-def check(root, flow, env):
+def check(root, flow, env, *, extended=False):
+    root.mkdir(mode=0o700)
     source = Capture(root, flow, env, "source", STREAM)
     original = source.workspace / "native.sqlite"
     cas = source.workspace / "cas"
@@ -77,32 +80,59 @@ def check(root, flow, env):
     refuse_copy(incomplete, *original_args)
     empty = source.invoke("poll", *empty_args)
     check_receipt(empty, 2, schema2, 0)
-    cursor = digest(f"fixture-order-sequence-v1\0{STREAM}\0{7}".encode())
-    source.checkpoint(2, cursor)
-    reader = digest(b"original orders reader policy")
-    selection = source.pending(2, f"{schema1}={reader}")
-    require(selection["batches"] == [batch_pin(first, reader)], "empty poll discarded the accepted backlog")
-    freshness = source.freshness(first, 0)
-    accepted_ms = int(freshness["evidence"]["accepted_ms"])
-    require(accepted_ms > 0, "capture did not retain the acceptance clock")
-    fresh_at_acceptance = source.freshness(first, accepted_ms)
-    require(fresh_at_acceptance["status"] == "fresh", "capture was not fresh at acceptance")
+    polls = [(first_file, first_args, first), (empty_file, empty_args, empty)]
+    landings = [(first, LANDING)]
+    readers = (digest(b"original orders reader policy"), digest(b"revised orders reader policy"))
+    schema_pins = [f"{schema1}={readers[0]}"]
+    through = 7
+    if extended:
+        for end, changes, landing in (
+            (11, [*ROWS, CORRECTION], CORRECTED_LANDING),
+            (13, [*ROWS, CORRECTION], None),
+            (14, [*ROWS, CORRECTION], None),
+        ):
+            path, args = observed_poll(root, len(polls), through, end, V2, changes)
+            receipt = source.invoke("poll", *args)
+            check_receipt(receipt, len(polls) + 1, schema2, int(landing is not None))
+            polls.append((path, args, receipt))
+            if landing is not None:
+                landings.append((receipt, landing))
+            through = end
+        schema_pins.append(f"{schema2}={readers[1]}")
+    head = len(polls)
+    cursor = digest(f"fixture-order-sequence-v1\0{STREAM}\0{through}".encode())
+    source.checkpoint(head, cursor)
+    selection = source.pending(head, *schema_pins)
+    expected = [batch_pin(receipt, reader) for (receipt, _), reader in zip(landings, readers)]
+    require(selection["batches"] == expected, "empty polls discarded the accepted backlog")
+    clocks = []
+    for receipt, _ in landings:
+        accepted_ms = int(source.freshness(receipt, 0)["evidence"]["accepted_ms"])
+        require(accepted_ms > 0, "capture did not retain the acceptance clock")
+        at_acceptance = source.freshness(receipt, accepted_ms)
+        require(at_acceptance["status"] == "fresh", "capture was not fresh at acceptance")
+        clocks.append((receipt, accepted_ms, at_acceptance))
 
     # Raw record can supply precisely the same keys and bytes. Replaying as
     # typed poll must not bless an ambiguous or mixed native history.
     with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as reader_db:
         pins = reader_db.execute("SELECT cursor, window, schema FROM source_capture ORDER BY revision").fetchall()
     raw = root / "exact-landing-backup"
-    raw.write_bytes(LANDING)
+    payloads = {receipt["revision"]: data for receipt, data in landings}
     for name in ("raw", "mixed"):
         other = Capture(root, flow, env, name, STREAM)
         other_db = other.workspace / "native.sqlite"
         other_id = other.invoke("init")
-        for prior, ((raw_cursor, window, schema), args) in enumerate(zip(pins, (first_args, empty_args))):
-            if name == "mixed" and prior == 0:
+        for prior, (capture_pin, (_, args, accepted)) in enumerate(zip(pins, polls, strict=True)):
+            raw_cursor, window, schema = capture_pin
+            if name == "mixed" and prior < head - 1:
                 other.invoke("poll", *args)
             else:
-                poll = ["--empty"] if prior else ["--batch", raw]
+                if payload := payloads.get(accepted["revision"]):
+                    raw.write_bytes(payload)
+                    poll = ["--batch", raw]
+                else:
+                    poll = ["--empty"]
                 receipt = other.invoke("record", STREAM,
                                        *record_options(prior, *poll, cursor=raw_cursor,
                                                        window=window, schema=schema))
@@ -122,7 +152,7 @@ def check(root, flow, env):
     require(recover("recovery-deactivate", original, *expect) == inactive, "source was not fenced")
     retained = history(original)
     original_bytes = source.snapshot()
-    for path in (first_file, empty_file):
+    for path, _, _ in polls:
         path.unlink()
     shutil.copytree(cas, target_cas)
     cas.rename(root / "source-landing-offline")
@@ -130,22 +160,25 @@ def check(root, flow, env):
     refuse_copy(original)
     refuse_copy(original, *original_args)
 
-    (blob,) = (target_cas / identity["namespace"]).glob("blob-*")
-    require(blob.read_bytes() == LANDING, "wrong independently provisioned landing")
-    parked = root / "missing-landing"
-    blob.rename(parked)
-    refuse_copy(original, *verified_args)
-    blob.write_bytes(b" " + LANDING[1:])
-    blob.chmod(0o400)
-    refuse_copy(original, *verified_args)
-    parked.replace(blob)
+    for _, landing in landings:
+        blob = target_cas / identity["namespace"] / f"blob-{digest(landing).removeprefix('sha256:')}"
+        require(blob.read_bytes() == landing, "wrong independently provisioned landing")
+        parked = root / "missing-landing"
+        blob.rename(parked)
+        refuse_copy(original, *verified_args)
+        blob.write_bytes(b" " + landing[1:])
+        blob.chmod(0o400)
+        refuse_copy(original, *verified_args)
+        parked.replace(blob)
     for label, sql, trigger in (
         ("held-attempt", "UPDATE attempt SET state = 'held' WHERE id = "
          "(SELECT t.id FROM attempt t JOIN accepted a USING (run,revision,task,epoch) "
          "JOIN source_capture c USING (commit_id) WHERE c.revision=2)", None),
-        ("crossed-head", "UPDATE source_capture SET cursor = "
+        ("crossed-cursor", "UPDATE source_capture SET cursor = "
          "(SELECT cursor FROM source_capture WHERE revision=1) WHERE revision=2", None),
-        ("missing-recency", "DELETE FROM capture_landing_clock", "capture_landing_clock_delete"),
+        ("gapped-revisions", f"UPDATE source_capture SET revision={head + 1} WHERE revision=2", None),
+        ("missing-recency", "DELETE FROM capture_landing_clock WHERE commit_id = "
+         "(SELECT commit_id FROM source_capture WHERE revision=1)", "capture_landing_clock_delete"),
     ):
         damaged = root / f"{label}.sqlite"
         mutate_copy(original, damaged, sql, trigger=trigger)
@@ -157,21 +190,52 @@ def check(root, flow, env):
     require(recover("recovery-validate", target, *expect, *verified_args) == inactive,
             "independent landing did not validate")
     require(history(target) == retained, "passive copy changed the native receipt and checkpoint history")
-    restored.fetch(1, first["commit"], first["materializations"][0], expected_bytes=LANDING)
+    for receipt, landing in landings:
+        restored.fetch(receipt["revision"], receipt["commit"], receipt["materializations"][0],
+                       expected_bytes=landing)
     snapshot = restored.snapshot()
     recover("recovery-activate", target, *expect, *verified_args, code=2)
-    later_file, later = observed_poll(root, 2, 7, 9, V2)
+    later_file, later = observed_poll(root, head, through, through + 2, V2)
     restored.invoke("poll", *later, code=2)
     later_file.unlink()
     target_cas.rename(root / "target-landing-offline")
     recover("recovery-validate", target, *expect, *verified_args, code=2)
     require(recover("recovery-status", target) == inactive, "stopped copy acquired authority")
-    require(restored.freshness(first, accepted_ms) == fresh_at_acceptance,
-            "offline copy changed the original landing recency or receipt")
-    require(restored.pending(2, f"{schema1}={reader}") == selection, "offline copy changed the exact backlog")
-    restored.checkpoint(2, cursor)
+    for receipt, accepted_ms, at_acceptance in clocks:
+        require(restored.freshness(receipt, accepted_ms) == at_acceptance,
+                "offline copy changed the original landing recency or receipt")
+    require(restored.pending(head, *schema_pins) == selection, "offline copy changed the exact backlog")
+    restored.checkpoint(head, cursor)
     require(source.snapshot() == original_bytes and restored.snapshot() == snapshot,
-            "passive validation or refused writes changed history")
+             "passive validation or refused writes changed history")
+
+
+def check_bound(root, flow, env):
+    source = Capture(root, flow, env, "all-empty", STREAM)
+    initialized = source.invoke("init")
+    db = source.workspace / "native.sqlite"
+    expect = ["--expect-incarnation", initialized["incarnation"]]
+
+    def recover(verb, path, *args, code=0):
+        return command(verb, [flow, verb, "--db", path, *expect, *args], root, env, code=code)
+
+    for prior in range(33):
+        path, args = observed_poll(root, prior, prior, prior + 1, V1, [])
+        receipt = source.invoke("poll", *args)
+        require(not receipt["materializations"], "empty poll stored a landing")
+        path.unlink()
+        if prior == 31:
+            # Copy the bounded history without deactivating the original,
+            # which must remain able to accept one more poll.
+            parked, retained = root / "bounded.sqlite", root / "retained.sqlite"
+            mutate_copy(db, parked, "UPDATE deployment SET active = 0")
+            recover("recovery-copy", parked, "--target-db", retained)
+            recover("recovery-validate", retained)
+            require(history(parked) == history(retained), "copy changed the all-empty history")
+    before = source.snapshot()
+    require(not recover("recovery-status", db, code=2), "over-limit status emitted a report")
+    require(not recover("recovery-deactivate", db, code=2), "over-limit deactivation emitted a report")
+    require(source.snapshot() == before, "over-limit refusal changed the source")
 
 
 def main():
@@ -183,7 +247,9 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, _ = install(root, wheel, env)
-        check(root, flow, env)
+        check(root / "pair", flow, env)
+        check(root / "history", flow, env, extended=True)
+        check_bound(root, flow, env)
     print(f"PASS installed passive manual typed orders recovery: {wheel}")
 
 

@@ -1,4 +1,4 @@
-//! Passive proof of the stock manual orders batch and completed-empty successor.
+//! Passive proof of a bounded stock manual orders capture history.
 
 use super::*;
 use flow_core::capture_order::InitialBoundary;
@@ -6,7 +6,7 @@ use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
     native_task::{
-        EmptyCapture, STOCK_INBOX_CAPTURE_RUN as RUN, STOCK_MANUAL_ORDERS_POLL,
+        MAX_CAPTURE_BATCH_PAGE, STOCK_INBOX_CAPTURE_RUN as RUN, STOCK_MANUAL_ORDERS_POLL,
         STOCK_ORDERS_SNAPSHOT_LIMIT, STOCK_ORDERS_STREAM as SOURCE,
     },
     result_bundle::{MaterializedOutputContract, stock_capture_landing_slot},
@@ -28,7 +28,7 @@ pub(super) fn refuse(conn: &Connection) -> Result<()> {
     require(!present(conn)?)
 }
 
-pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<ArtifactRef> {
+pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Vec<ArtifactRef>> {
     require(
         deployment.namespace != local_preview::NAMESPACE
             && preview_retry::unconfigured_route(conn)?
@@ -37,9 +37,13 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Artifac
     let slot = stock_capture_landing_slot(SOURCE);
     let contract =
         MaterializedOutputContract::new(vec![slot.clone()]).map_err(CommandError::Artifact)?;
+    let head = checkpoint::read_checkpoint(conn, SOURCE)?.revision;
+    // Count every accepted window, including completed-empty ones, against the
+    // same bound as a capture page. A lone poll is outside this history route.
+    require((2..=i64::from(MAX_CAPTURE_BATCH_PAGE)).contains(&head))?;
     require(conn.query_row(
-        "SELECT (SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT 3)) = 2
-            AND (SELECT count(*) FROM (SELECT 1 FROM source_capture LIMIT 3)) = 2
+        "SELECT (SELECT count(*) FROM (SELECT 1 FROM invocation LIMIT (?7 + 1))) = ?7
+            AND (SELECT count(*) FROM (SELECT 1 FROM source_capture LIMIT (?7 + 1))) = ?7
             AND (SELECT count(*) FROM deployment_history) = 1
             AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration)
             AND NOT EXISTS (SELECT 1 FROM trigger_evaluation)
@@ -53,24 +57,25 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Artifac
                    JOIN attempt t ON (t.run, t.revision, t.task, t.epoch) =
                                      (a.run, a.revision, a.task, a.epoch)
                    JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
-                 WHERE c.source = ?1 AND c.revision IN (1, 2)
-                   AND i.run = ?2 AND i.task = 'poll' AND i.definition = ?3
-                   AND a.commit_id = (?2 || ':' || i.revision) AND i.inputs = a.digest
-                   AND i.state = 'accepted' AND t.state = 'accepted'
-                   AND i.retry_safe = 0 AND i.retry_delay_ms IS NULL
-                   AND i.predecessors = '[]' AND i.placement IS NULL
+                  WHERE c.source = ?1
+                    AND i.run = ?2 AND i.task = 'poll' AND i.definition = ?3
+                    AND a.commit_id = (?2 || ':' || i.revision) AND i.inputs = a.digest
+                    AND i.state = 'accepted' AND t.state = 'accepted'
+                    AND i.retry_safe = 0 AND i.retry_delay_ms IS NULL
+                    AND i.predecessors = '[]' AND i.placement IS NULL
+                    AND i.protected_binding IS NULL
                    AND t.epoch = 1 AND t.deployment = ?4 AND t.deadline > 0
                    AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
                    AND w.logical_id = 'local-inbox-capture'
                    AND a.succeeded = 1 AND a.captured = 1 AND a.reconciled = 0
                    AND a.consumption IS NULL AND a.cutoff_accepted_at_ms IS NULL
-                   AND ((c.revision = 1 AND a.bundled = 1 AND c.batch_digest IS NOT NULL
+                    AND ((a.bundled = 1 AND c.batch_digest IS NOT NULL
                          AND i.capture_contract = i.revision AND i.scope_count = 1
                          AND i.output_contract = ?5 AND i.required_outputs = ?6)
-                     OR (c.revision = 2 AND a.bundled = 0 AND c.batch_digest IS NULL
+                      OR (a.bundled = 0 AND c.batch_digest IS NULL
                          AND i.capture_contract IS NULL AND i.scope_count = 0
                          AND i.output_contract = i.revision AND i.required_outputs IS NULL))
-                ) = 2",
+                 ) = ?7",
         params![
             SOURCE,
             RUN,
@@ -78,46 +83,53 @@ pub(super) fn read(conn: &Connection, deployment: &Deployment) -> Result<Artifac
             deployment.incarnation,
             contract.digest(),
             contract.canonical_json(),
+            head,
         ],
         |row| row.get::<_, bool>(0),
     )?)?;
     restore::validate_manual_orders_history(conn)?;
 
-    let commit = |prior| {
-        EmptyCapture::contract_for(SOURCE, prior)
-            .map(|pin| format!("{RUN}:{pin}"))
-            .ok_or(CommandError::Format)
-    };
-    let (batch, receipt) =
-        SqliteTaskStore::select_capture_landing_at(conn, deployment, SOURCE, 1, &commit(0)?)?;
-    let [landing] = batch.materializations.as_slice() else {
-        return Err(CommandError::Format);
-    };
     let writes = contract
         .writes(&deployment.namespace)
         .map_err(CommandError::Artifact)?;
-    require(
-        landing.coordinate == slot.coordinate
-            && landing.binding == slot.binding
-            && (1..=STOCK_ORDERS_SNAPSHOT_LIMIT).contains(&landing.artifact.byte_count())
-            && write_scope::matches_declaration(
-                conn,
-                &receipt.completion.fence.invocation,
-                Some(&writes),
-            )?,
+    let mut history = conn.prepare(
+        "SELECT revision, commit_id, window, batch_digest IS NOT NULL
+         FROM source_capture WHERE source = ?1 ORDER BY revision",
     )?;
-    let empty_commit = commit(1)?;
-    let empty = checkpoint::lookup_capture(conn, &empty_commit)?.ok_or(CommandError::Format)?;
-    capture_order::completed_empty(
-        conn,
-        &deployment.namespace,
-        SOURCE,
-        InitialBoundary {
-            revision: 2,
-            commit: &empty_commit,
-        },
-        &empty.window,
-    )?
-    .ok_or(CommandError::Format)?;
-    Ok(landing.artifact.clone())
+    let mut rows = history.query([SOURCE])?;
+    let mut artifacts = Vec::new();
+    while let Some(row) = rows.next()? {
+        let revision = row.get(0)?;
+        let commit: &str = row.get_ref(1)?.as_str().map_err(|_| CommandError::Format)?;
+        if row.get::<_, bool>(3)? {
+            let (batch, receipt) = SqliteTaskStore::select_capture_landing_at(
+                conn, deployment, SOURCE, revision, commit,
+            )?;
+            let [landing] = batch.materializations.as_slice() else {
+                return Err(CommandError::Format);
+            };
+            require(
+                landing.coordinate == slot.coordinate
+                    && landing.binding == slot.binding
+                    && (1..=STOCK_ORDERS_SNAPSHOT_LIMIT).contains(&landing.artifact.byte_count())
+                    && write_scope::matches_declaration(
+                        conn,
+                        &receipt.completion.fence.invocation,
+                        Some(&writes),
+                    )?,
+            )?;
+            artifacts.push(landing.artifact.clone());
+        } else {
+            let window = row.get_ref(2)?.as_str().map_err(|_| CommandError::Format)?;
+            capture_order::completed_empty(
+                conn,
+                &deployment.namespace,
+                SOURCE,
+                InitialBoundary { revision, commit },
+                window,
+            )?
+            .ok_or(CommandError::Format)?;
+        }
+    }
+    Ok(artifacts)
 }

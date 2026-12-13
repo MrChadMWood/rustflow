@@ -1,7 +1,7 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
 //! passive-only copy and validation for bounded ordered sensor, checked
 //! materialization, owner-attested capture, configured built-in objects and
-//! stock named pairs and settled manual orders polls.
+//! stock named pairs and settled manual orders histories.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -195,7 +195,7 @@ fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<Previe
     restore::validate_schema(conn)?;
     if super::manual_orders_capture::present(conn)? {
         return super::manual_orders_capture::read(conn, deployment)
-            .map(|reference| PreviewEvidence::Artifacts(vec![reference]));
+            .map(PreviewEvidence::Artifacts);
     }
     if super::named_returns::local_graph(conn)? {
         return validate_stock_named_graph(conn, deployment).map(PreviewEvidence::Artifacts);

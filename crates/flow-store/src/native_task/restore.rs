@@ -313,6 +313,8 @@ pub(super) fn validate_attested_capture_preview_history(conn: &Connection) -> Re
 }
 
 #[cfg(target_os = "linux")]
+/// Validate the contiguous capture revisions and native receipt/history invariants
+/// after the passive reader has classified the exact stock manual route.
 pub(super) fn validate_manual_orders_history(conn: &Connection) -> Result<()> {
     validate_history_at(conn, None, None, None, Some(PassivePreview::ManualOrders))
 }

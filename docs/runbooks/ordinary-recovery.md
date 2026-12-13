@@ -135,17 +135,20 @@ reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Activation and resume on either inactive database are refused.
 
-### Passive copy of two settled manual orders polls
+### Passive copy of settled manual orders polls
 
 For [`capture poll` on `sample-orders-v1`](local-preview.md#poll-a-sealed-orders-snapshot),
-this route requires exactly one accepted nonempty batch at revision 1 followed
-by an accepted completed-empty poll at revision 2. Both receipts must carry
-the typed manual reader's definition pin. Raw `capture record`, older
-indistinguishable receipts, mixed histories, and unresolved work are refused.
+this route validates the entire history from revision 1 through the current
+checkpoint, with no gaps. It accepts 2–32 settled windows, counting both
+nonempty batches and completed-empty polls against the existing 32-entry
+capture page bound. Every receipt must carry the typed manual reader's
+definition pin. Raw `capture record`, older indistinguishable receipts,
+mixed histories, and unresolved work are refused.
 
 Stop the writer and fence the source under its reported incarnation. Provision
-the accepted landing object under the original namespace in a trusted local
-CAS root. The original orders snapshots are unnecessary:
+every accepted landing object under the original namespace in a trusted local
+CAS root. Completed-empty polls require no object, and an all-empty history
+requires no CAS root. The original orders snapshots are unnecessary:
 
 ```sh
 flow recovery-status --db ./orders-polls/native.sqlite
@@ -157,12 +160,13 @@ flow recovery-validate --db ./retained/native.sqlite --expect-incarnation "$old"
 flow capture checkpoint ./retained sample-orders-v1
 ```
 
-Use a pre-existing private destination directory. Copy publishes only the
-database after verifying the landing's length and digest in the supplied CAS.
-The inactive copy preserves both original receipts, the checkpoint and accepted
-cut, the landing reference, and the original acceptance clock. Checkpoint,
-pending selection, and acceptance recency remain readable with the CAS
-offline. The copy grants no activation, check admission, or consumer replay.
+Use a pre-existing private destination directory. Copy verifies the exact
+length and digest of every required landing in the supplied CAS before
+publishing the database. The inactive copy preserves all original receipts,
+the checkpoint and accepted cut, and every landing reference and its original
+acceptance clock. Checkpoint, pending selection, and acceptance recency remain
+readable with the CAS offline. The copy grants no activation, check admission,
+or consumer replay.
 
 ## PostgreSQL
 
