@@ -195,12 +195,18 @@ def check_exact_resume(case):
     assert case.report("inspect", "--postgres") == finished
     assert case.sdk_report() == finished
     assert case.snapshot() == before
+    check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    return finished
+
+
+def check_inactive(case, finished):
+    receipts = case.receipts()
     active = case.report("recovery-status", "--postgres")
     assert active["active"]
     expected = ["--postgres", "--expect-incarnation", active["incarnation"]]
     assert case.report("recovery-deactivate", *expected) == {**active, "active": False}
     assert case.report("inspect", "--postgres") == finished
-    assert case.receipts() == [consumer, original]
+    assert case.receipts() == receipts
     for verb in ("recovery-copy", "recovery-validate", "recovery-activate"):
         assert not case.cli("no artifact root", verb, *expected, code=2, error="recovery")
     check_effects(case.cwd, {"producer": 1, "consumer": 1})
@@ -345,8 +351,8 @@ def main():
             stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
             check_scope(NamedCase(journey, "named_scope"))
-            check_exact_resume(NamedCase(journey, "named_python"))
-            check_exact_resume(NamedCase(journey, "named_yaml", yaml=True))
+            for case in (NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)):
+                check_inactive(case, check_exact_resume(case))
             check_atomic_failure(NamedCase(journey, "named_failure"))
             check_atomic_failure(NamedCase(journey, "fanout_failure", fanout=True),
                                  consumers=("a_left", "consumer"))
