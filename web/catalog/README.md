@@ -1145,7 +1145,10 @@ The link is sealed in the successor root, with no separate publication marker
 to reconcile. Use
 [`flow history inspect-retention-postgres`](../../docs/runbooks/local-preview.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
 with the head's profile to check both sets of selected objects and their live
-ACKs in one SQL snapshot. The browser treats the link as metadata; it does
+ACKs in one SQL snapshot. With `--include-older`, the same inspector follows
+one more sealed pin and reports `older` alongside the unchanged pair
+fields. It checks older-only manifest and Parquet objects even when the
+serving head selects a disjoint batch. The browser treats the link as metadata; it does
 not follow the predecessor or use it to infer reader reachability.
 
 #### Verify the installed PostgreSQL exports

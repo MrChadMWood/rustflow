@@ -6,6 +6,7 @@ use flow_model::{
 };
 use flow_store::{native_history::HistoryOutbox, native_task::local_preview::RUN};
 use std::os::unix::fs::PermissionsExt;
+use std::{thread, time::Instant};
 
 const DB: &str = "catalog_static_archive";
 const READER: &str = "catalog_archive_reader";
@@ -31,7 +32,9 @@ fn postgres_static_acknowledged_archive() {
          @task\n\
          def second():\n    return None\n\
          @task(after=['first', 'second'])\n\
-         def third():\n    return 42\n",
+         def third():\n    return 42\n\
+         @task(after=['third'])\n\
+         def fourth():\n    return 43\n",
     )
     .unwrap();
     let flow = || {
@@ -115,6 +118,7 @@ fn postgres_static_acknowledged_archive() {
     checked(&mut history("enroll-postgres"));
     let original = selector(checked(&mut export("1")));
     let second = selector(checked(&mut export("1")));
+    let third = selector(checked(&mut export("1")));
     let original_id = original["batch_id"].as_str().unwrap();
     let pin: ObjectPin = serde_json::from_value(original["manifest"].clone()).unwrap();
     let report = checked(history("read-ack-postgres").arg(original_id));
@@ -134,6 +138,9 @@ fn postgres_static_acknowledged_archive() {
     let second_path = archive.join(&second_pin.path);
     let second_bytes = fs::read(&second_path).unwrap();
     let second_manifest = BatchManifest::decode_pinned(&second_pin, &second_bytes).unwrap();
+    let third_pin: ObjectPin = serde_json::from_value(third["manifest"].clone()).unwrap();
+    let third_bytes = fs::read(archive.join(&third_pin.path)).unwrap();
+    let third_manifest = BatchManifest::decode_pinned(&third_pin, &third_bytes).unwrap();
     let point = &accepted.events[0].invocation;
 
     // Native-only fixture members distinguish a crossed batch from a mixed
@@ -238,7 +245,7 @@ fn postgres_static_acknowledged_archive() {
     profile["assets"] = json!([]);
     profile["archive"] = json!({"root":archive,"batches":[original, second]});
     profile["invocations"] = json!([point]);
-    let catalog = |profile: &Value| {
+    let publish_to = |profile: &Value, output: &Path| {
         private_json(&reader_profile, profile);
         let mut command = flow();
         command
@@ -248,22 +255,27 @@ fn postgres_static_acknowledged_archive() {
             )
             .args(["catalog", "export-postgres"])
             .arg(&reader_profile)
-            .arg(&destination);
+            .arg(output);
         command
     };
+    let catalog = |profile: &Value| publish_to(profile, &destination);
     let head_path = destination.join("catalog-v1.json");
     let first = checked(&mut catalog(&profile));
     let head = fs::read(&head_path).unwrap();
     let first_root: Value = serde_json::from_slice(&head).unwrap();
-    let inspect = |profile: &Value| {
+    let inspect_with = |profile: &Value, include_older: bool| {
         private_json(&reader_profile, profile);
         let mut command = flow();
         command
             .args(["history", "inspect-retention-postgres"])
             .arg(&reader_profile)
             .arg(&destination);
+        if include_older {
+            command.arg("--include-older");
+        }
         command
     };
+    let inspect = |profile: &Value| inspect_with(profile, false);
     let refuse_inspection = |profile: &Value, expected_head: &[u8]| {
         let output = inspect(profile).output().unwrap();
         assert!(
@@ -455,15 +467,149 @@ fn postgres_static_acknowledged_archive() {
     assert_eq!(checked(&mut inspect(&profile)), retention);
     assert_eq!(fs::read(&head_path).unwrap(), new_head);
     assert_eq!(fs::read_dir(&generations).unwrap().count(), 2);
-    println!("CATALOG_PG_RETENTION {retention}");
+    let refused_chain = |profile: &Value, expected_head: &[u8]| {
+        assert_refused_retention(inspect_with(profile, true).output().unwrap());
+        assert_eq!(fs::read(&head_path).unwrap(), expected_head);
+    };
+    refused_chain(&profile, &new_head);
+
+    // Publish a third actual generation selecting a real disjoint ACKed
+    // batch. Both older roots retain the pins sealed when they were serving.
+    profile["archive"]["batches"] = json!([third]);
+    checked(&mut catalog(&profile));
+    let third_head = fs::read(&head_path).unwrap();
+    let third_root: Value = serde_json::from_slice(&third_head).unwrap();
+    let unrelated = work.join("unrelated-catalog");
+    fs::create_dir(&unrelated).unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o700)).unwrap();
+    checked(&mut publish_to(&profile, &unrelated));
+    let unrelated_root = fs::read(unrelated.join("catalog-v1.json")).unwrap();
+    let pair = checked(&mut inspect(&profile));
+    assert!(pair.get("older").is_none());
+    assert_eq!(pair["previous"], retention["head"]);
+    let chain = checked(&mut inspect_with(&profile, true));
+    assert_eq!(chain["head"], pair["head"]);
+    assert_eq!(chain["previous"], pair["previous"]);
+    assert_eq!(chain["older"], retention["previous"]);
+    assert_eq!(
+        chain["older"]["root"],
+        second_root["postgres_archive_retention"]["previous"]
+    );
+    assert_eq!(
+        chain["previous"]["root"],
+        third_root["postgres_archive_retention"]["previous"]
+    );
+    assert_eq!(
+        chain["head"]["archives"][0]["archive"],
+        json!({"manifest":third_pin,"parquet":third_manifest.parquet})
+    );
+    for only_older in chain["older"]["archives"].as_array().unwrap() {
+        assert_ne!(
+            only_older["archive"]["parquet"],
+            chain["head"]["archives"][0]["archive"]["parquet"]
+        );
+    }
+    let oldest_root = destination.join(chain["older"]["root"]["path"].as_str().unwrap());
+    let oldest_copy = chain["older"]["archives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["batch_id"] == original_id)
+        .unwrap()["catalog_copy"]["path"]
+        .as_str()
+        .unwrap();
+    for (path, replacement) in [
+        (oldest_root, unrelated_root.as_slice()),
+        (destination.join(oldest_copy), third_bytes.as_slice()),
+        (archive.join(&manifest.parquet.path), b"unrelated Parquet"),
+    ] {
+        fs::rename(&path, &saved).unwrap();
+        refused_chain(&profile, &third_head);
+        assert_eq!(checked(&mut inspect(&profile)), pair);
+        fs::write(&path, replacement).unwrap();
+        refused_chain(&profile, &third_head);
+        assert_eq!(checked(&mut inspect(&profile)), pair);
+        fs::rename(&saved, path).unwrap();
+    }
+    for role in [LIMITED, "postgres"] {
+        let mut invalid = profile.clone();
+        invalid["reader_role"] = json!(role);
+        refused_chain(&invalid, &third_head);
+    }
+    admin
+        .batch_execute("GRANT UPDATE ON flow_native_v1.history_batch TO catalog_archive_reader")
+        .unwrap();
+    refused_chain(&profile, &third_head);
+    admin
+        .batch_execute("REVOKE UPDATE ON flow_native_v1.history_batch FROM catalog_archive_reader")
+        .unwrap();
+
+    // The cooperative publisher shares the destination lock. Force an
+    // out-of-protocol pointer move while the reader waits on real SQL so the
+    // final head recheck is exercised instead of testing lock contention.
+    let mut held = admin.transaction().unwrap();
+    held.batch_execute("LOCK TABLE flow_native_v1.history_local_archive IN ACCESS EXCLUSIVE MODE")
+        .unwrap();
+    let child = inspect_with(&profile, true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut observer = connect(DB, "postgres");
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while !observer
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
+         WHERE application_name='rustflow_catalog_retention' AND wait_event_type='Lock')",
+            &[],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "retention reader did not reach the SQL barrier"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let moving_pointer = work.join("old-pointing-head");
+    fs::hard_link(
+        destination.join(chain["previous"]["root"]["path"].as_str().unwrap()),
+        &moving_pointer,
+    )
+    .unwrap();
+    fs::rename(moving_pointer, &head_path).unwrap();
+    held.commit().unwrap();
+    assert_refused_retention(child.wait_with_output().unwrap());
+    assert_eq!(fs::read(&head_path).unwrap(), new_head);
+    let restored = work.join("restore-head");
+    fs::hard_link(
+        destination.join(chain["head"]["root"]["path"].as_str().unwrap()),
+        &restored,
+    )
+    .unwrap();
+    fs::rename(restored, &head_path).unwrap();
+    assert_eq!(checked(&mut inspect_with(&profile, true)), chain);
+    assert_eq!(fs::read_dir(&generations).unwrap().count(), 3);
+    println!("CATALOG_PG_RETENTION {chain}");
     fs::rename(&archive, work.join("archive-offline")).unwrap();
     println!(
         "CATALOG_PG_ARCHIVE {}",
         json!({
-            "run": RUN, "original":first_root,"repeat":second_root,
-            "batches":[{"pin":pin,"manifest":manifest},{"pin":second_pin,"manifest":second_manifest}],
-            "head_batch":second_pin.sha256,
+            "run": RUN, "original":first_root,"previous":second_root,"head":third_root,
+            "batches":[{"pin":pin,"manifest":manifest},{"pin":second_pin,"manifest":second_manifest},
+                       {"pin":third_pin,"manifest":third_manifest}],
             "invocation":point,"commit":accepted.events[0].event_id,
         })
+    );
+}
+
+fn assert_refused_retention(output: std::process::Output) {
+    assert!(
+        !output.status.success()
+            && output.stdout.is_empty()
+            && String::from_utf8_lossy(&output.stderr)
+                .contains("HISTORY_POSTGRES_RETENTION_UNAVAILABLE"),
+        "{output:?}",
     );
 }

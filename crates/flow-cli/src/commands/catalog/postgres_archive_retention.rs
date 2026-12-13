@@ -216,22 +216,43 @@ impl Generation {
     }
 }
 
-/// Read the serving head's exact predecessor, never search old directories or
-/// treat an arbitrary owner-supplied pair as consecutive publications.
-pub(crate) fn read_pair(
+/// Follow only pins from the serving head and its exact predecessor.
+pub(crate) fn read_chain(
     destination: &Path,
     deployment: &Deployment,
     binding: &str,
-) -> Result<[Generation; 2], Error> {
-    let current = head(destination)?.ok_or(UNAVAILABLE)?;
-    let previous = current.link.previous.as_ref().ok_or(UNAVAILABLE)?;
+    include_older: bool,
+) -> Result<Vec<Generation>, Error> {
+    let links = if include_older { 2 } else { 1 };
+    let mut roots = vec![head(destination)?.ok_or(UNAVAILABLE)?];
+    for _ in 0..links {
+        let pin = roots
+            .last()
+            .unwrap()
+            .link
+            .previous
+            .as_ref()
+            .ok_or(UNAVAILABLE)?;
+        let prior = read_predecessor(destination, pin)?;
+        if roots.iter().any(|root| root.generation == prior.generation) {
+            return Err(UNAVAILABLE);
+        }
+        roots.push(prior);
+    }
+    roots
+        .into_iter()
+        .map(|root| Generation::read(destination, root, deployment, binding))
+        .collect()
+}
+
+fn read_predecessor(destination: &Path, previous: &ObjectPin) -> Result<Root, Error> {
     let relative = PathBuf::from(&previous.path);
     let generation = relative
         .parent()
         .and_then(Path::file_name)
         .and_then(|name| name.to_str())
         .ok_or(UNAVAILABLE)?;
-    if root_path(generation).as_ref() != Some(&previous.path) || generation == current.generation {
+    if root_path(generation).as_ref() != Some(&previous.path) {
         return Err(UNAVAILABLE);
     }
     let (file, _) = open(&destination.join(relative))?;
@@ -240,8 +261,12 @@ pub(crate) fn read_pair(
     if prior.pin != *previous {
         return Err(UNAVAILABLE);
     }
-    Ok([
-        Generation::read(destination, prior, deployment, binding)?,
-        Generation::read(destination, current, deployment, binding)?,
-    ])
+    Ok(prior)
+}
+
+pub(crate) fn verify_head(destination: &Path, selected: &Generation) -> Result<(), Error> {
+    if !head(destination)?.is_some_and(|current| current.pin == selected.root) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(())
 }

@@ -249,33 +249,39 @@ impl PostgresTasks {
         Ok((read, points))
     }
 
-    /// Check the exact archive selections of two previously published roots in
-    /// one SELECT-only snapshot. Does not reevaluate mutable catalog points.
+    /// Check the exact archive selections of two or three chain-verified roots
+    /// in one SELECT-only snapshot. Does not reevaluate mutable catalog points.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn read_catalog_archive_retention(
         client: &mut Client,
         deployment: &Deployment,
         binding: &str,
-        generations: [ArchiveSelection<'_>; 2],
-    ) -> Result<[Vec<OutcomeBatch>; 2], Error> {
-        validate(valid_deployment(deployment) && valid_digest(binding))?;
+        generations: &[ArchiveSelection<'_>],
+    ) -> Result<Vec<Vec<OutcomeBatch>>, Error> {
+        validate(
+            valid_deployment(deployment)
+                && valid_digest(binding)
+                && (2..=3).contains(&generations.len()),
+        )?;
         let mut tx = read_transaction(client)?;
         pin(&mut tx, deployment)?;
         outbox::require_archive_binding(&mut tx, deployment, binding)?;
-        let mut retained = [Vec::new(), Vec::new()];
-        for ((run, pins), batches) in generations.into_iter().zip(&mut retained) {
+        let mut retained = Vec::with_capacity(generations.len());
+        for &(run, pins) in generations {
             validate(
                 valid_key(run)
                     && run != preview_materialization::RUN
                     && (1..=MAX_CATALOG_BATCHES).contains(&pins.len())
                     && pins.windows(2).all(|pair| pair[0].0 < pair[1].0),
             )?;
+            let mut batches = Vec::with_capacity(pins.len());
             for (id, manifest) in pins {
                 batches.push(acknowledged_catalog_batch(
                     &mut tx, deployment, run, id, manifest,
                 )?);
             }
+            retained.push(batches);
         }
         tx.commit()?;
         Ok(retained)
