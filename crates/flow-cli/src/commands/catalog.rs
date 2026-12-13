@@ -1,6 +1,6 @@
 //! Read-only native catalog queries and local snapshot publication.
 use flow_inspect::catalog::{self, FORMAT, MemberKind, PageKind};
-use flow_model::{Error, identity, native_history::OutcomeBatch};
+use flow_model::{Error, identity, native_history::OutcomeBatch, native_task::InvocationId};
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
@@ -116,6 +116,9 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--ordinary-ancestry") {
+        return export_sqlite(Path::new(db), Path::new(destination), run, rest, false);
+    }
     if verb == "export-sqlite"
         && rest.iter().any(|arg| {
             arg == "--exact-capture-window-check" || arg == "--exact-capture-window-delivery"
@@ -187,6 +190,39 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
+    if rest.iter().any(|arg| arg == "--ordinary-ancestry") {
+        let [flag, revision, task, attempt] = rest else {
+            return Err(Error("INVALID_ARGUMENTS"));
+        };
+        if flag != "--ordinary-ancestry" {
+            return Err(Error("INVALID_ARGUMENTS"));
+        }
+        let [run, revision, task, attempt] = [run, revision, task, attempt]
+            .map(|word| word.to_str().ok_or(Error("INVALID_ARGUMENTS")));
+        let root = InvocationId {
+            run: run?.into(),
+            revision: revision?.into(),
+            task: task?.into(),
+        };
+        let store =
+            SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+        let (read, ancestry) = store
+            .read_catalog_export_with_ordinary_ancestry(&root, attempt?)
+            .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+        drop(store);
+        return export_selected_with_invocations(
+            NativeBackend::Sqlite,
+            destination,
+            &root.run,
+            read,
+            None,
+            None,
+            Details {
+                ordinary_ancestry: Some(ancestry),
+                ..Details::default()
+            },
+        );
+    }
     if rest.iter().any(|arg| arg == "--supplied-inputs") {
         let [flag, asset, materialization, commit] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));

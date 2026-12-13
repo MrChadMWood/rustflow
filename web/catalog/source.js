@@ -138,7 +138,9 @@ function ordinaryAncestry(run, root) {
     const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
         && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
         && list(n.control_only, 64, nativeKey);
-    const edge = e => shape(e, "consumer", "input", "upstream") && Object.values(e).every(nativeKey);
+    const edge = e => (shape(e, "consumer", "input", "upstream")
+        || shape(e, "consumer", "input", "upstream", "upstream_slot"))
+        && Object.values(e).every(nativeKey);
     if (!(root.mode === "export" && native.cut_kind === "selected-native-sha256"
         && root.observation === null && !root.archives.length && !indexes.asset.length
         && indexes.run.length === 1 && indexes.run[0].first === run.id && indexes.run[0].last === run.id
@@ -150,6 +152,10 @@ function ordinaryAncestry(run, root) {
         && list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task)
         && Array.isArray(run.attempts))) return false;
+    const named = v.edges.some(e => Object.hasOwn(e, "upstream_slot"));
+    if (named && !(v.edges.length === 1 && v.nodes.length === 2
+        && v.edges[0].consumer === v.root.task && v.edges[0].upstream === v.nodes[1].task
+        && v.nodes.every(n => n.control_only.length === 0))) return false;
     const nodes = new Map(v.nodes.map(n => [n.task, n]));
     const attempts = new Map(run.attempts.map(a => [a.id, a.status]));
     return nodes.size === v.nodes.length

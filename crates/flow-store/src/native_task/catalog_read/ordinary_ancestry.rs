@@ -70,26 +70,37 @@ impl SqliteTaskStore {
     /// Resolve one exact accepted attempt using the original retained input maps.
     #[doc(hidden)]
     pub fn read_ordinary_ancestry(&self, task: &str, attempt: &str) -> Result<OrdinaryAncestry> {
-        require(
-            self.conn.is_readonly(rusqlite::MAIN_DB)?
-                && self.deployment.namespace == NAMESPACE
-                && valid_key(task)
-                && valid_key(attempt),
-        )?;
+        require(self.conn.is_readonly(rusqlite::MAIN_DB)?)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let link = preview_rerun_target::read_validated_link(&tx)?;
+        let ancestry = self.read_ordinary_ancestry_at(&tx, task, attempt, None)?;
+        tx.commit()?;
+        Ok(ancestry)
+    }
+
+    pub(super) fn read_ordinary_ancestry_at(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        task: &str,
+        attempt: &str,
+        catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
+    ) -> Result<OrdinaryAncestry> {
+        require(self.deployment.namespace == NAMESPACE && valid_key(task) && valid_key(attempt))?;
+        let link = preview_rerun_target::read_validated_link(tx)?;
         // ordinary_inputs::read checks the retained built-in object plan for
         // configured graphs before returning a verified input map.
-        let head = preview_placement::mode(&tx)?.map(|(_, head)| head);
+        let head = preview_placement::mode(tx)?.map(|(_, head)| head);
         require(
-            (link.is_some() || head.is_some() || preview_retry::unconfigured_route(&tx)?)
-                && !predecessors::control_graph(&tx)?
-                && !predecessors::deadline_graph(&tx)?
-                && !local_preview::loss_recovery_graph(&tx)?,
+            (link.is_some() || head.is_some() || preview_retry::unconfigured_route(tx)?)
+                && !predecessors::control_graph(tx)?
+                && !predecessors::deadline_graph(tx)?
+                && !local_preview::loss_recovery_graph(tx)?,
         )?;
-        let read = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
-        let ancestry = match (&link, &read.stock_named) {
+        let read = Self::read_preview_with_inputs(tx, None, now(tx)?)?;
+        if catalog.is_some() {
+            require(link.is_none() && read.stock_named.is_some())?;
+        }
+        match (&link, &read.stock_named) {
             (Some(link), None) => {
                 // Body repair preserves the named inputs and predecessor split.
                 // Use the map sealed into the linked revision, including for repairs.
@@ -100,8 +111,8 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     link,
-                    |id| accepted(&tx, &self.deployment, id, None, None),
-                )?
+                    |id| accepted(tx, &self.deployment, id, None, None),
+                )
             }
             (None, named) => {
                 let root = InvocationId {
@@ -111,6 +122,9 @@ impl SqliteTaskStore {
                 };
                 if let Some(named) = named {
                     require(head.is_none())?;
+                    if let Some((selected, _)) = catalog {
+                        require(selected == &root)?;
+                    }
                     let binding = named.consumers.get(task).ok_or(Rejection::Conflict)?;
                     // The stock snapshot checked the immutable slot pin and
                     // the exact consumer link against the original receipt.
@@ -128,8 +142,18 @@ impl SqliteTaskStore {
                         &read.tasks,
                         &bindings,
                         GraphScope::Named(named),
-                        |id| accepted(&tx, &self.deployment, id, None, Some(named)),
-                    )?
+                        |id| {
+                            let completion = accepted(tx, &self.deployment, id, None, Some(named))?;
+                            if let Some((_, run)) = catalog {
+                                require(
+                                    run.tasks
+                                        .iter()
+                                        .any(|task| task.receipt.completion == completion),
+                                )?;
+                            }
+                            Ok(completion)
+                        },
+                    )
                 } else {
                     OrdinaryAncestry::project(
                         &self.deployment,
@@ -137,14 +161,12 @@ impl SqliteTaskStore {
                         attempt,
                         &read.tasks,
                         read.inputs.as_ref().ok_or(Rejection::Conflict)?,
-                        |id| accepted(&tx, &self.deployment, id, head, None),
-                    )?
+                        |id| accepted(tx, &self.deployment, id, head, None),
+                    )
                 }
             }
-            (Some(_), Some(_)) => return Err(Rejection::Conflict.into()),
-        };
-        tx.commit()?;
-        Ok(ancestry)
+            (Some(_), Some(_)) => Err(Rejection::Conflict.into()),
+        }
     }
 }
 

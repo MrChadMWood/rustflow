@@ -2017,9 +2017,8 @@ With two consumers, each query follows only the selected consumer's receipt:
 
 The reader checks the sealed slot binding against the consumer's retained
 receipt link. It works after exact resume or slot repair with both authoring
-files and the CAS offline. This named edge is available in the command's
-JSON response; the static ancestry export uses its configured PostgreSQL
-selection.
+files and the CAS offline. The same proof is available in a
+[selected static SQLite export](#publish-one-exact-sqlite-named-output-consumers-ancestry).
 
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,
@@ -2045,6 +2044,33 @@ crossed attempt IDs, missing or contradictory evidence and out-of-scope
 execution, without returning a partial graph. The limits are 64 tasks and 512
 DATA edges. The graph records supplied inputs; it does not
 prove a task read the value or establish asset or OpenLineage relationships.
+
+#### Publish one exact SQLite named-output consumer's ancestry
+
+From the original stock SQLite named pair or fanout, use
+`flow catalog ordinary-upstream` to obtain the selected consumer's
+`ancestry.root.revision`, `ancestry.root.task` and `ancestry.nodes[0].attempt`.
+Pass all three pins with the exact run:
+
+```sh
+flow catalog export-sqlite "$DB" "$SNAPSHOT" local-preview-v1 \
+  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+```
+
+Use an existing dedicated static directory. The exporter checks the accepted
+run, the exact consumer's slot binding and both original receipts in one
+read-only SQLite transaction. Source and CAS access are unnecessary. A wrong
+pin, a failed or missing attempt, or unavailable retained proof refuses before
+changing the serving head. Select one consumer per export; asset, archive,
+observation and other exact selectors cannot be combined with this selection.
+This selector covers only the stock named-output pair and fanout on the
+original active SQLite deployment.
+
+After export exits, serve only the static tree. With the database, CAS,
+authoring files and all RustFlow processes offline, open the run page.
+**Supplied DATA ancestry** shows the producer slot, consumer parameter and the
+two exact accepted receipts. The general attempt list may include the sibling
+consumer; its binding and receipt are outside the selected ancestry.
 
 ### Export retained SQLite history
 

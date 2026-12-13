@@ -189,6 +189,10 @@ def main(argv=None):
         "--supplied-inputs", action="append", nargs=3, metavar=("ASSET", "MATERIALIZATION_ID", "COMMIT"),
         help="select the exact accepted SQLite scalar-chain asset and its supplied DATA inputs",
     )
+    export_sqlite.add_argument(
+        "--ordinary-ancestry", action="append", nargs=3, metavar=("REVISION", "TASK", "ATTEMPT"),
+        help="select exact supplied DATA ancestry for one accepted SQLite named-output consumer",
+    )
     export_postgres = catalog_commands.add_parser(
         "export-postgres", help="publish a retained run from a dedicated PostgreSQL reader",
         allow_abbrev=False,
@@ -1079,7 +1083,8 @@ def main(argv=None):
         elif options.command == "catalog" and options.operation == "export-sqlite":
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
-            if any(asset in ("--archive", "--invocations", "--observation", "--supplied-inputs")
+            if any(asset in ("--archive", "--invocations", "--observation",
+                             "--supplied-inputs", "--ordinary-ancestry")
                    for asset in options.assets):
                 export_sqlite.error("expected asset keys")
             args = [
@@ -1100,6 +1105,12 @@ def main(argv=None):
                     export_sqlite.error("select one observation source")
                 [(workspace, catalog_intent, source_intent)] = options.observation
                 args.extend(("--observation", os.path.abspath(workspace), catalog_intent, source_intent))
+            if options.ordinary_ancestry is not None:
+                if (len(options.ordinary_ancestry) != 1 or options.assets or options.observation
+                        or options.invocations or options.supplied_inputs):
+                    export_sqlite.error("--ordinary-ancestry requires one exact selection without other selectors")
+                [pins] = options.ordinary_ancestry
+                args.extend(("--ordinary-ancestry", *pins))
             if options.supplied_inputs is not None:
                 if len(options.supplied_inputs) != 1 or options.assets or options.observation or options.invocations:
                     export_sqlite.error("--supplied-inputs requires one exact selection without other selectors")

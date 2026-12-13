@@ -858,6 +858,34 @@ cargo test --offline --locked -p flow-store-postgres --lib \
   -- --ignored --exact
 ```
 
+### Export exact SQLite named-output ancestry (Linux)
+
+Use the stock Linux wheel with the original SQLite named pair or fanout:
+
+```sh
+flow catalog export-sqlite "$DB" "$HTTP_ROOT/catalog" local-preview-v1 \
+  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+```
+
+Use the [exact pins from `ordinary-upstream`](../../docs/runbooks/local-preview.md#publish-one-exact-sqlite-named-output-consumers-ancestry).
+The accepted run and named ancestry proof share a read-only SQLite snapshot.
+Each node must match an accepted receipt at that cut. The unchanged v1 run
+detail structure seals `ordinary_ancestry`, with `upstream_slot` on the one
+named edge from the exact producer to the selected consumer. The browser
+shows the original argument, slot and receipts; supplied data does not prove
+actual reads. This is a selected view with no joined asset, archive,
+observation or other invocation evidence.
+
+With the exact wheel's Python version and prepared Playwright/Chromium:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL"
+```
+
+The test exercises Python and YAML pairs and fanouts. It publishes each
+consumer into a separate view, checks that crossed and missing evidence
+cannot change the head, and browses the detached files using only GETs.
+
 ### Export accepted native PostgreSQL metadata (Linux)
 
 ```sh

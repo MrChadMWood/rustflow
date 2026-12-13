@@ -496,6 +496,25 @@ impl SqliteTaskStore {
             .map(|(read, points, _)| (read, points))
     }
 
+    /// Select one stock named-output consumer and its original producer receipt
+    /// in the same read-only snapshot as the run's accepted attempt list.
+    #[doc(hidden)]
+    pub fn read_catalog_export_with_ordinary_ancestry(
+        &self,
+        root: &InvocationId,
+        attempt: &str,
+    ) -> Result<(CatalogAcceptedRun, OrdinaryAncestry)> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && root.run == local_preview::RUN
+                && valid_digest(&root.revision),
+        )?;
+        self.read_catalog_run_selection(&root.run, &[], &[], &[], |tx, read| {
+            self.read_ordinary_ancestry_at(tx, &root.task, attempt, Some((root, read)))
+        })
+        .map(|(read, _, ancestry)| (read, ancestry))
+    }
+
     /// Extend the existing read-only export cut with one exact materialization
     /// and evaluation selection. These independent points need not belong to
     /// `run`; both are resolved by commit key in the same deployment database.

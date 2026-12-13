@@ -116,7 +116,7 @@ def member(destination, ref):
     return json.loads(data)["data"]
 
 
-def browse(directory, ancestry, root, pages):
+def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (record)", "raw → clean (record)")):
     with server(directory) as url, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
             page = browser.new_page()
@@ -133,17 +133,18 @@ def browse(directory, ancestry, root, pages):
             detail = page.locator("#detail")
             expect(detail.get_by_role("heading", name="Supplied DATA ancestry")).to_be_visible()
             expect(detail).to_contain_text("They do not prove actual code reads")
-            expect(detail).to_contain_text("clean → totals (record)")
-            expect(detail).to_contain_text("raw → clean (record)")
+            inputs = detail.locator("h3:text-is('Supplied inputs') + ul > li")
+            expect(inputs).to_have_text(list(edge_labels))
             expect(detail.get_by_role("heading", name="Accepted DATA receipts")).to_be_visible()
             for node in ancestry["nodes"]:
                 section = detail.locator("details").filter(has=page.get_by_text(node["task"], exact=True))
                 section.locator("summary").click()
                 expect(section).to_contain_text(node["attempt"])
                 expect(section).to_contain_text(node["commit"])
-                if node["task"] == "clean":
-                    expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text("gate")
-            expect(detail.locator("summary")).to_have_count(3)
+                expect(section).to_contain_text(node["outcome"])
+                expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text(
+                    ", ".join(node["control_only"]) or "None")
+            expect(detail.locator("summary")).to_have_count(len(ancestry["nodes"]))
             expect(detail.get_by_role("button")).to_have_count(0)
             allowed = {url + name for name in ("", HEAD, "catalog.js", "source.js", "catalog.css", *pages)}
             assert requests.count(("GET", url + HEAD)) == 1
