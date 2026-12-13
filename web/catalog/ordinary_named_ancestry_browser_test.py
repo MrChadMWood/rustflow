@@ -15,7 +15,7 @@ from local_preview import ROOT, command, db_snapshot, require
 from ordinary_named_fanout import fanout_sources
 from ordinary_named_outputs import authoring_sources, native
 from ordinary_placed_json_recovery import mutate_copy
-from ordinary_postgres_named_json import NamedCase, check_exact_resume
+from ordinary_postgres_named_json import NamedCase, check_exact_resume, check_fanout
 from ordinary_rerun import check_effects, install
 from postgres_preview import Journey
 from preview_matrix import POSTGRES_IMAGE
@@ -126,24 +126,24 @@ def check(root, flow, env, *, yaml, fanout, mixed):
         browse(directory, trace, cut, pages, edge_labels=(label,))
 
 
-def postgres_receipts(case):
-    rows = [line.split("|") for line in case.receipts()]
-    assert [row[0] for row in rows] == ["consumer", "producer"]
+def postgres_receipts(case, task, parameter, slot):
+    rows = {row[0]: row for row in (line.split("|") for line in case.receipts())}
     namespace, run_incarnation = case.journey.sql(
         case.pg, "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE singleton",
     ).strip().split("|")
     nodes = []
-    for task, commit, success, named, _, _, run, revision, attempt, epoch, _, incarnation, outcome in rows:
+    for name in (task, "producer"):
+        _, commit, success, named, _, _, run, revision, attempt, epoch, _, incarnation, outcome = rows[name]
         assert success == epoch == "1" and incarnation == run_incarnation
-        assert named == ("1" if task == "producer" else "0")
-        if task == "consumer":
+        assert named == ("1" if name == "producer" else "0")
+        if name == task:
             root = dict(run=run, revision=revision, task=task)
         else:
             assert (run, revision) == (root["run"], root["revision"])
-        nodes.append(dict(task=task, attempt=attempt, commit=commit, outcome=outcome, control_only=[]))
+        nodes.append(dict(task=name, attempt=attempt, commit=commit, outcome=outcome, control_only=[]))
     return dict(
         deployment=dict(namespace=namespace, incarnation=run_incarnation), root=root, nodes=nodes,
-        edges=[dict(consumer="consumer", input="value", upstream="producer", upstream_slot="right")],
+        edges=[dict(consumer=task, input=parameter, upstream="producer", upstream_slot=slot)],
     )
 
 
@@ -177,22 +177,30 @@ def check_postgres(root, wheel):
     journey.install(wheel)
     published = []
     with journey.server(POSTGRES_IMAGE, expected_major=16):
-        cases = [NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)]
-        for case in cases:
+        pairs = [NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)]
+        for case in pairs:
             check_exact_resume(case)
-        damaged = damage_named_databases(cases[0])
-        uid = provision_reader(journey, (*(case.pg for case in cases), *damaged),
+        fanouts = []
+        for yaml in (False, True):
+            case = NamedCase(journey, f"fanout_{'yaml' if yaml else 'python'}", yaml=yaml, fanout=True)
+            check_fanout(case, yaml=yaml)
+            fanouts.append(case)
+        damaged = damage_named_databases(pairs[0])
+        uid = provision_reader(journey, (*(case.pg for case in (*pairs, *fanouts)), *damaged),
                                tables=(*TABLES, "source_capture"))
-        for case in cases:
-            published.append(publish_postgres(case, uid, damaged if case is cases[0] else ()))
+        for case in (*pairs, *fanouts):
+            published.append(publish_postgres(case, uid, damaged if case is pairs[0] else (),
+                                              task="consumer", parameter="value", slot="right"))
+        for case in fanouts:
+            published.append(publish_postgres(case, uid, (), task="a_left", parameter="label", slot="left"))
     journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
-    for directory, trace, cut, pages in published:
-        browse(directory, trace, cut, pages, edge_labels=("producer (slot right) → consumer (value)",))
+    for directory, trace, cut, pages, label in published:
+        browse(directory, trace, cut, pages, edge_labels=(label,))
 
 
-def publish_postgres(case, uid, damaged):
+def publish_postgres(case, uid, damaged, *, task, parameter, slot):
     journey = case.journey
-    expected = postgres_receipts(case)
+    expected = postgres_receipts(case, task, parameter, slot)
     consumer, producer = expected["nodes"]
     anchor = dict(expected["root"], attempt=consumer["attempt"])
     deployment = expected["deployment"]
@@ -203,7 +211,7 @@ def publish_postgres(case, uid, damaged):
     )
     profile_path = case.cwd / "export.json"
     profile_path.touch(mode=0o600)
-    directory = journey.root / f"published-{case.pg}"
+    directory = journey.root / f"published-{case.pg}-{task}"
     destination = directory / "catalog"
     destination.mkdir(parents=True, mode=0o700)
 
@@ -214,7 +222,7 @@ def publish_postgres(case, uid, damaged):
 
     before = {db: journey.snapshot(db) for db in (case.pg, *damaged)}
     trace = json.loads(case.cli("exact named ancestry", "catalog", "ordinary-upstream", "--postgres",
-                                "consumer", consumer["attempt"]))["ancestry"]
+                                task, consumer["attempt"]))["ancestry"]
     assert trace == expected
     result = json.loads(export(profile))
     head = (destination / HEAD).read_bytes()
@@ -245,15 +253,16 @@ def publish_postgres(case, uid, damaged):
         refuse(dict(profile, database=db))
         assert not journey.command(
             "damaged retained ancestry", [journey.flow, "catalog", "ordinary-upstream", "--postgres",
-                                          "consumer", consumer["attempt"]],
+                                          task, consumer["attempt"]],
             env=journey.flow_env(db), code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE",
         )
     assert not case.cli("crossed named ancestry", "catalog", "ordinary-upstream", "--postgres",
-                        "consumer", producer["attempt"], code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE")
+                        task, producer["attempt"], code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE")
     refuse(dict(profile, ordinary_ancestry=expected["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
     refuse(dict(profile, invocations=[expected["root"]]))
     assert {db: journey.snapshot(db) for db in before} == before
-    return directory, trace, cut, (index["ref"]["path"], row["detail"]["path"])
+    return (directory, trace, cut, (index["ref"]["path"], row["detail"]["path"]),
+            f"producer (slot {slot}) → {task} ({parameter})")
 
 
 def main():
@@ -266,7 +275,7 @@ def main():
     if args.postgres:
         with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
             check_postgres(Path(scratch).resolve(), wheel)
-        print("PostgreSQL Python/YAML named JSON pair: exact stopped GET-only ancestry passed")
+        print("PostgreSQL Python/YAML named JSON pair and fanout: exact stopped GET-only ancestry passed")
         return
     with tempfile.TemporaryDirectory(prefix="rf-stopped-named-ancestry-") as scratch:
         root = Path(scratch).resolve()
