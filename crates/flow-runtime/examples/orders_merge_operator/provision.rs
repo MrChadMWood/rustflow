@@ -59,6 +59,8 @@ pub(super) struct Config {
     daily_predecessor: Option<DailyPredecessorPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     required_pass: Option<OrderedCapturePass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    required_correction_pass: Option<OrderedCapturePass>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -203,6 +205,17 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
     {
         return Err(CONFIG);
     }
+    if let Some(correction) = &cfg.required_correction_pass
+        && (!correction.is_valid()
+            || correction.slot.subject_commit != next.commit
+            || correction.slot.subject.materialization_id != next.materialization
+            || !cfg.required_pass.as_ref().is_some_and(|original| {
+                original.slot.subject_commit == first.commit
+                    && original.evaluation_commit != correction.evaluation_commit
+            }))
+    {
+        return Err(CONFIG);
+    }
     if next.revision != cfg.selection.cut {
         return Err(CONFIG);
     }
@@ -277,7 +290,13 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
         {
             return Err(CONFIG);
         }
-        if cfg.required_pass.as_ref().is_some_and(|pass| {
+        if [
+            cfg.required_pass.as_ref(),
+            cfg.required_correction_pass.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|pass| {
             pass.slot.subject_commit == batch.commit && pass.slot.subject != input.check_subject()
         }) {
             return Err(CONFIG);
@@ -337,6 +356,7 @@ pub(super) fn pair(cfg: Config) -> Result<Value, Error> {
             daily_predecessor: cfg.daily_predecessor,
             initial_declaration_digest: cfg.initial_declaration_digest,
             required_pass: cfg.required_pass,
+            required_correction_pass: cfg.required_correction_pass,
         }),
     )?;
     Ok(report)

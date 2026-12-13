@@ -38,34 +38,47 @@ pub(super) fn read_subject(
     Ok((receipt, subject, asset))
 }
 
-pub(in crate::native_task) fn read_bound_check(
+pub(in crate::native_task) fn read_bound_checks(
     tx: &Connection,
     deployment: &Deployment,
-) -> Result<Option<PreviewLocalTextCheckBinding>> {
+) -> Result<Vec<PreviewLocalTextCheckBinding>> {
     if !enabled(tx)? {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let check = read_check(tx, deployment)?;
-    ordered_consumption::validate_capture_check_pin(tx, check.as_ref())?;
-    Ok(check)
+    let mut query = tx.prepare(
+        "SELECT run, revision, task, required_outputs FROM invocation WHERE run = ?1 LIMIT 3",
+    )?;
+    let mut rows = query.query([PREVIEW_CHECK_RUN])?;
+    let mut checks = Vec::new();
+    while let Some(row) = rows.next()? {
+        if checks.len() == 2 {
+            return Err(CommandError::Format);
+        }
+        checks.push(read_check(tx, deployment, read_id(row)?, row.get(3)?)?);
+    }
+    if let [first, second] = checks.as_slice() {
+        let revision = |check: &PreviewLocalTextCheckBinding| -> Result<i64> {
+            checkpoint::lookup_capture(tx, &check.subject.commit)?
+                .and_then(|capture| capture.revision())
+                .ok_or(CommandError::Format)
+        };
+        if revision(first)? > revision(second)? {
+            checks.swap(0, 1);
+        }
+    }
+    ordered_consumption::validate_capture_check_pin(tx, checks.first())?;
+    if let [first, second] = checks.as_slice() {
+        ordered_consumption::validate_correction_check(tx, deployment, first, second)?;
+    }
+    Ok(checks)
 }
 
 fn read_check(
     tx: &Connection,
     deployment: &Deployment,
-) -> Result<Option<PreviewLocalTextCheckBinding>> {
-    let mut query = tx.prepare(
-        "SELECT run, revision, task, required_outputs FROM invocation WHERE run = ?1 LIMIT 2",
-    )?;
-    let mut rows = query.query([PREVIEW_CHECK_RUN])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let id = read_id(row)?;
-    let raw: String = row.get(3)?;
-    if rows.next()?.is_some() {
-        return Err(CommandError::Format);
-    }
+    id: InvocationId,
+    raw: String,
+) -> Result<PreviewLocalTextCheckBinding> {
     let retained: RetainedPreviewCheck =
         serde_json::from_str(&raw).map_err(|_| CommandError::Format)?;
     if retained.format != CAPTURE_CHECK_PIN {
@@ -80,7 +93,24 @@ fn read_check(
     binding.state = preview_materialization::inspect_check_attempt(
         tx, deployment, &binding, epoch, &state, None,
     )?;
-    Ok(Some(binding))
+    Ok(binding)
+}
+
+pub(in crate::native_task) fn read_bound_check(
+    tx: &Connection,
+    deployment: &Deployment,
+) -> Result<Option<PreviewLocalTextCheckBinding>> {
+    Ok(read_bound_checks(tx, deployment)?.into_iter().next())
+}
+
+pub(in crate::native_task) fn read_exact_check(
+    tx: &Connection,
+    deployment: &Deployment,
+    evaluation_commit: &str,
+) -> Result<Option<PreviewLocalTextCheckBinding>> {
+    Ok(read_bound_checks(tx, deployment)?
+        .into_iter()
+        .find(|check| check.evaluation_commit.as_str() == evaluation_commit))
 }
 
 /// The scope retains this commitment independently of the evaluator row.
@@ -101,7 +131,7 @@ pub(in crate::native_task) fn accepted_pin(
 }
 
 impl SqliteTaskStore {
-    /// Read the one retained scheduled-capture approval and evaluation state,
+    /// Read the original retained scheduled-capture approval and evaluation state,
     /// including a passive copy's unresolved hold or original report.
     pub fn read_scheduled_capture_local_text_check(
         &self,
@@ -109,6 +139,20 @@ impl SqliteTaskStore {
         require(self.deployment.namespace != local_preview::NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
         let retained = read_bound_check(&tx, &self.deployment)?;
+        tx.commit()?;
+        Ok(retained)
+    }
+
+    /// Read a specific approval, including pending evaluations and inactive history.
+    pub fn read_scheduled_capture_local_text_check_at(
+        &self,
+        evaluation_commit: &str,
+    ) -> Result<Option<PreviewLocalTextCheckBinding>> {
+        require(
+            valid_key(evaluation_commit) && self.deployment.namespace != local_preview::NAMESPACE,
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        let retained = read_exact_check(&tx, &self.deployment, evaluation_commit)?;
         tx.commit()?;
         Ok(retained)
     }

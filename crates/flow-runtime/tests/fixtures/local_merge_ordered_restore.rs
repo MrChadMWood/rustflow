@@ -12,6 +12,42 @@ pub(super) struct CheckedLanding {
 
 impl CheckedLanding {
     pub(super) const EVALUATION: &str = "scheduled-landing-quality";
+    pub(super) const CORRECTION: &str = "scheduled-correction-quality";
+
+    fn definition(expected: Option<&str>) -> Value {
+        json!({
+            "kind":flow_model::check::CONTRACT_KIND, "revision":"local-artifact-utf8-v1",
+            "subjects":["payload"], "predicate":{
+                "kind":"VALUE_EQUALS", "subject":"payload",
+                "expected":{"tag":"text", "value":expected.unwrap_or("deliberately different from the accepted order")}
+            }
+        })
+    }
+
+    pub(super) fn pass_pin(
+        subject: &flow_model::result_bundle::NativeMaterialization,
+        evaluation_commit: &str,
+        expected: Option<&str>,
+    ) -> OrderedCapturePass {
+        let definition: flow_model::check::CheckContract =
+            serde_json::from_value(Self::definition(expected)).unwrap();
+        let record = definition
+            .record(Limits {
+                bytes: 32 * 1024,
+                depth: 12,
+                nodes: 64,
+                integer_digits: 20,
+            })
+            .unwrap();
+        OrderedCapturePass {
+            evaluation_commit: evaluation_commit.into(),
+            slot: CheckSlot {
+                contract: record["record_id"].as_str().unwrap().into(),
+                subject_commit: subject.commit.clone(),
+                subject: subject.check_subject(),
+            },
+        }
+    }
 
     pub(super) fn accept(
         engine: &Path,
@@ -20,8 +56,19 @@ impl CheckedLanding {
         subject: &flow_model::result_bundle::NativeMaterialization,
         expected: Option<&str>,
     ) -> Self {
+        Self::accept_at(engine, native, cas, subject, Self::EVALUATION, expected)
+    }
+
+    pub(super) fn accept_at(
+        engine: &Path,
+        native: &Path,
+        cas: &Path,
+        subject: &flow_model::result_bundle::NativeMaterialization,
+        evaluation: &str,
+        expected: Option<&str>,
+    ) -> Self {
         let workspace = native.parent().unwrap();
-        let install = workspace.join("checked-operator");
+        let install = workspace.join(format!("checked-operator-{evaluation}"));
         let bin = install.join("flow_sdk/_bin");
         fs::create_dir_all(bin.join(".check")).unwrap();
         let named = bin.join("flow-local");
@@ -31,7 +78,7 @@ impl CheckedLanding {
             command_as(engine, workspace, Some(OPERATOR))
                 .arg("__catalog_check_sqlite")
                 .arg(native)
-                .args([&subject.commit, &subject.id, Self::EVALUATION])
+                .args([&subject.commit, &subject.id, evaluation])
                 .output()
                 .unwrap(),
         );
@@ -39,14 +86,8 @@ impl CheckedLanding {
             "version":1, "name":"quality", "owner_uid":OPERATOR,
             "native_db":native, "artifact_root":cas,
             "asset":detail["stock_capture"]["asset"], "producer":detail["stock_capture"]["producer"],
-            "subject":detail["subject"], "evaluation_commit":Self::EVALUATION,
-            "definition":{
-                "kind":flow_model::check::CONTRACT_KIND, "revision":"local-artifact-utf8-v1",
-                "subjects":["payload"], "predicate":{
-                    "kind":"VALUE_EQUALS", "subject":"payload",
-                    "expected":{"tag":"text", "value":expected.unwrap_or("deliberately different from the accepted order")}
-                }
-            },
+            "subject":detail["subject"], "evaluation_commit":evaluation,
+            "definition":Self::definition(expected),
             "report_output":{
                 "asset":"ordered-quality-report",
                 "binding":format!("asset_binding:{}", blob_digest(b"ordered-quality-report")),
@@ -60,7 +101,7 @@ impl CheckedLanding {
         let receipt: Receipt = serde_json::from_value(reply["receipt"].clone()).unwrap();
         let report = SqliteTaskStore::open_read_only(native)
             .unwrap()
-            .materializations(Self::EVALUATION)
+            .materializations(evaluation)
             .unwrap()
             .remove(0)
             .artifact;
@@ -127,7 +168,7 @@ impl CheckedLanding {
                 self.config["subject"]["materialization_id"]
                     .as_str()
                     .unwrap(),
-                Self::EVALUATION,
+                &self.receipt.completion.commit,
             ])
             .output()
             .unwrap();

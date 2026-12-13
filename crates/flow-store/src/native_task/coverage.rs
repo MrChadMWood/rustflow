@@ -363,7 +363,11 @@ pub(super) fn retained_preview_check(
     let binding = if namespace == super::local_preview::NAMESPACE {
         super::preview_materialization::read_bound_preview_check(conn, &deployment)?
     } else {
-        super::materialization::local_text_check::capture::read_bound_check(conn, &deployment)?
+        super::materialization::local_text_check::capture::read_exact_check(
+            conn,
+            &deployment,
+            &id.task,
+        )?
     }
     .ok_or(CommandError::Format)?;
     if binding.evaluation.id != *id {

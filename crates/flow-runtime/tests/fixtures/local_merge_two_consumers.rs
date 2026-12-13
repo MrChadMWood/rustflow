@@ -107,24 +107,27 @@ impl Consumer<'_> {
     }
 }
 
-fn native_initial_wake(
+fn native_wake(
     native: &Path,
     consumer: &Consumer<'_>,
     trigger: &str,
+    member: usize,
     required_pass: Option<&OrderedCapturePass>,
 ) -> Result<Option<OrderedSensorDecision>, CommandError> {
     let mut store = SqliteTaskStore::open(native).unwrap();
     let namespace = &store.deployment().namespace;
-    let mut id = consumer.invocation(0);
+    let mut id = consumer.invocation(member);
     id.run = ordered_sensor_run_id(
         namespace,
         trigger,
         &consumer.scope,
-        &consumer.intent[0].inputs()[0],
+        &consumer.intent[member].inputs()[0],
     )
     .unwrap();
     let exact = ExactCaptureRequest::parse_retained(
-        consumer.dispatch[0]["exact_selection"].as_str().unwrap(),
+        consumer.dispatch[member]["exact_selection"]
+            .as_str()
+            .unwrap(),
     )
     .unwrap();
     let writes = WriteSet::new(
@@ -134,11 +137,24 @@ fn native_initial_wake(
         )],
     )
     .unwrap();
+    let order = &consumer.dispatch[member]["order"];
+    let pin = |name: &str| InitialBoundary {
+        revision: order[name]["revision"].as_i64().unwrap(),
+        commit: order[name]["commit"].as_str().unwrap(),
+    };
+    let boundary = if member == 0 {
+        OrderedCaptureBoundary::Initial
+    } else {
+        OrderedCaptureBoundary::After(flow_store::native_task::capture_order::CaptureOrderSuffix {
+            prior: pin("prior"),
+            first: pin("first"),
+        })
+    };
     store.wake_ordered_capture_sensor(
         &OrderedCaptureWake {
             trigger,
-            expected_revision: 0,
-            source_cut: 3,
+            expected_revision: member as i64,
+            source_cut: if member == 0 { 3 } else { 4 },
             daily: None,
             required_pass,
         },
@@ -147,7 +163,7 @@ fn native_initial_wake(
             definition: &blob_digest(b"native refusal probe"),
             scope: &consumer.scope,
             exact: &exact,
-            boundary: OrderedCaptureBoundary::Initial,
+            boundary,
             writes: &writes,
         },
     )
@@ -215,6 +231,16 @@ pub(crate) fn check(engine: &Path) {
         [Some(1), Some(3)]
     );
     let checked_route = std::env::var_os("RUSTFLOW_TEST_TWO_ORDERED_PASS_SENSORS").is_some();
+    let correction = std::env::var("RUSTFLOW_TEST_ORDERED_CORRECTION").ok();
+    let correction_passes = correction.as_deref() == Some("PASS");
+    let correction_expected = correction_passes.then_some(CORRECTION_ROWS);
+    let correction_pass = correction.as_ref().map(|_| {
+        ordered_restore::CheckedLanding::pass_pin(
+            &p3.materializations[0],
+            ordered_restore::CheckedLanding::CORRECTION,
+            correction_expected,
+        )
+    });
     let initial = InitialBoundary {
         revision: 1,
         commit: &p1.commit,
@@ -319,9 +345,20 @@ pub(crate) fn check(engine: &Path) {
         if let Some(pass) = &required_pass {
             cfg["required_pass"] = json!(pass);
         }
+        if let Some(pass) = &correction_pass {
+            cfg["required_correction_pass"] = json!(pass);
+            let mut crossed = cfg.clone();
+            crossed["required_correction_pass"] = cfg["required_pass"].clone();
+            refused(invoke("provision-pair", &crossed, 0), "MERGE_BINDING_REFUSED");
+        }
         let report = json_reply(invoke("provision-pair", &cfg, 0));
         assert_eq!(report["status"], "provisioned");
         assert_eq!(json_reply(invoke("resolve-pair", &cfg, 0)), report);
+        if correction_pass.is_some() {
+            let mut changed = cfg.clone();
+            changed.as_object_mut().unwrap().remove("required_correction_pass");
+            refused(invoke("resolve-pair", &changed, 0), "MERGE_BINDING_REFUSED");
+        }
         if let Some(pass) = &required_pass {
             let mut changed = cfg.clone();
             changed.as_object_mut().unwrap().remove("required_pass");
@@ -420,7 +457,7 @@ pub(crate) fn check(engine: &Path) {
             ] {
                 assert!(supplied.is_none_or(OrderedCapturePass::is_valid));
                 assert!(matches!(
-                    native_initial_wake(&native, consumer, &consumer.trigger, supplied),
+                    native_wake(&native, consumer, &consumer.trigger, 0, supplied),
                     Err(CommandError::Rejected(Rejection::Invalid))
                 ));
             }
@@ -475,13 +512,13 @@ pub(crate) fn check(engine: &Path) {
     let held = store.inspect_held_consumption(&a_id).unwrap().unwrap();
     assert_eq!(a_admission["hold"]["attempt"], held.hold.summary.attempt);
     assert_eq!(held.intent, a.intent[0]);
-    let accept_b = |member: usize, observation: &Value| {
-        let dispatch = &b.dispatch[member];
-        let profile = b.endpoint.join("reader.json");
+    let accept = |consumer: &Consumer<'_>, member: usize, observation: &Value| {
+        let dispatch = &consumer.dispatch[member];
+        let profile = consumer.endpoint.join("reader.json");
         write_config(
             &profile,
             &json!({
-                "binding":dispatch["binding"], "merge_db":b.target,
+                "binding":dispatch["binding"], "merge_db":consumer.target,
                 "target_manifest":dispatch["target_manifest"],
             }),
         );
@@ -494,14 +531,15 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(retained["admission"], reply["admission"]);
         assert_eq!(
             retained["admission"]["request"],
-            b.intent[member].operation()
+            consumer.intent[member].operation()
         );
         assert!(retained["hold"].is_null());
         let receipt: Receipt = serde_json::from_value(retained["receipt"].clone()).unwrap();
         assert_eq!(receipt.completion.commit, reply["delivery"]["commit"]);
         receipt
     };
-    let b_receipt1 = accept_b(0, &b_first);
+    let b_receipt1 = accept(&b, 0, &b_first);
+    let b_initial = resolve(&b_first);
     let b_confirmation1 = b.destination(namespace, 1, ORIGINAL_ROWS).remove(0);
     assert_eq!(a.pending(&store, 3), captures);
     assert_eq!(b.pending(&store, 3), std::slice::from_ref(p3));
@@ -519,17 +557,18 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(json_reply(wake(&b.wake(1, 1, 4)))["status"], "waiting");
         assert_eq!(resolve(&b.wake(1, 1, 4))["status"], "unadmitted");
         assert!(matches!(
-            native_initial_wake(
+            native_wake(
                 &native,
                 &b,
                 "ordered-capture-sensor:replacement-b",
+                0,
                 Some(pass)
             ),
             Err(CommandError::Rejected(Rejection::Conflict))
         ));
         None
     } else {
-        Some(accept_b(1, &b.wake(1, 1, 4)))
+        Some(accept(&b, 1, &b.wake(1, 1, 4)))
     };
     let b_confirmations = if checked_route {
         b.destination(namespace, 1, ORIGINAL_ROWS)
@@ -1215,7 +1254,7 @@ pub(crate) fn check(engine: &Path) {
         }
         let [offline_a, offline_b] =
             [&a, &b].map(|consumer| consumer.endpoint.join("offline-target"));
-        let destination_bytes = [&offline_a, &offline_b].map(|path| fs::read(path).unwrap());
+        let mut destination_bytes = [&offline_a, &offline_b].map(|path| fs::read(path).unwrap());
         fs::rename(&offline_a, &a.target).unwrap();
         let reader = a.endpoint.join("reader.json");
         write_config(
@@ -1274,6 +1313,154 @@ pub(crate) fn check(engine: &Path) {
         );
         assert!(original.inspect_held_consumption(&a_id).unwrap().is_none());
 
+        let correction_check = correction_pass.as_ref().map(|pass| {
+            for (consumer, offline) in [(&a, &offline_a), (&b, &offline_b)] {
+                fs::rename(offline, &consumer.target).unwrap();
+                assert_eq!(
+                    json_reply(wake(&consumer.wake(1, 1, 4)))["status"],
+                    "waiting"
+                );
+                assert_eq!(resolve(&consumer.wake(1, 1, 4))["status"], "unadmitted");
+            }
+            let a_initial = resolve(&a_first);
+            let scope_pins = || {
+                let db =
+                    Connection::open_with_flags(&native, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                [&a, &b].map(|consumer| {
+                    db.query_row(
+                    "SELECT check_commit, check_pin FROM ordered_capture_scope WHERE scope = ?1",
+                    [consumer.scope.digest()],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                ).unwrap()
+                })
+            };
+            let original_pins = scope_pins();
+            let check = ordered_restore::CheckedLanding::accept_at(
+                engine,
+                &native,
+                &cas,
+                &p3.materializations[0],
+                &pass.evaluation_commit,
+                correction_expected,
+            );
+            let exact = original
+                .read_scheduled_capture_local_text_check_at(&pass.evaluation_commit)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                exact.contract.check_slots(),
+                std::slice::from_ref(&pass.slot)
+            );
+            let original_pass = required_pass.as_ref().unwrap();
+            let crossed = OrderedCapturePass {
+                evaluation_commit: original_pass.evaluation_commit.clone(),
+                ..pass.clone()
+            };
+            let wrong_check = OrderedCapturePass {
+                slot: original_pass.slot.clone(),
+                ..pass.clone()
+            };
+            for consumer in [&a, &b] {
+                for supplied in [
+                    None,
+                    Some(original_pass),
+                    Some(&crossed),
+                    Some(&wrong_check),
+                ] {
+                    assert!(matches!(
+                        native_wake(&native, consumer, &consumer.trigger, 1, supplied),
+                        Err(CommandError::Rejected(Rejection::Invalid))
+                    ));
+                }
+                assert_eq!(
+                    original.trigger_cursor(&consumer.trigger).unwrap().revision,
+                    1
+                );
+                assert!(
+                    original
+                        .read_catalog_invocation(&consumer.invocation(1))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert_eq!(a_initial["admission"], a_admission["admission"]);
+            assert_eq!(a_initial["receipt"], json!(audit.result.receipt));
+            assert_eq!(resolve(&a_first), a_initial);
+            assert_eq!(resolve(&b_first), b_initial);
+
+            if correction_passes {
+                let b_corrected = accept(&b, 1, &b.wake(1, 1, 4));
+                assert_eq!(a.pending(&original, 4), std::slice::from_ref(p3));
+                assert!(b.pending(&original, 4).is_empty());
+                assert_eq!(original.trigger_cursor(&a.trigger).unwrap().revision, 1);
+                assert_eq!(original.trigger_cursor(&b.trigger).unwrap().revision, 2);
+                assert_eq!(a.destination(namespace, 1, ORIGINAL_ROWS), a_confirmation);
+                let a_corrected = accept(&a, 1, &a.wake(1, 1, 4));
+                for (consumer, receipt, initial_confirmation) in [
+                    (&a, a_corrected, &a_confirmation[0]),
+                    (&b, b_corrected, &b_confirmation1),
+                ] {
+                    let confirmations = consumer.destination(namespace, 2, CORRECTION_ROWS);
+                    assert_eq!(&confirmations[0], initial_confirmation);
+                    assert_eq!(
+                        original
+                            .read_consumed_input_confirmation(&consumer.scope, input3)
+                            .unwrap(),
+                        Some((receipt, confirmations[1].clone()))
+                    );
+                }
+            } else {
+                for consumer in [&a, &b] {
+                    assert_eq!(
+                        json_reply(wake(&consumer.wake(1, 1, 4)))["status"],
+                        "waiting"
+                    );
+                    assert_eq!(resolve(&consumer.wake(1, 1, 4))["status"], "unadmitted");
+                    assert_eq!(consumer.pending(&original, 4), std::slice::from_ref(p3));
+                    assert_eq!(
+                        original.trigger_cursor(&consumer.trigger).unwrap().revision,
+                        1
+                    );
+                    assert!(
+                        original
+                            .read_catalog_invocation(&consumer.invocation(1))
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                assert_eq!(
+                    [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap()),
+                    destination_bytes
+                );
+            }
+            let destinations = [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap());
+            for (observation, retained) in [(&a_first, &a_initial), (&b_first, &b_initial)] {
+                let replay = json_reply(wake(observation));
+                assert_eq!(replay["admission"], retained["admission"]);
+                assert_eq!(replay["delivery"]["status"], "not_admitted");
+            }
+            assert_eq!(
+                [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap()),
+                destinations
+            );
+            assert_eq!(scope_pins(), original_pins);
+            let history = ordered_restore::native_bytes(&native);
+            checked
+                .as_ref()
+                .unwrap()
+                .verify_after_ordered_binding(&native);
+            check.verify_after_ordered_binding(&native);
+            assert_eq!(resolve(&a_first), a_initial);
+            assert_eq!(resolve(&b_first), b_initial);
+            assert!(ordered_restore::native_bytes(&native) == history);
+            assert_eq!(original.checkpoint(STREAM).unwrap(), checkpoint);
+            for (consumer, offline) in [(&a, &offline_a), (&b, &offline_b)] {
+                fs::rename(&consumer.target, offline).unwrap();
+            }
+            destination_bytes = [&offline_a, &offline_b].map(|path| fs::read(path).unwrap());
+            check
+        });
+
         let inactive = json_reply(
             repair
                 .pinned("recovery-deactivate", &native)
@@ -1320,6 +1507,38 @@ pub(crate) fn check(engine: &Path) {
         );
 
         let restored = SqliteTaskStore::open_read_only(&target).unwrap();
+        if let Some(check) = &correction_check {
+            check.inspect(&target, true);
+            let report = restored
+                .materializations(ordered_restore::CheckedLanding::CORRECTION)
+                .unwrap()
+                .remove(0);
+            let report_blob = cas
+                .join(namespace)
+                .join(report.artifact.local_blob_name().unwrap());
+            fs::rename(&report_blob, &backup).unwrap();
+            refused(
+                recover("recovery-validate", &target),
+                "local recovery could not be confirmed",
+            );
+            fs::rename(&backup, &report_blob).unwrap();
+            assert_eq!(json_reply(recover("recovery-validate", &target)), inactive);
+            if correction_passes {
+                let crossed = workspace.join("crossed-correction-pass.sqlite");
+                repair.alter_copy(&target, &crossed, |db| {
+                    assert_eq!(db.execute(
+                        "UPDATE invocation SET gated_recipe = json_set(gated_recipe, '$[1].pass',
+                            (SELECT json_extract(gated_recipe, '$[1].pass') FROM invocation WHERE run = ?1))
+                         WHERE run = ?2",
+                        [&b.invocation(0).run, &b.invocation(1).run],
+                    ).unwrap(), 1);
+                });
+                refused(
+                    recover("recovery-validate", &crossed),
+                    "local recovery could not be confirmed",
+                );
+            }
+        }
         if let Some(checked) = &checked {
             checked.inspect(&target, true);
             let damaged = workspace.join("missing-pass-policy.sqlite");
@@ -1364,11 +1583,12 @@ pub(crate) fn check(engine: &Path) {
             Some(audit)
         );
         assert!(restored.inspect_held_consumption(&a_id).unwrap().is_none());
-        assert!(
+        assert_eq!(
             restored
                 .lookup_trigger_run(&a.trigger, a.intent[1].operation())
                 .unwrap()
-                .is_none()
+                .is_some(),
+            correction_passes,
         );
         drop(restored);
 
@@ -1389,7 +1609,7 @@ pub(crate) fn check(engine: &Path) {
             let damaged = workspace.join(format!("{name}.sqlite"));
             repair.alter_copy(&target, &damaged, |db| {
                 // Only copies of genuine receipts are changed, for refusal controls.
-                assert_eq!(db.execute(sql, [&a.trigger]).unwrap(), 1);
+                assert!(db.execute(sql, [&a.trigger]).unwrap() >= 1);
             });
             refused(recover("recovery-validate", &damaged), "local recovery could not be confirmed");
         }
@@ -1416,7 +1636,11 @@ pub(crate) fn check(engine: &Path) {
     } else {
         "direct daily"
     };
-    if checked_route {
+    if let Some(verdict) = correction {
+        eprintln!(
+            "two_ordered_correction ({source_route}, cut=4): exact correction {verdict} and both original admissions survived inactive copy"
+        );
+    } else if checked_route {
         eprintln!(
             "two_ordered_pass_sensors ({source_route}, cut=4): B confirmed while A was held; after reconciliation, both original confirmations and the shared PASS survived passive copy; the correction remains pending in both scopes"
         );

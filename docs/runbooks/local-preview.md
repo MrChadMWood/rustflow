@@ -1605,10 +1605,17 @@ preserves each destination's progress independently, including later source
 batches still pending for only one destination. The optional local check can
 be attached to one scope, or shared by two scopes that both require the same
 exact owner-approved PASS. Bind both PASS-required scopes before either admits
-a load. Each scope advances independently on the checked batch; a later batch
-needs its own check policy and cannot reuse that PASS. For a checked workspace,
-reconcile any lost acknowledgement on the original before deactivating and
-copying. Both scopes must have settled history for passive validation.
+a load. To deliver the next nonempty correction, provision a distinct
+`required_correction_pass` for the exact successor in each target manifest.
+After both original deliveries settle, run `flow check evaluate NAME` against
+the owner-private reference for the correction's materialization. The original
+PASS cannot authorize the correction, and an accepted `FAIL` leaves it pending.
+The correction advances independently in each destination once its exact PASS
+is accepted. For a checked workspace,
+reconcile any lost acknowledgement in the original workspace before deactivating and
+copying. Both scopes must have settled history for passive validation, and the
+CAS must retain both reports when the correction has been evaluated. Use the
+original subject and evaluation selectors to inspect either verdict.
 
 With two scopes and no check, inactive copy and validation also support one
 already-dispatched, terminal unresolved hold in one scope alongside confirmed

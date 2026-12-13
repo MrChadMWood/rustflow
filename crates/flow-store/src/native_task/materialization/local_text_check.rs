@@ -108,7 +108,7 @@ impl PreviewCheckAuthority<'_> {
             preview_materialization::read_single_materialized_producer(tx, deployment, self.asset)?
                 .2
         } else {
-            capture::read_bound_check(tx, deployment)?
+            capture::read_exact_check(tx, deployment, &id.task)?
         }
         .ok_or(Rejection::Conflict)?;
         if binding.evaluation.id != *id || !binding.same_pin(self.binding) {
@@ -438,7 +438,21 @@ impl SqliteTaskStore {
             }
             if !retained {
                 if binding.capture_subject() {
-                    super::super::preview_recovery::require_settled_capture_source(tx, deployment)?;
+                    let checks = capture::read_bound_checks(tx, deployment)?;
+                    match checks.as_slice() {
+                        [] => super::super::preview_recovery::require_settled_capture_source(
+                            tx, deployment,
+                        )?,
+                        [original] => {
+                            ordered_consumption::validate_correction_check(
+                                tx, deployment, original, &binding,
+                            )?;
+                            super::super::preview_recovery::require_settled_checked_order(
+                                tx, deployment,
+                            )?;
+                        }
+                        _ => return Err(Rejection::Conflict.into()),
+                    }
                 }
                 if lookup(tx, &deployment.namespace, check.evaluation_commit.as_str())?.is_some() {
                     return Err(Rejection::Conflict.into());
@@ -768,10 +782,13 @@ fn prepare_preview_check_at(
     let (producer, subject, retained) = if deployment.namespace == local_preview::NAMESPACE {
         preview_materialization::read_single_materialized_producer(tx, deployment, asset)?
     } else {
-        let retained = capture::read_bound_check(tx, deployment)?;
-        if retained.is_none() && ordered_consumption::present(tx)? {
+        let checks = capture::read_bound_checks(tx, deployment)?;
+        if checks.is_empty() && ordered_consumption::present(tx)? {
             return Err(Rejection::Conflict.into());
         }
+        let retained = checks
+            .into_iter()
+            .find(|binding| binding.evaluation_commit == check.evaluation_commit);
         let (producer, subject, declared_asset) =
             capture::read_subject(tx, deployment, check.subject_commit.as_str())?;
         if declared_asset != asset {

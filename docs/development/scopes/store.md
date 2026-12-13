@@ -1047,13 +1047,14 @@ validated copy for GET-only browsing.
 
 One accepted scheduled landing check may coexist with a strict sensor scope,
 or with two scopes that both require the same exact PASS. The ordered bindings
-commit to the full accepted check proof in
-the same SQLite transaction that creates the scope. Validation accounts for
-that one exact evaluator separately from the trigger cardinalities and
-verifies its diagnostic artifact alongside every retained landing. Missing
-or mismatched check evidence invalidates the copy. Pending or unresolved
-checks cannot join a new ordered scope; an already bound scope cannot add
-a check. Fresh wake, reservation and dispatch authorization verify the
+commit to the full original check proof in the same SQLite transaction that
+creates the scope. The two-scope route can also retain one separately approved
+evaluation of its adjacent nonempty correction. Validation accounts for
+these exact evaluators separately from the trigger cardinalities and verifies
+their diagnostic artifacts alongside every retained landing. Missing or
+mismatched check evidence invalidates the copy. A pending or unresolved
+evaluation cannot authorize a new load or enter a checked ordered copy.
+Fresh wake, reservation and dispatch authorization verify the
 retained scope commitment. On the regular route the verdict has no effect on
 readiness. An inconsistent commitment does not erase or settle existing
 dispatch history. Private fixture formats and the non-Linux SQLite schema
@@ -1081,7 +1082,7 @@ On stock Linux SQLite, the deployment owner may set `required_pass` on
 `evaluation_commit` and `slot` (the exact `contract`, `subject_commit`, and
 `subject` with `materialization_id` and `result_id`). It is part of the
 owner-published target manifest and is never set by `sensor-wake`. `bind-order`
-compares it to the workspace's one retained owner-approved evaluation and
+compares it to the workspace's original retained owner-approved evaluation and
 pins a PASS-required scope. Changing or dropping that policy on an existing
 scope is refused. A missing or unaccepted evaluation cannot bind the policy.
 
@@ -1094,19 +1095,28 @@ check proof; reservation, dispatch authorization and original held-receipt
 reconciliation revalidate it. Resolve and exact replay retain the original
 request and attempt. Existing ungated scopes remain evidence-only.
 
-This bounded route supports the stock singleton evaluator. Before either scope
-has an admission, the owner can bind a second destination to the same exact
+Before either scope has an admission, the owner can bind a second destination to the same exact
 PASS policy. Each scope has its own original trigger, cursor, reservation,
 receipt and recovery audit. An unresolved delivery in one scope does not stop
-the other from using the shared PASS for the original batch. A different
-successor cannot progress under that evaluation in either scope; advancing
-requires native support and an owner-authorized binding for checks of later versions.
+the other from using the shared PASS for the original batch. To authorize the
+adjacent nonempty correction, provision `required_correction_pass` in each
+owner target manifest alongside `required_pass`. Use the same `slot` and
+`evaluation_commit` shape, pinned to the successor operation's exact
+materialization and a distinct evaluation commit. Both manifests and scope
+bindings are retained as provisioned. Once both original deliveries have
+settled, use `flow check evaluate NAME` with the owner-private reference for
+the correction. Native admission appends one evaluator approval and refuses a
+replacement or a third evaluation. Each scope then wakes the original
+successor route independently, using the correction's own accepted PASS.
+An absent or failed evaluation leaves that successor unadmitted; a verdict
+for another version does not apply even if the landing bytes are identical.
+Original request and receipt readback keeps using the original check.
 Daily predecessor policies and the joined two-delivery catalog publication
 are outside this route. The passive recovery commands also accept settled
 PASS-gated history. They rebuild the original request and evaluation from
-the retained scope commitment, and recheck the accepted PASS against the exact
-selected materialization. Copy and validation require the original landing and
-check report bytes in the trusted local CAS. Every bound scope must have settled
+the retained scope commitment and the exact accepted evaluator for each recipe.
+Copy and validation require the original landings and both check reports when
+two evaluations are present. Every bound scope must have settled
 history; a checked workspace with an unresolved hold is ineligible. The copy
 remains inactive with the original incarnation and fences. Ordered activation still
 requires owner fencing and a separate destination handoff.
@@ -1127,6 +1137,11 @@ confirms the original batch while the other's acknowledgement is lost. After
 owner reconciliation, an inactive copy retains the original confirmations,
 source checkpoint and independent cursors with the source exports and both
 destinations offline. The correction stays pending for both scopes.
+
+`--two-ordered-pass-correction "$installed_flow"` extends the same fixture
+through independent successor confirmations and settled inactive copy.
+`--two-ordered-fail-correction "$installed_flow"` retains the exact failed
+evaluation and proves that neither destination admits the correction.
 
 ### Write-once enforcement boundary
 

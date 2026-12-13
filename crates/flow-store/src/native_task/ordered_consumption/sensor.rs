@@ -52,24 +52,52 @@ pub struct OrderedCaptureWake<'a> {
 fn approved_pass(
     tx: &Connection,
     deployment: &Deployment,
-    scope: &ConsumptionScope,
+    load: &OrderedCaptureLoad<'_>,
     wake: &OrderedCaptureWake<'_>,
-) -> Result<(Option<String>, bool)> {
+) -> Result<Option<(Option<String>, bool)>> {
     #[cfg(target_os = "linux")]
     {
-        let check = capture::read_bound_check(tx, deployment)?;
-        let required = scope_pass(tx, scope, check.as_ref())?;
+        let checks = capture::read_bound_checks(tx, deployment)?;
+        let edge = match &load.boundary {
+            OrderedCaptureBoundary::After(edge) => Some((edge.prior.into(), edge.first.into())),
+            _ => None,
+        };
+        let required = scope_pass(tx, load.scope, &checks, edge.as_ref())?;
+        if let (Some((_, original)), Some(requested), Some((prior, first))) =
+            (&required, wake.required_pass, &edge)
+            && requested != original
+            && requested.evaluation_commit != original.evaluation_commit
+            && prior.1 == original.slot.subject_commit
+            && first.1 == requested.slot.subject_commit
+            && first.1 != original.slot.subject_commit
+            && wake.daily.is_none()
+        {
+            require(requested.is_valid())?;
+            // A separately provisioned successor has no recipe until its
+            // own exact evaluation is accepted. Never prepare it as ungated.
+            if let Some(correction) = checks.get(1) {
+                require(*requested == OrderedCapturePass::from_check(correction)?)?;
+                require(!matches!(
+                    correction.state,
+                    super::super::PreviewTextCheckState::Accepted { .. }
+                ))?;
+            }
+            return Ok(None);
+        }
         require(
             required.as_ref().map(|(_, pin)| pin) == wake.required_pass
                 && (required.is_none() || wake.daily.is_none()),
         )?;
-        Ok((required.map(|(digest, _)| digest), check.is_some()))
+        Ok(Some((
+            required.map(|(digest, _)| digest),
+            !checks.is_empty(),
+        )))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (tx, deployment, scope);
+        let _ = (tx, deployment, load);
         require(wake.required_pass.is_none())?;
-        Ok((None, false))
+        Ok(Some((None, false)))
     }
 }
 
@@ -369,10 +397,11 @@ pub(in crate::native_task) fn verify_catalog_pass_admission(
     checked: &PreviewLocalTextCheckBinding,
 ) -> Result<(String, OrderedSensorRequest)> {
     let active = binding(tx, scope)?.ok_or(CommandError::Format)?;
-    let required = scope_pass(tx, scope, Some(checked))?.ok_or(CommandError::Format)?;
     let raw = consumption::read_gated_recipe(tx, id)?.ok_or(CommandError::Format)?;
     let recipe = Recipe::parse(&raw)?;
     require(recipe.edge.is_none() && recipe.after_empty.is_none())?;
+    let required =
+        scope_pass(tx, scope, std::slice::from_ref(checked), None)?.ok_or(CommandError::Format)?;
     let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     require(stored.epoch == 1)?;
     let writes = hold::read_writes(tx, id, &deployment.namespace, 1)?;
@@ -470,7 +499,9 @@ impl SqliteTaskStore {
     ) -> Result<Option<OrderedSensorDecision>> {
         self.write(|tx, deployment| {
             let (exact, writes, scope) = (load.exact, load.writes, load.scope);
-            let (pass, checked) = approved_pass(tx, deployment, scope, wake)?;
+            let Some((pass, checked)) = approved_pass(tx, deployment, &load, wake)? else {
+                return Ok(None);
+            };
             let prepared = prepare(tx, &deployment.namespace, load, pass)?;
             let evaluation = Evaluation::new(deployment, wake, exact, &prepared)?;
             if let Some(retained) = evaluation.resolve(tx, &deployment.namespace, &prepared)? {
@@ -572,7 +603,9 @@ impl SqliteTaskStore {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let exact = load.exact;
-        let (pass, _) = approved_pass(&tx, &self.deployment, load.scope, wake)?;
+        let Some((pass, _)) = approved_pass(&tx, &self.deployment, &load, wake)? else {
+            return Ok(None);
+        };
         let prepared = prepare(&tx, &self.deployment.namespace, load, pass)?;
         let evaluation = Evaluation::new(&self.deployment, wake, exact, &prepared)?;
         let retained = evaluation.resolve(&tx, &self.deployment.namespace, &prepared)?;

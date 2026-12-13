@@ -112,14 +112,15 @@ fn admission(
         boundary: order.boundary(),
         writes: &binding.writes,
     };
+    let predecessor = pair.predecessor(&binding);
     let observation = OrderedCaptureWake {
         trigger: &approved.trigger,
         expected_revision: cfg.expected_revision,
         source_cut: cfg.source_cut,
-        daily: pair
-            .predecessor(&binding)
-            .and(approved.daily_predecessor.as_ref()),
-        required_pass: approved.required_pass.as_ref(),
+        daily: predecessor.and(approved.daily_predecessor.as_ref()),
+        required_pass: predecessor
+            .and(approved.required_correction_pass.as_ref())
+            .or(approved.required_pass.as_ref()),
     };
     if !wake {
         let retained = store

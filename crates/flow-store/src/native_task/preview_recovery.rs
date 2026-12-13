@@ -438,13 +438,19 @@ fn validate_capture_preview(
     // Each registration has exactly one accepted capture or one explicit
     // stock cancellation. The history validator proves the latter's shape.
     let ordered = super::ordered_consumption::present(conn)?;
-    let check = capture::read_bound_check(conn, deployment)?;
-    let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
+    let checks = capture::read_bound_checks(conn, deployment)?;
+    let check_id = checks.first().map(|binding| &binding.evaluation.id);
+    if let Some(correction) = checks.get(1) {
+        require(matches!(
+            correction.state,
+            super::PreviewTextCheckState::Accepted { .. }
+        ))?;
+    }
     let held = if ordered {
         super::ordered_consumption::validate_passive_history(
             conn,
             deployment,
-            check.as_ref(),
+            &checks,
             binding_second_scope,
         )?
     } else {
@@ -456,7 +462,7 @@ fn validate_capture_preview(
                 JOIN catalog_task_cut c ON s.target_digest = c.digest
                 WHERE NOT (
                     s.latest_request IS NULL
-                    AND (c.definition = ?1 OR (c.definition = ?7 AND c.output_contract = ?2))
+                    AND (c.definition = ?1 OR (c.definition = ?5 AND c.output_contract = ?2))
                     AND EXISTS (SELECT 1 FROM trigger_request_intent i
                                 WHERE i.trigger_key = s.trigger_key AND i.skip_evaluation_id IS NOT NULL)
                 ))
@@ -464,8 +470,8 @@ fn validate_capture_preview(
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM invocation i
                 LEFT JOIN accepted a USING (run, revision, task)
-                WHERE (?4 IS NULL OR (i.run, i.revision, i.task) <> (?4, ?5, ?6))
-                  AND (?8 IS NULL OR (i.run, i.revision, i.task) <> (?8, ?9, ?10))
+                WHERE (?4 IS NULL OR i.run <> ?4)
+                  AND (?6 IS NULL OR (i.run, i.revision, i.task) <> (?6, ?7, ?8))
                   AND (a.commit_id IS NULL OR NOT (a.captured = 1 AND a.reconciled = 0
                        AND (i.definition = ?1 OR i.output_contract = ?2)
                        OR (?3 AND a.consumption IS NOT NULL))))",
@@ -474,8 +480,6 @@ fn validate_capture_preview(
             checkpoint::scheduled_empty_output_pin(),
             ordered,
             check_id.map(|id| &id.run),
-            check_id.map(|id| &id.revision),
-            check_id.map(|id| &id.task),
             flow_model::identity::blob_digest(flow_model::native_task::STOCK_ORDERS_EMPTY_READER),
             held.as_ref().map(|id| &id.run),
             held.as_ref().map(|id| &id.revision),
@@ -513,10 +517,10 @@ fn validate_capture_preview(
             references.extend(bundle.artifacts().cloned());
         }
     }
-    if let Some(binding) = check
-        && let super::PreviewTextCheckState::Accepted { report, .. } = binding.state
-    {
-        references.push(report);
+    for check in checks {
+        if let super::PreviewTextCheckState::Accepted { report, .. } = check.state {
+            references.push(report);
+        }
     }
     Ok(references)
 }
@@ -586,6 +590,17 @@ pub(super) fn require_unstarted_checked_order(
     require(check_authority(conn, deployment, &deployment.incarnation)?)?;
     validate_preview_schema(conn)?;
     validate_capture_preview(conn, deployment, true).map(|_| ())
+}
+
+/// Before appending the correction's approval, both original scopes must
+/// have settled history. This checks metadata in the same native write.
+pub(super) fn require_settled_checked_order(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    require(check_authority(conn, deployment, &deployment.incarnation)?)?;
+    validate_preview_schema(conn)?;
+    validate_capture_preview(conn, deployment, false).map(|_| ())
 }
 
 /// Shared metadata checks for unconfigured preview recovery and retained

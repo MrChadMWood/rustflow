@@ -14,21 +14,18 @@ struct Progress {
 pub(in crate::native_task) fn validate_passive_history(
     conn: &Connection,
     deployment: &Deployment,
-    checked: Option<&PreviewLocalTextCheckBinding>,
+    checks: &[PreviewLocalTextCheckBinding],
     binding_second_scope: bool,
 ) -> Result<Option<InvocationId>> {
     // The other invocations are approved scheduled captures, checked by
     // preview recovery and schedule history. Refuse orphaned or unrelated
     // trigger rows as well as every unsettled or differently routed writer.
-    let evaluator = checked.map(|binding| &binding.evaluation.id);
+    // The complete bounded evaluator inventory was validated in this snapshot.
+    let evaluator = checks.first().map(|binding| &binding.evaluation.id.run);
     let triggered_invocations: i64 = conn.query_row(
         "SELECT count(*) FROM invocation WHERE ?1 IS NULL
-           OR (run,revision,task) <> (?1,?2,?3)",
-        params![
-            evaluator.map(|id| &id.run),
-            evaluator.map(|id| &id.revision),
-            evaluator.map(|id| &id.task)
-        ],
+           OR run <> ?1",
+        [evaluator],
         |r| r.get(0),
     )?;
     let scope_count: i64 =
@@ -37,7 +34,7 @@ pub(in crate::native_task) fn validate_passive_history(
         })?;
     require((1..=2).contains(&scope_count))?;
     let expected_progress = if binding_second_scope {
-        require(scope_count == 1 && checked.is_some())?;
+        require(scope_count == 1 && checks.len() == 1)?;
         0
     } else {
         scope_count
@@ -120,7 +117,7 @@ pub(in crate::native_task) fn validate_passive_history(
         // Recover the policy from the validated scope and accepted evaluator,
         // never from the recipe or a replacement sidecar. Recheck the exact
         // PASS against the original selection, not today's pending frontier.
-        let required = scope_pass(conn, scope, checked)?;
+        let required = scope_pass(conn, scope, checks, recipe.edge.as_ref())?;
         require(matches_recipe_pass(
             conn,
             deployment,
@@ -185,7 +182,7 @@ pub(in crate::native_task) fn validate_passive_history(
                 ),
         )?;
         if row.get::<_, bool>(6)? {
-            require(scope_count == 2 && checked.is_none() && held.is_none())?;
+            require(scope_count == 2 && checks.is_empty() && held.is_none())?;
             validate_dispatched_hold(conn, deployment, &prepared, &writes)?;
             held = Some((scope_digest.clone(), id));
         }

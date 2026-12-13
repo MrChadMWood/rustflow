@@ -118,9 +118,10 @@ impl SqliteTaskStore {
         let stock_capture = None;
         #[cfg(target_os = "linux")]
         let capture_evaluation_state = if stock_capture.is_some() {
-            super::super::materialization::local_text_check::capture::read_bound_check(
+            super::super::materialization::local_text_check::capture::read_exact_check(
                 &tx,
                 &self.deployment,
+                &selection.evaluation_commit,
             )?
             .filter(|binding| {
                 binding.subject == selected.subject

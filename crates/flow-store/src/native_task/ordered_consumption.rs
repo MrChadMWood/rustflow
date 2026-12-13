@@ -340,13 +340,59 @@ fn pass_commitment(accepted_pin: &str) -> String {
     )
 }
 
+/// A second stock evaluation may authorize only the adjacent nonempty
+/// successor of the shared exact-PASS origin, in the original two scopes.
+#[cfg(target_os = "linux")]
+pub(super) fn validate_correction_check(
+    tx: &Connection,
+    deployment: &Deployment,
+    original: &PreviewLocalTextCheckBinding,
+    correction: &PreviewLocalTextCheckBinding,
+) -> Result<()> {
+    require(matches!(
+        original.state,
+        super::PreviewTextCheckState::Accepted {
+            verdict: flow_model::check::Verdict::Pass,
+            ..
+        }
+    ))?;
+    let first =
+        checkpoint::lookup_capture(tx, &original.subject.commit)?.ok_or(CommandError::Format)?;
+    let later =
+        checkpoint::lookup_capture(tx, &correction.subject.commit)?.ok_or(CommandError::Format)?;
+    let origin = first.revision().ok_or(CommandError::Format)?;
+    let cut = later.revision().ok_or(CommandError::Format)?;
+    require(cut > origin && first.source == later.source)?;
+    let (commit, pin) = capture::accepted_pin(original)?;
+    require(tx.query_row(
+        "SELECT count(*) = 2 AND coalesce(min(source = ?1 AND initial_revision = ?2
+                 AND initial_commit = ?3 AND check_commit IS ?4 AND check_pin IS ?5), 0)
+         FROM ordered_capture_scope",
+        params![
+            first.source,
+            origin,
+            original.subject.commit,
+            commit,
+            pass_commitment(&pin)
+        ],
+        |row| row.get::<_, bool>(0),
+    )?)?;
+    let page =
+        checkpoint::capture_batches(tx, &deployment.namespace, &first.source, cut, origin, 1)?;
+    require(
+        matches!(page.batches.as_slice(), [batch] if batch.commit == correction.subject.commit
+        && batch.materializations.as_slice() == std::slice::from_ref(&correction.subject)),
+    )
+}
+
 #[cfg(target_os = "linux")]
 fn scope_pass(
     tx: &Connection,
     scope: &ConsumptionScope,
-    check: Option<&PreviewLocalTextCheckBinding>,
+    checks: &[PreviewLocalTextCheckBinding],
+    edge: Option<&(Pin, Pin)>,
 ) -> Result<Option<(String, OrderedCapturePass)>> {
-    let Some(check) = check else {
+    let Some(original) = checks.first() else {
         return Ok(None);
     };
     let stored = tx
@@ -360,11 +406,29 @@ fn scope_pass(
     let Some(stored) = stored else {
         return Ok(None);
     };
-    let (_, accepted_pin) = capture::accepted_pin(check)?;
+    let (_, accepted_pin) = capture::accepted_pin(original)?;
     let required_pin = pass_commitment(&accepted_pin);
-    (stored == required_pin)
-        .then(|| Ok((required_pin, OrderedCapturePass::from_check(check)?)))
-        .transpose()
+    if stored != required_pin {
+        return Ok(None);
+    }
+    if let (Some(correction), Some((prior, first))) = (checks.get(1), edge)
+        && prior.1 == original.subject.commit
+        && first.1 == correction.subject.commit
+        && matches!(
+            correction.state,
+            super::PreviewTextCheckState::Accepted { .. }
+        )
+    {
+        let (_, accepted_pin) = capture::accepted_pin(correction)?;
+        return Ok(Some((
+            pass_commitment(&accepted_pin),
+            OrderedCapturePass::from_check(correction)?,
+        )));
+    }
+    Ok(Some((
+        required_pin,
+        OrderedCapturePass::from_check(original)?,
+    )))
 }
 
 fn binding(conn: &Connection, scope: &ConsumptionScope) -> Result<Option<ScopeBinding>> {
@@ -502,7 +566,7 @@ impl SqliteTaskStore {
             }
             if let Some(current) = binding(tx, scope)? {
                 #[cfg(target_os = "linux")]
-                require(scope_pass(tx, scope, check.as_ref())?.as_ref().map(|(_, pass)| pass) == pass)?;
+                require(scope_pass(tx, scope, check.as_slice(), None)?.as_ref().map(|(_, pass)| pass) == pass)?;
                 return if current.source == source && current.policy == policy && current.initial.borrowed() == initial {
                     Ok(())
                 } else { Err(Rejection::Conflict.into()) };
@@ -599,7 +663,7 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             {
                 let checked = capture::read_bound_check(tx, deployment)?;
-                require(scope_pass(tx, scope, checked.as_ref())?.is_none())?;
+                require(scope_pass(tx, scope, checked.as_slice(), None)?.is_none())?;
             }
             check(
                 tx,
@@ -650,9 +714,10 @@ impl SqliteTaskStore {
         let recipe = Recipe::parse(&raw)?;
         #[cfg(target_os = "linux")]
         let expected = {
-            let checked = capture::read_bound_check(&tx, deployment)?;
+            let checked = capture::read_bound_checks(&tx, deployment)?;
             Recipe {
-                pass: scope_pass(&tx, scope, checked.as_ref())?.map(|(digest, _)| digest),
+                pass: scope_pass(&tx, scope, &checked, expected.edge.as_ref())?
+                    .map(|(digest, _)| digest),
                 ..expected
             }
         };
@@ -760,8 +825,8 @@ fn verify_recipe_pass(
     intent: &ProtectedConsumptionIntent,
     recipe: &Recipe,
 ) -> Result<bool> {
-    let checked = capture::read_bound_check(tx, deployment)?;
-    let required = scope_pass(tx, intent.scope(), checked.as_ref())?;
+    let checked = capture::read_bound_checks(tx, deployment)?;
+    let required = scope_pass(tx, intent.scope(), &checked, recipe.edge.as_ref())?;
     matches_recipe_pass(tx, deployment, intent, recipe, required.as_ref())
 }
 

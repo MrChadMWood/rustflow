@@ -570,6 +570,31 @@ fn scheduled_capture_check_replays_exact_approval_and_copies_both_artifacts() {
     };
     assert_eq!(*receipt, accepted);
     assert_eq!(verdict, Verdict::Pass);
+    let batches = store.capture_batches(SOURCE, 2, 0, 2).unwrap().batches;
+    let [first, correction_batch] = batches.as_slice() else {
+        panic!("expected both exact cuts");
+    };
+    let exact_slot = &binding.contract.check_slots()[0];
+    let passes = |batch, slot| {
+        crate::native_task::materialization::version_check_gate::capture_passes(
+            &store.conn,
+            store.deployment(),
+            batch,
+            slot,
+            &accepted.completion.commit,
+        )
+        .unwrap()
+    };
+    assert!(passes(first, exact_slot));
+    assert!(!passes(correction_batch, exact_slot));
+    assert!(!passes(
+        correction_batch,
+        &flow_model::result_bundle::CheckSlot {
+            subject_commit: later.commit.clone(),
+            subject: later.check_subject(),
+            ..exact_slot.clone()
+        }
+    ));
     let crossed = store
         .read_exact_version_check_point(&CatalogExactCheckSelection {
             subject_commit: later.commit,

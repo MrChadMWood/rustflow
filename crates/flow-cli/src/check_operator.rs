@@ -98,7 +98,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let retained = if namespace == NAMESPACE {
         store.read_preview_local_text_check(&reference.asset)
     } else {
-        store.read_scheduled_capture_local_text_check()
+        store.read_scheduled_capture_local_text_check_at(check.evaluation_commit.as_str())
     }
     .map_err(|_| UNCONFIRMED)?;
     if retained.is_none() {
