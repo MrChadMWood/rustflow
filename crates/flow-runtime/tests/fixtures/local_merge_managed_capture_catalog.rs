@@ -289,3 +289,142 @@ pub(super) fn publish_pass(
         1
     );
 }
+
+/// The real archive ACK and the exact pins for a single settled run.
+pub(super) struct PassCut {
+    pins: Value,
+    batch: String,
+    manifest: ObjectPin,
+}
+
+pub(super) struct PassCatalog<'a> {
+    owner: Owner<'a>,
+    directory: &'a Path,
+    head: Value,
+}
+
+impl<'a> PassCatalog<'a> {
+    pub(super) fn new(
+        engine: &'a Path,
+        native: &'a Path,
+        directory: &'a Path,
+        pins: &Value,
+    ) -> Self {
+        Self {
+            owner: enroll(engine, native, directory, pins),
+            directory,
+            head: Value::Null,
+        }
+    }
+
+    pub(super) fn archive(&self, pins: Value) -> PassCut {
+        let run = pins["run"].as_str().unwrap();
+        let result = self.owner.export_run(run);
+        assert_eq!(result["status"], "acknowledged");
+        let manifest: ObjectPin = serde_json::from_value(result["manifest"].clone()).unwrap();
+        let bytes = fs::read(self.owner.archive.join(&manifest.path)).unwrap();
+        let batch = BatchManifest::decode_pinned(&manifest, &bytes).unwrap();
+        assert_eq!(
+            batch.member_ids,
+            [pins["confirmation_commit"].as_str().unwrap()]
+        );
+        PassCut {
+            pins,
+            batch: batch.batch_id,
+            manifest,
+        }
+    }
+
+    fn request(&self, generation: &str, cut: &PassCut) -> Value {
+        json!({"generation":generation, "expected":self.head, "run":cut.pins["run"],
+               "assets":[], "batches":[cut.batch]})
+    }
+
+    pub(super) fn publish(&mut self, generation: &str, cut: &PassCut, revision: i64) -> Value {
+        let result = json_reply(
+            self.owner
+                .publish(&self.request(generation, cut), Some(&cut.pins)),
+        );
+        assert_eq!(result["status"], "acknowledged");
+        self.head = result["root"].clone();
+        let root = fs::read(self.directory.join("catalog-v1.json")).unwrap();
+        assert_eq!(self.head["sha256"], blob_digest(&root));
+        let stored_root: Value = serde_json::from_slice(&root).unwrap();
+        let detail = run_detail(self.directory, &root);
+        let gate = &detail["ordered_pass"];
+        let point = &detail["consumption_evidence"];
+        let receipt = &point["retained_confirmation"];
+        assert_eq!(gate["check"]["verdict"], "PASS");
+        assert_eq!(
+            gate["check"]["subject_commit"],
+            cut.pins["confirmed"]["producer_commit"]
+        );
+        assert_eq!(
+            gate["check"]["subject"]["materialization_id"],
+            point["materialization"]
+        );
+        assert_eq!(
+            gate["check"]["evaluation_commit"],
+            cut.pins["evaluation_commit"]
+        );
+        assert_eq!(gate["admission"]["revision"], revision);
+        assert_eq!(
+            gate["admission"]["evaluation"],
+            cut.pins["sensor_evaluation"]
+        );
+        assert_eq!(receipt["commit"], cut.pins["confirmation_commit"]);
+        let native_selection = json!([
+            "rustflow.sqlite-accepted-catalog/1",
+            {"namespace":cut.pins["workspace"], "incarnation":cut.pins["incarnation"]},
+            detail,
+            [[cut.pins["confirmed"]["revision"], cut.pins["confirmed"]["task"],
+              receipt["commit"], receipt["outcome_digest"], "Succeeded"]],
+            [], [[cut.batch, cut.manifest]],
+        ]);
+        let digest = blob_digest(&serde_json::to_vec(&native_selection).unwrap());
+        assert_eq!(
+            stored_root["native"]["read_cut"],
+            digest.trim_start_matches("sha256:")
+        );
+        stored_root["native"].clone()
+    }
+
+    pub(super) fn refuse_evaluation(&self, generation: &str, cut: &PassCut, evaluation: &str) {
+        let mut pins = cut.pins.clone();
+        pins["evaluation_commit"] = json!(evaluation);
+        self.refuse(generation, cut, &pins);
+    }
+
+    pub(super) fn refuse_crossed(&self, generation: &str, cut: &PassCut, other: &PassCut) {
+        let mut pins = cut.pins.clone();
+        for field in [
+            "evaluation_commit",
+            "confirmation_commit",
+            "sensor_evaluation",
+            "confirmed",
+        ] {
+            if cut.pins[field] == other.pins[field] {
+                continue;
+            }
+            pins[field] = other.pins[field].clone();
+            self.refuse(
+                &format!("{generation}-{}", field.replace('_', "-")),
+                cut,
+                &pins,
+            );
+            pins[field] = cut.pins[field].clone();
+        }
+    }
+
+    fn refuse(&self, generation: &str, cut: &PassCut, pins: &Value) {
+        let active = self.directory.join("catalog-v1.json");
+        let seal = fs::read(&active).unwrap();
+        refused(
+            self.owner
+                .publish(&self.request(generation, cut), Some(pins)),
+            "CATALOG_MANAGED_REFUSED",
+        );
+        assert_eq!(fs::read(&active).unwrap(), seal);
+        assert!(!self.directory.join("generations").join(generation).exists());
+    }
+}

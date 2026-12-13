@@ -222,6 +222,7 @@ def browse(browser, url, run, root, point, paths, *,
                     ("Accepted evaluation commit", check["evaluation_commit"]),
                     ("Original sensor evaluation", ordered_pass["admission"]["evaluation"]),
                     ("Original admission request", point["operation"]),
+                    ("Sensor admission revision", str(ordered_pass["admission"]["revision"])),
                     ("Completed-empty evidence", "Not selected"),
                     ("Pending delivery evidence", "Not selected"),
                     ("Independent destination observation", "Not observed"),
@@ -519,11 +520,11 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
     print(f"{route}: detached SQLite capture, confirmation and hold over GET-only HTTP.")
 
 
-def browse_ordered_pass(directory):
+def browse_ordered_pass(directory, *, generation="ordered-pass", revision=1):
     root, detail, paths = read_generation(directory, publisher_lock=False, archived=True)
     point = detail["consumption_evidence"]
     gate = detail["ordered_pass"]
-    assert root["generation"] == "ordered-pass"
+    assert root["generation"] == generation and gate["admission"]["revision"] == revision
     assert point["retained_confirmation"] and gate["check"]["subject_commit"] == point["producer_commit"]
     assert gate["check"]["subject"]["materialization_id"] == point["materialization"]
     assert gate["admission"]["request"] == point["operation"]
@@ -555,6 +556,32 @@ def browse_ordered_pass(directory):
         finally:
             browser.close()
     print("Ordered owner PASS: exact native confirmation and gate over detached GET-only HTTP.")
+    return root["native"], detail
+
+
+def browse_ordered_correction(directory):
+    expected = {"ordered-pass-a-first", "ordered-pass-b-first", "ordered-pass-first-rechecked"}
+    names = {p.name for p in directory.iterdir()}
+    corrections = {"ordered-pass-a-correction", "ordered-pass-b-correction"}
+    assert names in (expected, expected | corrections)
+    views = {
+        name: browse_ordered_pass(directory / name / "catalog", generation=name,
+                                 revision=2 if name in corrections else 1)
+        for name in sorted(names)
+    }
+    assert views["ordered-pass-a-first"] == views["ordered-pass-first-rechecked"]
+    first = [views[f"ordered-pass-{scope}-first"][1] for scope in "ab"]
+    assert first[0]["ordered_pass"]["check"]["evaluation_commit"] == first[1]["ordered_pass"]["check"]["evaluation_commit"]
+    if corrections <= names:
+        later = [views[f"ordered-pass-{scope}-correction"][1] for scope in "ab"]
+        for original, correction in zip(first, later, strict=True):
+            a, b = (item["consumption_evidence"] for item in (original, correction))
+            assert a["scope_digest"] == b["scope_digest"]
+            assert a["producer_commit"] != b["producer_commit"]
+            assert a["retained_confirmation"]["commit"] != b["retained_confirmation"]["commit"]
+            assert original["ordered_pass"]["check"]["evaluation_commit"] != correction["ordered_pass"]["check"]["evaluation_commit"]
+        assert later[0]["ordered_pass"]["check"]["evaluation_commit"] == later[1]["ordered_pass"]["check"]["evaluation_commit"]
+    print("Stopped ordered correction: original cuts and exact accepted views verified")
 
 
 def browse_capture_recency(directory):
@@ -599,6 +626,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--published-exact-pass":
         browse_ordered_pass(Path(sys.argv[2]).resolve(strict=True))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--published-ordered-correction":
+        browse_ordered_correction(Path(sys.argv[2]).resolve(strict=True))
         return
     if len(sys.argv) == 3 and sys.argv[1] in {
         "--published-inbox", "--published-scheduled-merge", "--published-scheduled-sensor-merge",

@@ -38,6 +38,29 @@ fn remove_confirmation(db: &Connection, receipt: &Receipt) {
 }
 
 impl Consumer<'_> {
+    fn catalog_pass_pins(
+        &self,
+        member: usize,
+        deployment: &Deployment,
+        batch: &AcceptedCaptureBatch,
+        evaluation_commit: &str,
+        resolved: &Value,
+    ) -> Value {
+        let id = self.invocation(member);
+        assert_eq!(resolved["admission"]["invocation"], json!(id));
+        json!({
+            "format": "rustflow.catalog-ordered-pass-pins/1",
+            "workspace": deployment.namespace, "incarnation": deployment.incarnation,
+            "run": id.run, "confirmation_commit": resolved["receipt"]["completion"]["commit"],
+            "evaluation_commit": evaluation_commit, "sensor_evaluation": resolved["admission"]["evaluation"],
+            "confirmed": {
+                "revision": id.revision, "task": id.task,
+                "operation": self.intent[member].operation(),
+                "producer_commit": batch.commit, "recipe": self.dispatch[member]["exact_selection"],
+            },
+        })
+    }
+
     fn invocation(&self, member: usize) -> InvocationId {
         let binding = &self.dispatch[member]["binding"];
         InvocationId {
@@ -1313,6 +1336,40 @@ pub(crate) fn check(engine: &Path) {
         );
         assert!(original.inspect_held_consumption(&a_id).unwrap().is_none());
 
+        let catalog =
+            std::env::var_os("RUSTFLOW_TEST_ORDERED_CORRECTION_CATALOG").map(PathBuf::from);
+        let mut catalog = catalog.as_deref().map(|directory| {
+            let offline = cas.with_extension("catalog-offline");
+            fs::rename(&cas, &offline).unwrap();
+            assert!(!a.target.exists() && !b.target.exists());
+            let a_retained =
+                json!({"admission":a_admission["admission"], "receipt":audit.result.receipt});
+            let pins = [(&a, a_retained), (&b, b_initial.clone())].map(|(consumer, retained)| {
+                consumer.catalog_pass_pins(
+                    0,
+                    &deployment,
+                    p1,
+                    ordered_restore::CheckedLanding::EVALUATION,
+                    &retained,
+                )
+            });
+            let mut catalog =
+                managed_capture_catalog::PassCatalog::new(engine, &native, directory, &pins[0]);
+            let first = pins.map(|pins| catalog.archive(pins));
+            let head = catalog.publish("ordered-pass-a-first", &first[0], 1);
+            catalog.publish("ordered-pass-b-first", &first[1], 1);
+            let evaluation = &correction_pass.as_ref().unwrap().evaluation_commit;
+            assert!(
+                original
+                    .read_scheduled_capture_local_text_check_at(evaluation)
+                    .unwrap()
+                    .is_none()
+            );
+            catalog.refuse_evaluation("absent-correction-check", &first[0], evaluation);
+            fs::rename(offline, &cas).unwrap();
+            (catalog, first, head)
+        });
+
         let correction_check = correction_pass.as_ref().map(|pass| {
             for (consumer, offline) in [(&a, &offline_a), (&b, &offline_b)] {
                 fs::rename(offline, &consumer.target).unwrap();
@@ -1388,7 +1445,7 @@ pub(crate) fn check(engine: &Path) {
             assert_eq!(resolve(&a_first), a_initial);
             assert_eq!(resolve(&b_first), b_initial);
 
-            if correction_passes {
+            let correction_resolved = if correction_passes {
                 let b_corrected = accept(&b, 1, &b.wake(1, 1, 4));
                 assert_eq!(a.pending(&original, 4), std::slice::from_ref(p3));
                 assert!(b.pending(&original, 4).is_empty());
@@ -1409,6 +1466,7 @@ pub(crate) fn check(engine: &Path) {
                         Some((receipt, confirmations[1].clone()))
                     );
                 }
+                Some([resolve(&a.wake(1, 1, 4)), resolve(&b.wake(1, 1, 4))])
             } else {
                 for consumer in [&a, &b] {
                     assert_eq!(
@@ -1432,7 +1490,8 @@ pub(crate) fn check(engine: &Path) {
                     [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap()),
                     destination_bytes
                 );
-            }
+                None
+            };
             let destinations = [&a, &b].map(|consumer| fs::read(&consumer.target).unwrap());
             for (observation, retained) in [(&a_first, &a_initial), (&b_first, &b_initial)] {
                 let replay = json_reply(wake(observation));
@@ -1458,8 +1517,54 @@ pub(crate) fn check(engine: &Path) {
                 fs::rename(&consumer.target, offline).unwrap();
             }
             destination_bytes = [&offline_a, &offline_b].map(|path| fs::read(path).unwrap());
+            if let Some((catalog, first, head)) = &mut catalog {
+                let offline = cas.with_extension("catalog-offline");
+                fs::rename(&cas, &offline).unwrap();
+                if let Some(resolved) = correction_resolved {
+                    let later =
+                        [(&a, &resolved[0]), (&b, &resolved[1])].map(|(consumer, retained)| {
+                            catalog.archive(consumer.catalog_pass_pins(
+                                1,
+                                &deployment,
+                                p3,
+                                &pass.evaluation_commit,
+                                retained,
+                            ))
+                        });
+                    catalog.publish("ordered-pass-a-correction", &later[0], 2);
+                    catalog.publish("ordered-pass-b-correction", &later[1], 2);
+                    catalog.refuse_crossed("first-with-correction", &first[0], &later[0]);
+                    catalog.refuse_crossed("correction-with-first", &later[0], &first[0]);
+                    catalog.refuse_crossed("correction-with-other-scope", &later[0], &later[1]);
+                } else {
+                    assert!(matches!(
+                        exact.state,
+                        flow_store::native_task::PreviewTextCheckState::Accepted {
+                            verdict: flow_model::check::Verdict::Fail,
+                            ..
+                        }
+                    ));
+                    catalog.refuse_evaluation(
+                        "failed-correction-check",
+                        &first[0],
+                        &pass.evaluation_commit,
+                    );
+                }
+                assert_eq!(
+                    catalog.publish("ordered-pass-first-rechecked", &first[0], 1),
+                    *head
+                );
+                fs::rename(offline, &cas).unwrap();
+            }
             check
         });
+        if catalog.is_some() {
+            eprintln!(
+                "Stopped ordered correction {verdict}: exact native and archive pins preserved",
+                verdict = correction.as_deref().unwrap()
+            );
+            return;
+        }
 
         let inactive = json_reply(
             repair

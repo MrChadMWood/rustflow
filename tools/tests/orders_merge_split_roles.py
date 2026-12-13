@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from tools.tests.provider_upload_ipc_subprocess import check, check_namespace
 
 
-def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_detail=None):
+def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_detail=None, retained=False):
     # Select only the sealed run pages, manifest copies and matching frontend. Never copy
     # the publisher's tree wholesale, its lock, or any native input.
     check(__debug__, "the detached fixture requires enabled Python assertions")
@@ -30,18 +30,20 @@ def sealed_cross_run_members(catalog, *, managed_generation=None, predecessor_de
         check(meta.st_size <= 4 * 1024 * 1024, f"oversized catalog member: {name}")
         return path.read_bytes()
 
-    active = catalog / "catalog-v1.json"
+    pointer = f"generations/{managed_generation}/root.json" if retained else "catalog-v1.json"
+    active = catalog / pointer
     check(active.resolve(strict=True) == active, "noncanonical active catalog")
     active_links = active.lstat().st_nlink
     check(active_links in (1, 2), "unexpected active root links")
-    raw = read("catalog-v1.json", active_links)
+    raw = read(pointer, active_links)
     root = json.loads(raw)
     gen = root["generation"]
     check(gen == managed_generation if managed_generation else re.fullmatch(r"native-[0-9a-f]{32}", gen),
           "unexpected catalog generation")
     sealed = f"generations/{gen}/root.json"
     check(read(sealed, active_links) == raw, "seal differs from active root")
-    check((catalog / sealed).samefile(active) == (active_links == 2), "unexpected seal link")
+    if not retained:
+        check((catalog / sealed).samefile(active) == (active_links == 2), "unexpected seal link")
     check(root["indexes"]["asset"] == root["indexes"]["observed"] == [], "unexpected indexes")
     files = {"catalog-v1.json": raw, sealed: raw}
 
@@ -233,14 +235,17 @@ def run(detached):
     held_passive = held_static or (
         len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-held-passive"
     )
-    correction = len(sys.argv) == 5 and sys.argv[3] in (
-        "--two-ordered-pass-correction", "--two-ordered-fail-correction",
+    correction_static = len(sys.argv) == 6 and sys.argv[3] in (
+        "--two-ordered-pass-correction-static", "--two-ordered-fail-correction-static",
     )
+    correction = correction_static or (len(sys.argv) == 5 and sys.argv[3] in (
+        "--two-ordered-pass-correction", "--two-ordered-fail-correction",
+    ))
     two_pass = correction or (len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-pass-sensors")
     two_consumers = two_pass or held_passive or independent or (
         len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers"
     )
-    detached_catalog = cross_run_static or independent
+    detached_catalog = cross_run_static or independent or correction_static
     exact_pass = pass_catalog or (len(sys.argv) == 5 and sys.argv[3] == "--exact-pass-sensor")
     ordered_sensor = (
         daily_policy or sensor_race or checked_ordered or exact_pass or two_consumers
@@ -258,6 +263,7 @@ def run(detached):
         "| --two-ordered-held-passive FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| --two-ordered-pass-sensors FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| [--two-ordered-pass-correction | --two-ordered-fail-correction] FLOW "
+        "| [--two-ordered-pass-correction-static | --two-ordered-fail-correction-static] FLOW FRESH_OUTPUT_DIR "
         "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| --two-ordered-held-passive-static FLOW FRESH_OUTPUT_DIR "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
@@ -335,7 +341,7 @@ def run(detached):
         elif not association:
             stage(root, Path(sys.argv[2]), "sidecar")
         public_flow = (pass_catalog or two_consumers or recency) and Path(sys.argv[4]).name == "flow"
-        check(not (independent or recency) or public_flow,
+        check(not (independent or recency or correction_static) or public_flow,
               "the fixture requires the installed flow console")
         if public_flow:
             flow = Path(sys.argv[4])
@@ -447,7 +453,7 @@ def run(detached):
             env[name] = "/cross-run/catalog"
         if independent:
             env["RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG"] = "/cross-run/catalog"
-        if public_flow and pass_catalog:
+        if public_flow and (pass_catalog or correction_static):
             env["RUSTFLOW_TEST_ORDERED_PASS_CONSOLE"] = "/installed-flow"
         if public_flow and two_consumers:
             env["RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE"] = "/installed-flow"
@@ -457,8 +463,10 @@ def run(detached):
             env["RUSTFLOW_TEST_TWO_ORDERED_PASS_SENSORS"] = "1"
         if correction:
             env["RUSTFLOW_TEST_ORDERED_CORRECTION"] = (
-                "PASS" if sys.argv[3] == "--two-ordered-pass-correction" else "FAIL"
+                "PASS" if sys.argv[3].startswith("--two-ordered-pass-correction") else "FAIL"
             )
+        if correction_static:
+            env["RUSTFLOW_TEST_ORDERED_CORRECTION_CATALOG"] = "/cross-run/catalog"
         if recency:
             env["RUSTFLOW_TEST_CAPTURE_RECENCY_CONSOLE"] = "/installed-flow"
         subprocess.run(
@@ -495,12 +503,22 @@ def run(detached):
                 "native process survived the cross-run fixture",
             )
             check(not list((root / "tmp").iterdir()), "native cross-run workspace survived cleanup")
-            generation = "ordered-pass" if pass_catalog else "checked-successor" if managed_capture else None
+            generation = ("ordered-pass-first-rechecked" if correction_static else
+                          "ordered-pass" if pass_catalog else "checked-successor" if managed_capture else None)
             predecessor = (
                 "independent_delivery" if independent and not held_static
                 else "capture_recency" if recency else None
             )
             files = sealed_cross_run_members(catalog, managed_generation=generation, predecessor_detail=predecessor)
+            if correction_static:
+                retained = ["ordered-pass-a-first", "ordered-pass-b-first"]
+                if env["RUSTFLOW_TEST_ORDERED_CORRECTION"] == "PASS":
+                    retained.extend(("ordered-pass-a-correction", "ordered-pass-b-correction"))
+                views = {name: sealed_cross_run_members(catalog, managed_generation=name, retained=True)
+                         for name in retained}
+                views[generation] = files
+                files = {f"{name}/catalog/{path}": data
+                         for name, view in views.items() for path, data in view.items()}
             removed = root.parent
 
     if static:
@@ -516,11 +534,11 @@ def run(detached):
         check(not os.path.lexists(removed), "native fixture scratch survived cleanup")
         host.mkdir(mode=0o700)
         for name, data in files.items():
-            path = host / "catalog" / name
+            path = host / name if correction_static else host / "catalog" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as file:
                 file.write(data)
-        print(f"Detached catalog: {host / 'catalog'}", flush=True)
+        print(f"Detached catalog: {host if correction_static else host / 'catalog'}", flush=True)
 
 
 if __name__ == "__main__":

@@ -385,8 +385,8 @@ pub(in crate::native_task) fn verify_catalog_sensor_admission(
     .0)
 }
 
-/// Authenticate one settled initial PASS-gated admission. The caller has
-/// already verified the accepted confirmation and its exact capture plan.
+/// Authenticate a settled PASS-gated admission against the immutable recipe,
+/// scope binding, and retained evaluation, not the current trigger cursor.
 #[cfg(target_os = "linux")]
 pub(in crate::native_task) fn verify_catalog_pass_admission(
     tx: &Connection,
@@ -394,14 +394,33 @@ pub(in crate::native_task) fn verify_catalog_pass_admission(
     id: &InvocationId,
     exact: &ExactCaptureRequest,
     scope: &ConsumptionScope,
-    checked: &PreviewLocalTextCheckBinding,
-) -> Result<(String, OrderedSensorRequest)> {
+    evaluation_commit: &str,
+) -> Result<(PreviewLocalTextCheckBinding, String, OrderedSensorRequest)> {
     let active = binding(tx, scope)?.ok_or(CommandError::Format)?;
     let raw = consumption::read_gated_recipe(tx, id)?.ok_or(CommandError::Format)?;
     let recipe = Recipe::parse(&raw)?;
-    require(recipe.edge.is_none() && recipe.after_empty.is_none())?;
+    require(recipe.after_empty.is_none())?;
+    let checks = capture::read_bound_checks(tx, deployment)?;
     let required =
-        scope_pass(tx, scope, std::slice::from_ref(checked), None)?.ok_or(CommandError::Format)?;
+        scope_pass(tx, scope, &checks, recipe.edge.as_ref())?.ok_or(Rejection::Conflict)?;
+    require(required.1.evaluation_commit == evaluation_commit)?;
+    let (boundary, prior_revision) = match &recipe.edge {
+        None => (OrderedCaptureBoundary::Initial, 0),
+        Some((prior, first))
+            if prior.borrowed() == active.initial.borrowed()
+                && first.1 == required.1.slot.subject_commit
+                && first.1 != prior.1 =>
+        {
+            (
+                OrderedCaptureBoundary::After(capture_order::CaptureOrderSuffix {
+                    prior: prior.borrowed(),
+                    first: first.borrowed(),
+                }),
+                1,
+            )
+        }
+        Some(_) => return Err(Rejection::Conflict.into()),
+    };
     let stored = read_invocation(tx, id)?.ok_or(CommandError::Format)?;
     require(stored.epoch == 1)?;
     let writes = hold::read_writes(tx, id, &deployment.namespace, 1)?;
@@ -417,7 +436,7 @@ pub(in crate::native_task) fn verify_catalog_pass_admission(
             definition: &stored.invocation.definition,
             scope,
             exact,
-            boundary: OrderedCaptureBoundary::Initial,
+            boundary,
             writes: &writes,
         },
         Some(required.0.clone()),
@@ -434,7 +453,19 @@ pub(in crate::native_task) fn verify_catalog_pass_admission(
                 &recipe,
             )?,
     )?;
-    catalog_evaluation(tx, deployment, exact, &prepared, 0, Some(&required.1))
+    let (trigger, admission) = catalog_evaluation(
+        tx,
+        deployment,
+        exact,
+        &prepared,
+        prior_revision,
+        Some(&required.1),
+    )?;
+    let checked = checks
+        .into_iter()
+        .find(|check| check.evaluation_commit == evaluation_commit)
+        .ok_or(CommandError::Format)?;
+    Ok((checked, trigger, admission))
 }
 
 #[cfg(target_os = "linux")]

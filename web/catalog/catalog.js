@@ -169,6 +169,7 @@ function showOrderedPass(parent, point) {
     field(dl, "Original sensor", point.trigger);
     field(dl, "Original sensor evaluation", admission.evaluation);
     field(dl, "Original admission request", admission.request);
+    field(dl, "Sensor admission revision", admission.revision);
     field(dl, "Completed-empty evidence", "Not selected");
     field(dl, "Pending delivery evidence", "Not selected");
     field(dl, "Independent destination observation", "Not observed");

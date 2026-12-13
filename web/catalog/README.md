@@ -763,15 +763,17 @@ in place of `--checked-ordered-static`. Browse the detached result with:
 
 #### Publish one settled owner-PASS delivery
 
-The stock Linux SQLite publisher can seal one initial ordered delivery
-whose admission required the deployment owner's exact accepted PASS.
+The stock Linux SQLite publisher can seal one initial ordered delivery or
+its accepted correction when its admission required the deployment owner's
+exact same-version PASS.
 See the [ordered PASS request format](../../docs/runbooks/local-preview.md#publish-a-settled-owner-pass-delivery-for-stopped-inspection).
 
 The native read verifies the confirmation and archive membership, the
 owner-bound check and its exact subject, and the original sensor request and
 evaluation in one read-only SQLite transaction. The browser shows the
 retained confirmation alongside the PASS required for that admission. This
-shape has no successor or live target observation. It does not select a
+shape uses the selected historical admission revision, not the current
+sensor cursor. It does not observe the live destination or select a
 pending page or a completed-empty receipt; those labels do not imply absence.
 A crossed proof cannot change the serving generation. Keep both original
 request files for exact retry.
@@ -788,6 +790,14 @@ unshare --user --map-root-user --map-auto --mount --propagation private \
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/native_consumption_browser_test.py \
   --published-exact-pass "$detached/catalog"
 ```
+
+For the two-scope correction, run the same mapped fixture with
+`--two-ordered-pass-correction-static` (or
+`--two-ordered-fail-correction-static`) in place of `--exact-pass-static`.
+Then browse the detached views with `--published-ordered-correction "$detached"`.
+The fixture exports each confirmed run's real archive batch and reselects
+the first delivery after the correction. Missing or FAIL correction
+evidence cannot produce a correction view.
 
 ### Opt in to acknowledged native history
 

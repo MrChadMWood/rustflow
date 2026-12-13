@@ -2333,7 +2333,9 @@ The existing managed page ceiling applies to the combined selection.
 
 For the supported local SQLite ordered capture, retain the exact confirmed
 delivery, its original sensor evaluation ID, and the acceptance commit of
-the same-version check required by the owner. Export the confirmed consumer
+the same-version check required by the owner. This can be the initial
+delivery or the accepted ordered correction with its own required PASS.
+Export the confirmed consumer
 run's history. Set `run` in the ordinary managed request to the confirmed
 consumer run, leave `assets` empty, and select the one acknowledged batch
 containing its confirmation commit.
@@ -2355,7 +2357,11 @@ flow catalog publish-managed /srv/rustflow/history.json /srv/rustflow/first.json
 ```
 
 The publisher verifies the pins against retained native evidence. The static
-page shows the confirmation and the PASS's original gate role. It labels
+page shows the confirmation, the PASS's original gate role, and the selected
+sensor admission revision. A correction uses its own exact recipe,
+evaluation, acceptance receipt and archive pin. Its PASS does not replace
+the initial view, and the initial PASS cannot authorize a correction view.
+It labels
 pending work and completed-empty evidence as not selected, and the independent
 destination as not observed. Keep both original request files for exact retry.
 

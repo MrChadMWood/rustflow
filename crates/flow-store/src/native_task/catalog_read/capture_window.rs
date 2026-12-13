@@ -227,16 +227,14 @@ impl SqliteTaskStore {
         Ok((read, selected))
     }
 
-    /// Read a single settled initial PASS-gated delivery, its original
-    /// admission, and the exact accepted check in the same native snapshot.
+    /// Read one settled PASS-gated initial delivery or correction, its
+    /// retained admission, and exact accepted check in the same snapshot.
     pub(in crate::native_task) fn read_catalog_ordered_pass(
         &self,
         run: &str,
         batches: &[String],
         pins: &CatalogOrderedPassSelection<'_>,
     ) -> Result<(CatalogAcceptedRun, CatalogOrderedPass)> {
-        use super::super::materialization::local_text_check::capture;
-
         let delivery = pins.delivery;
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
@@ -262,18 +260,17 @@ impl SqliteTaskStore {
                             .flat_map(|batch| &batch.events)
                             .any(|event| event.event_id == pins.confirmation_commit),
                 )?;
-                let check =
-                    capture::read_bound_check(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
-                require(check.subject == point.materialization)?;
                 let scope = plan.scope();
-                let (trigger, admission) = ordered_consumption::verify_catalog_pass_admission(
-                    tx,
-                    &self.deployment,
-                    &delivery.consumer_invocation,
-                    &delivery.capture,
-                    scope,
-                    &check,
-                )?;
+                let (check, trigger, admission) =
+                    ordered_consumption::verify_catalog_pass_admission(
+                        tx,
+                        &self.deployment,
+                        &delivery.consumer_invocation,
+                        &delivery.capture,
+                        scope,
+                        pins.evaluation_commit,
+                    )?;
+                require(check.subject == point.materialization)?;
                 let check = project_bound_check(check, scope)?;
                 require(
                     check.evaluation_commit == pins.evaluation_commit

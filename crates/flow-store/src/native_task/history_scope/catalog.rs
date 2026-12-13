@@ -396,7 +396,7 @@ impl ScopeGuard {
         )
     }
 
-    /// Publish a passive point for one verified initial PASS-gated delivery.
+    /// Publish a passive point for one verified PASS-gated delivery or correction.
     pub fn publish_ordered_pass_catalog(
         &mut self,
         request: &CatalogRequest,

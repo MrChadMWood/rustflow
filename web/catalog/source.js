@@ -499,7 +499,7 @@ function orderedPass(v, point, run, root) {
         && invocationId(v.admission.invocation)
         && ["run", "revision", "task"].every(k => v.admission.invocation[k] === point.consumer_invocation[k])
         && digest(v.admission.evaluation) && v.admission.request === point.operation
-        && v.admission.revision === 1)) return false;
+        && [1, 2].includes(v.admission.revision))) return false;
     const o = v.observations;
     return shape(o, "completed_empty", "pending", "destination")
         && o.completed_empty === "not_selected" && o.pending === "not_selected" && o.destination === "not_observed";
