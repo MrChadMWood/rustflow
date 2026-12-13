@@ -419,6 +419,7 @@ JOURNEYS = (
                     "ordinary_postgres_artifact",
                     "ordinary_postgres_json",
                     "ordinary_postgres_named_json",
+                    "ordinary_postgres_named_recovery",
                     "ordinary_postgres_placed_json_retry",
                     "ordinary_postgres_placed_json_renewal",
                     "ordinary_postgres_placed_json_recovery",
