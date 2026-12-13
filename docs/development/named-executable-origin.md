@@ -798,8 +798,10 @@ recognition requires the SDK origin pin and exact fixture slot map. Default
 libraries do not compile the mixed reader/projection, fixture attempt verifier,
 raw approval constructor or decoder. No CLI or packaging feature enables this
 opt-in; do not ship fixture-enabled or workspace `--all-features` artifacts.
-The plain named-plan constructors and installed named worker exchange remain
-JSON-only, even when building the example with the opt-in.
+The private plain named-plan constructors and admitted named worker exchange
+keep their original JSON-only profile, even when building the example with the
+opt-in. The separate [stock SQLite named-output route](../runbooks/local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite)
+uses its own immutable plan and explicitly trusted ordinary codecs.
 
 The exact captured Definition and its raising construction witnesses are
 unchanged. The private executor resolves and checks the original decorated
@@ -866,7 +868,7 @@ export RF_NAMED_DECODER_DEFAULT_BUILDER="$CARGO_TARGET_DIR/default-trusted-build
 cp "$CARGO_TARGET_DIR/debug/examples/trusted_builder" "$RF_NAMED_DECODER_DEFAULT_BUILDER"
 
 cargo test --offline --locked -j1 -p flow-store --lib \
-  default_local_named_recognition_requires_json_even_with_sdk_pin
+  mixed_local_contract_requires_stock_marker_even_with_sdk_pin
 cargo test --offline --locked -j1 -p flow-cli --test local_preview_native \
   workers_overlap_and_feed_exact_accepted_values_then_reopen
 cargo test --offline --locked -j1 -p flow-cli --test local_preview_native \
@@ -898,10 +900,10 @@ the default library build. In a `fn main() { let _ = PATH; }` probe,
 Production still needs an independently provisioned owner decision binding
 the retained named launch, exact selected receipt and descriptor, trusted
 decoder/image/environment, and the release cutoff and revocation policy.
-The fixture's fixed bytes and private executor are not a grant to unpickle
-untrusted data or to run arbitrary mixed-codec Definitions. It does not
-activate the installed operator for mixed codecs. The default JSON worker,
-packaging, public launch, native SQL format, and PostgreSQL are unchanged.
+The fixture's fixed bytes and private executor grant no authority to unpickle
+untrusted data or to run arbitrary mixed-codec Definitions. The stock
+SQLite route recognizes mixed-codec contracts only with the sealed stock plan
+and no private executable-origin authority. The SQL format is unchanged.
 
 ### Existing local named execution tests
 
