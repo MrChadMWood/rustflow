@@ -196,3 +196,26 @@ A small smoke verifies wiring only. This driver does not measure isolated
 claim/commit or codec latency, queue fairness, failure recovery, worker drain
 and reassignment, historical scans, retention or shared storage/workers. It
 qualifies neither a performance target nor the entire R32-M6-02 exit.
+
+## Observed 64-task run on `607ef6c0`
+
+The exact CPython 3.14.7 development wheel ran on Linux x86_64
+(`6.18.48-gentoo-dist-bin`, glibc 2.43) with installed SQLite/CAS defaults.
+The seed-32 graph used `--depth 7 --width 8 --fan-in 4 --payload-min 700000
+--payload-max 1100000 --sleep-min-ms 0 --sleep-max-ms 5`. Each repetition
+verified 64 successful first-attempt receipts and the same 56 managed JSON
+objects: 50,379,349 encoded bytes in total, with objects ranging from 702,935
+to 1,098,218 bytes. In the exact-resume runs, the original accepted producer
+receipt and object were unchanged after a clean stop and restart.
+
+| Route and timed phase | First in batch | Later samples, median | Repetitions |
+| --- | ---: | ---: | ---: |
+| One worker, full SDK run | 8.10 s | 8.50 s | 4 |
+| Two workers, full SDK run | 3.71 s | 4.37 s | 4 |
+| One worker, stop after one accepted attempt | 0.43 s | 0.40 s | 3 |
+| One worker, resume after boundary verification | 7.84 s | 8.19 s | 3 |
+
+These were serial batches with fresh stores, one host and no cache flushing.
+The timing records show what happened on this workload; they do not establish
+a scaling factor, latency percentiles, a general support limit, or equal
+durability across backends.
