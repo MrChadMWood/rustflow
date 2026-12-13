@@ -1007,7 +1007,8 @@ attempt. The accepted run and the shared ordinary DATA verifier run in the
 same read-only repeatable-read transaction. Each DATA receipt must match
 that exact run snapshot. Eligible roots are a configured, unlinked local
 JSON task with sealed inputs and at least one supplied input, or the exact
-settled consumer of a stock unconfigured named JSON pair. Successful
+successful consumer of a stock unconfigured named JSON graph with one or two
+scalar consumers. Successful
 classified retries on the configured route verify the original audit and
 placement policy for every epoch in the prefix. On the named route, the
 verifier checks the sealed parameter and slot against the original accepted

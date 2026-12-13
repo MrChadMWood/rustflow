@@ -54,7 +54,7 @@ pub(crate) fn read(
     let Some(bytes) = read_bytes(tx)? else {
         return Ok(None);
     };
-    if bytes.starts_with(super::stock_named::PREFIX) {
+    if super::stock_named::has_prefix(&bytes) {
         return Ok(None);
     }
     let plan: Plan<OrdinaryInputBindings> =

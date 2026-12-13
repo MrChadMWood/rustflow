@@ -1879,8 +1879,9 @@ not prove code read an argument. The browser needs only the sealed static
 files; neither project source nor CAS access is required even at export.
 This selection covers one configured local JSON root with supplied inputs
 (including a successful accepted retry), or the exact successful consumer of
-a stock unconfigured PostgreSQL named JSON pair. The named edge shows the
-producer's slot and original accepted receipt. A producer attempt cannot
+a stock unconfigured PostgreSQL named JSON graph with one or two scalar
+consumers. The named edge shows the selected consumer's slot and original
+producer receipt. A producer attempt cannot
 select the named view. Linked reruns, archive joins and general lineage are
 outside this selection.
 

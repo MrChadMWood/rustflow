@@ -1,4 +1,4 @@
-"""Exercise the stock named JSON pair on dedicated socket-only PostgreSQL."""
+"""Exercise stock named JSON pairs and fanout on dedicated socket-only PostgreSQL."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import shutil
 import tempfile
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
+from ordinary_named_fanout import fanout_sources
 from ordinary_linked_json import stage_source
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
@@ -31,10 +32,13 @@ print(json.dumps(report))
 
 
 class NamedCase(Case):
-    def __init__(self, journey, name, *, yaml=False):
+    def __init__(self, journey, name, *, yaml=False, fanout=False):
         super().__init__(journey, name, postgres=True)
-        self.source.write_text(SOURCE if yaml else DAG, encoding="utf-8")
-        self.manifest.write_text(MANIFEST, encoding="utf-8")
+        implementation, decorated, manifest = (
+            fanout_sources(mixed=False) if fanout else (SOURCE, DAG, MANIFEST)
+        )
+        self.source.write_text(implementation if yaml else decorated, encoding="utf-8")
+        self.manifest.write_text(manifest, encoding="utf-8")
         self.cas = self.cwd / "cas"
         self.cas.mkdir(mode=0o700)
         self.mode = self.cwd / "mode"
@@ -202,27 +206,115 @@ def check_exact_resume(case):
     check_effects(case.cwd, {"producer": 1, "consumer": 1})
 
 
-def check_atomic_failure(case):
+def check_atomic_failure(case, *, consumers=("consumer",)):
     case.mode.write_text("over_budget", encoding="utf-8")
     failed = case.report("run", *case.execution, code=1)
     assert failed["tasks"]["producer"]["status"] == "failed"
     assert failed["tasks"]["producer"]["stage"] == "size_limit"
-    assert failed["tasks"]["consumer"] == {"status": "blocked"}
+    assert "named_outputs" not in failed["tasks"]["producer"]
+    assert {name: task for name, task in failed["tasks"].items() if name != "producer"} == {
+        name: {"status": "blocked"} for name in consumers
+    }
     row, = case.receipts()
     assert row.startswith("producer|local:") and row.split("|")[2:5] == ["0", "0", "1"]
     assert not list(case.cas.rglob("blob-*"))
     check_effects(case.cwd, {"producer": 1})
 
 
+def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
+    first = case.report("run", *case.execution, "--max-attempts", "1", code=1)
+    producer = first["tasks"]["producer"]
+    assert producer["status"] == "succeeded" and producer["named_outputs"].keys() == {"left", "right"}
+    assert first["tasks"]["a_left"] == first["tasks"]["consumer"] == {"status": "pending"}
+    original, = case.receipts()
+    check_effects(case.cwd, {"producer": 1})
+
+    authored = case.manifest if yaml else case.source
+    text = authored.read_text(encoding="utf-8")
+    binding = "output: left" if yaml else '"output": "left"'
+    authored.write_text(text.replace(binding, binding.replace("left", "right")), encoding="utf-8")
+    before = case.snapshot()
+    assert not case.cli("changed fanout binding", "resume", *case.execution, code=2,
+                        error="resume plan does not match")
+    assert case.snapshot() == before
+    authored.write_text(text, encoding="utf-8")
+
+    if bad_slot:
+        ref = producer["named_outputs"][bad_slot]["artifact"]
+        digest = ref["blob_digest"].removeprefix("sha256:")
+        blob = case.cas / ref["workspace_id"] / f"blob-{digest}"
+        data = blob.read_bytes()
+        blob.unlink()
+        if corrupt:
+            blob.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+            blob.chmod(0o400)
+        # Run with one worker; the first branch's input failure must settle
+        # before the worker is free to run the other branch.
+        final = case.report("resume", *case.execution, code=1)
+    else:
+        final = case.report("resume", *case.execution, "--workers", "2")
+        assert case.sdk_report(case.source, case.cas, case.manifest if yaml else "") == final
+
+    assert final["tasks"]["producer"] == producer
+    outcomes = case.receipts()
+    assert len(outcomes) == 3 and outcomes[-1] == original
+    rows = {parts[0]: parts for parts in (row.split("|") for row in outcomes)}
+    assert len({row[1] for row in rows.values()}) == 3
+    effects = {"producer": 1}
+    for slot, task, value in (("left", "a_left", 17), ("right", "consumer", 42)):
+        status = final["tasks"][task]
+        if slot == bad_slot:
+            assert status["status"] == "failed" and status["stage"] == "input_read"
+            assert "value" not in status and rows[task][2:4] == ["0", "0"]
+        else:
+            assert status["status"] == "succeeded" and status["value"] == value
+            assert rows[task][2:4] == ["1", "0"]
+            effects[task] = 1
+    check_effects(case.cwd, effects)
+    assert case.report("resume", *case.execution, code=int(bad_slot is not None)) == final
+    assert case.receipts() == outcomes
+    before = case.snapshot()
+
+    case.source.unlink()
+    case.manifest.unlink()
+    case.cas.rename(case.cas.with_name("cas-offline"))
+    assert case.report("inspect", "--postgres") == case.sdk_report() == final
+    for slot, task, parameter, sibling in (
+        ("left", "a_left", "label", "consumer"),
+        ("right", "consumer", "value", "a_left"),
+    ):
+        prefix = ["catalog", "ordinary-upstream", "--postgres", task]
+        attempt = rows[task][8]
+        assert not case.cli("crossed consumer attempt", *prefix, rows[sibling][8], code=2,
+                            error="ORDINARY_ANCESTRY_UNAVAILABLE")
+        if slot == bad_slot:
+            assert not case.cli("failed branch ancestry", *prefix, attempt, code=2,
+                                error="ORDINARY_ANCESTRY_UNAVAILABLE")
+            continue
+        proof = json.loads(case.cli("offline exact fanout ancestry", *prefix, attempt))["ancestry"]
+        assert proof["root"] == dict(run=rows[task][6], revision=rows[task][7], task=task)
+        assert proof["edges"] == [
+            dict(consumer=task, input=parameter, upstream="producer", upstream_slot=slot)
+        ]
+        assert [(node["task"], node["attempt"], node["commit"]) for node in proof["nodes"]] == [
+            (name, rows[name][8], rows[name][1]) for name in (task, "producer")
+        ]
+    assert not case.cli("fanout has no passive copy proof", "recovery-status", "--postgres",
+                        code=2, error="recovery")
+    assert case.snapshot() == before and case.receipts() == outcomes
+    check_effects(case.cwd, effects)
+
+
 def check_scope(case):
     before = case.snapshot()
     pickle = DAG.replace('"right": {"id": "json"', '"right": {"id": "pickle"')
-    fanout = DAG + """
+    _, fanout, _ = fanout_sources(mixed=False)
+    too_many = fanout + """
 @task(inputs={"value": {"task": "producer", "output": "left"}})
-def another_consumer(value):
+def third_consumer(value):
     return value
 """
-    for label, source in (("pickle", pickle), ("fanout", fanout)):
+    for label, source in (("pickle", pickle), ("three consumers", too_many)):
         case.source.write_text(source, encoding="utf-8")
         assert not case.cli(label, "run", *case.execution, code=2)
     case.source.write_text(DAG, encoding="utf-8")
@@ -256,7 +348,14 @@ def main():
             check_exact_resume(NamedCase(journey, "named_python"))
             check_exact_resume(NamedCase(journey, "named_yaml", yaml=True))
             check_atomic_failure(NamedCase(journey, "named_failure"))
-    print("PASS ordinary named JSON and exact slot repair on dedicated PostgreSQL")
+            check_atomic_failure(NamedCase(journey, "fanout_failure", fanout=True),
+                                 consumers=("a_left", "consumer"))
+            check_fanout(NamedCase(journey, "fanout_python", fanout=True), yaml=False)
+            check_fanout(NamedCase(journey, "fanout_yaml", yaml=True, fanout=True), yaml=True)
+            check_fanout(NamedCase(journey, "fanout_missing", fanout=True), yaml=False, bad_slot="left")
+            check_fanout(NamedCase(journey, "fanout_corrupt", yaml=True, fanout=True),
+                         yaml=True, bad_slot="left", corrupt=True)
+    print("PASS ordinary named JSON pair, exact slot repair and fanout on dedicated PostgreSQL")
 
 
 if __name__ == "__main__":

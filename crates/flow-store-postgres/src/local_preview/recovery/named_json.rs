@@ -1,4 +1,4 @@
-//! Closed stock named history for passive read and rekey only.
+//! Closed stock named pair history for passive read and rekey only.
 use super::*;
 
 #[derive(PartialEq, Eq)]
@@ -31,6 +31,7 @@ pub(super) fn read(
 ) -> Result<Cut, Error> {
     let origin = passive_origin(tx, deployment, active)?;
     let plan = stock_named::read(tx, &origin)?.ok_or(Error::Invariant)?;
+    let consumer = plan.only_consumer()?;
     validate(
         !outbox::local_history_bound(tx)?
             && !ordered_consumption::present(tx)?
@@ -52,7 +53,6 @@ pub(super) fn read(
                 .try_get(0)?,
     )?;
     restore::validate_task_history(tx, &origin)?;
-    let consumer = plan.consumer_id();
     let tasks = read_tasks_with_objects(tx, &origin, Some(&consumer), None)?;
     let mut references = BTreeMap::new();
     for task in &tasks {

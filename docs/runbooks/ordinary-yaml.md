@@ -176,17 +176,17 @@ flow resume tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
 
 Use the same arguments in `flow_sdk.local.run` and `resume` via the `yaml`,
 `db`, and `artifact_root` keywords. `resume` requires the exact original
-manifest and Python source. It reuses the accepted producer receipt and
-refuses missing or corrupt bytes for a pending consumer's selected slot
-before the consumer runs. `inspect` reports both `named_outputs` with
+manifest and Python source. With one pending consumer it reuses the accepted
+producer receipt and refuses missing or corrupt selected bytes before dispatch.
+`inspect` reports both `named_outputs` with
 their codecs even when both authoring files and the CAS are offline.
 
 For PostgreSQL use `--postgres` instead of `--db`, with `json` for both slots
 and a JSON list for `values`. The [dedicated database and local artifact
-root](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite) are
-required. The PostgreSQL slice allows one scalar consumer.
+root](postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task) are
+required.
 
-On SQLite you can add a second independent scalar consumer with its own exact slot
+On either backend you can add a second independent scalar consumer with its own exact slot
 binding. For example, add `label_length` with `callable: tasks.label_length`
 and `inputs: {label: {task: producer, output: label}}` and define
 `label_length(label)` as an undecorated function. The consumers share the

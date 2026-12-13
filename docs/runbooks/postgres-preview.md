@@ -216,21 +216,32 @@ execution, and shared storage.
 
 ## Pass named JSON outputs to an ordinary task
 
-An unconfigured Python or YAML DAG can use [two required JSON slots and one
-scalar consumer](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+An unconfigured Python or YAML DAG can use [two required JSON v1 slots and
+one or two scalar consumers](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+Each consumer binds one argument to an exact producer slot.
 Use a fresh dedicated database and an existing private local artifact root.
 To stop after the producer accepts both slots, run with `--max-attempts 1`
-and one worker. `resume` verifies the exact plan and selected bytes; `inspect`
-needs only PostgreSQL and reports the retained references and codecs.
+and one worker. `resume` checks the original plan. With one consumer it refuses
+missing or corrupt selected bytes before dispatch. With two consumers the
+affected branch settles as `input_read` before its body runs, and the other
+branch can finish with its own verified slot. An exact resume keeps all settled
+receipts, including an `input_read` failure.
+
+`inspect` needs only PostgreSQL and reports the retained references and codecs.
+Use `flow catalog ordinary-upstream --postgres CONSUMER ATTEMPT` for the
+successful consumer's supplied argument, exact slot and original producer
+receipt. Each successful consumer can be inspected separately with the source
+and CAS offline.
 
 If a local CAS entry is missing, use
 [`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](ordinary-rerun.md#restore-one-named-output-slot)
 to reinstall the exact accepted bytes with the source offline. An occupied
-corrupt entry is refused. With the original source restored, resume can run the
-pending consumer without repeating the producer. After both tasks succeed,
+corrupt entry is refused. Repair before resuming to let a pending consumer use
+the repaired slot without repeating the producer. For a settled one-consumer pair,
 the [passive copy procedure](ordinary-recovery.md#passive-copy-of-a-settled-postgresql-named-json-pair)
 retains both receipts and verifies both slots before staging a fresh inactive
-database identity.
+database identity. PostgreSQL recovery commands currently refuse the two-consumer
+shape.
 
 ## Rerun named tasks in a separate database
 

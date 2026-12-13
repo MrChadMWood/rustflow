@@ -116,6 +116,27 @@ def check_unsettled(case):
     check_effects(case.cwd, {"producer": 1})
 
 
+def check_fanout_refused(case):
+    pg = case.journey
+    assert len(case.report("run", *case.execution)["tasks"]) == 3
+    original = identity(pg, case.pg)
+    old = original["incarnation"]
+    before = pg.snapshot(case.pg)
+    recover(case, "deactivate", case.pg, old, code=2)
+    assert pg.snapshot(case.pg) == before
+    target = f"{case.pg}_copy"
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    copy_postgres(pg, case.pg, target)
+    # Fixture only: even a forced inactive copy with both valid slots and
+    # all receipts is outside the closed pair rekey proof.
+    pg.sql(target, "UPDATE flow_native_v1.deployment SET active = false")
+    staged = pg.snapshot(target)
+    recover(case, "copy", target, old, cas=True, code=2)
+    recover(case, "validate", target, old, cas=True, code=2)
+    assert pg.snapshot(target) == staged
+    check_effects(case.cwd, {"producer": 1, "consumer": 1, "a_left": 1})
+
+
 def check_copy(case):
     pg = case.journey
     source = case.pg
@@ -243,6 +264,7 @@ def main():
         with journey.server(args.image):
             check_unsettled(NamedCase(journey, "named_unsettled"))
             check_copy(NamedCase(journey, "named_settled", yaml=True))
+            check_fanout_refused(NamedCase(journey, "fanout_settled", fanout=True))
     print("PASS passive PostgreSQL stock named JSON copy under a fresh inactive identity")
 
 

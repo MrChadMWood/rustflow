@@ -194,7 +194,8 @@ below.
 ### Passive copy of a settled PostgreSQL named JSON pair
 
 This route takes one unconfigured stock producer with two required JSON v1
-outputs and one scalar consumer. Both tasks must have succeeded. Stop and
+outputs and one scalar consumer. Both tasks must have succeeded; recovery
+commands refuse a two-consumer graph. Stop and
 isolate the runner and old workers, then get the source identity with
 `recovery-status` and deactivate it with `recovery-deactivate --postgres
 --expect-incarnation "$old"`. Keep the original fenced. Dump and load the

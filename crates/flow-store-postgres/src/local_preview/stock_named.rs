@@ -1,4 +1,4 @@
-//! One unconfigured named JSON pair in a dedicated local preview.
+//! Bounded unconfigured named JSON graphs in a dedicated local preview.
 use super::*;
 use flow_model::{
     artifact_ref::ArtifactRef,
@@ -10,19 +10,40 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use flow_store::native_task::{LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput};
 
-pub(super) const PREFIX: &[u8] = br#"{"stock_named":"#;
+const PAIR_PREFIX: &[u8] = br#"{"stock_named":"#;
+const FANOUT_PREFIX: &[u8] = br#"{"stock_named_fanout":"#;
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+pub(super) fn has_prefix(bytes: &[u8]) -> bool {
+    bytes.starts_with(PAIR_PREFIX) || bytes.starts_with(FANOUT_PREFIX)
+}
+
+// Keep the existing pair encoding for retained history and passive copies.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EncodedPin {
+    StockNamed(Pair),
+    StockNamedFanout(Pin),
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Pin {
-    stock_named: Plan,
+struct Pair {
+    producer: InvocationId,
+    consumer: String,
+    parameter: String,
+    slot: String,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Plan {
+struct Pin {
     producer: InvocationId,
-    consumer: String,
+    consumers: BTreeMap<String, Binding>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Binding {
     parameter: String,
     slot: String,
 }
@@ -48,80 +69,153 @@ impl Pin {
     fn new(
         producer: &Invocation,
         contract: &NamedReturnContract,
-        consumer: &Invocation,
-        input: &LocalNamedInput,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
     ) -> Result<Self, Error> {
-        validate(
-            producer.id.run == RUN
-                && valid_digest(&producer.id.revision)
-                && producer.inputs == empty_inputs()?
-                && named_returns::evidence::matches_invocation(contract, producer)
-                && json_pair(contract)
-                && input.producer() == &producer.id
-                && input.matches_edge(consumer)
-                && consumer.output_contract == output_contract()
-                && LocalNamedInput::new_stock(
-                    input.parameter(),
-                    &producer.id,
-                    contract,
-                    input.slot(),
-                )
-                .is_ok_and(|rebuilt| rebuilt.digest() == input.digest()),
-        )?;
-        Ok(Self {
-            stock_named: Plan {
-                producer: producer.id.clone(),
-                consumer: consumer.id.task.clone(),
+        validate_producer(producer, contract)?;
+        validate((1..=2).contains(&dependencies.len()))?;
+        let mut pin = Self {
+            producer: producer.id.clone(),
+            consumers: BTreeMap::new(),
+        };
+        for (consumer, input) in dependencies {
+            let binding = Binding {
                 parameter: input.parameter().into(),
                 slot: input.slot().into(),
-            },
-        })
+            };
+            validate(input.producer() == &pin.producer && input.matches_edge(consumer))?;
+            binding.validate(&pin.producer, contract, consumer)?;
+            validate(
+                pin.consumers
+                    .insert(consumer.id.task.clone(), binding)
+                    .is_none(),
+            )?;
+        }
+        Ok(pin)
+    }
+
+    fn consumer_id(&self, task: &str) -> InvocationId {
+        InvocationId {
+            task: task.into(),
+            ..self.producer.clone()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn encode(mut self) -> Result<EncodedPin, Error> {
+        if self.consumers.len() == 1 {
+            let (consumer, Binding { parameter, slot }) =
+                self.consumers.pop_first().ok_or(Error::Invariant)?;
+            Ok(EncodedPin::StockNamed(Pair {
+                producer: self.producer,
+                consumer,
+                parameter,
+                slot,
+            }))
+        } else {
+            Ok(EncodedPin::StockNamedFanout(self))
+        }
     }
 }
 
-fn empty_inputs() -> Result<String, Error> {
-    flow_store::native_task::local_preview::input_bindings_digest(&BTreeMap::new())
-        .map_err(|_| Error::Invariant)
+impl EncodedPin {
+    fn normalize(self) -> Result<Pin, Error> {
+        match self {
+            Self::StockNamed(Pair {
+                producer,
+                consumer,
+                parameter,
+                slot,
+            }) => Ok(Pin {
+                producer,
+                consumers: BTreeMap::from([(consumer, Binding { parameter, slot })]),
+            }),
+            Self::StockNamedFanout(pin) if pin.consumers.len() == 2 => Ok(pin),
+            _ => Err(Error::Invariant),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Binding {
+    fn validate(
+        &self,
+        producer: &InvocationId,
+        contract: &NamedReturnContract,
+        consumer: &Invocation,
+    ) -> Result<(), Error> {
+        validate(
+            consumer.output_contract == output_contract()
+                && LocalNamedInput::new_stock(&self.parameter, producer, contract, &self.slot)
+                    .is_ok_and(|input| input.matches_edge(consumer)),
+        )
+    }
+}
+
+fn validate_producer(producer: &Invocation, contract: &NamedReturnContract) -> Result<(), Error> {
+    let empty = flow_store::native_task::local_preview::input_bindings_digest(&BTreeMap::new())
+        .map_err(|_| Error::Invariant)?;
+    validate(
+        producer.id.run == RUN
+            && valid_digest(&producer.id.revision)
+            && producer.inputs == empty
+            && named_returns::evidence::matches_invocation(contract, producer)
+            && json_pair(contract),
+    )
 }
 
 impl Retained {
     pub(super) fn producer_name(&self) -> &str {
-        &self.pin.stock_named.producer.task
+        &self.pin.producer.task
     }
 
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
-        self.pin.stock_named.producer == *id
+        self.pin.producer == *id
     }
 
-    pub(super) fn consumer_id(&self) -> InvocationId {
-        InvocationId {
-            task: self.pin.stock_named.consumer.clone(),
-            ..self.pin.stock_named.producer.clone()
+    pub(super) fn consumer_id(&self, task: &str) -> Result<InvocationId, Error> {
+        validate(self.pin.consumers.contains_key(task))?;
+        Ok(self.pin.consumer_id(task))
+    }
+
+    pub(super) fn only_consumer(&self) -> Result<InvocationId, Error> {
+        if self.pin.consumers.len() != 1 {
+            return Err(Error::UnsupportedFormat);
         }
+        let (task, _) = self
+            .pin
+            .consumers
+            .first_key_value()
+            .ok_or(Error::Invariant)?;
+        Ok(self.pin.consumer_id(task))
     }
 
-    pub(super) fn ancestry_binding(&self) -> (&str, &str, &str) {
-        let plan = &self.pin.stock_named;
-        (&plan.producer.task, &plan.parameter, &plan.slot)
+    pub(super) fn ancestry_binding(&self, id: &InvocationId) -> Result<(&str, &str, &str), Error> {
+        let binding = self.binding(id)?;
+        Ok((self.producer_name(), &binding.parameter, &binding.slot))
     }
 
-    fn check_member(&self, id: &InvocationId) -> Result<(), Error> {
-        if !self.is_producer(id) && self.consumer_id() != *id {
-            return Err(Rejection::Conflict.into());
-        }
-        Ok(())
+    fn binding(&self, id: &InvocationId) -> Result<&Binding, Error> {
+        self.pin
+            .consumers
+            .get(&id.task)
+            .filter(|_| {
+                id.run == self.pin.producer.run && id.revision == self.pin.producer.revision
+            })
+            .ok_or(Rejection::Conflict.into())
     }
 
     fn resolve(
         &self,
         tx: &mut impl TransactionSql,
         deployment: &Deployment,
+        binding: &Binding,
         evidence: &[PredecessorEvidence],
     ) -> Result<Resolved, Error> {
         let [edge] = evidence else {
             return Err(Error::Invariant);
         };
-        let producer = &self.pin.stock_named.producer;
+        let slot = &binding.slot;
+        let producer = &self.pin.producer;
         let (receipt, bundle) = named_returns::read_local_accepted(tx, &edge.commit, deployment)?
             .ok_or(Error::Invariant)?;
         let completion = &receipt.completion;
@@ -131,7 +225,6 @@ impl Retained {
         {
             return Err(Error::Invariant);
         }
-        let slot = &self.pin.stock_named.slot;
         let codec = self.contract.slots().get(slot).ok_or(Error::Invariant)?;
         let reference = bundle
             .proposal()
@@ -162,13 +255,13 @@ impl Retained {
         deployment: &Deployment,
         consumer: &InvocationId,
     ) -> Result<Resolved, Error> {
-        let evidence = predecessors::successful(
-            tx,
-            consumer,
-            std::slice::from_ref(&self.pin.stock_named.producer.task),
-        )?
-        .ok_or(Error::Invariant)?;
-        self.resolve(tx, deployment, &evidence)
+        // The immutable consumer invocation selects the slot, and its
+        // same-revision predecessor has exactly one accepted success.
+        let binding = self.binding(consumer)?;
+        let evidence =
+            predecessors::successful(tx, consumer, std::slice::from_ref(&self.pin.producer.task))?
+                .ok_or(Error::Invariant)?;
+        self.resolve(tx, deployment, binding, &evidence)
     }
 
     pub(super) fn check_producer_failure(
@@ -197,62 +290,53 @@ pub(super) fn read(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
 ) -> Result<Option<Retained>, Error> {
-    let Some(bytes) = ordinary_inputs::read_bytes(tx)?.filter(|bytes| bytes.starts_with(PREFIX))
-    else {
+    let Some(bytes) = ordinary_inputs::read_bytes(tx)?.filter(|bytes| has_prefix(bytes)) else {
         return Ok(None);
     };
-    let pin: Pin = serde_json::from_slice(&bytes).map_err(|_| Error::Invariant)?;
-    if serde_json::to_vec(&pin).map_err(|_| Error::Invariant)? != bytes
+    let encoded: EncodedPin = serde_json::from_slice(&bytes).map_err(|_| Error::Invariant)?;
+    if serde_json::to_vec(&encoded).map_err(|_| Error::Invariant)? != bytes
         || deployment.namespace != NAMESPACE
         || has_link(tx)?
         || placement::read_head_state(tx)?
             .preview_revision()?
             .is_some()
         || ordinary_object::read(tx, deployment)?.is_some()
-        || tx
-            .query_one(
-                "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 3) i",
-                &[],
-            )?
-            .try_get::<_, i64>(0)?
-            != 2
     {
         return Err(Error::Invariant);
     }
-    let producer = &pin.stock_named.producer;
+    let pin = encoded.normalize()?;
+    if tx
+        .query_one(
+            "SELECT count(*) FROM (SELECT 1 FROM flow_native_v1.invocation LIMIT 4) i",
+            &[],
+        )?
+        .try_get::<_, i64>(0)?
+        != 1 + pin.consumers.len() as i64
+    {
+        return Err(Error::Invariant);
+    }
+    let producer = &pin.producer;
     let contract = named_returns::read_contract(tx, producer)?.ok_or(Error::Invariant)?;
     let root = read_invocation(tx, producer, false)?.ok_or(Error::Invariant)?;
-    let retained = Retained { pin, contract };
-    let consumer = retained.consumer_id();
-    let follower = read_invocation(tx, &consumer, false)?.ok_or(Error::Invariant)?;
-    if named_returns::read_raw(tx, &consumer)?.is_some()
-        || !ordinary_member(&root, &[])
-        || !ordinary_member(&follower, std::slice::from_ref(&root.invocation.id.task))
-    {
+    if !ordinary_member(&root, &[]) {
         return Err(Error::Invariant);
     }
+    validate_producer(&root.invocation, &contract).map_err(|_| Error::Invariant)?;
     #[cfg(target_os = "linux")]
     {
-        let binding = &retained.pin.stock_named;
-        let input = LocalNamedInput::new_stock(
-            &binding.parameter,
-            &binding.producer,
-            &retained.contract,
-            &binding.slot,
-        )
-        .map_err(|_| Error::Invariant)?;
-        if Pin::new(
-            &root.invocation,
-            &retained.contract,
-            &follower.invocation,
-            &input,
-        )
-        .map_err(|_| Error::Invariant)?
-            != retained.pin
-        {
-            return Err(Error::Invariant);
+        for (task, binding) in &pin.consumers {
+            let consumer = pin.consumer_id(task);
+            let follower = read_invocation(tx, &consumer, false)?.ok_or(Error::Invariant)?;
+            if named_returns::read_raw(tx, &consumer)?.is_some()
+                || !ordinary_member(&follower, std::slice::from_ref(&producer.task))
+            {
+                return Err(Error::Invariant);
+            }
+            binding
+                .validate(producer, &contract, &follower.invocation)
+                .map_err(|_| Error::Invariant)?;
         }
-        Ok(Some(retained))
+        Ok(Some(Retained { pin, contract }))
     }
     #[cfg(not(target_os = "linux"))]
     Err(Error::UnsupportedFormat)
@@ -274,9 +358,15 @@ pub(crate) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     }
     Ok(tx
         .query_one(
-            "SELECT COALESCE(substring(ordinary_input_bindings FOR $1) = $2, false)
+            "SELECT COALESCE(substring(ordinary_input_bindings FOR $1) = $2
+                         OR substring(ordinary_input_bindings FOR $3) = $4, false)
              FROM flow_native_v1.local_preview_v1 WHERE singleton",
-            &[&(PREFIX.len() as i32), &PREFIX],
+            &[
+                &(PAIR_PREFIX.len() as i32),
+                &PAIR_PREFIX,
+                &(FANOUT_PREFIX.len() as i32),
+                &FANOUT_PREFIX,
+            ],
         )?
         .try_get(0)?)
 }
@@ -305,11 +395,11 @@ pub(crate) fn check_claim(
     match (plan, expected) {
         (None, None) => Ok(None),
         (Some(plan), Some(expected)) if *expected == actual.invocation && actual.epoch == 0 => {
-            plan.check_member(id)?;
             if plan.is_producer(id) {
                 Ok(None)
             } else {
-                plan.resolve(tx, deployment, evidence).map(Some)
+                plan.resolve(tx, deployment, plan.binding(id)?, evidence)
+                    .map(Some)
             }
         }
         _ => Err(Rejection::Conflict.into()),
@@ -328,7 +418,6 @@ pub(crate) fn check_completion(
     match (route_plan(tx, deployment, id)?, stock_route) {
         (None, false) => Ok(()),
         (Some(plan), true) => {
-            plan.check_member(id)?;
             let producer = plan.is_producer(id);
             if !producer {
                 // This same-revision success is unique and immutable. Recheck
@@ -368,10 +457,7 @@ impl PostgresTasks {
         contract: &NamedReturnContract,
         dependencies: &[(&Invocation, &LocalNamedInput)],
     ) -> Result<(), Error> {
-        let [(consumer, input)] = dependencies else {
-            return Err(Rejection::Invalid.into());
-        };
-        let pin = Pin::new(producer, contract, consumer, input)?;
+        let pin = Pin::new(producer, contract, dependencies)?.encode()?;
         self.command(|tx| {
             prepare_fresh_plan(tx, &self.deployment)?;
             require_unlinked_preview(tx, &self.deployment)?;
@@ -384,15 +470,17 @@ impl PostgresTasks {
                 None,
                 Some(placement::CompletionPin::StockNamed(contract)),
             )?)?;
-            validate(placement::submit_bound_in(
-                tx,
-                consumer,
-                None,
-                std::slice::from_ref(&producer.id.task),
-                None,
-                None,
-                Some(placement::CompletionPin::PreviewRetry(None)),
-            )?)?;
+            for (consumer, _) in dependencies {
+                validate(placement::submit_bound_in(
+                    tx,
+                    consumer,
+                    None,
+                    std::slice::from_ref(&producer.id.task),
+                    None,
+                    None,
+                    Some(placement::CompletionPin::PreviewRetry(None)),
+                )?)?;
+            }
             ordinary_inputs::write(tx, &pin)?;
             read(tx, &self.deployment)?.ok_or(Error::Invariant)?;
             Ok(())
@@ -406,10 +494,7 @@ impl PostgresTasks {
         contract: &NamedReturnContract,
         dependencies: &[(&Invocation, &LocalNamedInput)],
     ) -> Result<Vec<TaskSnapshot>, Error> {
-        let [(consumer, input)] = dependencies else {
-            return Err(Rejection::Invalid.into());
-        };
-        let expected = Pin::new(producer, contract, consumer, input)?;
+        let expected = Pin::new(producer, contract, dependencies)?;
         self.inspect_preview(|tx| {
             let retained = read(tx, &self.deployment)?.ok_or(Rejection::Conflict)?;
             if retained.pin != expected || &retained.contract != contract {

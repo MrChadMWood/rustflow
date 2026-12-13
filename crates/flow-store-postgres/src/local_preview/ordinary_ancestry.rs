@@ -31,25 +31,19 @@ pub(crate) fn read_ordinary_ancestry_at(
     catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
 ) -> Result<OrdinaryAncestry, Error> {
     if let Some(named) = stock_named::read(tx, deployment)? {
-        let root = named.consumer_id();
-        validate(root.task == task && catalog.is_none_or(|(selected, _)| selected == &root))?;
+        let root = named.consumer_id(task)?;
+        validate(catalog.is_none_or(|(selected, _)| selected == &root))?;
         let tasks = read_tasks_with_objects(tx, deployment, Some(&root), None)?;
         let (producer, _, _) = named.accepted_argument(tx, deployment, &root)?;
-        return OrdinaryAncestry::project_named(
-            deployment,
-            root,
-            attempt,
-            &tasks,
-            named.ancestry_binding(),
-            |id| {
-                let named_producer = named.is_producer(id);
-                let completion = accepted(tx, deployment, id, None, named_producer)?;
-                if named_producer {
-                    validate(completion == producer.completion)?;
-                }
-                check_catalog_receipt(catalog, completion)
-            },
-        );
+        let binding = named.ancestry_binding(&root)?;
+        return OrdinaryAncestry::project_named(deployment, root, attempt, &tasks, binding, |id| {
+            let named_producer = named.is_producer(id);
+            let completion = accepted(tx, deployment, id, None, named_producer)?;
+            if named_producer {
+                validate(completion == producer.completion)?;
+            }
+            check_catalog_receipt(catalog, completion)
+        });
     }
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let objects = ordinary_object::read(tx, deployment)?;

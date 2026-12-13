@@ -430,13 +430,12 @@ impl Plan {
             {
                 return Err(Error::Contract);
             }
-            let (producer, consumers) = plan.named_graph()?;
+            let (producer, _) = plan.named_graph()?;
             if matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
-                && (consumers.len() != 1
-                    || producer
-                        .named_outputs
-                        .values()
-                        .any(|codec| codec.id != CodecId::Json))
+                && producer
+                    .named_outputs
+                    .values()
+                    .any(|codec| codec.id != CodecId::Json)
             {
                 return Err(Error::Contract);
             }

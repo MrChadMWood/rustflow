@@ -377,7 +377,7 @@ The SDK equivalent is `local.restore_artifact("producer",
 artifact_root="/absolute/private/cas", slot="values")`. A named producer
 requires the selector. The acknowledgement includes `slot` and `object`
 with that slot's retained artifact and JSON or pickle v1 codec on SQLite.
-For a [stock named JSON pair on dedicated PostgreSQL](postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task),
+For [stock named JSON outputs on dedicated PostgreSQL](postgres-preview.md#pass-named-json-outputs-to-an-ordinary-task),
 use `--postgres` instead of `--db`, or `postgres=True` instead of the database
 argument in the SDK. Point `RUSTFLOW_POSTGRES_DSN` at the original database over
 its trusted local Unix socket. Private named graphs and shared storage are

@@ -1630,12 +1630,12 @@ def _execution_request(
     named = _has_named(plan["tasks"])
     if named:
         if object_postgres and placement is None:
-            if len(plan["tasks"]) != 2 or any(
+            if any(
                 codec["id"] != "json"
                 for entry in plan["tasks"]
                 for codec in entry.get("named_outputs", {}).values()
             ):
-                raise ValueError("PostgreSQL named outputs require two JSON slots and one scalar consumer")
+                raise ValueError("PostgreSQL named outputs require two JSON slots")
         elif not unconfigured_object_sqlite or config is not None:
             raise ValueError("named outputs require unconfigured local run or resume with an artifact root")
     if yaml is not None and objects != (artifact_root is not None):
@@ -2410,7 +2410,7 @@ def _report(
                     raise ValueError
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
-                if (named or not 2 <= len(tasks) <= (2 if json_objects_only else 3)
+                if (named or not 2 <= len(tasks) <= 3
                         or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)):
@@ -2479,8 +2479,8 @@ def run(
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
     Unconfigured local Unix-socket PostgreSQL JSON runs do not support
-    retries or deadlines. ``max_attempts=1`` is available for a named pair
-    with two JSON slots and one scalar consumer, using one worker.
+    retries or deadlines. ``max_attempts=1`` is available for a named graph
+    with two JSON slots and one or two scalar consumers, using one worker.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
@@ -3537,7 +3537,7 @@ def resume(
     For placed managed objects, use the original artifact root. Replacement
     verifies required retained bytes and refuses if the task cut has changed.
     Trusted pickle replacement requires compatible Python and installed packages.
-    SQLite object plans and PostgreSQL named JSON pairs with one worker may
+    SQLite object plans and PostgreSQL named JSON graphs with one worker may
     use ``max_attempts=1``.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
