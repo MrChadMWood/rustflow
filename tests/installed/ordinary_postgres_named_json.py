@@ -63,9 +63,9 @@ class NamedCase(Case):
         self.authoring = [self.source, "--yaml", self.manifest] if yaml else [self.source]
         self.execution = [*self.authoring, "--postgres", "--artifact-root", self.cas]
 
-    def receipts(self):
+    def receipts(self, database=None):
         return self.journey.sql(
-            self.pg,
+            database or self.pg,
             "SELECT concat_ws('|', a.task, a.commit_id, a.succeeded::int, a.named_bundle::int, "
             "coalesce(encode(a.bundle, 'hex'), ''), o.pending::int, a.run, a.revision, a.attempt, t.epoch, "
             "t.worker, w.deployment, a.outcome) FROM flow_native_v1.acceptance a "
@@ -244,7 +244,7 @@ def check_atomic_failure(case, *, consumers=("consumer",)):
     check_effects(case.cwd, {"producer": 1})
 
 
-def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt):
+def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, inspect_linked):
     pg = case.journey
     target = case.pg + "_linked"
     pg.sql("postgres", f"CREATE DATABASE {target}")
@@ -356,6 +356,8 @@ def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt):
                 }]
                 assert [node["commit"] for node in ancestry["nodes"]] == [commit]
                 assert [node["commit"] for node in ancestry["parent"]["nodes"]] == [rows["producer"][1]]
+                if inspect_linked:
+                    inspect_linked(case, target, ancestry, rows)
             finally:
                 offline_cas.rename(case.cas)
         finally:
@@ -367,7 +369,7 @@ def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt):
         parked.rename(other_path)
 
 
-def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
+def check_fanout(case, *, yaml, bad_slot=None, corrupt=False, inspect_linked=None):
     first = case.report("run", *case.execution, "--max-attempts", "1", code=1)
     producer = first["tasks"]["producer"]
     assert producer["status"] == "succeeded" and producer["named_outputs"].keys() == {"left", "right"}
@@ -427,7 +429,7 @@ def check_fanout(case, *, yaml, bad_slot=None, corrupt=False):
     assert case.receipts() == outcomes
     if bad_slot == "left":
         check_linked_consumer(case, yaml=yaml, producer=producer, blob=blob, data=data, rows=rows,
-                              corrupt=corrupt)
+                              corrupt=corrupt, inspect_linked=inspect_linked)
         effects["a_left"] = 1
     before = case.snapshot()
 

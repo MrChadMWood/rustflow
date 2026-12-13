@@ -1940,7 +1940,17 @@ This selection covers one configured local JSON root with supplied inputs
 a stock unconfigured PostgreSQL named JSON graph with one or two scalar
 consumers. The named edge shows the selected consumer's slot and original
 producer receipt. A producer attempt cannot
-select the named view. Linked reruns, archive joins and general lineage are
+select the named view.
+
+For the exact stock JSON [selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
+point the profile at the **active target** database and pin its incarnation,
+revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
+the linked-target SELECT permissions listed in `web/catalog/README.md`.
+Publication opens only the target; parent SQL access and CAS are unnecessary.
+The stopped page lists only the target attempt and separately shows the
+retained parent producer, its selected slot and the original `input_read`
+failure under the parent identity. The supplied-input evidence does not prove
+an actual read or authorize a retry. Archive joins and general lineage are
 outside this selection.
 
 For a [verified passive named JSON copy](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json),

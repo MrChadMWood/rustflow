@@ -22,7 +22,8 @@ impl PostgresTasks {
 
 /// Used only inside a pinned read transaction. Static publication narrows
 /// the existing CLI reader to a configured unlinked JSON graph or a stock
-/// named JSON consumer, and binds the proof to the selected run's receipts.
+/// named JSON consumer (including its exact linked target), and binds the
+/// proof to the selected run's receipts.
 pub(crate) fn read_ordinary_ancestry_at(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
@@ -49,22 +50,24 @@ pub(crate) fn read_ordinary_ancestry_at(
     let objects = ordinary_object::read(tx, deployment)?;
     let inputs = ordinary_inputs::read(tx, deployment, objects.as_ref())?;
     let link = rerun_target::read_validated_link(tx)?;
-    if catalog.is_some() {
-        validate(
-            head.is_some()
-                && link.is_none()
-                && objects.as_ref().is_some_and(|plan| plan.local_cas()),
-        )?;
+    if catalog.is_some() && link.is_none() {
+        validate(head.is_some() && objects.as_ref().is_some_and(|plan| plan.local_cas()))?;
     }
     let tasks = read_tasks_with_objects(tx, deployment, None, objects.as_ref())?;
-    let accepted = |id: &InvocationId| {
-        check_catalog_receipt(catalog, accepted(tx, deployment, id, head, false)?)
-    };
     if let Some(link) = link {
         validate(inputs.is_none() && link.objects.is_some())?;
-        return OrdinaryAncestry::project_linked(
-            deployment, task, attempt, &tasks, &link, accepted,
-        );
+        return OrdinaryAncestry::project_linked(deployment, task, attempt, &tasks, &link, |id| {
+            let completion = accepted(tx, deployment, id, head, false)?;
+            if let Some((selected, run)) = catalog {
+                OrdinaryAncestry::bind_named_linked_catalog_receipt(
+                    &link,
+                    selected,
+                    run,
+                    &completion,
+                )?;
+            }
+            Ok(completion)
+        });
     }
     let (revision, bindings) = inputs.ok_or(Rejection::Conflict)?;
     let root = InvocationId {
@@ -75,7 +78,9 @@ pub(crate) fn read_ordinary_ancestry_at(
     if let Some((selected, _)) = catalog {
         validate(selected == &root && bindings.get(task).is_some_and(|inputs| !inputs.is_empty()))?;
     }
-    OrdinaryAncestry::project(deployment, root, attempt, &tasks, &bindings, accepted)
+    OrdinaryAncestry::project(deployment, root, attempt, &tasks, &bindings, |id| {
+        check_catalog_receipt(catalog, accepted(tx, deployment, id, head, false)?)
+    })
 }
 
 fn check_catalog_receipt(

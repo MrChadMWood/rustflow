@@ -1044,7 +1044,18 @@ Some relations are read to rule out ineligible routes.
 
 The v1 run-detail page optionally carries `ordinary_ancestry`, using the
 same `{deployment, root, nodes, edges}` projection as `ordinary-upstream`
-on this route. For a fresh inactive stock named JSON copy, the same profile
+on this route. For the active target of an exact stock named JSON consumer
+rerun, pin the target's revision, incarnation and accepted attempt and omit
+`receipt_origin_incarnation`. In addition to the configured ancestry grants
+above, grant `SELECT` on `preview_rerun_link` and `deployment_incarnation`.
+The target's accepted run must contain only the fresh target receipt and
+attempt. Its validated link carries the distinct parent identity, producer
+slot and original `input_read` failure. Export needs neither a parent SQL
+connection nor CAS access. The v1 linked shape is the same as SQLite's; the
+browser independently recomputes the selected native cut under the two
+existing backend digest domains and requires an exact match.
+
+For a fresh inactive stock named JSON copy, the same profile
 pins the current copy in `deployment_incarnation` and additionally pins
 `ordinary_ancestry.receipt_origin_incarnation`. On the disposable dedicated
 copy, grant the reviewed reader `SELECT ON ALL TABLES IN SCHEMA flow_native_v1`
@@ -1066,6 +1077,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --passive-copy
 ```
 

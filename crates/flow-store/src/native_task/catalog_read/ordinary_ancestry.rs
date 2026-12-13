@@ -128,23 +128,11 @@ impl SqliteTaskStore {
                     |id| {
                         let completion = accepted(tx, &self.deployment, id, None, None)?;
                         if let Some((selected, run)) = catalog {
-                            // Only the stock single-consumer, named-slot link has
-                            // a static projection. Its parent is not in this run.
-                            let named = link.named_input.as_ref().ok_or(Rejection::Conflict)?;
-                            let [target] = run.tasks.as_slice() else {
-                                return Err(Rejection::Conflict.into());
-                            };
-                            require(
-                                selected == id
-                                    && target.receipt.completion == completion
-                                    && target.attempts.len() == 1
-                                    && completion.fence.deployment == run.deployment
-                                    && completion.commit == format!("local:{attempt}")
-                                    && completion.commit != named.failed_consumer().commit
-                                    && !link.tasks[0]
-                                        .retained
-                                        .values()
-                                        .any(|producer| producer.commit == completion.commit),
+                            OrdinaryAncestry::bind_named_linked_catalog_receipt(
+                                link,
+                                selected,
+                                run,
+                                &completion,
                             )?;
                         }
                         Ok(completion)
@@ -201,6 +189,40 @@ impl SqliteTaskStore {
 }
 
 impl OrdinaryAncestry {
+    /// Only a validated stock named link can publish a linked ancestry cut.
+    /// Its parent receipts must stay outside the accepted target attempt list.
+    #[doc(hidden)]
+    pub fn bind_named_linked_catalog_receipt(
+        link: &PreviewRerun,
+        selected: &InvocationId,
+        run: &CatalogAcceptedRun,
+        completion: &Completion,
+    ) -> std::result::Result<(), Rejection> {
+        let named = link.named_input.as_ref().ok_or(Rejection::Conflict)?;
+        let inputs = link.supplied_inputs.as_ref().ok_or(Rejection::Conflict)?;
+        let [target] = run.tasks.as_slice() else {
+            return Err(Rejection::Conflict);
+        };
+        let [(attempt, status)] = target.attempts.as_slice() else {
+            return Err(Rejection::Conflict);
+        };
+        if selected != &completion.fence.invocation
+            || &target.receipt.completion != completion
+            || completion.fence.deployment != run.deployment
+            || attempt != &completion.fence.attempt
+            || status != "accepted success"
+            || completion.commit != format!("local:{attempt}")
+            || completion.commit == named.failed_consumer().commit
+            || inputs
+                .parent_receipts()
+                .values()
+                .any(|producer| producer.commit == completion.commit)
+        {
+            return Err(Rejection::Conflict);
+        }
+        Ok(())
+    }
+
     /// Attribute a named projection from a verified passive snapshot to its
     /// current read cut without changing the original receipt authority.
     #[doc(hidden)]

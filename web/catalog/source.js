@@ -167,8 +167,12 @@ async function linkedNamedAncestry(run, cut) {
         && edge.upstream_scope === "retained-parent" && key(edge.input) && key(edge.upstream_slot)
         && edge.upstream_slot !== "result")) return false;
     const receipts = [[v.root.revision, target.task, target.commit, target.outcome, "Succeeded"]];
-    const selection = ["rustflow.sqlite-accepted-catalog/1", v.deployment, run, receipts, [], []];
-    return await sha256(new TextEncoder().encode(canonical(selection))) === cut;
+    // Both publishers seal the same typed receipt tuple, under distinct
+    // domains. The trusted head must match one of those exact native cuts.
+    const selections = ["sqlite", "postgres"].map(backend =>
+        [`rustflow.${backend}-accepted-catalog/1`, v.deployment, run, receipts, [], []]);
+    const cuts = await Promise.all(selections.map(selection => sha256(new TextEncoder().encode(canonical(selection)))));
+    return cuts.includes(cut);
 }
 
 async function ordinaryAncestry(run, root) {

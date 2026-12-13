@@ -39,6 +39,11 @@ def provision_reader(journey, databases, *, tables=TABLES):
         f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
     ])
     journey.sql("postgres", f"CREATE ROLE {READER} LOGIN")
+    grant_reader(journey, databases, tables=tables)
+    return uid
+
+
+def grant_reader(journey, databases, *, tables):
     relations = (", ".join(f"flow_native_v1.{table}" for table in tables)
                  if tables is not None else "ALL TABLES IN SCHEMA flow_native_v1")
     for db in databases:
@@ -47,7 +52,6 @@ def provision_reader(journey, databases, *, tables=TABLES):
             GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
             GRANT SELECT ON {relations} TO {READER}
         """)
-    return uid
 
 
 def publish(journey, ancestry, destination, *, retry=False):
