@@ -167,24 +167,22 @@ impl Graph {
 
     pub(super) fn configure(
         &self,
-        store: &mut SqliteTaskStore,
+        store: &mut impl PreviewStore,
         graph: &super::Graph<'_>,
         tasks: &[flow_model::preview_submission::PreviewSubmission<'_>],
         placement: &super::placement::Prepared,
     ) -> Result<(i64, BTreeMap<String, String>)> {
-        store
-            .configure_local_named_placement(
-                tasks,
-                &placement.bindings,
-                placement.expected,
-                &placement.snapshot,
-                (
-                    &graph.entries[self.producer].invocation,
-                    &self.contract,
-                    &self.dependencies(graph),
-                ),
-            )
-            .map_err(|_| Error::PlacementConflict)
+        store.configure_local_named_placement(
+            tasks,
+            &placement.bindings,
+            placement.expected,
+            &placement.snapshot,
+            (
+                &graph.entries[self.producer].invocation,
+                &self.contract,
+                &self.dependencies(graph),
+            ),
+        )
     }
 
     pub(super) fn claim(

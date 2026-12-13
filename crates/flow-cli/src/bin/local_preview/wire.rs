@@ -439,7 +439,7 @@ impl Plan {
             let (producer, consumers) = plan.named_graph()?;
             let placed = plan.placement.is_some();
             if placed
-                && (!matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+                && (ordinary_execution.is_none()
                     || allow_linked_named
                     || (consumers.len() == 2
                         && consumers[0].input_slots.values().next()

@@ -583,7 +583,7 @@ fn read_tasks_at(
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let linked = rerun_target::check_link_presence(tx)?;
-    let named = stock_named::read(tx, deployment)?;
+    let named = stock_named::read_execution(tx, deployment)?;
     if (head.is_some() && objects.is_some_and(|plan| !plan.local_cas()))
         || (head.is_some() && linked)
     {

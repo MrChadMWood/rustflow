@@ -4,7 +4,10 @@ use super::*;
 
 pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
-    StockNamed(&'a flow_model::result_bundle::NamedReturnContract),
+    StockNamed {
+        contract: &'a flow_model::result_bundle::NamedReturnContract,
+        placed: bool,
+    },
     PreviewRetry(Option<RetryPolicy>),
     PreviewCutoff(Option<i64>),
     PreviewDeferral(Option<i64>),
@@ -348,21 +351,24 @@ pub(super) fn submit_bound_in(
         materialization::is_late_pin(&invocation.output_contract)
             == matches!(&pin, Some(CompletionPin::LateReported)),
     )?;
-    let named =
-        if let Some(CompletionPin::Named(contract) | CompletionPin::StockNamed(contract)) = &pin {
-            validate(
-                (invocation.id.run == flow_store::native_task::local_preview::RUN)
-                    == matches!(&pin, Some(CompletionPin::StockNamed(_)))
-                    && named_returns::evidence::matches_invocation(contract, invocation)
-                    && placement.is_none()
-                    && predecessors.is_empty()
-                    && writes.is_none()
-                    && output_contract.is_none(),
-            )?;
-            Some(contract.canonical_bytes())
-        } else {
-            None
-        };
+    let named_pin = match &pin {
+        Some(CompletionPin::Named(contract)) => Some((*contract, false, false)),
+        Some(CompletionPin::StockNamed { contract, placed }) => Some((*contract, true, *placed)),
+        _ => None,
+    };
+    let named = if let Some((contract, stock, placed)) = named_pin {
+        validate(
+            (invocation.id.run == flow_store::native_task::local_preview::RUN) == stock
+                && named_returns::evidence::matches_invocation(contract, invocation)
+                && placement.is_some() == placed
+                && predecessors.is_empty()
+                && writes.is_none()
+                && output_contract.is_none(),
+        )?;
+        Some(contract.canonical_bytes())
+    } else {
+        None
+    };
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
     let preview = matches!(
         &pin,
@@ -408,7 +414,7 @@ pub(super) fn submit_bound_in(
         Some(
             CompletionPin::PreviewRetry(_)
             | CompletionPin::Named(_)
-            | CompletionPin::StockNamed(_)
+            | CompletionPin::StockNamed { .. }
             | CompletionPin::PreviewCutoff(_)
             | CompletionPin::PreviewDeferral(_)
             | CompletionPin::Checked(_)

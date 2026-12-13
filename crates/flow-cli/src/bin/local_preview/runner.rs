@@ -186,7 +186,7 @@ impl Error {
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run without checkpoints or assets",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control and built-in JSON on local SQLite or dedicated-socket PostgreSQL, and stock named JSON and trusted pickle on local SQLite",
+            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, built-in JSON and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
@@ -1991,7 +1991,7 @@ where
     let workers = match launch {
         Launch::Configured(mut placement) => {
             let (revision, incarnations) = if let Some(named) = &graph.named {
-                named.configure(store.sqlite_mut()?, graph, &tasks, &placement)?
+                named.configure(&mut store, graph, &tasks, &placement)?
             } else if let Some(objects) = &graph.objects {
                 let cut = placement
                     .expected

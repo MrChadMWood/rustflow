@@ -38,9 +38,10 @@ import sys
 from flow_sdk.local import LocalCommandError, LocalRunIncomplete, run, resume
 
 action, source, db, cas, policy, *yaml = sys.argv[1:]
+storage = {"postgres": True} if db == "--postgres" else {"db": db}
 try:
     report = {"run": run, "resume": resume}[action](
-        source, db, artifact_root=cas,
+        source, artifact_root=cas, **storage,
         placement=json.loads(Path(policy).read_bytes()),
         yaml=yaml[0] if yaml else None,
     )
@@ -508,9 +509,6 @@ def check_placed(root, flow, python, env, *, yaml, damage):
     impossible = policy | {"requires": {"a_left": ["secret"]}}
     execute("run", impossible, code=2)
     if not damage:
-        invoke("refuse configured PostgreSQL named graph",
-               [flow, "run", *authoring, "--postgres", "--artifact-root", cas,
-                "--placement", config], 2)
         authored = manifest if yaml else source
         original = authored.read_text(encoding="utf-8")
         slot = "output: left" if yaml else '"output": "left"'

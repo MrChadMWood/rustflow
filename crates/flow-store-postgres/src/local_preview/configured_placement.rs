@@ -3,11 +3,20 @@
 use super::*;
 use crate::ordinary_object::ObjectPlanPins;
 use flow_model::ordinary_object::ObjectPlan;
+#[cfg(target_os = "linux")]
+use flow_store::native_task::NamedSubmission;
 
 struct PlacedJson<'a, 'plan> {
     pins: ObjectPlanPins<'a, 'plan>,
     checked_cut: Option<&'a [TaskSnapshot]>,
     inputs: Option<&'a OrdinaryInputBindings>,
+}
+
+enum PlacedGraph<'a, 'plan> {
+    Scalar(Option<&'a InvocationId>),
+    Json(PlacedJson<'a, 'plan>),
+    #[cfg(target_os = "linux")]
+    Named(NamedSubmission<'a>),
 }
 
 impl PostgresTasks {
@@ -26,7 +35,13 @@ impl PostgresTasks {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        self.configure_preview(tasks, bindings, expected, snapshot, None, None)
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected,
+            snapshot,
+            PlacedGraph::Scalar(None),
+        )
     }
 
     /// Publish a scalar cohort for an exact authored checkpoint graph.
@@ -39,7 +54,13 @@ impl PostgresTasks {
         root: &InvocationId,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
         ordinary_deferral::validate_plan(tasks, &BTreeMap::new(), root)?;
-        self.configure_preview(tasks, bindings, expected, snapshot, None, Some(root))
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected,
+            snapshot,
+            PlacedGraph::Scalar(Some(root)),
+        )
     }
 
     /// Read the exact bound JSON plan and task cut for same-host CAS preflight.
@@ -54,7 +75,7 @@ impl PostgresTasks {
         let bindings = encode_bindings(tasks, bindings)?;
         self.inspect_preview(|tx| {
             let head = placement::read_head_state(tx)?;
-            check_route(tx, &head, Some(expected), true)?;
+            check_route(tx, &head, Some(expected), true, false)?;
             verify_replacement(tx, &self.deployment, tasks, &bindings, Some(&pins))
         })
     }
@@ -76,12 +97,32 @@ impl PostgresTasks {
             bindings,
             expected.map(|(revision, _)| revision),
             snapshot,
-            Some(PlacedJson {
+            PlacedGraph::Json(PlacedJson {
                 pins,
                 checked_cut: expected.map(|(_, cut)| cut),
                 inputs,
             }),
-            None,
+        )
+    }
+
+    /// Install or replace the policy of an exact stock named JSON graph.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn configure_local_named_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        named: NamedSubmission<'_>,
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        stock_named::validate_placed_submission(tasks, named)?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected,
+            snapshot,
+            PlacedGraph::Named(named),
         )
     }
 
@@ -91,10 +132,21 @@ impl PostgresTasks {
         bindings: &BTreeMap<String, TaskPlacement>,
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
-        objects: Option<PlacedJson<'_, '_>>,
-        checkpoint: Option<&InvocationId>,
+        graph: PlacedGraph<'_, '_>,
     ) -> Result<(i64, BTreeMap<String, String>), Error> {
-        if objects.is_none() {
+        let objects = match &graph {
+            PlacedGraph::Json(json) => Some(json),
+            _ => None,
+        };
+        let checkpoint = match graph {
+            PlacedGraph::Scalar(checkpoint) => checkpoint,
+            _ => None,
+        };
+        #[cfg(target_os = "linux")]
+        let named = matches!(graph, PlacedGraph::Named(_));
+        #[cfg(not(target_os = "linux"))]
+        let named = false;
+        if matches!(graph, PlacedGraph::Scalar(_)) {
             validate_preview_plan(tasks)?;
             let first = tasks[0].invocation;
             validate(
@@ -119,8 +171,11 @@ impl PostgresTasks {
 
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;
+            if named {
+                require_preview_socket(tx)?;
+            }
             let head = placement::lock_head_state(tx, true)?;
-            check_route(tx, &head, expected, objects.is_some())?;
+            check_route(tx, &head, expected, objects.is_some(), named)?;
             if expected.is_none() {
                 require_empty_invocations(tx)?;
             }
@@ -138,6 +193,12 @@ impl PostgresTasks {
             } else {
                 if ordinary_deferral::root(tx)?.as_ref() != checkpoint {
                     return Err(Rejection::Conflict.into());
+                }
+                #[cfg(target_os = "linux")]
+                if let PlacedGraph::Named((producer, contract, dependencies)) = &graph {
+                    stock_named::read_execution(tx, &self.deployment)?
+                        .ok_or(Rejection::Conflict)?
+                        .verify_expected(producer, contract, dependencies)?;
                 }
                 let current = verify_replacement(
                     tx,
@@ -172,22 +233,28 @@ impl PostgresTasks {
                 true,
             )?;
             if expected.is_none() {
-                if let Some(json) = objects {
-                    json.pins.insert(tx, &bindings)?;
-                    ordinary_inputs::pin(
-                        tx,
-                        &self.deployment,
-                        &tasks[0].invocation.id.revision,
-                        json.inputs,
-                    )?;
-                } else {
-                    insert_plan_with(tx, tasks, &bindings, |task| {
+                match &graph {
+                    PlacedGraph::Json(json) => {
+                        json.pins.insert(tx, &bindings)?;
+                        ordinary_inputs::pin(
+                            tx,
+                            &self.deployment,
+                            &tasks[0].invocation.id.revision,
+                            json.inputs,
+                        )?;
+                    }
+                    #[cfg(target_os = "linux")]
+                    PlacedGraph::Named(submission) => {
+                        stock_named::insert(tx, &self.deployment, *submission, Some(&bindings))?;
+                        snapshot_in(tx, &self.deployment)?;
+                    }
+                    PlacedGraph::Scalar(_) => insert_plan_with(tx, tasks, &bindings, |task| {
                         if checkpoint == Some(&task.invocation.id) {
                             placement::CompletionPin::PreviewDeferral(None)
                         } else {
                             placement::CompletionPin::PreviewRetry(task.retry)
                         }
-                    })?;
+                    })?,
                 }
             }
             Ok((revision, incarnations))
@@ -221,11 +288,13 @@ fn check_route(
     head: &placement::Head,
     expected: Option<i64>,
     objects: bool,
+    named: bool,
 ) -> Result<(), Error> {
     if head.revision != expected
         || head.installed_preview != expected.is_some()
         || rerun_target::read_link(tx)?.is_some()
         || ordinary_object::exists(tx)? != (expected.is_some() && objects)
+        || stock_named::present(tx)? != (expected.is_some() && named)
     {
         return Err(Rejection::Conflict.into());
     }

@@ -59,9 +59,10 @@ CREATE TABLE flow_native_v1.invocation (
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     named_only boolean NOT NULL DEFAULT false,
     named_returns bytea,
-    CONSTRAINT invocation_named_returns_v3 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
+    CONSTRAINT invocation_named_returns_v4 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
         octet_length(named_returns) BETWEEN 1 AND 32768 AND NOT retry_safe
-        AND placement IS NULL AND cardinality(predecessors) = 0 AND scope_count = 0
+        AND (placement IS NULL OR run = 'local-preview-v1')
+        AND cardinality(predecessors) = 0 AND scope_count = 0
         AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
         AND ordinary_retry_delay_ms IS NULL
         AND (run <> 'local-preview-v1' OR (
@@ -130,6 +131,34 @@ CREATE TRIGGER protect_invocation_loss_policy AFTER UPDATE ON flow_native_v1.inv
 FOR EACH ROW WHEN (OLD.retry_safe IS DISTINCT FROM NEW.retry_safe)
 EXECUTE FUNCTION flow_native_v1.protect_invocation_loss_policy();
 ALTER TABLE flow_native_v1.invocation ENABLE ALWAYS TRIGGER protect_invocation_loss_policy;
+
+CREATE FUNCTION flow_native_v1.protect_named_placement() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.named_only AND NEW.placement IS NOT NULL AND (
+            pg_catalog.inet_client_addr() IS NOT NULL
+            OR pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NULL
+            OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_head
+                           WHERE singleton AND installed_preview AND revision = 1)
+            OR EXISTS (SELECT 1 FROM flow_native_v1.invocation)
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'placed named root requires fresh local placement';
+        END IF;
+    ELSIF OLD.placement IS DISTINCT FROM NEW.placement AND (
+        OLD.named_only OR EXISTS (
+            SELECT 1 FROM flow_native_v1.invocation
+            WHERE run = OLD.run AND revision = OLD.revision AND named_only
+        )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'named placement is immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER protect_named_placement BEFORE INSERT OR UPDATE ON flow_native_v1.invocation
+FOR EACH ROW EXECUTE FUNCTION flow_native_v1.protect_named_placement();
+ALTER TABLE flow_native_v1.invocation ENABLE ALWAYS TRIGGER protect_named_placement;
 
 -- A committed attempt row is also the durable dispatch intent. Ending it
 -- preserves the dispatch identity and does not assert that external work stopped.

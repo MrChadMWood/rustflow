@@ -68,6 +68,14 @@ pub(super) trait PreviewStore: TaskCommands {
         contract: &NamedReturnContract,
         dependencies: &NamedDependencies<'_>,
     ) -> Result<Vec<TaskSnapshot>>;
+    fn configure_local_named_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        named: flow_store::native_task::NamedSubmission<'_>,
+    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn claim_stock_named_producer(
         &mut self,
         invocation: &Invocation,
@@ -196,6 +204,17 @@ macro_rules! impl_preview_store {
             }
             fn verify_stock_named_dependencies(&self, producer: &Invocation, contract: &NamedReturnContract, dependencies: &NamedDependencies<'_>) -> Result<Vec<TaskSnapshot>> {
                 <$store>::verify_stock_named_dependencies(self, producer, contract, dependencies).map_err(Into::into)
+            }
+            fn configure_local_named_placement(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: Option<i64>,
+                snapshot: &PolicySnapshot,
+                named: flow_store::native_task::NamedSubmission<'_>,
+            ) -> Result<(i64, BTreeMap<String, String>)> {
+                <$store>::configure_local_named_placement(self, tasks, bindings, expected, snapshot, named)
+                    .map_err(|_| Error::PlacementConflict)
             }
             fn claim_stock_named_producer(&mut self, invocation: &Invocation, contract: &NamedReturnContract, worker: &str, lease: u32) -> Result<Option<LocalNamedAttempt>> {
                 <$store>::claim_stock_named_producer(self, invocation, contract, worker, lease).map_err(Into::into)

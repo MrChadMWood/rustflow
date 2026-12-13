@@ -351,7 +351,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                     AND attname = 'installed_preview' AND NOT attisdropped)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname = 'invocation_named_returns_v3' AND contype = 'c' AND convalidated)
+                   AND conname = 'invocation_named_returns_v4' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.history_batch') IS NOT NULL
@@ -437,7 +437,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass($6) AND t.tgname = $1
           AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR ($1 <> 'protect_invocation_loss_policy'
+          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
@@ -451,7 +451,15 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
               THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
     )";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 7] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 8] = [
+        (
+            "protect_named_placement",
+            "flow_native_v1.protect_named_placement()",
+            23,
+            "CREATE TRIGGER protect_named_placement BEFORE INSERT OR UPDATE ON flow_native_v1.invocation FOR EACH ROW EXECUTE FUNCTION flow_native_v1.protect_named_placement()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.invocation",
+        ),
         (
             "protect_invocation_loss_policy",
             "flow_native_v1.protect_invocation_loss_policy()",

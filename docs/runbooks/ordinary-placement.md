@@ -39,11 +39,11 @@ The configuration chooses the local workers; do not combine it with `--workers`.
 Both local backends can also use these rules with a
 [Python built-in JSON object graph](local-preview.md#place-a-python-json-object-graph).
 Trusted pickle v1 handoff can also use placement on local SQLite.
-Local SQLite also supports placement on a fresh
+Local SQLite and dedicated Unix-socket PostgreSQL also support placement on a fresh
 [stock named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite)
 with two required JSON v1 slots and one or two scalar consumers. If two
-consumers are present, they select distinct slots. Mixed named codecs and
-configured named graphs on PostgreSQL are outside this route.
+consumers are present, they select distinct slots. Use a private local artifact
+root; mixed named codecs, shared workers, and versioned S3 are outside this route.
 
 - A route applies recursively to its group and names alternative slots. Tasks
   without a route may use any compatible slot. Conflicting inherited routes,
@@ -99,7 +99,7 @@ replacement before the consumer runs. `flow discover-placement` can show why
 the retained task has compatible offline capacity even when the placement
 file is unavailable.
 
-For a stock SQLite named JSON graph, give the producer and sibling an online
+For a stock local named JSON graph, give the producer and sibling an online
 route and the other consumer a compatible offline route. The producer can
 accept both slots and the online sibling can finish while the offline consumer
 remains pending at epoch zero. Use the exact source (and YAML, if used), the

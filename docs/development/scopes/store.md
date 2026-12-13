@@ -41,7 +41,8 @@ still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits, configured placement and shared storage are outside it.
 
-Stock Linux SQLite format 88 supports a fresh configured named JSON graph.
+Stock Linux SQLite format 88 and dedicated Unix-socket PostgreSQL support a
+fresh configured named JSON graph.
 Its policy, real worker incarnations, exact invocation placement bindings,
 named contract and sealed slot selections publish in one transaction. The
 named root accepts a placement binding only inside a fresh configured preview
@@ -50,7 +51,7 @@ against the accepted policy revision. Native named claims retain that revision
 and resolve the selected predecessor receipt through the same ordinary fence.
 Existing unconfigured named graphs still refuse generic activation and
 retrofitting; passive named recovery continues to accept only unconfigured
-history. Private named origins are outside the configured route.
+history. Private named origins and versioned S3 are outside the configured route.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
@@ -330,7 +331,12 @@ mandatory invocation trigger is `close_object_graph_shared_ordered_v1`: the
 existing statement-level `BEFORE INSERT` graph closure, with the same function
 and no `close_object_graph` trigger alias. The common format gate requires the
 enabled successor trigger with its exact firing definition and function body,
-as well as the named acceptance and shared cutoff schema checks. Predecessor
+as well as the named acceptance and shared cutoff schema checks. Configured
+stock named JSON uses the `invocation_named_returns_v4` marker and the verified
+`protect_named_placement` trigger. It can bind a named producer only under a
+fresh local preview policy from a Unix-socket connection and guards named
+placement pins against later edits. The existing named slot manifest and
+placement policy keep their respective encodings. Predecessor
 cuts require the old trigger name and reject the new schema; the combined cut
 rejects old, missing, disabled, or changed markers. This is not a migration or
 an in-place upgrade; do not provision predecessor binaries or credentials in

@@ -1643,13 +1643,13 @@ def _execution_request(
                 slot for entry in plan["tasks"] for slot in entry.get("input_slots", {}).values()
             ]
             if (
-                postgres or command not in ("run", "resume")
+                command not in ("run", "resume")
                 or artifact_root is None or max_attempts is not None
                 or not json_slots or len(slots) != len(set(slots))
             ):
                 raise ValueError(
-                    "configured named outputs require local SQLite, two JSON slots, "
-                    "distinct consumer slots, and an artifact root without max_attempts"
+                    "configured named outputs require local SQLite or dedicated-socket PostgreSQL, "
+                    "two JSON slots, distinct consumer slots, and an artifact root without max_attempts"
                 )
         elif object_postgres or linked_named:
             if not json_slots:
@@ -2453,7 +2453,7 @@ def _report(
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
                 configured_named = "placement_revision" in fields
-                if (named or (configured_named and json_objects_only) or not 2 <= len(tasks) <= 3
+                if (named or not 2 <= len(tasks) <= 3
                         or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)):
@@ -2528,7 +2528,7 @@ def run(
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
     or local Unix-socket PostgreSQL, or trusted pickle v1 on SQLite, without
-    max_attempts. Local SQLite placement also accepts a stock named JSON
+    max_attempts. Both local placement routes also accept a stock named JSON
     producer with one or two scalar consumers selecting distinct slots.
     Configured single-output objects
     permits classified retries: SQLite supports bounded fixed or exponential

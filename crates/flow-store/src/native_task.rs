@@ -69,7 +69,9 @@ pub use local_named_attempt::{
 mod local_named_input;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use local_named_input::{LocalNamedConsumer, LocalNamedInput, LocalNamedOriginConsumer};
+pub use local_named_input::{
+    LocalNamedConsumer, LocalNamedInput, LocalNamedOriginConsumer, NamedSubmission,
+};
 #[cfg(target_os = "linux")]
 pub mod capture_event_time;
 mod checkpoint;

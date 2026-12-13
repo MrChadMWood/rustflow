@@ -227,6 +227,15 @@ affected branch settles as `input_read` before its body runs, and the other
 branch can finish with its own verified slot. An exact resume keeps all settled
 receipts, including an `input_read` failure.
 
+On a fresh dedicated Unix-socket database, the same JSON shape also supports
+[configured placement](ordinary-placement.md#retain-work-for-offline-profiles).
+An offline consumer can stay pending while the producer and online sibling
+finish. Resume with the original source and artifact root and the exact
+accepted placement revision. The admitted consumer verifies just its selected
+slot. Placed named runs support stopped `inspect` and `discover-placement`;
+the artifact repair, linked rerun, ancestry, and passive copy paths below
+remain for unconfigured runs.
+
 `inspect` needs only PostgreSQL and reports the retained references and codecs.
 Use `flow catalog ordinary-upstream --postgres CONSUMER ATTEMPT` for the
 successful consumer's supplied argument, exact slot and original producer
