@@ -109,9 +109,7 @@ def check_passive_linked_consumer(root, flow, authoring, target, cas, selected, 
     marker = "sha256:" + hashlib.sha256(wrong_plan).hexdigest()
     drop_outcome = "DELETE FROM outcome_outbox; DELETE FROM accepted; "
     faults = {
-        "crossed": f"""DROP TRIGGER preview_linked_object_no_update;
-                       UPDATE preview_rerun_link SET plan = x'{wrong_plan.hex()}';
-                       UPDATE deployment SET preview_rerun_digest = '{marker}';""",
+        "crossed": f"UPDATE deployment SET preview_rerun_digest = '{marker}'",
         "bundle": "UPDATE accepted SET bundle = x'00'",
         "pending": drop_outcome + "DELETE FROM attempt; UPDATE invocation SET state = 'ready', epoch = 0",
         "held": drop_outcome + "UPDATE attempt SET state = 'held'; UPDATE invocation SET state = 'held'",
@@ -121,6 +119,11 @@ def check_passive_linked_consumer(root, flow, authoring, target, cas, selected, 
         with (closing(sqlite3.connect(copy.as_uri() + "?mode=ro", uri=True)) as reader,
               closing(sqlite3.connect(damaged)) as writer):
             reader.backup(writer)
+            if fault == "crossed":
+                # Corrupt only the same-sized proof bytes in a throwaway
+                # copy. Preserve the schema and its immutable-link trigger.
+                with writer.blobopen("preview_rerun_link", "plan", 1) as plan:
+                    plan.write(wrong_plan)
             writer.executescript(sql)
         damaged.chmod(0o600)
         damaged_before = history(damaged)
