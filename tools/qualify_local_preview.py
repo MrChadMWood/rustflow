@@ -1028,12 +1028,18 @@ class Gate:
                     mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
                     ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
                     self.command((*ordered, "--two-ordered-consumers", engine), log)
-                    self.command((*ordered, "--two-ordered-held-passive", flow), log)
                     independent = lane / "independent-destinations"
                     self.command((*ordered, "--two-ordered-consumers-static", flow, independent), log)
                     self.command(
                         (browser, "-B", catalog / "independent_delivery_browser_test.py",
                          independent / "catalog"),
+                        log,
+                    )
+                    restored = lane / "independent-destinations-restored"
+                    self.command((*ordered, "--two-ordered-held-passive-static", flow, restored), log)
+                    self.command(
+                        (browser, "-B", catalog / "independent_delivery_browser_test.py",
+                         "--inactive-copy", restored / "catalog"),
                         log,
                     )
                     for mode in ("--ordered-daily-policy", "--ordered-sensor-race"):
