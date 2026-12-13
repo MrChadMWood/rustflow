@@ -155,7 +155,7 @@ def check_refusal(journey, graph):
     }
 
 
-def verify_retained(rows, report, expected):
+def verify_retained(rows, report, expected, *, across_resumes=False):
     count = len(expected)
     tables = [rows[name] for name in ("acceptances", "attempts", "invocations")]
     require(all(len(table) == count and {r["task"] for r in table} == expected.keys()
@@ -180,7 +180,8 @@ def verify_retained(rows, report, expected):
                 f"{task}: wrong first-attempt durable acceptance")
     workers = {(a["logical_id"], a["worker"]) for a in tables[1]}
     require({slot for slot, _ in workers} <= {f"local-worker-{i}" for i in range(1, WORKERS + 1)}
-            and len({slot for slot, _ in workers}) == len(workers) == len({w for _, w in workers}),
+            and len(workers) == len({w for _, w in workers})
+            and (across_resumes or len({slot for slot, _ in workers}) == len(workers)),
             "accepted workers must match the configured slots")
 
 

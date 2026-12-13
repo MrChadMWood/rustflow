@@ -250,7 +250,7 @@ def make_dag(graph, *, trace=False):
     return ("\n".join(source) + "\n").encode(), expected
 
 
-def command(python, args, cwd, env, timeout, label):
+def command(python, args, cwd, env, timeout, label, *, code=0):
     start = perf_counter_ns()
     with subprocess.Popen([python, *args], cwd=cwd, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:
@@ -267,7 +267,7 @@ def command(python, args, cwd, env, timeout, label):
             proc.communicate()
             raise
     elapsed = perf_counter_ns() - start
-    require(proc.returncode == 0, f"{label} exited {proc.returncode}; no usable sample")
+    require(proc.returncode == code, f"{label} exited {proc.returncode} (expected {code}); no usable sample")
     return out, elapsed
 
 
@@ -368,7 +368,7 @@ def verify_retained_producer(stopped, final, original, receipts):
             "resume changed the original producer artifact or codec")
 
 
-def trace_assignments(db, report, receipts, workers):
+def trace_assignments(db, report, receipts, workers, *, across_resumes=False):
     # This opt-in query complements, rather than changes, the native receipt oracle.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1)) as con:
         con.row_factory = sqlite3.Row
@@ -389,7 +389,8 @@ def trace_assignments(db, report, receipts, workers):
         receipt = receipts[name]
         require(all(a[key] == receipt[key] for key in ("run", "revision", "task", "epoch"))
                 and a["attempt_id"] and worker == report["tasks"][name]["worker"]
-                and slot in slots and incarnations.setdefault(slot, worker) == worker,
+                and slot in slots
+                and (across_resumes or incarnations.setdefault(slot, worker) == worker),
                 f"{name}: trace worker assignment does not match accepted receipt and configured slots")
         assignments[name] = {"attempt_id": a["attempt_id"], "worker_slot": slot,
                              "worker_incarnation": worker, "receipt": receipt}

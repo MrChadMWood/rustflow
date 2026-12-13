@@ -294,67 +294,46 @@ applies to both commands. These are same-host observations with private
 local CAS, not independent-worker, shared-storage, crash-durability, or tail
 qualification.
 
-### Exact clean stop boundary on this wheel
+### Exact clean stop on both local stores
 
-The layered **single-output** graph supports `--max-attempts 1` on SQLite.
-Dedicated PostgreSQL refuses that option before native writes for this graph;
-ordinary fresh completion and completed resume are the paired layered subset.
-The comparable **partial** stop/resume subset on both stores is an unconfigured
-named graph with one producer, two JSON slots and one scalar consumer (the
-supported named shape allows up to two scalar consumers). Use one worker for
-the initial bounded run. The installed oracles below verify the pending
-frontier, original producer receipt and object reference, no producer repeat,
-successful consumption, and passive inspection. They also exercise exact slot
-repair and drift refusal in the named fixture. Keep these checks outside the
-layered timing batch.
+With a wheel that includes the [unconfigured PostgreSQL attempt
+bound](../docs/runbooks/postgres-preview.md#stop-and-resume-an-ordinary-json-graph),
+use the same command with that wheel's exact digest, commit and SQLite format,
+and add `--exact-resume` alongside `--smoke`. Keep `--json-width 4` for the
+12-task graph. This uses the same payloads with exclusive body-marker files as
+a check against body repetition. A bounded CLI `run` leaves one accepted
+producer and 11 never-dispatched tasks. A bounded Python SDK `resume` accepts
+exactly one more root. Unbounded CLI `resume` then finishes the graph.
+The fixture checks both frontiers, the original incarnation and receipts,
+logical outputs, completed resume, and source-free inspection with the CAS
+moved aside. Before the first resume it verifies that a changed source or
+missing CAS root refuses without changing the receipt or dispatching
+pending tasks. This is a correctness smoke only.
 
-```sh
-python3.14 -B - "$scratch" "$art"/*.whl >"$scratch/continuation.log" 2>&1 <<'PY'
-import shutil
-import subprocess
-import sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
+The original `f6ffb4bb` wheel supports the layered cut on SQLite only and
+refuses the PostgreSQL layered cut before SQL or CAS mutation. The original
+named two-slot stop and resume remains a separate supported shape on both
+stores.
 
-sys.path[:0] = ["tools", "tests/installed"]
-from ordinary_named_outputs import check as sqlite_named, native
-from ordinary_postgres_named_json import NamedCase, check_exact_resume
-from ordinary_scalar_measurement import IMAGE_ID, fixed_workload, fixture_settings, new_database
-from postgres_preview import Journey
+The exact `64176d0690a0601daa585c379257e97a3a6c63b4` CPython 3.14.7 wheel
+(SHA-256 `222ad7387b2071012d22c54b00031f3ca78413cfe6ace8a8e807aa0bf736de12`)
+passed this smoke with SQLite format 88 and dedicated PostgreSQL 16.4 on
+the same Btrfs filesystem. Each store progressed from one to two to twelve
+epoch-one acceptances with the same deployment incarnation and unchanged
+earlier receipts. Both stores ended with the same eight object digests.
+The body-marker DAG SHA-256 was
+`c1ce88623ce9a1ce2113cb368dcbff3ca9971db361dac69459717996936e678e`.
+On that wheel the focused installed controls also passed named stop/resume,
+unconfigured PostgreSQL runner-loss holds and CAS drift refusal, and
+configured PostgreSQL retry eligibility, exhaustion and loss.
+No timed batch was collected. Raw evidence:
 
-scratch, wheel = map(Path, sys.argv[1:])
-with TemporaryDirectory(prefix="resume-", dir=scratch) as directory:
-    root = Path(directory)
-    journey = Journey(root, Path(shutil.which("docker")).resolve())
-    journey.install(wheel)
-    with (scratch / "sqlite-layered-resume.json").open("w") as log:
-        subprocess.run([
-            sys.executable, "-B", "tools/ordinary_object_workload.py", "--wheel", wheel,
-            "--venv", root / "venv", "--temp-parent", scratch, "--depth", "2", "--width", "4",
-            "--fan-in", "4", "--payload-min", "4096", "--payload-max", "16384",
-            "--sleep-min-ms", "5", "--sleep-max-ms", "5", "--warm-runs", "0", "--exact-resume",
-        ], stdout=log, check=True)
-    print("PASS layered SQLite: --max-attempts 1 and exact resume", flush=True)
-    sqlite_named(root / "named-sqlite", journey.flow, journey.flow.with_name("python"), journey.env, "ok")
-    print("PASS named JSON SQLite; retained rows:", native(root / "named-sqlite/run.sqlite"), flush=True)
-    with journey.server(IMAGE_ID, persistent=True, expected_major=16) as version:
-        fixture_settings(journey, IMAGE_ID, version)
-        db = new_database(journey, "layered")
-        dag, cas = root / "dag.py", root / "cas"
-        dag.write_bytes(fixed_workload(5, True, 4)[0])
-        cas.mkdir(mode=0o700)
-        before = journey.snapshot(db)
-        assert not journey.command(
-            "refuse layered PostgreSQL stop",
-            [journey.flow, "run", dag, "--postgres", "--artifact-root", cas, "--max-attempts", "1"],
-            env=journey.flow_env(db), code=2, error="without retries or --max-attempts",
-        ) and journey.snapshot(db) == before and not list(cas.iterdir())
-        print("PASS layered PostgreSQL refused --max-attempts 1 before SQL or CAS mutation", flush=True)
-        case = NamedCase(journey, "named_pg")
-        check_exact_resume(case)
-        print("PASS named JSON PostgreSQL; retained rows:", case.receipts(), flush=True)
-PY
-```
+| Log under `/tmp/opencode/r32-json-resume.cOHLkS` | SHA-256 |
+| --- | --- |
+| `manifest.log` | `0a9d7f2d083713e24510c34c0dea2fbf743cf76ae569df395db7f994bafbebf9` |
+| `paired-final.json` | `b79a922a1c46eedbd7982e9f77b2e51df3c8b72b6b457c1014e0982c07bdfc17` |
+| `paired-final.log` | `698971be91d943eb0b26fb7c10adbe59081eeabc5f6b202f94ba9f7d4bd181ce` |
+| `regressions.log` | `d8f9b81f0c31ea807734755e9bc1b129ab506f8c4551ec1faa584962a629d9c6` |
 
 ### Recorded correctness smoke
 

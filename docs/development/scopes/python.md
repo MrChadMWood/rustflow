@@ -127,10 +127,9 @@ the original database, complete source, and CAS. It checks the retained plan and
 required accepted inputs before registering a worker, then dispatches only
 never-dispatched work. Held or unresolved attempts are not repeated. Both CLI
 and SDK inspection read the retained codec and reference without source, worker
-processes, or CAS bytes. PostgreSQL object execution does not admit retries,
-deadlines, asset or extended routes, pickle/custom
-decoding, rerun, linked resume, or database restore. It does not launch a shared
-provider or authorize cross-host access.
+processes, or CAS bytes. This unconfigured PostgreSQL route does not admit
+retries, deadlines, assets, pickle or custom codecs. It does not launch a
+shared provider or authorize cross-host access.
 
 For unconfigured local JSON `run` and `resume`, `--workers 1 --max-attempts 1`
 uses the existing per-command attempt budget. After the attempt completes, the

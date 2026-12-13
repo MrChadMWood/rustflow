@@ -27,6 +27,19 @@ PAIRS = 5
 BODY_MS = (5, 150)
 TIMEOUT = 30
 EXPECTED = {"source": False, "compute": 42, "sink": None}
+SDK_RESUME_ONE = """\
+import json
+import sys
+from flow_sdk.local import LocalRunIncomplete, resume
+
+source, cas, db = sys.argv[1:]
+try:
+    resume(source, db or None, postgres=not db, artifact_root=cas, max_attempts=1)
+except LocalRunIncomplete as exc:
+    print(json.dumps(exc.report))
+    raise SystemExit(exc.returncode)
+raise AssertionError("bounded resume should leave pending tasks")
+"""
 DAG = """\
 import time
 from flow_sdk.local import task
@@ -64,19 +77,21 @@ def check_report(report):
                 f"{task}: wrong scalar result")
 
 
-def sqlite_evidence(db, report, sqlite_format, expected, workers):
+def sqlite_evidence(db, report, sqlite_format, expected, workers, *, across_resumes=False):
     summary, receipts = receipt_oracle(db, expected)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         marker, = connection.execute("PRAGMA user_version").fetchone()
         page_size, = connection.execute("PRAGMA page_size").fetchone()
+        deployment, = connection.execute("SELECT incarnation FROM deployment").fetchone()
     require(marker == sqlite_format, "unexpected native SQLite format")
     return {
-        **summary, "user_version": marker, "page_size": page_size,
-        "assignments": trace_assignments(db, report, receipts, workers=workers),
+        **summary, "user_version": marker, "page_size": page_size, "deployment": deployment,
+        "assignments": trace_assignments(db, report, receipts, workers=workers,
+                                         across_resumes=across_resumes),
     }
 
 
-def postgres_evidence(journey, db, report, expected, workers):
+def postgres_evidence(journey, db, report, expected, workers, *, across_resumes=False):
     evidence = db_json(journey, db, f"""
         SELECT json_build_object(
             'logged_relations', (
@@ -90,7 +105,13 @@ def postgres_evidence(journey, db, report, expected, workers):
     """)
     require(evidence["logged_relations"], "native PostgreSQL relations must be persistent and WAL-logged")
     retained = evidence["retained"]
-    verify_retained(retained, report, expected)
+    pending = [row for row in retained["invocations"] if row["task"] not in expected]
+    require({row["task"] for row in pending} == report["tasks"].keys() - expected.keys()
+            and all(row["epoch"] == 0 and row["state"] == "ready" for row in pending),
+            "pending PostgreSQL tasks must still be at epoch zero")
+    verify_retained({
+        **retained, "invocations": [r for r in retained["invocations"] if r["task"] in expected],
+    }, report, expected, across_resumes=across_resumes)
     slots = {f"local-worker-{number}" for number in range(1, workers + 1)}
     require({row["logical_id"] for row in retained["attempts"]} <= slots,
             "accepted PostgreSQL attempts used an unconfigured worker slot")
@@ -120,8 +141,32 @@ def phase_breakdown(trace):
     }
 
 
+def verify_frontier(report, cas, graph, expected, count):
+    successes = {name: row for name, row in report["tasks"].items() if row["status"] == "succeeded"}
+    require(report["tasks"].keys() == expected.keys() and len(successes) == count
+            and all(not graph[name]["parents"] for name in successes)
+            and all(row == {"status": "pending"} for name, row in report["tasks"].items()
+                    if name not in successes), "bounded command did not accept exactly one more root")
+    selected = {name: expected[name] for name in successes}
+    artifacts = verify_report({**report, "tasks": successes}, cas, graph, selected)
+    return selected, artifacts
+
+
+def preserve_frontier(backend, before, after):
+    if backend == "sqlite":
+        require(after["deployment"] == before["deployment"]
+                and all(after["assignments"].get(task) == assignment
+                        for task, assignment in before["assignments"].items()),
+                "resume changed the retained SQLite deployment, attempts or receipts")
+    else:
+        before, after = before["retained"], after["retained"]
+        require(before["deployment"] == after["deployment"]
+                and all(row in after[key] for key in ("attempts", "acceptances") for row in before[key]),
+                "resume changed the retained PostgreSQL deployment, attempts or receipts")
+
+
 def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, workers, *,
-           trace_task_bodies=False, measure_postgres_wal=False):
+           trace_task_bodies=False, measure_postgres_wal=False, exact_resume=False):
     source, graph, expected = workload
     setup_started = perf_counter_ns()
     cwd = journey.root / f"sample-{index:02d}"
@@ -140,19 +185,72 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     if graph is not None:
         cas = cwd / "cas"
         cas.mkdir(mode=0o700)
-    if trace_task_bodies:
+    if trace_task_bodies or exact_resume:
         trace_dir = cwd / TRACE_DIR
         trace_dir.mkdir(mode=0o700)
     setup_ns = perf_counter_ns() - setup_started
     args = (dag, *storage, "--workers", str(workers))
     if cas is not None:
         args += ("--artifact-root", cas)
+
+    def retained(report, outcomes):
+        if backend == "postgres":
+            return postgres_evidence(journey, db, report, outcomes, workers, across_resumes=exact_resume)
+        return sqlite_evidence(db, report, sqlite_format, outcomes, workers, across_resumes=exact_resume)
+
+    if exact_resume:
+        raw, initial_ns = command(journey.flow, ("run", *args, "--max-attempts", "1"),
+                                  cwd, env, TIMEOUT, f"{backend} bounded run", code=1)
+        stopped = json.loads(raw)
+        selected, initial_objects = verify_frontier(stopped, cas, graph, expected, 1)
+        require({p.name for p in trace_dir.iterdir()} == selected.keys(),
+                "unexpected task body at the first cut")
+        original = retained(stopped, selected)
+        require(json.loads(journey.command(
+            "inspect pending frontier", [journey.flow, "inspect", *storage], cwd=cwd, env=env,
+        )) == stopped, "inspection did not reopen the exact pending frontier")
+        producer, = selected
+        edited = cwd / "changed.py"
+        edited.write_bytes(source + b"\n# different exact source\n")
+
+        def refuse(candidate, error):
+            require(not journey.command(
+                "refuse mismatched resume", [journey.flow, "resume", candidate, *args[1:]],
+                cwd=cwd, env=env, code=2, error=error,
+            ) and retained(stopped, selected) == original,
+                "resume refusal changed native receipt evidence")
+
+        refuse(edited, "resume plan does not match")
+        backup = cas.rename(cwd / "offline-input-cas")
+        try:
+            refuse(dag, "verified bytes")
+        finally:
+            backup.rename(cas)
+        edited.unlink()
+        sdk_args = ("-I", "-B", "-c", SDK_RESUME_ONE, dag, cas, db if backend == "sqlite" else "")
+        raw, sdk_resume_ns = command(journey.flow.with_name("python"), sdk_args,
+                                     cwd, env, TIMEOUT, f"{backend} bounded SDK resume", code=1)
+        second = json.loads(raw)
+        selected, second_objects = verify_frontier(second, cas, graph, expected, 2)
+        require({p.name for p in trace_dir.iterdir()} == selected.keys(),
+                "unexpected task body at the second cut")
+        second_cut = retained(second, selected)
+        preserve_frontier(backend, original, second_cut)
+        require(second["tasks"][producer] == stopped["tasks"][producer],
+                "bounded resume changed the accepted producer report")
+        frontier = {
+            "initial_ns": initial_ns, "sdk_resume_ns": sdk_resume_ns,
+            "initial": {"report": stopped, "native": original, "objects": initial_objects},
+            "second": {"report": second, "native": second_cut, "objects": second_objects},
+            "refused": ["changed exact source", "missing CAS root"],
+        }
     measure_wal = measure_postgres_wal and backend == "postgres"
     if measure_wal:
         before_run_wal = postgres_wal_position(journey, db)
     if trace_task_bodies:
         before_run = monotonic_ns()
-    raw, run_ns = command(journey.flow, ("run", *args), cwd, env, TIMEOUT, f"{backend} run")
+    verb = "resume" if exact_resume else "run"
+    raw, run_ns = command(journey.flow, (verb, *args), cwd, env, TIMEOUT, f"{backend} {verb}")
     if trace_task_bodies:
         after_run = monotonic_ns()
     if measure_wal:
@@ -163,12 +261,13 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     else:
         artifacts = verify_report(report, cas, graph, expected)
 
-    def retained():
-        if backend == "postgres":
-            return postgres_evidence(journey, db, report, expected, workers)
-        return sqlite_evidence(db, report, sqlite_format, expected, workers)
-
-    before_resume = retained()
+    before_resume = retained(report, expected)
+    if exact_resume:
+        preserve_frontier(backend, second_cut, before_resume)
+        require(all(report["tasks"][name] == second["tasks"][name] for name in selected),
+                "finishing resume changed an accepted root report")
+        require({p.name for p in trace_dir.iterdir()} == expected.keys(),
+                "missing or extra task body after resume")
     trace = {}
     if trace_task_bodies:
         if backend == "sqlite":
@@ -195,7 +294,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     if measure_wal:
         after_resume_wal = postgres_wal_position(journey, db)
     require(json.loads(raw) == report, "exact completed resume changed the report")
-    require(retained() == before_resume, "completed resume changed an attempt or receipt")
+    require(retained(report, expected) == before_resume, "completed resume changed an attempt or receipt")
     dag.unlink()
     if cas is not None:
         hidden_cas = cas.rename(cwd / "offline-cas")
@@ -204,7 +303,7 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     raw, inspect_ns = command(journey.flow, ("inspect", *storage), cwd, env, TIMEOUT, f"{backend} inspect")
     if measure_wal:
         after_inspect_wal = postgres_wal_position(journey, db)
-    require(json.loads(raw) == report and retained() == before_resume,
+    require(json.loads(raw) == report and retained(report, expected) == before_resume,
             "source-free inspection changed the report, attempts or receipts")
     if cas is not None:
         require(not cas.exists() and verify_report(report, hidden_cas, graph, expected) == artifacts,
@@ -221,10 +320,15 @@ def sample(journey, index, pair, backend, body_ms, workload, sqlite_format, work
     return {
         "index": index, "pair": pair, "backend": backend, "body_ms_per_task": body_ms,
         "configured_workers": workers,
-        "workers_with_acceptances": len({task["worker"] for task in report["tasks"].values()}),
-        "setup_ns": setup_ns, "fresh_run_ns": run_ns, "completed_resume_ns": resume_ns,
-        "source_free_inspect_ns": inspect_ns, "fresh_completions": len(expected),
-        "fresh_completions_per_second": len(expected) * 1e9 / run_ns,
+        "setup_ns": setup_ns, "completed_resume_ns": resume_ns, "source_free_inspect_ns": inspect_ns,
+        **({
+            "finishing_resume_ns": run_ns, "frontier": frontier,
+            "accepting_incarnations_across_commands": len({row["worker"] for row in report["tasks"].values()}),
+        } if exact_resume else {
+            "fresh_run_ns": run_ns, "fresh_completions": len(expected),
+            "fresh_completions_per_second": len(expected) * 1e9 / run_ns,
+            "workers_with_acceptances": len({row["worker"] for row in report["tasks"].values()}),
+        }),
         "report": report, "retained": before_resume, **trace, **wal_intervals,
     }
 
@@ -318,7 +422,7 @@ def fixed_workload(body_ms, json_objects, width=1, *, trace_task_bodies=False):
 
 def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_objects=False,
             compare_worker_counts=False, trace_task_bodies=False, json_width=None,
-            measure_postgres_wal=False, smoke=False):
+            measure_postgres_wal=False, smoke=False, exact_resume=False):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
@@ -341,10 +445,12 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             "JSON width requires --json-objects and 1–16 tasks per layer")
     worker_counts = (1, 2) if compare_worker_counts else (1,)
     width = json_width if json_width is not None else (2 if compare_worker_counts else 1)
+    require(not exact_resume or smoke and width >= 2 and not trace_task_bodies and not measure_postgres_wal,
+            "--exact-resume requires --smoke with JSON width at least 2 and no timing instrumentation")
     pairs = 1 if smoke else PAIRS
     body_durations = BODY_MS[:1] if smoke else BODY_MS
     workloads = {
-        ms: fixed_workload(ms, json_objects, width, trace_task_bodies=trace_task_bodies)
+        ms: fixed_workload(ms, json_objects, width, trace_task_bodies=trace_task_bodies or exact_resume)
         for ms in body_durations
     }
     samples = []
@@ -385,7 +491,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
                                 journey, len(samples) + 1, pair + 1, backend, duration,
                                 workloads[duration], sqlite_format, workers,
                                 trace_task_bodies=trace_task_bodies,
-                                measure_postgres_wal=measure_postgres_wal,
+                                 measure_postgres_wal=measure_postgres_wal, exact_resume=exact_resume,
                             ))
             loads["after_samples"] = os.getloadavg()
     require(file_sha(wheel) == wheel_digest, "wheel changed during collection")
@@ -421,6 +527,7 @@ def collect(wheel, parent, *, wheel_sha256, source_commit, sqlite_format, json_o
             "kind": "json_objects" if json_objects else "scalar",
             "trace_task_bodies": trace_task_bodies,
             "measure_postgres_wal": measure_postgres_wal,
+            "exact_resume": exact_resume,
             **({"worker_counts": worker_counts} if compare_worker_counts else {"workers": 1}),
             "pairs_per_duration": pairs, "body_ms_per_task": body_durations,
             "sqlite_format": sqlite_format,
@@ -449,6 +556,8 @@ def main():
                         help="override the default width of the three-layer JSON DAG (1–16)")
     parser.add_argument("--smoke", action="store_true",
                         help="with --json-objects, check one paired 5 ms sample without timing summaries")
+    parser.add_argument("--exact-resume", action="store_true",
+                        help="with --smoke and JSON width at least 2, check two one-attempt cuts")
     parser.add_argument("--trace-task-bodies", action="store_true",
                         help="with --json-objects, measure wall time around validated task body spans")
     parser.add_argument("--measure-postgres-wal", action="store_true",
@@ -461,7 +570,7 @@ def main():
             sqlite_format=args.sqlite_format, json_objects=args.json_objects, smoke=args.smoke,
             compare_worker_counts=args.compare_worker_counts,
             trace_task_bodies=args.trace_task_bodies, json_width=args.json_width,
-            measure_postgres_wal=args.measure_postgres_wal,
+            measure_postgres_wal=args.measure_postgres_wal, exact_resume=args.exact_resume,
         )
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar measurement: {error}\n")
