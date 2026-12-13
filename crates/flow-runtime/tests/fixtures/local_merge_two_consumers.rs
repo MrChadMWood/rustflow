@@ -1,5 +1,10 @@
 //! Two owner-provisioned targets with independent progress on one scheduled source.
 use super::*;
+use flow_model::native_task::Rejection;
+use flow_store::native_task::{
+    CommandError, OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCaptureWake,
+    OrderedSensorDecision,
+};
 
 struct Consumer<'a> {
     request: CaptureSelectionRequest<'a>,
@@ -33,6 +38,15 @@ fn remove_confirmation(db: &Connection, receipt: &Receipt) {
 }
 
 impl Consumer<'_> {
+    fn invocation(&self, member: usize) -> InvocationId {
+        let binding = &self.dispatch[member]["binding"];
+        InvocationId {
+            run: binding["run"].as_str().unwrap().into(),
+            revision: binding["revision"].as_str().unwrap().into(),
+            task: binding["task"].as_str().unwrap().into(),
+        }
+    }
+
     fn wake(&self, member: usize, revision: i64, cut: i64) -> Value {
         json!({
             "dispatch": self.dispatch[member], "expected_revision": revision, "source_cut": cut,
@@ -91,6 +105,52 @@ impl Consumer<'_> {
             })
             .collect()
     }
+}
+
+fn native_initial_wake(
+    native: &Path,
+    consumer: &Consumer<'_>,
+    trigger: &str,
+    required_pass: Option<&OrderedCapturePass>,
+) -> Result<Option<OrderedSensorDecision>, CommandError> {
+    let mut store = SqliteTaskStore::open(native).unwrap();
+    let namespace = &store.deployment().namespace;
+    let mut id = consumer.invocation(0);
+    id.run = ordered_sensor_run_id(
+        namespace,
+        trigger,
+        &consumer.scope,
+        &consumer.intent[0].inputs()[0],
+    )
+    .unwrap();
+    let exact = ExactCaptureRequest::parse_retained(
+        consumer.dispatch[0]["exact_selection"].as_str().unwrap(),
+    )
+    .unwrap();
+    let writes = WriteSet::new(
+        StableKey::new(namespace).unwrap(),
+        &[WriteScope::Resource(
+            StableKey::new(consumer.request.target).unwrap(),
+        )],
+    )
+    .unwrap();
+    store.wake_ordered_capture_sensor(
+        &OrderedCaptureWake {
+            trigger,
+            expected_revision: 0,
+            source_cut: 3,
+            daily: None,
+            required_pass,
+        },
+        OrderedCaptureLoad {
+            id: &id,
+            definition: &blob_digest(b"native refusal probe"),
+            scope: &consumer.scope,
+            exact: &exact,
+            boundary: OrderedCaptureBoundary::Initial,
+            writes: &writes,
+        },
+    )
 }
 
 pub(crate) fn check(engine: &Path) {
@@ -154,6 +214,58 @@ pub(crate) fn check(engine: &Path) {
         [p1.capture.revision(), p3.capture.revision()],
         [Some(1), Some(3)]
     );
+    let checked_route = std::env::var_os("RUSTFLOW_TEST_TWO_ORDERED_PASS_SENSORS").is_some();
+    let initial = InitialBoundary {
+        revision: 1,
+        commit: &p1.commit,
+    };
+    let checked = checked_route.then(|| {
+        let absent = OrderedCapturePass {
+            slot: CheckSlot {
+                contract: format!("contract:{}", blob_digest(b"missing evaluator")),
+                subject_commit: p1.commit.clone(),
+                subject: p1.materializations[0].check_subject(),
+            },
+            evaluation_commit: ordered_restore::CheckedLanding::EVALUATION.into(),
+        };
+        assert!(absent.is_valid());
+        let mut unbound = SqliteTaskStore::open(&native).unwrap();
+        for (consumer, target) in [("merge-a", "warehouse-a"), ("merge-b", "warehouse-b")] {
+            let scope =
+                ConsumptionScope::new(namespace, consumer, target, "warehouse-v1", NonZeroU64::MIN)
+                    .unwrap();
+            assert!(
+                unbound
+                    .bind_ordered_capture_scope_with_pass(
+                        &deployment,
+                        &scope,
+                        STREAM,
+                        &policy,
+                        initial,
+                        &absent,
+                    )
+                    .is_err()
+            );
+        }
+        drop(unbound);
+        ordered_restore::CheckedLanding::accept(
+            engine,
+            &native,
+            &cas,
+            &p1.materializations[0],
+            Some(ORIGINAL_ROWS),
+        )
+    });
+    let required_pass = checked.as_ref().map(|_| {
+        let evaluation = store
+            .read_scheduled_capture_local_text_check()
+            .unwrap()
+            .unwrap();
+        OrderedCapturePass {
+            slot: evaluation.contract.check_slots()[0].clone(),
+            evaluation_commit: ordered_restore::CheckedLanding::EVALUATION.into(),
+        }
+    });
     let operations = [p1, p3].map(|batch| {
         json!({
             "invocation": {"run":"", "revision":"cut-3", "task":"merge"},
@@ -193,7 +305,7 @@ pub(crate) fn check(engine: &Path) {
         assign_role(&endpoint, READER);
         fs::set_permissions(&endpoint, fs::Permissions::from_mode(0o2710)).unwrap();
         let socket = endpoint.join("original.sock");
-        let cfg = json!({
+        let mut cfg = json!({
             "version":1, "authority_dir":root.0, "native_db":native, "artifact_root":cas,
             "namespace":namespace, "incarnation":deployment.incarnation, "group":GROUP,
             "roles":{"operator_uid":OPERATOR, "receipt_uid":READER, "receipt_socket":socket},
@@ -204,9 +316,28 @@ pub(crate) fn check(engine: &Path) {
                 "cut":request.cut, "limit":request.limit, "readers":readers,
             },
         });
+        if let Some(pass) = &required_pass {
+            cfg["required_pass"] = json!(pass);
+        }
         let report = json_reply(invoke("provision-pair", &cfg, 0));
         assert_eq!(report["status"], "provisioned");
         assert_eq!(json_reply(invoke("resolve-pair", &cfg, 0)), report);
+        if let Some(pass) = &required_pass {
+            let mut changed = cfg.clone();
+            changed.as_object_mut().unwrap().remove("required_pass");
+            refused(invoke("resolve-pair", &changed, 0), "MERGE_BINDING_REFUSED");
+            changed["required_pass"] = json!(OrderedCapturePass {
+                evaluation_commit: "different-evaluation".into(),
+                ..pass.clone()
+            });
+            refused(invoke("resolve-pair", &changed, 0), "MERGE_BINDING_REFUSED");
+            if consumer == "merge-b" {
+                let mut native_store = SqliteTaskStore::open(&native).unwrap();
+                assert!(native_store
+                    .bind_ordered_capture_scope(&deployment, &scope, STREAM, &policy, initial)
+                    .is_err());
+            }
+        }
         let dispatch: [Value; 2] = serde_json::from_value(report["dispatch"].clone()).unwrap();
         let target = PathBuf::from(dispatch[0]["merge_db"].as_str().unwrap());
         install_apply_probe(&Connection::open(&target).unwrap());
@@ -231,16 +362,92 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(consumer.pending(&store, 2), std::slice::from_ref(p1));
         assert_eq!(consumer.pending(&store, 3), captures);
     }
+    if let Some(pass) = &required_pass {
+        let third = ConsumptionScope::new(
+            namespace,
+            "merge-c",
+            "warehouse-c",
+            "warehouse-v1",
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        assert!(
+            SqliteTaskStore::open(&native)
+                .unwrap()
+                .bind_ordered_capture_scope_with_pass(
+                    &deployment,
+                    &third,
+                    STREAM,
+                    &policy,
+                    initial,
+                    pass
+                )
+                .is_err()
+        );
+        checked
+            .as_ref()
+            .unwrap()
+            .verify_after_ordered_binding(&native);
+    }
 
     let wake = |config: &Value| invoke("sensor-wake", config, OPERATOR);
     let resolve = |config: &Value| json_reply(invoke("sensor-resolve", config, OPERATOR));
     let a_first = a.wake(0, 0, 3);
     let b_first = b.wake(0, 0, 3);
-    for key in ["target_manifest", "merge_db", "exact_selection", "binding"] {
-        let mut crossed = b_first.clone();
-        crossed["dispatch"][key] = a_first["dispatch"][key].clone();
-        refused(wake(&crossed), "MERGE_BINDING_REFUSED");
+    let capture_checkpoint = store.checkpoint(STREAM).unwrap();
+    for (consumer, observation, other) in [(&a, &a_first, &b_first), (&b, &b_first, &a_first)] {
+        let original_bytes = fs::read(&consumer.target).unwrap();
+        for key in ["target_manifest", "merge_db", "exact_selection", "binding"] {
+            let mut crossed = observation.clone();
+            crossed["dispatch"][key] = other["dispatch"][key].clone();
+            refused(wake(&crossed), "MERGE_BINDING_REFUSED");
+        }
+        if let Some(pass) = &required_pass {
+            let mut crossed = pass.clone();
+            crossed.slot.subject_commit = p3.commit.clone();
+            crossed.slot.subject = p3.materializations[0].check_subject();
+            let wrong_check = OrderedCapturePass {
+                evaluation_commit: "different-evaluation".into(),
+                ..pass.clone()
+            };
+            let mut wrong_contract = pass.clone();
+            wrong_contract.slot.contract = format!("contract:{}", blob_digest(b"wrong contract"));
+            for supplied in [
+                None,
+                Some(&crossed),
+                Some(&wrong_check),
+                Some(&wrong_contract),
+            ] {
+                assert!(supplied.is_none_or(OrderedCapturePass::is_valid));
+                assert!(matches!(
+                    native_initial_wake(&native, consumer, &consumer.trigger, supplied),
+                    Err(CommandError::Rejected(Rejection::Invalid))
+                ));
+            }
+        }
+        assert_eq!(resolve(observation)["status"], "unadmitted");
+        assert_eq!(store.trigger_cursor(&consumer.trigger).unwrap().revision, 0);
+        assert!(
+            store
+                .lookup_trigger_run(&consumer.trigger, consumer.intent[0].operation())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .read_catalog_invocation(&consumer.invocation(0))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .read_consumed_input_confirmation(&consumer.scope, input1)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(&consumer.target).unwrap(), original_bytes);
     }
+    assert_eq!(store.checkpoint(STREAM).unwrap(), capture_checkpoint);
     refused(
         invoke("submit", &b.dispatch[0], OPERATOR),
         "MERGE_BINDING_REFUSED",
@@ -308,8 +515,27 @@ pub(crate) fn check(engine: &Path) {
     );
     assert_eq!(a.pending(&store, 4), captures);
     assert_eq!(b.pending(&store, 4), std::slice::from_ref(p3));
-    let b_receipt3 = accept_b(1, &b.wake(1, 1, 4));
-    let b_confirmations = b.destination(namespace, 2, CORRECTION_ROWS);
+    let b_receipt3 = if let Some(pass) = &required_pass {
+        assert_eq!(json_reply(wake(&b.wake(1, 1, 4)))["status"], "waiting");
+        assert_eq!(resolve(&b.wake(1, 1, 4))["status"], "unadmitted");
+        assert!(matches!(
+            native_initial_wake(
+                &native,
+                &b,
+                "ordered-capture-sensor:replacement-b",
+                Some(pass)
+            ),
+            Err(CommandError::Rejected(Rejection::Conflict))
+        ));
+        None
+    } else {
+        Some(accept_b(1, &b.wake(1, 1, 4)))
+    };
+    let b_confirmations = if checked_route {
+        b.destination(namespace, 1, ORIGINAL_ROWS)
+    } else {
+        b.destination(namespace, 2, CORRECTION_ROWS)
+    };
     assert_eq!(b_confirmations[0], b_confirmation1);
     assert_eq!(json_reply(wake(&a.wake(1, 1, 4)))["status"], "waiting");
     refused(
@@ -374,14 +600,20 @@ pub(crate) fn check(engine: &Path) {
     }
     for cut in [3, 4] {
         assert_eq!(a.pending(&stopped, cut), captures);
-        assert!(b.pending(&stopped, cut).is_empty());
+        assert_eq!(
+            b.pending(&stopped, cut),
+            if checked_route { &captures[1..] } else { &[] }
+        );
     }
     assert_eq!(
         stopped.inspect_held_consumption(&a_id).unwrap().as_ref(),
         Some(&held)
     );
     assert_eq!(stopped.trigger_cursor(&a.trigger).unwrap().revision, 1);
-    assert_eq!(stopped.trigger_cursor(&b.trigger).unwrap().revision, 2);
+    assert_eq!(
+        stopped.trigger_cursor(&b.trigger).unwrap().revision,
+        if checked_route { 1 } else { 2 }
+    );
     assert!(
         stopped
             .lookup_trigger_run(&a.trigger, a.intent[1].operation())
@@ -390,7 +622,7 @@ pub(crate) fn check(engine: &Path) {
     );
     for (((input, receipt), confirmation), intent) in [input1, input3]
         .into_iter()
-        .zip([&b_receipt1, &b_receipt3])
+        .zip(std::iter::once(&b_receipt1).chain(b_receipt3.as_ref()))
         .zip(&b_confirmations)
         .zip(&b.intent)
     {
@@ -410,6 +642,20 @@ pub(crate) fn check(engine: &Path) {
                 .read_consumed_input_confirmation(&b.scope, input)
                 .unwrap(),
             Some((receipt.clone(), confirmation.clone())),
+        );
+    }
+    if checked_route {
+        assert!(
+            stopped
+                .lookup_trigger_run(&b.trigger, b.intent[1].operation())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            stopped
+                .read_consumed_input_confirmation(&b.scope, input3)
+                .unwrap()
+                .is_none()
         );
     }
     let catalog = std::env::var_os("RUSTFLOW_TEST_INDEPENDENT_DELIVERY_CATALOG").map(PathBuf::from);
@@ -678,7 +924,9 @@ pub(crate) fn check(engine: &Path) {
             "active-attempt",
             "UPDATE attempt SET state = 'dispatch' WHERE run = ?1",
         );
-        refuse_damaged("multiple-held", &|db| remove_confirmation(db, &b_receipt3));
+        refuse_damaged("multiple-held", &|db| {
+            remove_confirmation(db, b_receipt3.as_ref().unwrap())
+        });
 
         // An actual unrelated claim in a disposable active copy must prevent
         // deactivation rather than being implicitly converted into a hold.
@@ -919,7 +1167,10 @@ pub(crate) fn check(engine: &Path) {
             ("held_attempt", json!("missing-attempt")),
             ("hold_generation", json!(held.hold.summary.generation + 1)),
             ("held_run", json!("missing-run")),
-            ("confirmation_commit", json!(b_receipt3.completion.commit)),
+            (
+                "confirmation_commit",
+                json!(b_receipt3.as_ref().unwrap().completion.commit),
+            ),
         ] {
             let mut wrong = pins.clone();
             wrong[key] = value;
@@ -953,6 +1204,15 @@ pub(crate) fn check(engine: &Path) {
     } else if !held_passive {
         drop(stopped);
         fs::rename(root.0.join("offline-cas"), &cas).unwrap();
+        if checked_route {
+            refused(
+                repair
+                    .pinned("recovery-deactivate", &native)
+                    .output()
+                    .unwrap(),
+                "local recovery could not be confirmed",
+            );
+        }
         let [offline_a, offline_b] =
             [&a, &b].map(|consumer| consumer.endpoint.join("offline-target"));
         let destination_bytes = [&offline_a, &offline_b].map(|path| fs::read(path).unwrap());
@@ -978,6 +1238,11 @@ pub(crate) fn check(engine: &Path) {
         ));
         assert_eq!(result["status"], "accepted");
         assert_eq!(json_reply(server.finish())["status"], "served");
+        if checked_route {
+            let correction = a.wake(1, 1, 4);
+            assert_eq!(json_reply(wake(&correction))["status"], "waiting");
+            assert_eq!(resolve(&correction)["status"], "unadmitted");
+        }
         fs::rename(&a.target, &offline_a).unwrap();
         assert_eq!(
             [&offline_a, &offline_b].map(|path| fs::read(path).unwrap()),
@@ -992,8 +1257,21 @@ pub(crate) fn check(engine: &Path) {
         assert_eq!(audit.original, held);
         assert_eq!(audit.confirmation, a_confirmation[0]);
         assert_eq!(audit.result.receipt.completion.commit, result["commit"]);
+        assert_eq!(
+            original
+                .read_consumed_input_confirmation(&a.scope, input1)
+                .unwrap(),
+            Some((audit.result.receipt.clone(), a_confirmation[0].clone())),
+        );
+        assert_ne!(
+            original.trigger_cursor(&a.trigger).unwrap(),
+            original.trigger_cursor(&b.trigger).unwrap(),
+        );
         assert_eq!(a.pending(&original, 4), std::slice::from_ref(p3));
-        assert!(b.pending(&original, 4).is_empty());
+        assert_eq!(
+            b.pending(&original, 4),
+            if checked_route { &captures[1..] } else { &[] }
+        );
         assert!(original.inspect_held_consumption(&a_id).unwrap().is_none());
 
         let inactive = json_reply(
@@ -1042,6 +1320,20 @@ pub(crate) fn check(engine: &Path) {
         );
 
         let restored = SqliteTaskStore::open_read_only(&target).unwrap();
+        if let Some(checked) = &checked {
+            checked.inspect(&target, true);
+            let damaged = workspace.join("missing-pass-policy.sqlite");
+            repair.alter_copy(&target, &damaged, |db| {
+                assert_eq!(db.execute(
+                    "UPDATE ordered_capture_scope SET check_commit = NULL, check_pin = NULL WHERE scope = ?1",
+                    [b.scope.digest()],
+                ).unwrap(), 1);
+            });
+            refused(
+                recover("recovery-validate", &damaged),
+                "local recovery could not be confirmed",
+            );
+        }
         assert_eq!(restored.checkpoint(STREAM).unwrap(), checkpoint);
         assert_eq!(
             restored.capture_batches(STREAM, 4, 0, 2).unwrap().batches,
@@ -1113,16 +1405,24 @@ pub(crate) fn check(engine: &Path) {
             [&offline_a, &offline_b].map(|path| fs::read(path).unwrap()),
             destination_bytes
         );
-        eprintln!(
-            "two_ordered_passive: A retained its reconciled first receipt and pending correction; B retained both confirmations"
-        );
+        if !checked_route {
+            eprintln!(
+                "two_ordered_passive: A retained its reconciled first receipt and pending correction; B retained both confirmations"
+            );
+        }
     }
     let source_route = if console.is_some() {
         "public backfill"
     } else {
         "direct daily"
     };
-    eprintln!(
-        "two_ordered_consumers ({source_route}, cut=4): A retained one applied hold and both pending inputs; B confirmed both exact inputs; source-free reads matched original receipts"
-    );
+    if checked_route {
+        eprintln!(
+            "two_ordered_pass_sensors ({source_route}, cut=4): B confirmed while A was held; after reconciliation, both original confirmations and the shared PASS survived passive copy; the correction remains pending in both scopes"
+        );
+    } else {
+        eprintln!(
+            "two_ordered_consumers ({source_route}, cut=4): A retained one applied hold and both pending inputs; B confirmed both exact inputs; source-free reads matched original receipts"
+        );
+    }
 }

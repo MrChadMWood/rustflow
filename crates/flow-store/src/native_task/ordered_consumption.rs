@@ -301,22 +301,34 @@ pub(super) fn validate_capture_check_pin(
         return Ok(());
     };
     let mut query =
-        conn.prepare("SELECT source, check_commit, check_pin FROM ordered_capture_scope LIMIT 2")?;
-    let mut rows = query.query([])?;
-    let Some(row) = rows.next()? else {
+        conn.prepare("SELECT source, check_commit, check_pin FROM ordered_capture_scope LIMIT 3")?;
+    let scopes = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let Some((source, _, _)) = scopes.first() else {
         return Ok(());
     };
-    let source: String = row.get(0)?;
-    let commit: Option<String> = row.get(1)?;
-    let pin: Option<String> = row.get(2)?;
-    let (expected_commit, expected_pin) = capture::accepted_pin(check)?;
-    if rows.next()?.is_some()
-        || commit.as_deref() != Some(expected_commit)
-        || !matches!(pin.as_deref(), Some(pin) if pin == expected_pin || pin == pass_commitment(&expected_pin))
-    {
+    if scopes.len() > 2 {
         return Err(CommandError::Format);
     }
-    require_checked_source(conn, &source, check)
+    let (expected_commit, expected_pin) = capture::accepted_pin(check)?;
+    let required_pin = pass_commitment(&expected_pin);
+    let evidence_only_allowed = scopes.len() == 1;
+    for (scope_source, commit, pin) in &scopes {
+        if scope_source != source
+            || commit.as_deref() != Some(expected_commit)
+            || !matches!(pin.as_deref(), Some(pin) if pin == required_pin || (evidence_only_allowed && pin == expected_pin))
+        {
+            return Err(CommandError::Format);
+        }
+    }
+    require_checked_source(conn, source, check)
 }
 
 // Separate domain from the evidence-only scope. The inner pin already commits
@@ -496,8 +508,21 @@ impl SqliteTaskStore {
                 } else { Err(Rejection::Conflict.into()) };
             }
             #[cfg(target_os = "linux")]
-            if checked_pin.is_some() {
-                super::preview_recovery::require_settled_capture_source(tx, deployment)?;
+            if let Some((_, pin)) = &checked_pin {
+                if present(tx)? {
+                    // Only join one existing exact-PASS scope, before either
+                    // destination has any admission. The existing scope is
+                    // never updated and an evidence-only pin cannot be joined.
+                    require(pass.is_some() && tx.query_row(
+                        "SELECT count(*) = 1 AND coalesce(min(check_pin = ?1), 0)
+                         FROM ordered_capture_scope",
+                        [pin],
+                        |r| r.get::<_, bool>(0),
+                    )?)?;
+                    super::preview_recovery::require_unstarted_checked_order(tx, deployment)?;
+                } else {
+                    super::preview_recovery::require_settled_capture_source(tx, deployment)?;
+                }
             }
             // Older confirmation-only declarations have no scope pin. Refuse
             // any live or historical consumption instead of guessing coverage.

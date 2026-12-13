@@ -316,8 +316,8 @@ fn check_request(subject: &NativeMaterialization) -> LocalTextCheck {
 #[test]
 fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
     use crate::native_task::{
-        OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCaptureWake, OrderedSensorDecision,
-        ordered_sensor_run_id,
+        OrderedCaptureBoundary, OrderedCaptureLoad, OrderedCapturePass, OrderedCaptureWake,
+        OrderedSensorDecision, ordered_sensor_run_id,
     };
     use flow_core::capture_order::InitialBoundary;
     use flow_model::{
@@ -363,6 +363,26 @@ fn checked_ordered_binding_refuses_fresh_authority_when_pin_is_changed() {
             origin,
         )
         .unwrap();
+    let retained = store
+        .read_scheduled_capture_local_text_check()
+        .unwrap()
+        .unwrap();
+    let pass = OrderedCapturePass {
+        slot: retained.contract.check_slots()[0].clone(),
+        evaluation_commit: accepted.completion.commit.clone(),
+    };
+    let other = ConsumptionScope::new(NS, "other", "warehouse-b", "v1", NonZeroU64::MIN).unwrap();
+    assert!(matches!(
+        store.bind_ordered_capture_scope_with_pass(
+            &producer.completion.fence.deployment,
+            &other,
+            SOURCE,
+            &policy,
+            origin,
+            &pass,
+        ),
+        Err(CommandError::Rejected(Rejection::Invalid))
+    ));
     let capture = checkpoint::lookup_capture(&store.conn, "original")
         .unwrap()
         .unwrap();

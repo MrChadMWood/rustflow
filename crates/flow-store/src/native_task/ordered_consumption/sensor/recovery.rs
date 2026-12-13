@@ -15,6 +15,7 @@ pub(in crate::native_task) fn validate_passive_history(
     conn: &Connection,
     deployment: &Deployment,
     checked: Option<&PreviewLocalTextCheckBinding>,
+    binding_second_scope: bool,
 ) -> Result<Option<InvocationId>> {
     // The other invocations are approved scheduled captures, checked by
     // preview recovery and schedule history. Refuse orphaned or unrelated
@@ -35,6 +36,12 @@ pub(in crate::native_task) fn validate_passive_history(
             row.get(0)
         })?;
     require((1..=2).contains(&scope_count))?;
+    let expected_progress = if binding_second_scope {
+        require(scope_count == 1 && checked.is_some())?;
+        0
+    } else {
+        scope_count
+    };
     require(conn.query_row(
         "SELECT ?2 = (SELECT count(*) FROM trigger_logical_run)
             AND ?2 = (SELECT count(*) FROM trigger_evaluation)
@@ -196,9 +203,10 @@ pub(in crate::native_task) fn validate_passive_history(
     // Each proved evaluation has one ordinal-zero request, one delivered run,
     // and one distinct confirmation or the one proved hold. Exhaust the sensor
     // partition independently so an orphan row cannot balance another
-    // trigger's missing row. Every bound scope must have native progress.
+    // trigger's missing row. Passive recovery requires native progress in
+    // every scope; provisioning requires the sole existing scope be unstarted.
     require(
-        progress.len() as i64 == scope_count
+        progress.len() as i64 == expected_progress
             && conn.query_row(
                 "SELECT ?2 - ?3 = (SELECT count(*) FROM accepted WHERE consumption IS NOT NULL)
                 AND ?2 = (SELECT count(*) FROM invocation WHERE gated_recipe IS NOT NULL)

@@ -1045,8 +1045,9 @@ both destinations and source exports offline. The `--two-ordered-held-passive-st
 variant also detaches the exact hold and independent confirmation from the
 validated copy for GET-only browsing.
 
-One accepted scheduled landing check may coexist with a single strict sensor
-scope. The ordered binding commits to the full accepted check proof in
+One accepted scheduled landing check may coexist with a strict sensor scope,
+or with two scopes that both require the same exact PASS. The ordered bindings
+commit to the full accepted check proof in
 the same SQLite transaction that creates the scope. Validation accounts for
 that one exact evaluator separately from the trigger cardinalities and
 verifies its diagnostic artifact alongside every retained landing. Missing
@@ -1093,16 +1094,21 @@ check proof; reservation, dispatch authorization and original held-receipt
 reconciliation revalidate it. Resolve and exact replay retain the original
 request and attempt. Existing ungated scopes remain evidence-only.
 
-This bounded route supports the stock singleton evaluator. A different
-successor cannot progress under an earlier evaluation; advancing this scope
+This bounded route supports the stock singleton evaluator. Before either scope
+has an admission, the owner can bind a second destination to the same exact
+PASS policy. Each scope has its own original trigger, cursor, reservation,
+receipt and recovery audit. An unresolved delivery in one scope does not stop
+the other from using the shared PASS for the original batch. A different
+successor cannot progress under that evaluation in either scope; advancing
 requires native support and an owner-authorized binding for checks of later versions.
 Daily predecessor policies and the joined two-delivery catalog publication
 are outside this route. The passive recovery commands also accept settled
 PASS-gated history. They rebuild the original request and evaluation from
 the retained scope commitment, and recheck the accepted PASS against the exact
 selected materialization. Copy and validation require the original landing and
-check report bytes in the trusted local CAS. The fresh database path remains
-inactive with the original incarnation and fences. Ordered activation still
+check report bytes in the trusted local CAS. Every bound scope must have settled
+history; a checked workspace with an unresolved hold is ineligible. The copy
+remains inactive with the original incarnation and fences. Ordered activation still
 requires owner fencing and a separate destination handoff.
 
 Use `orders_merge_split_roles` with `"$fixture" "$merge_sidecar"
@@ -1113,6 +1119,14 @@ manifest offline. It verifies missing, failed, crossed and downgraded evidence
 and refuses deactivation while the original hold is outstanding.
 The ungated `--checked-ordered-sensor` fixture still confirms delivery after
 an accepted `FAIL` and proves passive restore.
+
+Use `--two-ordered-pass-sensors "$installed_flow"` with the same fixture and
+sidecar for the public backfill composition. It checks both original routes
+against missing, crossed and wrong check pins before dispatch. One destination
+confirms the original batch while the other's acknowledgement is lost. After
+owner reconciliation, an inactive copy retains the original confirmations,
+source checkpoint and independent cursors with the source exports and both
+destinations offline. The correction stays pending for both scopes.
 
 ### Write-once enforcement boundary
 

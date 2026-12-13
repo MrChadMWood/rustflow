@@ -280,7 +280,7 @@ fn validate_existing_preview(
         return validate_linked_named_graph(conn, deployment);
     }
     if deployment.namespace != NAMESPACE {
-        return validate_capture_preview(conn, deployment);
+        return validate_capture_preview(conn, deployment, false);
     }
     let check = super::preview_materialization::read_bound_preview_check(conn, deployment)?;
     let tasks = if check.is_some() {
@@ -433,6 +433,7 @@ pub(super) fn validate_settled_stock_named_metadata(
 fn validate_capture_preview(
     conn: &Connection,
     deployment: &Deployment,
+    binding_second_scope: bool,
 ) -> Result<Vec<ArtifactRef>> {
     // Each registration has exactly one accepted capture or one explicit
     // stock cancellation. The history validator proves the latter's shape.
@@ -440,7 +441,12 @@ fn validate_capture_preview(
     let check = capture::read_bound_check(conn, deployment)?;
     let check_id = check.as_ref().map(|binding| &binding.evaluation.id);
     let held = if ordered {
-        super::ordered_consumption::validate_passive_history(conn, deployment, check.as_ref())?
+        super::ordered_consumption::validate_passive_history(
+            conn,
+            deployment,
+            check.as_ref(),
+            binding_second_scope,
+        )?
     } else {
         None
     };
@@ -530,7 +536,7 @@ fn read_scheduled_landing_for_repair(
         require_inactive(conn, deployment, &deployment.incarnation)?;
     }
     // Authenticate the complete recovery history before selecting any bytes.
-    validate_capture_preview(conn, deployment)?;
+    validate_capture_preview(conn, deployment, false)?;
     let (batch, receipt) = SqliteTaskStore::select_capture_landing_at(
         conn,
         deployment,
@@ -568,6 +574,18 @@ pub(super) fn require_settled_capture_source(
     // The manual reader proves only a passive archive, never consumer admission.
     super::manual_orders_capture::refuse(conn)?;
     validate_preview(conn, deployment).map(|_| ())
+}
+
+/// Prove the same stock capture graph when joining a checked scope that
+/// has been bound but has no sensor history. Copy and repair still require
+/// original progress in every ordered scope.
+pub(super) fn require_unstarted_checked_order(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    require(check_authority(conn, deployment, &deployment.incarnation)?)?;
+    validate_preview_schema(conn)?;
+    validate_capture_preview(conn, deployment, true).map(|_| ())
 }
 
 /// Shared metadata checks for unconfigured preview recovery and retained

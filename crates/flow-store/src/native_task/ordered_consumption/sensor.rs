@@ -482,10 +482,14 @@ impl SqliteTaskStore {
             }
             evaluation.check_cursor(tx)?;
             let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+            // A checked scope keeps its original trigger. The second exact
+            // PASS scope may use a distinct trigger with its own revision 1.
             if checked && (wake.daily.is_some() || tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM trigger_evaluation
-                 WHERE substr(trigger_key, 1, length(?1)) = ?1 AND trigger_key <> ?2)",
-                params![SENSOR_TRIGGER_PREFIX, wake.trigger],
+                 WHERE substr(trigger_key, 1, length(?1)) = ?1 AND trigger_key <> ?2
+                   AND ((SELECT count(*) FROM ordered_capture_scope) = 1
+                        OR (revision = 1 AND json_extract(CAST(cursor AS TEXT), '$.scope') IS ?3)))",
+                params![SENSOR_TRIGGER_PREFIX, wake.trigger, evaluation.cursor.scope],
                 |row| row.get::<_, bool>(0),
             )?) {
                 return Err(Rejection::Conflict.into());

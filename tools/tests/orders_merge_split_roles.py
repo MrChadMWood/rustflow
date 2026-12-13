@@ -233,7 +233,8 @@ def run(detached):
     held_passive = held_static or (
         len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-held-passive"
     )
-    two_consumers = held_passive or independent or (
+    two_pass = len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-pass-sensors"
+    two_consumers = two_pass or held_passive or independent or (
         len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-consumers"
     )
     detached_catalog = cross_run_static or independent
@@ -252,6 +253,7 @@ def run(detached):
         "| [--ordered-sensor | --checked-ordered-sensor | --exact-pass-sensor] FLOW_LOCAL "
         "| --two-ordered-consumers FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| --two-ordered-held-passive FLOW (or FLOW_LOCAL for the direct-daily control) "
+        "| --two-ordered-pass-sensors FLOW (or FLOW_LOCAL for the direct-daily control) "
         "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| --two-ordered-held-passive-static FLOW FRESH_OUTPUT_DIR "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
@@ -447,6 +449,8 @@ def run(detached):
             env["RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE"] = "/installed-flow"
         if held_passive:
             env["RUSTFLOW_TEST_TWO_ORDERED_HELD_PASSIVE"] = "1"
+        if two_pass:
+            env["RUSTFLOW_TEST_TWO_ORDERED_PASS_SENSORS"] = "1"
         if recency:
             env["RUSTFLOW_TEST_CAPTURE_RECENCY_CONSOLE"] = "/installed-flow"
         subprocess.run(

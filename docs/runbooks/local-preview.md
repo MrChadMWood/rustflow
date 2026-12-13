@@ -1602,8 +1602,13 @@ profile cannot dispatch against either inactive file. The workspace must
 contain only approved scheduled captures and exact delivery history from one
 or two strict ordered sensors, each with its own original trigger. The two-scope route
 preserves each destination's progress independently, including later source
-batches still pending for only one destination. The optional local check is
-supported with one ordered scope.
+batches still pending for only one destination. The optional local check can
+be attached to one scope, or shared by two scopes that both require the same
+exact owner-approved PASS. Bind both PASS-required scopes before either admits
+a load. Each scope advances independently on the checked batch; a later batch
+needs its own check policy and cannot reuse that PASS. For a checked workspace,
+reconcile any lost acknowledgement on the original before deactivating and
+copying. Both scopes must have settled history for passive validation.
 
 With two scopes and no check, inactive copy and validation also support one
 already-dispatched, terminal unresolved hold in one scope alongside confirmed
