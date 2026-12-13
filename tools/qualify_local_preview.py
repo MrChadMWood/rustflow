@@ -317,6 +317,7 @@ JOURNEYS = (
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
             journey("control_all_done", name="ordinary_tolerant_join"),
+            postgres("control_all_done"),
             journey("ordinary_environment"),
             journey("ordinary_objects"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),

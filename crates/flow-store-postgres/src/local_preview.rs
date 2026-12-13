@@ -4,7 +4,8 @@ use super::*;
 use flow_model::preview_submission::{PreviewSubmission, validate_preview_plan};
 use flow_store::native_task::local_preview::{
     MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, TaskSnapshot, TaskState,
-    artifact_output_contract, failed_outcome, output_contract, preview_artifact,
+    artifact_output_contract, failed_outcome, input_bindings_digest, output_contract,
+    preview_artifact,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -127,7 +128,15 @@ impl PostgresTasks {
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
 
         self.command(|tx| {
-            submit_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new(), None)
+            submit_plan_in(
+                tx,
+                &self.deployment,
+                tasks,
+                inputs,
+                &BTreeMap::new(),
+                None,
+                &[],
+            )
         })
     }
 
@@ -144,7 +153,15 @@ impl PostgresTasks {
         validate_preview_plan(tasks)?;
         validate(ordinary_retry::preview_invocation(tasks[0].invocation))?;
         self.inspect_preview(|tx| {
-            verify_plan_in(tx, &self.deployment, tasks, inputs, &BTreeMap::new(), None)
+            verify_plan_in(
+                tx,
+                &self.deployment,
+                tasks,
+                inputs,
+                &BTreeMap::new(),
+                None,
+                &[],
+            )
         })
     }
 
@@ -219,6 +236,7 @@ pub(super) fn submit_plan_in(
     inputs: Option<&OrdinaryInputBindings>,
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
+    all_done: &[String],
 ) -> Result<(), Error> {
     prepare_fresh_plan(tx, deployment)?;
     insert_plan_with(tx, tasks, &BTreeMap::new(), |task| {
@@ -232,7 +250,19 @@ pub(super) fn submit_plan_in(
             None => placement::CompletionPin::PreviewRetry(task.retry),
         }
     })?;
-    ordinary_inputs::pin(tx, deployment, &tasks[0].invocation.id.revision, inputs)
+    let revision = &tasks[0].invocation.id.revision;
+    ordinary_inputs::pin(tx, deployment, revision, inputs)?;
+    if !all_done.is_empty() {
+        if tx.execute(
+            "INSERT INTO flow_native_v1.preview_all_done (run, revision, task)
+             SELECT $1, $2, task FROM unnest($3::text[]) AS task",
+            &[&RUN, revision, &all_done],
+        )? != all_done.len() as u64
+        {
+            return Err(Error::Invariant);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn verify_plan_in(
@@ -242,13 +272,22 @@ pub(super) fn verify_plan_in(
     inputs: Option<&OrdinaryInputBindings>,
     deadlines: &BTreeMap<String, i64>,
     checkpoint: Option<&InvocationId>,
+    all_done: &[String],
 ) -> Result<(), Error> {
     if placement::read_head(tx)?.is_some() || rerun_target::read_link(tx)?.is_some() {
         return Err(Rejection::Conflict.into());
     }
     let objects = ordinary_object::read(tx, deployment)?;
-    if objects.is_some()
-        || read_tasks_with_objects(tx, deployment, None, None)?.len() != tasks.len()
+    if objects.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
+    let snapshots = read_tasks_with_objects(tx, deployment, None, None)?;
+    if snapshots.len() != tasks.len()
+        || !snapshots
+            .iter()
+            .filter(|task| task.all_done)
+            .map(|task| &task.name)
+            .eq(all_done)
     {
         return Err(Rejection::Conflict.into());
     }
@@ -279,6 +318,59 @@ pub(super) fn verify_plan_in(
         }
     }
     Ok(())
+}
+
+pub(super) fn empty_control_input_pin() -> Result<String, Error> {
+    input_bindings_digest(&BTreeMap::new()).map_err(|_| Error::Invariant)
+}
+
+pub(super) fn validate_control_plan(
+    tasks: &[PreviewSubmission<'_>],
+    all_done: &[String],
+) -> Result<(), Error> {
+    validate_preview_plan(tasks)?;
+    let empty = empty_control_input_pin()?;
+    validate(
+        all_done.len() <= tasks.len()
+            && all_done.windows(2).all(|pair| pair[0] < pair[1])
+            && !tasks
+                .iter()
+                .any(|task| task.retry.is_some_and(|policy| policy.is_extended()))
+            && all_done.iter().all(|join| {
+                tasks.iter().any(|task| {
+                    task.invocation.id.task == *join
+                        && task.invocation.inputs == empty
+                        && !task.predecessors.is_empty()
+                        && task.retry.is_none()
+                })
+            }),
+    )
+}
+
+pub(super) fn claim_control(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    child: &LockedInvocation,
+    head: &placement::Head,
+) -> Result<Option<Vec<PredecessorEvidence>>, Error> {
+    require_preview_socket(tx)?;
+    require_unlinked_preview(tx, deployment)?;
+    if head.preview_revision()?.is_some()
+        || !child.ordinary
+        || !ordinary_retry::preview_invocation(&child.invocation)
+        || child.invocation.output_contract != output_contract()
+        || child.invocation.inputs != empty_control_input_pin()?
+        || child.placement.is_some()
+        || child.deadline_at_ms.is_some()
+        || child.checkpoint_v1
+        || child.retry.is_some()
+        || child.epoch != 0
+        || ordinary_object::exists(tx)?
+        || stock_named::present(tx)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    predecessors::all_done(tx, &child.invocation.id, &child.predecessors)
 }
 
 /// Prove the dedicated scalar route when a deadline has no retained object
@@ -601,6 +693,17 @@ fn read_tasks_at(
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
     let unconfigured_scalar = head.is_none() && objects.is_none() && named.is_none() && !linked;
+    let control_graph = predecessors::has_controls(tx)?;
+    let empty_control_inputs = if control_graph {
+        require_preview_socket(tx)?;
+        require_active_snapshot(tx)?;
+        if !unconfigured_scalar {
+            return Err(Error::UnsupportedFormat);
+        }
+        Some(empty_control_input_pin()?)
+    } else {
+        None
+    };
     let rows = tx.query(
         include_str!("local_preview.sql"),
         &[
@@ -661,6 +764,25 @@ fn read_tasks_at(
         let commit: Option<&str> = row.try_get("commit_id")?;
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
         let retry_safe: bool = row.try_get("retry_safe")?;
+        let all_done: bool = row.try_get("all_done")?;
+        if control_graph
+            && (artifacts
+                || checkpoint
+                || witness
+                || retry_safe
+                || row.try_get::<_, Option<i64>>("deadline_at_ms")?.is_some())
+        {
+            return Err(Error::Invariant);
+        }
+        if all_done
+            && (empty_control_inputs.as_deref() != Some(inputs)
+                || predecessors.is_empty()
+                || policy.is_some()
+                || epoch > 1
+                || (epoch > 0 && predecessors::all_done(tx, &id, &predecessors)?.is_none()))
+        {
+            return Err(Error::Invariant);
+        }
         if let Some(plan) = objects
             && (id.revision != plan.revision
                 || !plan.valid_attempt_history(head.is_some(), policy.is_some(), epoch)
@@ -813,7 +935,7 @@ fn read_tasks_at(
         tasks.push(TaskSnapshot {
             name: id.task,
             predecessors,
-            all_done: false,
+            all_done,
             state,
         });
     }
@@ -863,7 +985,8 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
                 TaskState::Succeeded { .. }
                     | TaskState::ObjectSucceeded { .. }
                     | TaskState::StockNamedSucceeded { .. }
-            ) {
+            ) && !(task.all_done && matches!(state, TaskState::Failed { .. }))
+            {
                 return Err(Error::Invariant);
             }
         }

@@ -53,11 +53,27 @@ on refusal. A task exception fails the task without accepting a value; its
 required dependents are blocked, but independent tasks can still succeed.
 Effects already made by a failing task are not rolled back.
 
+An unconfigured scalar Python task can use
+[`@task(after=[...], trigger_rule="all_done")`](local-preview.md#run-a-control-join-after-a-known-failure)
+to run once every named parent has committed a scalar success or a definitive
+ordinary failure. The join takes no inputs. An unfinished retry, a hold, a
+cancellation, or a blocked parent cannot satisfy it. Use `flow resume
+dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
+original source and database. Success-only consumers stay blocked by failed
+parents, and the run still reports incomplete if any task failed. This route
+excludes YAML, placement, artifacts, linked execution and passive restore.
+
 After `flow run` has exited, leave PostgreSQL running. A fresh `flow inspect`
 reads retained state without the DAG source, starting any workers, or rerunning
 tasks. It returns `0` on a successful read even if a task failed. A second
 `flow run` against the same database is refused; inspect it instead. To start
 another run, provision another empty dedicated database.
+
+To verify this control-join route against a composed wheel:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/control_all_done.py "$wheel" --postgres --image postgres:16.4
+```
 
 [Authored checkpoint deferral](ordinary-resume.md#resume-an-authored-checkpoint)
 is available for one scalar Python root on this socket route, with or without

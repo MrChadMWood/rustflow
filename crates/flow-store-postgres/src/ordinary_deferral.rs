@@ -26,7 +26,15 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         validate_plan(tasks, deadlines, root)?;
         self.command(|tx| {
-            local_preview::submit_plan_in(tx, &self.deployment, tasks, None, deadlines, Some(root))
+            local_preview::submit_plan_in(
+                tx,
+                &self.deployment,
+                tasks,
+                None,
+                deadlines,
+                Some(root),
+                &[],
+            )
         })
     }
 

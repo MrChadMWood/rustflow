@@ -1367,11 +1367,18 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if (plan.has_all_done() || (plan.has_extended_retry() && !plan.has_objects()))
-                && (!matches!(backend, Backend::Sqlite(_))
-                    || plan.placement.is_some()
+            if (plan.has_all_done()
+                && (plan.placement.is_some()
                     || plan.artifacts
-                    || artifact_root.is_some())
+                    || artifact_root.is_some()
+                    || (matches!(backend, Backend::Postgres)
+                        && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
+                || (plan.has_extended_retry()
+                    && !plan.has_objects()
+                    && (!matches!(backend, Backend::Sqlite(_))
+                        || plan.placement.is_some()
+                        || plan.artifacts
+                        || artifact_root.is_some()))
             {
                 return Err(Error::Contract);
             }
@@ -1989,13 +1996,7 @@ where
     Error: From<S::Error>,
 {
     let tasks = graph.submissions();
-    let mut all_done: Vec<_> = graph
-        .entries
-        .iter()
-        .filter(|entry| entry.task.trigger_rule.is_some())
-        .map(|entry| entry.task.name.clone())
-        .collect();
-    all_done.sort_unstable();
+    let all_done = graph.all_done();
     let deadlines = graph.deadlines();
     let workers = match launch {
         Launch::Configured(mut placement) => {
@@ -2482,6 +2483,17 @@ impl<'a> Graph<'a> {
                     .map(|cutoff| (entry.task.name.clone(), cutoff))
             })
             .collect()
+    }
+
+    fn all_done(&self) -> Vec<String> {
+        let mut joins: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.task.trigger_rule.is_some())
+            .map(|entry| entry.task.name.clone())
+            .collect();
+        joins.sort_unstable();
+        joins
     }
 
     fn input_bindings(&self) -> OrdinaryInputBindings {

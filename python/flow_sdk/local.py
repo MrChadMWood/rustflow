@@ -309,7 +309,8 @@ def task(
     continuation receives the exact checkpoint bytes, not a decoded object.
 
     By default, all upstream tasks must succeed. In an unconfigured scalar
-    SQLite run or resume, use ``trigger_rule="all_done"`` with a nonempty
+    SQLite or dedicated-socket PostgreSQL run or resume, use
+    ``trigger_rule="all_done"`` with a nonempty
     ``after`` list to wait for each named parent to commit success or
     definitive failure. This task cannot declare inputs, retry, assets, or
     subsettable. A parent that is waiting to retry, held, cancelled, or has
@@ -1386,7 +1387,10 @@ def _reject_subsettable(tasks):
 
 def _reject_all_done(tasks):
     if any("trigger_rule" in entry for entry in tasks):
-        raise ValueError("all_done execution requires unconfigured scalar SQLite run or resume")
+        raise ValueError(
+            "all_done execution requires unconfigured scalar run or resume "
+            "on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)"
+        )
 
 
 def _reject_extended_retry(tasks):
@@ -1408,13 +1412,16 @@ def _reject_deadlines(tasks, *, reason=None):
         raise ValueError(f"{_DEADLINE_SCOPE_ERROR}; {reason}" if reason else _DEADLINE_SCOPE_ERROR)
 
 
-def _check_restricted_execution_tasks(tasks, *, extended_retry=False, scalar_postgres=False):
+def _check_restricted_execution_tasks(
+    tasks, *, extended_retry=False, scalar_postgres=False, allow_all_done=False
+):
     if scalar_postgres:
         if any("deadline_at_ms" in task and "retry" in task for task in tasks):
             raise ValueError("PostgreSQL deadline_at_ms and retry cannot be declared on the same task")
     else:
         _reject_deadlines(tasks)
-    _reject_all_done(tasks)
+    if not allow_all_done:
+        _reject_all_done(tasks)
     if not extended_retry:
         _reject_extended_retry(tasks)
 
@@ -1694,6 +1701,11 @@ def _execution_request(
         _check_restricted_execution_tasks(
             plan["tasks"], extended_retry=placed_objects and not object_postgres,
             scalar_postgres=unconfigured_scalar_postgres,
+            allow_all_done=(
+                unconfigured_scalar_postgres
+                and yaml is None
+                and not any(entry.get("assets") for entry in plan["tasks"])
+            ),
         )
     _reject_subsettable(plan["tasks"])
     if placement is not None:

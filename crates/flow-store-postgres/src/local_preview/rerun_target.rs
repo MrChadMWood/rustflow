@@ -87,7 +87,11 @@ impl PostgresTasks {
         }
         if has_marker(tx)? {
             check_preview_objects(tx)?;
-            if check_link_presence(tx)? || head.revision.is_some() || has_loss_recovery(tx)? {
+            if check_link_presence(tx)?
+                || head.revision.is_some()
+                || has_loss_recovery(tx)?
+                || predecessors::has_controls(tx)?
+            {
                 return Err(Error::UnsupportedFormat);
             }
         } else if tx

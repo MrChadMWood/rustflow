@@ -119,6 +119,29 @@ CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND once_only AND gated_dispatch;
 
+-- Installed as one set after the invocation rows in the fresh preview transaction.
+CREATE TABLE flow_native_v1.preview_all_done (
+    run text COLLATE "C" NOT NULL CHECK (run = 'local-preview-v1'),
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
+);
+
+CREATE FUNCTION flow_native_v1.protect_preview_all_done() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' OR EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done) THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'ordinary control pins are immutable';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER protect_preview_all_done BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+ON flow_native_v1.preview_all_done FOR EACH STATEMENT
+EXECUTE FUNCTION flow_native_v1.protect_preview_all_done();
+ALTER TABLE flow_native_v1.preview_all_done ENABLE ALWAYS TRIGGER protect_preview_all_done;
+
 -- Expiry and passive inspection have no source plan to re-derive the policy.
 -- Check the final row so even a change by a BEFORE trigger cannot repin it.
 CREATE FUNCTION flow_native_v1.protect_invocation_loss_policy() RETURNS trigger

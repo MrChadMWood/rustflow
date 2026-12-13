@@ -5,6 +5,7 @@ use flow_model::{
     native_dispatch_gate::DispatchGate,
     protected_admission::{MAX_APPLICATIONS, ProtectedAdmission},
 };
+use flow_store::native_task::local_preview::RUN as PREVIEW_RUN;
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
@@ -304,6 +305,8 @@ impl<'a> ClaimRequest<'a> {
         };
         let predecessors = if materialization {
             preview_materialization::claim_predecessors(tx, deployment, &invocation, &policy)?
+        } else if id.run == PREVIEW_RUN && predecessors::is_all_done(tx, id)? {
+            local_preview::claim_control(tx, deployment, &invocation, &policy)?
         } else {
             predecessors::successful(tx, id, &invocation.predecessors)?
         };

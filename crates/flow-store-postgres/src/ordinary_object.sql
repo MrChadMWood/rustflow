@@ -37,6 +37,9 @@ BEGIN
     IF EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan) THEN
         RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'object graph is closed';
     END IF;
+    IF EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done) THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'ordinary control graph is closed';
+    END IF;
     RETURN NULL;
 END;
 $$;

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
     pub checkpoint_root: Option<&'a InvocationId>,
+    pub all_done: &'a [String],
 }
 
 impl Control {
@@ -28,8 +29,12 @@ impl Control {
         let PreviewSchedule {
             deadlines,
             checkpoint_root,
+            all_done,
         } = schedule;
-        if let Some(root) = checkpoint_root {
+        if !all_done.is_empty() {
+            validate(deadlines.is_empty() && checkpoint_root.is_none())?;
+            local_preview::validate_control_plan(tasks, all_done)?;
+        } else if let Some(root) = checkpoint_root {
             validate(inputs.is_none())?;
             ordinary_deferral::validate_plan(tasks, deadlines, root)?;
         } else {
@@ -67,6 +72,7 @@ impl Control {
                         inputs,
                         deadlines,
                         checkpoint_root,
+                        all_done,
                     )?;
                     Ok(deployment)
                 },
@@ -87,6 +93,7 @@ impl Control {
                         inputs,
                         deadlines,
                         checkpoint_root,
+                        all_done,
                     )?;
                     Ok(deployment)
                 },

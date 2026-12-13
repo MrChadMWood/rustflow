@@ -289,6 +289,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     if outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
+        || predecessors::has_controls(tx)?
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
         || (named_json && (cutoff || checkpoint))

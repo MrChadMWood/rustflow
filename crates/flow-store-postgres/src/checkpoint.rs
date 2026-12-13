@@ -344,10 +344,6 @@ impl PostgresTasks {
     }
 }
 
-#[cfg(all(
-    unix,
-    any(test, feature = "unix-control", feature = "remote-pg-startup")
-))]
 pub(super) fn validate_preview_inline(
     deployment: &Deployment,
     completion: &Completion,

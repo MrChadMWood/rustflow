@@ -14,5 +14,5 @@ SELECT i.run, i.revision, i.task,
     ) AND NOT EXISTS (
         SELECT 1 FROM flow_native_v1.once_recovery o
         WHERE (o.run, o.revision, o.task) = (i.run, i.revision, i.task)
-    ) AS eligible
+    ) AS eligible, NULL::text[] AS control_parents
 FROM candidates i ORDER BY i.run, i.revision, i.task

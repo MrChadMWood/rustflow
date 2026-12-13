@@ -148,7 +148,8 @@ legacy bytes route does not apply to managed objects.
 ### Run a control join after a known failure
 
 `after` normally requires successful completion. For a control-only join in an
-ordinary SQLite DAG, opt in to `all_done`:
+unconfigured scalar Python DAG on SQLite or dedicated-socket PostgreSQL, opt
+in to `all_done`:
 
 ```python
 @task(after=["extract", "validate"], trigger_rule="all_done")
@@ -163,10 +164,11 @@ does not erase a parent's failure or make the whole run succeed. Exact-source
 resume preserves the rule and accepted receipts.
 
 The join itself cannot declare inputs, retries, or assets. The preview refuses
-other trigger rules and does not combine `all_done` with PostgreSQL, artifact
-mode, configured placement, materialization, linked rerun or resume, or
-deadlines anywhere in the plan. The same rule is available in
-[ordinary scalar YAML](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
+other trigger rules and does not combine `all_done` with artifact mode,
+configured placement, materialization, linked rerun or resume, or deadlines
+anywhere in the plan. PostgreSQL also excludes asset declarations and passive
+restore of these graphs. The same rule is available in
+[ordinary scalar YAML on SQLite](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
 
 ### Configure task placement
 

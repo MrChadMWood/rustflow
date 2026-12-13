@@ -62,6 +62,7 @@ impl PostgresTasks {
             if placement::read_head(tx)?.is_some()
                 || ordinary_deferral::has_evidence(tx)?
                 || stock_named::read(tx, &self.deployment)?.is_some()
+                || predecessors::has_controls(tx)?
             {
                 return Err(Rejection::Conflict.into());
             }

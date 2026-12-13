@@ -126,6 +126,7 @@ fn retained_loss_policy_fences_expiry_and_exact_resume() {
             PreviewSchedule {
                 deadlines: &deadlines,
                 checkpoint_root: None,
+                all_done: &[],
             },
             fresh,
             Instant::now() + Duration::from_secs(5),
@@ -481,6 +482,7 @@ fn scalar_cutoff_fences_native_completion_and_renewal() {
             flow_store_postgres::owned_control::PreviewSchedule {
                 deadlines,
                 checkpoint_root: None,
+                all_done: &[],
             },
             fresh,
             Instant::now() + Duration::from_secs(5),
