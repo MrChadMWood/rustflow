@@ -1,6 +1,6 @@
 //! Installed recovery for dedicated preview databases, with passive validation
-//! of settled configured or linked JSON and scalar cutoff graphs on the original
-//! inactive deployment.
+//! of settled configured or linked JSON and scalar cutoff graphs, and passive
+//! rekey of settled checkpoint and stock named JSON graphs.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -19,6 +19,7 @@ use std::{
 
 mod checkpoint_history;
 mod linked_json;
+mod named_json;
 mod placed_json;
 mod scalar_cutoff;
 
@@ -30,18 +31,25 @@ struct Preview {
     cutoff: bool,
     linked_json: bool,
     checkpoint: bool,
+    named_json: bool,
 }
 
 impl Preview {
     fn passive_only(&self) -> bool {
-        self.placed.is_some() || self.cutoff || self.linked_json || self.checkpoint
+        self.placed.is_some()
+            || self.cutoff
+            || self.linked_json
+            || self.checkpoint
+            || self.named_json
     }
 
     fn validate_history(
         &self,
         tx: &mut Transaction<'_>,
     ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
-        if self.checkpoint {
+        if self.named_json {
+            Ok(named_json::read(tx, &self.deployment, self.active)?.references)
+        } else if self.checkpoint {
             checkpoint_history::read(tx, &self.deployment, self.active)?;
             Ok(BTreeMap::new())
         } else if let Some(head) = self.placed {
@@ -58,12 +66,17 @@ impl Preview {
 }
 
 impl PostgresTasks {
-    /// Give a quarantined, already-inactive offline checkpoint copy a fresh
-    /// identity. The caller must connect to the loaded copy, never the source.
-    pub fn stage_local_preview_checkpoint_copy(
+    /// Give a quarantined, already-inactive offline copy a fresh identity.
+    /// Connect to the loaded copy, and keep its required immutable CAS bytes
+    /// retained from verification through publication and subsequent custody.
+    pub fn stage_local_preview_copy(
         client: &mut Client,
         expected: &str,
+        cas: Option<&LocalArtifacts>,
     ) -> Result<Deployment, Error> {
+        if let Some(cas) = cas {
+            return stage_named_json_copy(client, expected, cas);
+        }
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
         require_inactive(&preview.deployment, expected, preview.active)?;
@@ -135,8 +148,8 @@ impl PostgresTasks {
         tx.commit()?;
         // Validation proves the pinned bytes for the captured inactive cut.
         // It is not an activation grant and does not hold SQL open during CAS reads.
-        if copied.placed.is_some() || copied.linked_json {
-            verify_json_objects(references, cas)?;
+        if copied.placed.is_some() || copied.linked_json || copied.named_json {
+            verify_json_objects(&references, cas)?;
         } else {
             verify_objects(references, cas)?;
         }
@@ -169,6 +182,60 @@ impl PostgresTasks {
         tx.commit()?;
         Ok(fresh)
     }
+}
+
+fn stage_named_json_copy(
+    client: &mut Client,
+    expected: &str,
+    cas: &LocalArtifacts,
+) -> Result<Deployment, Error> {
+    validate(valid_key(expected))?;
+    let mut tx = read_transaction(client)?;
+    let preview = recovery_identity(&mut tx)?;
+    require_inactive(&preview.deployment, expected, preview.active)?;
+    if !preview.named_json {
+        return Err(Error::UnsupportedFormat);
+    }
+    let cut = named_json::read(&mut tx, &preview.deployment, false)?;
+    validate(cut.origin == preview.deployment)?;
+    tx.commit()?;
+    verify_json_objects(&cut.references, Some(cas))?;
+
+    let mut tx = transaction(client)?;
+    let locked = lock_preview(&mut tx, expected)?;
+    if locked != preview || named_json::read(&mut tx, &locked.deployment, false)? != cut {
+        return Err(Rejection::Conflict.into());
+    }
+    let fresh = rekey_preview(&mut tx, locked.deployment, false)?;
+    if named_json::read(&mut tx, &fresh, false)? != cut {
+        return Err(Error::Invariant);
+    }
+    tx.commit()?;
+    Ok(fresh)
+}
+
+fn passive_origin(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    active: bool,
+) -> Result<Deployment, Error> {
+    let incarnations = tx.query(
+        "SELECT id FROM flow_native_v1.deployment_incarnation ORDER BY (id <> $1) LIMIT 3",
+        &[&deployment.incarnation],
+    )?;
+    let original = match incarnations.as_slice() {
+        [current] if current.try_get::<_, &str>(0)? == deployment.incarnation => current,
+        [current, prior] if !active && current.try_get::<_, &str>(0)? == deployment.incarnation => {
+            prior
+        }
+        _ => return Err(Error::Invariant),
+    };
+    let origin = Deployment {
+        namespace: deployment.namespace.clone(),
+        incarnation: original.try_get(0)?,
+    };
+    validate(valid_deployment(&origin))?;
+    Ok(origin)
 }
 
 fn rekey_preview(
@@ -213,12 +280,13 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         .map_err(|_| Error::UnsupportedFormat)?;
     let cutoff = has_cutoff_evidence(tx)?;
     let checkpoint = ordinary_deferral::has_evidence(tx)?;
+    let named_json = stock_named::present(tx)?;
     if outbox::local_history_bound(tx)?
-        || stock_named::read(tx, &deployment)?.is_some()
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
+        || (named_json && (placed.is_some() || cutoff || checkpoint))
     {
         return Err(Error::UnsupportedFormat);
     }
@@ -234,6 +302,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         cutoff,
         linked_json,
         checkpoint,
+        named_json,
     })
 }
 
@@ -304,6 +373,7 @@ fn recovery_history(
 }
 
 pub(super) use checkpoint_history::read as read_checkpoint_history;
+pub(super) use named_json::read_tasks as read_named_history;
 
 fn remember(refs: &mut BTreeMap<String, ArtifactRef>, reference: ArtifactRef) -> Result<(), Error> {
     if refs
@@ -329,7 +399,7 @@ fn verify_objects(
 }
 
 fn verify_json_objects(
-    references: BTreeMap<String, ArtifactRef>,
+    references: &BTreeMap<String, ArtifactRef>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<(), Error> {
     let deadline = Instant::now() + Duration::from_secs(30);

@@ -3393,8 +3393,8 @@ def _recovery(
     copy = command == "recovery-copy"
     if copy and not postgres:
         args.extend(("--target-db", _db_path(target_db, "--target-db")))
-    if copy and postgres and (target_db is not None or artifact_root is not None):
-        raise ValueError("PostgreSQL recovery-copy stages an already loaded scalar checkpoint copy")
+    if copy and postgres and target_db is not None:
+        raise ValueError("PostgreSQL recovery-copy stages the loaded copy selected by the socket")
     if artifact_root is not None:
         root = _absolute_path(
             artifact_root,
@@ -3475,12 +3475,13 @@ def recovery_deactivate(expected_incarnation, db=None, *, postgres=False):
 
 def recovery_copy(db=None, target_db=None, expected_incarnation=None, *, postgres=False,
                   artifact_root=None):
-    """Copy inactive SQLite metadata or stage an already loaded PostgreSQL checkpoint copy.
+    """Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy.
 
     SQLite requires a fresh target path; the optional artifact root is for
     validation. For PostgreSQL, point the socket configuration at the
-    quarantined copy, and pass no database path, target path or artifact root.
-    A settled checkpoint copy stays inactive under a fresh incarnation.
+    quarantined copy and pass no database paths. A settled checkpoint copy
+    takes no artifact root; a settled stock named JSON copy requires its CAS.
+    The PostgreSQL copy stays inactive under a fresh incarnation.
     An unusable acknowledgement does not establish non-commit. Never retry blindly.
     """
     return _recovery(

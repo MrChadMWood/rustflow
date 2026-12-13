@@ -7,21 +7,7 @@ pub(in crate::local_preview) fn read(
     deployment: &Deployment,
     active: bool,
 ) -> Result<Vec<TaskSnapshot>, Error> {
-    let incarnations = tx.query(
-        "SELECT id FROM flow_native_v1.deployment_incarnation ORDER BY (id <> $1) LIMIT 3",
-        &[&deployment.incarnation],
-    )?;
-    let original = match incarnations.as_slice() {
-        [current] if current.try_get::<_, &str>(0)? == deployment.incarnation => current,
-        [current, prior] if !active && current.try_get::<_, &str>(0)? == deployment.incarnation => {
-            prior
-        }
-        _ => return Err(Error::Invariant),
-    };
-    let history = Deployment {
-        namespace: deployment.namespace.clone(),
-        incarnation: original.try_get(0)?,
-    };
+    let history = passive_origin(tx, deployment, active)?;
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let captured_at_ms = clock_ms(tx)?;
     validate(

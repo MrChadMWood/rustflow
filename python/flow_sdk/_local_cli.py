@@ -14,7 +14,7 @@ _CONFIG_TYPES = {"bool": bool, "int": int, "str": str}
 _RECOVERY_HELP = {
     "recovery-status": "read the deployment namespace, incarnation and active state",
     "recovery-deactivate": "deactivate the expected deployment",
-    "recovery-copy": "copy inactive SQLite metadata or stage an offline PostgreSQL checkpoint copy",
+    "recovery-copy": "copy inactive SQLite metadata or stage a supported offline PostgreSQL copy",
     "recovery-validate": "validate the expected inactive deployment",
     "recovery-activate": "activate the expected inactive deployment under a fresh incarnation",
 }
@@ -902,7 +902,6 @@ def main(argv=None):
         if options.command in _RECOVERY_HELP:
             if options.command == "recovery-copy" and (
                 (options.target_db is not None) == options.postgres
-                or (options.postgres and options.artifact_root is not None)
             ):
                 parser.error("invalid recovery-copy arguments")
             print(json.dumps(_recover(options), separators=(",", ":")))

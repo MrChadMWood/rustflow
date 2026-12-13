@@ -39,10 +39,19 @@ impl PostgresTasks {
         let (deployment, active) = preview_identity(&mut tx)?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
         #[cfg(target_os = "linux")]
-        let checkpoint = !active && ordinary_deferral::has_evidence(&mut tx)?;
+        let named = !active && stock_named::present(&mut tx)?;
+        #[cfg(target_os = "linux")]
+        let checkpoint = !active && !named && ordinary_deferral::has_evidence(&mut tx)?;
         #[cfg(not(target_os = "linux"))]
-        let checkpoint = false;
-        let tasks = if checkpoint {
+        let (named, checkpoint) = (false, false);
+        let tasks = if named {
+            #[cfg(target_os = "linux")]
+            {
+                recovery::read_named_history(&mut tx, &deployment)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(Error::UnsupportedFormat);
+        } else if checkpoint {
             #[cfg(target_os = "linux")]
             {
                 recovery::read_checkpoint_history(&mut tx, &deployment, active)?

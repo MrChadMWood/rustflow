@@ -1,6 +1,9 @@
 //! Durable completion events for one logical sink. Scheduling remains separate.
 
-use super::{Error, MAX_DISCOVERY_PAGE, PostgresTasks, valid_key, validate};
+use super::{
+    Error, MAX_DISCOVERY_PAGE, PostgresTasks, local_preview, require_active_snapshot, valid_key,
+    validate,
+};
 use flow_model::{
     native_history::{ObjectPin, OutcomeBatch, OutcomeEvent},
     native_task::{Deployment, InvocationId, valid_digest},
@@ -19,6 +22,10 @@ impl PostgresTasks {
     pub fn pending_outcomes(&self, limit: u32) -> Result<Vec<String>, Error> {
         validate((1..=MAX_DISCOVERY_PAGE).contains(&limit))?;
         self.inspect(|tx| {
+            // A passive named copy retains the original outbox as history.
+            if local_preview::stock_named::present(tx)? {
+                require_active_snapshot(tx)?;
+            }
             tx.query(
                 "SELECT commit_id FROM flow_native_v1.outcome_outbox WHERE pending
                  ORDER BY commit_id LIMIT $1",

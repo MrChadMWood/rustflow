@@ -347,9 +347,11 @@ instead of `--db` (or `postgres=True` in the SDK), with a fresh dedicated
 database for `run` and the same trusted local artifact root. Use exactly one
 scalar consumer and set both slots to JSON v1; for the example above, return
 `[19, 23]` in `values` and omit `label_length`. PostgreSQL supports the same
-producer-only stop, selected-byte resume checks, and metadata-only `inspect`.
-Named slot repair, passive copy, placement, linked selection, and shared
-workers or storage are outside this PostgreSQL route.
+producer-only stop, selected-byte resume checks, exact named-slot repair, and
+metadata-only `inspect`. A settled pair supports
+[passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-postgresql-named-json-pair).
+Placement, linked selection, and shared workers or storage are outside this
+PostgreSQL route.
 
 ### Bounded local bytes on SQLite
 

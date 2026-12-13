@@ -89,7 +89,7 @@ impl Request {
         let invalid_copy = matches!(op, Operation::Copy)
             && match &backend {
                 Backend::Sqlite(_) => target.is_none(),
-                Backend::Postgres => target.is_some() || root.is_some(),
+                Backend::Postgres => target.is_some(),
             };
         if (!matches!(op, Operation::Status) && expected.is_none()) || invalid_copy {
             return Err(Error::Usage);
@@ -204,9 +204,10 @@ pub(super) fn run(op: Operation, args: impl Iterator<Item = OsString>) -> Result
                     .map_err(|_| Error::Recovery)?,
                 _ => {
                     let deployment = match op {
-                        Operation::Copy => PostgresTasks::stage_local_preview_checkpoint_copy(
+                        Operation::Copy => PostgresTasks::stage_local_preview_copy(
                             &mut client,
                             expected,
+                            cas.as_ref(),
                         ),
                         Operation::Deactivate => {
                             PostgresTasks::deactivate_local_preview(&mut client, expected)

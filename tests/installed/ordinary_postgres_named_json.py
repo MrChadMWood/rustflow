@@ -190,12 +190,15 @@ def check_exact_resume(case):
     case.cas.rename(case.cas.with_name("cas-offline"))
     assert case.report("inspect", "--postgres") == finished
     assert case.sdk_report() == finished
-    incarnation = case.journey.sql(
-        case.pg, "SELECT incarnation FROM flow_native_v1.deployment WHERE singleton"
-    ).strip()
-    assert not case.cli("named database recovery stays refused", "recovery-deactivate",
-                        "--postgres", "--expect-incarnation", incarnation, code=2, error="recovery")
     assert case.snapshot() == before
+    active = case.report("recovery-status", "--postgres")
+    assert active["active"]
+    expected = ["--postgres", "--expect-incarnation", active["incarnation"]]
+    assert case.report("recovery-deactivate", *expected) == {**active, "active": False}
+    assert case.report("inspect", "--postgres") == finished
+    assert case.receipts() == [consumer, original]
+    for verb in ("recovery-copy", "recovery-validate", "recovery-activate"):
+        assert not case.cli("no artifact root", verb, *expected, code=2, error="recovery")
     check_effects(case.cwd, {"producer": 1, "consumer": 1})
 
 

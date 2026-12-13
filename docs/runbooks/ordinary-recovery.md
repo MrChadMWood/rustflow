@@ -9,7 +9,8 @@ Configured JSON
 also supports passive validation of an offline dump/load on local PostgreSQL.
 Settled unconfigured linked JSON also supports
 passive PostgreSQL validation. Settled scalar checkpoints support inactive
-copies under fresh incarnations on both stores. Remote workers, S3, high availability
+copies under fresh incarnations on both stores, as do stock named JSON pairs
+on dedicated PostgreSQL. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -190,6 +191,35 @@ not expose it to workers until validation and activation succeed. Leave the
 original database inactive. Stop before activation for the passive routes
 below.
 
+### Passive copy of a settled PostgreSQL named JSON pair
+
+This route takes one unconfigured stock producer with two required JSON v1
+outputs and one scalar consumer. Both tasks must have succeeded. Stop and
+isolate the runner and old workers, then get the source identity with
+`recovery-status` and deactivate it with `recovery-deactivate --postgres
+--expect-incarnation "$old"`. Keep the original fenced. Dump and load the
+inactive database as described above, then point `RUSTFLOW_POSTGRES_DSN`
+at the quarantined **loaded copy**. Keep both exact local CAS objects
+retained and immutable throughout staging and for subsequent validation.
+
+```sh
+flow recovery-copy --postgres --expect-incarnation "$old" --artifact-root "$cas"
+# Use the fresh incarnation from the copy report.
+flow recovery-status --postgres
+flow recovery-validate --postgres --expect-incarnation "$fresh" --artifact-root "$cas"
+flow inspect --postgres
+```
+
+Copy verifies both objects, including the unused slot, outside SQL. It
+rechecks the same closed graph, original producer and consumer receipts, and
+outbox entries under the deployment lock before publishing the new inactive
+identity. The receipts and their fences still identify the original
+incarnation. `recovery-status` and `inspect` work with the original database,
+authoring files, and CAS offline. A missing or corrupt object, partial or
+held run, crossed history, or a second rekey is refused. After an ambiguous
+copy acknowledgement, inspect the loaded database's status before taking
+further action. The copy admits no resume, activation, or external replay.
+
 ### Passive validation of settled scalar cutoffs
 
 An unconfigured, unlinked scalar PostgreSQL graph with an absolute task cutoff
@@ -360,6 +390,7 @@ python3 -B tests/installed/ordinary_placed_json_recovery.py /absolute/path/to/pr
 python3 -B tests/installed/ordinary_objects.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_placed_json_recovery.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_linked_json_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
+python3 -B tests/installed/ordinary_postgres_named_recovery.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_deferral.py /absolute/path/to/preview.whl
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4
 python3 -B tests/installed/ordinary_postgres_deferral.py /absolute/path/to/preview.whl --image postgres:16.4 --yaml --placed

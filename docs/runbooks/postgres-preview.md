@@ -227,8 +227,10 @@ If a local CAS entry is missing, use
 [`flow artifact-restore PRODUCER BACKUP --postgres --slot SLOT --artifact-root ABS`](ordinary-rerun.md#restore-one-named-output-slot)
 to reinstall the exact accepted bytes with the source offline. An occupied
 corrupt entry is refused. With the original source restored, resume can run the
-pending consumer without repeating the producer. PostgreSQL named-pair
-database restore remains unsupported.
+pending consumer without repeating the producer. After both tasks succeed,
+the [passive copy procedure](ordinary-recovery.md#passive-copy-of-a-settled-postgresql-named-json-pair)
+retains both receipts and verifies both slots before staging a fresh inactive
+database identity.
 
 ## Rerun named tasks in a separate database
 

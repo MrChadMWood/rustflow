@@ -27,6 +27,7 @@ struct Plan {
     slot: String,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Retained {
     pin: Pin,
     pub(super) contract: NamedReturnContract,
@@ -267,23 +268,26 @@ fn ordinary_member(invocation: &LockedInvocation, predecessors: &[String]) -> bo
         && (0..=1).contains(&invocation.epoch)
 }
 
+pub(crate) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
+    if !has_marker(tx)? {
+        return Ok(false);
+    }
+    Ok(tx
+        .query_one(
+            "SELECT COALESCE(substring(ordinary_input_bindings FOR $1) = $2, false)
+             FROM flow_native_v1.local_preview_v1 WHERE singleton",
+            &[&(PREFIX.len() as i32), &PREFIX],
+        )?
+        .try_get(0)?)
+}
+
 fn route_plan(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Option<Retained>, Error> {
-    if id.run != RUN || !has_marker(tx)? {
-        return Ok(None);
-    }
     // Avoid decoding or fetching ordinary input maps on scalar commands.
-    let named: bool = tx
-        .query_one(
-            "SELECT COALESCE(substring(ordinary_input_bindings FOR $1) = $2, false)
-         FROM flow_native_v1.local_preview_v1 WHERE singleton",
-            &[&(PREFIX.len() as i32), &PREFIX],
-        )?
-        .try_get(0)?;
-    if !named {
+    if id.run != RUN || !present(tx)? {
         return Ok(None);
     }
     read(tx, deployment)?.ok_or(Error::Invariant).map(Some)

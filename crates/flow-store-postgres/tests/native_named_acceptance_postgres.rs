@@ -251,6 +251,31 @@ fn stock_named_local_fence_and_metadata_replay() {
             .unwrap()
             .is_none()
     );
+    let original = store.deployment();
+    assert!(matches!(
+        PostgresTasks::stage_restore(&mut sql, original),
+        Err(flow_store_postgres::Error::UnsupportedFormat)
+    ));
+    // No public deactivation is available for this hold. Force an inactive
+    // fixture cut to exercise the generic restore and passive outbox gates.
+    sql.batch_execute("UPDATE flow_native_v1.deployment SET active = false")
+        .unwrap();
+    let fresh = Deployment {
+        namespace: original.namespace.clone(),
+        incarnation: "named-generic-restore".into(),
+    };
+    assert!(matches!(
+        PostgresTasks::validate_restore(&mut sql, original),
+        Err(flow_store_postgres::Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        PostgresTasks::activate_restore(&mut sql, original, &fresh),
+        Err(flow_store_postgres::Error::UnsupportedFormat)
+    ));
+    assert!(matches!(
+        store.pending_outcomes(10),
+        Err(flow_store_postgres::Error::Rejected(Rejection::Inactive))
+    ));
     drop((store, sql));
     cluster
         .batch_execute(&format!("DROP DATABASE {db}"))
