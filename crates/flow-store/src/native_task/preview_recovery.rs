@@ -229,13 +229,28 @@ enum PreviewEvidence {
     AttestedCapture(Box<super::capture_event_time::RestorableCapture>),
 }
 
-fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
+fn validate_preview_schema(conn: &Connection) -> Result<()> {
     let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
         return Err(CommandError::Format);
     }
-    restore::validate_schema(conn)?;
+    restore::validate_schema(conn)
+}
+
+pub(super) fn validate_inactive_named_link_metadata(
+    conn: &Connection,
+    deployment: &Deployment,
+    expected: &str,
+) -> Result<()> {
+    require_inactive(conn, deployment, expected)?;
+    validate_preview_schema(conn)?;
+    validate_linked_named_graph(conn, deployment)?;
+    Ok(())
+}
+
+fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
+    validate_preview_schema(conn)?;
     if super::manual_orders_capture::present(conn)? {
         return super::manual_orders_capture::read(conn, deployment)
             .map(PreviewEvidence::Artifacts);

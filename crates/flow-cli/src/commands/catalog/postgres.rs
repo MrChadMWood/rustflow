@@ -51,6 +51,8 @@ struct AncestrySelection {
     // Absence means the existing active route. An explicit null is invalid.
     #[serde(default, deserialize_with = "select_origin")]
     receipt_origin_incarnation: Option<String>,
+    #[serde(default)]
+    inactive_linked: bool,
 }
 
 fn select_origin<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -74,6 +76,7 @@ impl AncestrySelection {
             &root,
             &self.attempt,
             self.receipt_origin_incarnation.as_deref(),
+            self.inactive_linked,
         )
         .map_err(|_| SELECTION)
     }
@@ -179,7 +182,9 @@ impl Profile {
                         .receipt_origin_incarnation
                         .as_ref()
                         .is_some_and(|origin| {
-                            !valid_key(origin) || origin == &profile.deployment_incarnation
+                            root.inactive_linked
+                                || !valid_key(origin)
+                                || origin == &profile.deployment_incarnation
                         })
                     || !profile.assets.is_empty()
                     || !profile.invocations.is_empty()

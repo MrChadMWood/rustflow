@@ -14,6 +14,8 @@ pub struct OrdinaryAncestry {
     deployment: Deployment,
     #[serde(skip_serializing_if = "Option::is_none")]
     receipt_origin: Option<Deployment>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    inactive_linked: bool,
     root: InvocationId,
     nodes: Vec<OrdinaryNode>,
     edges: Vec<DataEdge>,
@@ -189,6 +191,22 @@ impl SqliteTaskStore {
 }
 
 impl OrdinaryAncestry {
+    /// Label a named linked projection after the adapter verifies the
+    /// inactive target metadata in the same read snapshot.
+    #[doc(hidden)]
+    pub fn with_inactive_linked_target(mut self) -> std::result::Result<Self, Rejection> {
+        if self.receipt_origin.is_some()
+            || !self
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.original_failure.is_some())
+        {
+            return Err(Rejection::Conflict);
+        }
+        self.inactive_linked = true;
+        Ok(self)
+    }
+
     /// Only a validated stock named link can publish a linked ancestry cut.
     /// Its parent receipts must stay outside the accepted target attempt list.
     #[doc(hidden)]
@@ -231,6 +249,7 @@ impl OrdinaryAncestry {
         copy: &Deployment,
     ) -> std::result::Result<Self, Rejection> {
         if self.receipt_origin.is_some()
+            || self.parent.is_some()
             || copy.namespace != self.deployment.namespace
             || copy.incarnation == self.deployment.incarnation
             || self.edges.len() != 1
@@ -446,6 +465,7 @@ impl OrdinaryAncestry {
         Ok(Self {
             deployment: deployment.clone(),
             receipt_origin: None,
+            inactive_linked: false,
             root,
             nodes,
             edges,

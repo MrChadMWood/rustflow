@@ -37,7 +37,7 @@ def fanout_sources(*, mixed):
 
 
 def check_passive_linked_consumer(root, flow, authoring, target, cas, selected, report,
-                                  target_incarnation, invoke):
+                                  target_incarnation, invoke, inspect_copy=None):
     copy = root / "passive-linked.sqlite"
     expected = ["--expect-incarnation", target_incarnation]
     storage = ["--artifact-root", cas]
@@ -95,6 +95,17 @@ def check_passive_linked_consumer(root, flow, authoring, target, cas, selected, 
                 and invoke("inspect verified copy with CAS offline",
                            [flow, "inspect", "--db", copy]) == report,
                 "offline copy inspection lost the exact target or original producer")
+        if inspect_copy:
+            offline_target = target.with_name("offline-target.sqlite")
+            source_paths = [Path(path) for path in authoring if path != "--yaml"]
+            parked = [(target, offline_target), *((path, path.with_suffix(".offline")) for path in source_paths)]
+            for path, moved in parked:
+                path.rename(moved)
+            try:
+                inspect_copy(copy)
+            finally:
+                for path, moved in reversed(parked):
+                    moved.rename(path)
     finally:
         offline.rename(cas)
     require(history(copy) == before and retained(target) == evidence,
@@ -133,7 +144,7 @@ def check_passive_linked_consumer(root, flow, authoring, target, cas, selected, 
 
 
 def check_linked_recovery(root, flow, python, authoring, db, cas, producer, backup_bytes, invoke,
-                          inspect_linked):
+                          inspect_linked, inactive_linked):
     parent_before = db_snapshot(db, ignore_empty_wal=True)
     failed, sibling, upstream = native(db)
     selected = producer["named_outputs"]["left"]
@@ -211,18 +222,22 @@ def check_linked_recovery(root, flow, python, authoring, db, cas, producer, back
                  and [row["commit"] for row in trace["nodes"]] == [child[1]]
                  and [row["commit"] for row in trace["parent"]["nodes"]] == [upstream[1]],
                  "linked ancestry conflated the parent and target or lost the selected slot")
-        if inspect_linked:
+        if inspect_linked and not inactive_linked:
             inspect_linked(target, trace, producer_completion, source_link["consumer"])
     finally:
         (root / "offline-linked-cas").rename(cas)
     try:
         require(db_snapshot(target, ignore_empty_wal=True) == target_before,
                 "rerun or exact resume changed settled history")
-        if inspect_linked is None:
+        if inspect_linked is None or inactive_linked:
             selected_ref = selected["artifact"]
             selected_blob = cas / selected_ref["workspace_id"] / ("blob-" + selected_ref["blob_digest"].removeprefix("sha256:"))
+            def inspect_copy(copy):
+                inspect_linked(copy, trace, producer_completion, source_link["consumer"])
+
             check_passive_linked_consumer(root, flow, authoring, target, cas, selected_blob,
-                                          report, trace["deployment"]["incarnation"], invoke)
+                                          report, trace["deployment"]["incarnation"], invoke,
+                                          inspect_copy if inspect_linked else None)
     finally:
         offline_parent.rename(db)
         (root / "offline-right").rename(other_path)
@@ -230,7 +245,7 @@ def check_linked_recovery(root, flow, python, authoring, db, cas, producer, back
             "rerun or passive recovery changed the original history")
 
 
-def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=None):
+def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=None, inactive_linked=False):
     root.mkdir()
     cas = root / "cas"
     cas.mkdir(mode=0o700)
@@ -332,7 +347,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
                 and "value" not in failure, "bad slot received consumer success authority")
         if mode == "missing" and not mixed:
             check_linked_recovery(root, flow, python, authoring, db, cas, producer, data, invoke,
-                                  inspect_linked)
+                                  inspect_linked, inactive_linked)
 
     require(final["tasks"]["producer"] == producer and final["tasks"]["consumer"]["value"] == 42,
             "valid consumer lost its original producer or exact input")

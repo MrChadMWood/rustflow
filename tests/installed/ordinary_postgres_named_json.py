@@ -246,7 +246,7 @@ def check_atomic_failure(case, *, consumers=("consumer",)):
     check_effects(case.cwd, {"producer": 1})
 
 
-def check_passive_linked_consumer(case, target, report, selected_blob, target_incarnation):
+def check_passive_linked_consumer(case, target, report, selected_blob, target_incarnation, inspect_copy=None):
     pg = case.journey
     loaded = f"{target}_copy"
     pg.sql("postgres", f"CREATE DATABASE {loaded}")
@@ -303,6 +303,17 @@ def check_passive_linked_consumer(case, target, report, selected_blob, target_in
     try:
         assert invoke(loaded, "recovery-status") == inactive
         assert invoke(loaded, "inspect") == report
+        if inspect_copy:
+            pg.sql("postgres", f"ALTER DATABASE {target} WITH ALLOW_CONNECTIONS false")
+            source_paths = [case.source, case.manifest]
+            for path in source_paths:
+                path.rename(path.with_suffix(".offline"))
+            try:
+                inspect_copy(loaded)
+            finally:
+                for path in source_paths:
+                    path.with_suffix(".offline").rename(path)
+                pg.sql("postgres", f"ALTER DATABASE {target} WITH ALLOW_CONNECTIONS true")
     finally:
         offline.rename(case.cas)
     assert pg.snapshot(loaded) == before and retained(loaded) == (receipts, plan)
@@ -333,7 +344,7 @@ def check_passive_linked_consumer(case, target, report, selected_blob, target_in
         assert pg.snapshot(damaged) == snapshot
 
 
-def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, inspect_linked):
+def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, inspect_linked, inactive_linked):
     pg = case.journey
     target = case.pg + "_linked"
     pg.sql("postgres", f"CREATE DATABASE {target}")
@@ -445,13 +456,17 @@ def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, in
                 }]
                 assert [node["commit"] for node in ancestry["nodes"]] == [commit]
                 assert [node["commit"] for node in ancestry["parent"]["nodes"]] == [rows["producer"][1]]
-                if inspect_linked:
+                if inspect_linked and not inactive_linked:
                     inspect_linked(case, target, ancestry, rows)
             finally:
                 offline_cas.rename(case.cas)
             assert pg.snapshot(target) == target_settled
-            if inspect_linked is None:
-                check_passive_linked_consumer(case, target, report, blob, incarnation)
+            if inspect_linked is None or inactive_linked:
+                def inspect_copy(copy):
+                    inspect_linked(case, copy, ancestry, rows)
+
+                check_passive_linked_consumer(case, target, report, blob, incarnation,
+                                              inspect_copy if inspect_linked else None)
         finally:
             pg.sql("postgres", f"ALTER DATABASE {case.pg} WITH ALLOW_CONNECTIONS true")
         assert pg.sql(target, facts).splitlines() == [cut]
@@ -460,7 +475,7 @@ def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, in
         parked.rename(other_path)
 
 
-def check_fanout(case, *, yaml, bad_slot=None, corrupt=False, inspect_linked=None):
+def check_fanout(case, *, yaml, bad_slot=None, corrupt=False, inspect_linked=None, inactive_linked=False):
     first = case.report("run", *case.execution, "--max-attempts", "1", code=1)
     producer = first["tasks"]["producer"]
     assert producer["status"] == "succeeded" and producer["named_outputs"].keys() == {"left", "right"}
@@ -520,7 +535,7 @@ def check_fanout(case, *, yaml, bad_slot=None, corrupt=False, inspect_linked=Non
     assert case.receipts() == outcomes
     if bad_slot == "left":
         check_linked_consumer(case, yaml=yaml, producer=producer, blob=blob, data=data, rows=rows,
-                              corrupt=corrupt, inspect_linked=inspect_linked)
+                              corrupt=corrupt, inspect_linked=inspect_linked, inactive_linked=inactive_linked)
         effects["a_left"] = 1
     before = case.snapshot()
 

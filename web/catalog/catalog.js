@@ -43,6 +43,10 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
         field(anchor, "Retained parent revision", retained.revision);
     }
+    if (ancestry.inactive_linked) {
+        field(anchor, "Target state at export", "Inactive");
+        add(parent, "p", "Retained metadata under the original target incarnation. Backup validation and artifact availability are not established by this view.");
+    }
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
     list(parent, "Supplied inputs", ancestry.edges, (li, edge) => {
         const upstream = edge.upstream_slot ? `${edge.upstream} (slot ${edge.upstream_slot})` : edge.upstream;

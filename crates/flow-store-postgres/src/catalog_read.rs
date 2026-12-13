@@ -131,7 +131,8 @@ impl PostgresTasks {
     /// Select one configured JSON DATA ancestry root, stock named JSON
     /// consumer or its exact linked target alongside its accepted run in the
     /// same snapshot. A receipt origin pin selects only a fresh inactive
-    /// stock named JSON copy.
+    /// stock named JSON copy. An explicit inactive linked selection keeps
+    /// the original target incarnation and verifies settled metadata only.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn read_catalog_export_with_ordinary_ancestry(
@@ -140,6 +141,7 @@ impl PostgresTasks {
         root: &InvocationId,
         attempt: &str,
         receipt_origin_incarnation: Option<&str>,
+        inactive_linked: bool,
     ) -> Result<
         (
             CatalogAcceptedRun,
@@ -153,11 +155,16 @@ impl PostgresTasks {
                 && root.run == flow_store::native_task::local_preview::RUN
                 && valid_digest(&root.revision)
                 && valid_key(attempt)
-                && receipt_origin_incarnation
-                    .is_none_or(|origin| valid_key(origin) && origin != deployment.incarnation),
+                && receipt_origin_incarnation.is_none_or(|origin| {
+                    !inactive_linked && valid_key(origin) && origin != deployment.incarnation
+                }),
         )?;
         let mut tx = read_transaction(client)?;
-        let captured_at = if receipt_origin_incarnation.is_some() {
+        let captured_at = if inactive_linked {
+            let captured_at = pin_deployment(&mut tx, deployment, false)?;
+            local_preview::validate_inactive_named_link_metadata(&mut tx, deployment)?;
+            captured_at
+        } else if receipt_origin_incarnation.is_some() {
             pin_deployment(&mut tx, deployment, false)?
         } else {
             let captured_at = pin(&mut tx, deployment)?;
@@ -178,6 +185,11 @@ impl PostgresTasks {
                 attempt,
                 Some((root, &read)),
             )?
+        };
+        let ancestry = if inactive_linked {
+            ancestry.with_inactive_linked_target()?
+        } else {
+            ancestry
         };
         tx.commit()?;
         Ok((read, ancestry))

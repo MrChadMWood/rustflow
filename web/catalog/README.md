@@ -905,6 +905,17 @@ cannot change the head, and browses the detached files using only GETs. The
 linked cases export with the parent and CAS offline and start Chromium only
 after taking the target offline too.
 
+For the inactive same-incarnation named rerun, add
+`--inactive-linked-incarnation "$INCARNATION"` to the exact SQLite selector.
+Use the target's original incarnation, revision and attempt. The exporter
+rechecks settled metadata; the view labels the target inactive and cannot
+distinguish a copy from its inactive original. It does not attest to prior
+backup validation or object availability.
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --inactive-linked
+```
+
 ### Export accepted native PostgreSQL metadata (Linux)
 
 ```sh
@@ -1055,6 +1066,14 @@ connection nor CAS access. The v1 linked shape is the same as SQLite's; the
 browser independently recomputes the selected native cut under the two
 existing backend digest domains and requires an exact match.
 
+For an inactive retained named-rerun target, add `"inactive_linked": true`
+inside `ordinary_ancestry`, keep the target's original incarnation, and omit
+`receipt_origin_incarnation`. Grant the reviewed reader `SELECT ON ALL TABLES
+IN SCHEMA flow_native_v1` in that dedicated inactive database for the settled
+history checks. This is the same inactive metadata view as SQLite, with the
+PostgreSQL native digest. The original target and its copy have the same
+incarnation and receipt. There is no activation or resume authority.
+
 For a fresh inactive stock named JSON copy, the same profile
 pins the current copy in `deployment_incarnation` and additionally pins
 `ordinary_ancestry.receipt_origin_incarnation`. On the disposable dedicated
@@ -1078,6 +1097,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --linked
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --inactive-linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --passive-copy
 ```
 

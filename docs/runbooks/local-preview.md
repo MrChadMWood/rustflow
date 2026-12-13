@@ -1953,6 +1953,16 @@ failure under the parent identity. The supplied-input evidence does not prove
 an actual read or authorize a retry. Archive joins and general lineage are
 outside this selection.
 
+To publish the settled named rerun after [passive validation](ordinary-recovery.md#passive-validation-of-linked-postgresql-json),
+point the same profile at the inactive target or its validated copy. Put
+`"inactive_linked": true` inside `ordinary_ancestry`, keep the original
+target `deployment_incarnation`, and omit `receipt_origin_incarnation`.
+Use the dedicated reader grants in `web/catalog/README.md`. The exporter
+checks settled metadata with the parent and original target inaccessible
+when reading a copy. The inactive source and copy share the same target
+incarnation and receipt. The resulting view does not attest to prior backup
+validation, object availability or actual reads.
+
 For a [verified passive named JSON copy](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json),
 point the SELECT-only profile at the copy database. Set `deployment_incarnation`
 to the fresh inactive copy's incarnation and add `"receipt_origin_incarnation":
@@ -2193,6 +2203,14 @@ attempt. The ancestry section separately shows the target result, the retained
 parent producer and slot, and the original failed attempt under the parent
 identity. This is supplied-input evidence; it does not prove an actual read or
 authorize a retry.
+
+To publish from a [validated inactive linked SQLite copy](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-linked-named-consumer),
+point `DB` at the copy and append `--inactive-linked-incarnation "$INCARNATION"`
+to the same selection. Pin the original target incarnation and use the same
+target revision, task and attempt. Only the settled named link is supported.
+Export rechecks retained metadata without source or CAS access; it cannot
+distinguish an inactive original from its same-incarnation copy or attest to
+prior backup validation.
 
 ### Export retained SQLite history
 

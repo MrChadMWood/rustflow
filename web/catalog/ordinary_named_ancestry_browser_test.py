@@ -291,7 +291,7 @@ def linked_cut(destination, trace, result, backend):
     return cut, pages
 
 
-def check_linked(root, flow, python, env, *, yaml):
+def check_linked(root, flow, python, env, *, yaml, inactive):
     private = root / "private"
     destination = root / "catalog"
     destination.mkdir(parents=True)
@@ -314,17 +314,23 @@ def check_linked(root, flow, python, env, *, yaml):
         assert parent["revision"] != anchor["revision"]
         node, = trace["nodes"]
         pins = [RUN, "--ordinary-ancestry", anchor["revision"], anchor["task"], node["attempt"]]
+        mode = ()
+        if inactive:
+            assert all(not (private / name).exists() for name in ("run.sqlite", "linked.sqlite", "cas"))
+            mode = ("--inactive-linked-incarnation", trace["deployment"]["incarnation"])
+            trace = dict(trace, inactive_linked=True)
+        before = db_snapshot(target, ignore_empty_wal=True)
 
         def export(db, selection, *, code=0):
             return command("publish selected linked ancestry",
                            [flow, "catalog", "export-sqlite", db, destination, *selection],
                            private, env, code=code)
 
-        cut, pages = linked_cut(destination, trace, json.loads(export(target, pins)), "sqlite")
+        cut, pages = linked_cut(destination, trace, json.loads(export(target, [*pins, *mode])), "sqlite")
         sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
 
-        def refuse(db, selection):
-            assert not export(db, selection, code=2)
+        def refuse(db, selection, selected_mode=mode):
+            assert not export(db, [*selection, *selected_mode], code=2)
             assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
             assert json.loads((destination / HEAD).read_bytes())["native"] == cut["native"]
 
@@ -352,16 +358,35 @@ def check_linked(root, flow, python, env, *, yaml):
                     marker = "sha256:" + hashlib.sha256(plan).hexdigest()
                     db.execute("UPDATE deployment SET preview_rerun_digest = ?", (marker,))
             refuse(damaged, pins)
+        if inactive:
+            refuse(target, pins, ())
+            refuse(target, pins, (mode[0], parent["deployment"]["incarnation"]))
+            refuse(target, [*pins, "--invocations", f"{anchor['revision']}/{anchor['task']}"])
+            for name, sql in (
+                ("damaged-bundle", "UPDATE accepted SET bundle = x'00'"),
+                ("unexpected-history", "INSERT INTO deployment_history VALUES (2, 'extra-origin', 0)"),
+                ("active-target", "UPDATE deployment SET active = 1"),
+            ):
+                damaged = private / f"catalog-{name}.sqlite"
+                mutate_copy(target, damaged, sql)
+                damaged.chmod(0o600)
+                refuse(damaged, pins)
+            target.chmod(0o620)
+            try:
+                refuse(target, pins)
+            finally:
+                target.chmod(0o600)
+        assert db_snapshot(target, ignore_empty_wal=True) == before
         published.append((trace, cut, pages))
 
     check_fanout_recovery(private, flow, python, env, yaml=yaml, mode="missing",
-                          inspect_linked=inspect_linked)
+                          inspect_linked=inspect_linked, inactive_linked=inactive)
     private.rename(root.with_name(root.name + "-offline"))
     (trace, cut, pages), = published
     browse(root, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
 
 
-def check_linked_postgres(root, wheel):
+def check_linked_postgres(root, wheel, *, inactive=False):
     journey = Journey(root, shutil.which("docker") or "docker")
     journey.install(wheel)
     published = []
@@ -371,18 +396,23 @@ def check_linked_postgres(root, wheel):
             case = NamedCase(journey, "linked_yaml" if yaml else "linked_python", yaml=yaml, fanout=True)
 
             def inspect_linked(case, target, ancestry, rows):
-                published.append(publish_linked_postgres(case, target, ancestry, rows, uid))
+                published.append(publish_linked_postgres(case, target, ancestry, rows, uid, inactive=inactive))
 
-            check_fanout(case, yaml=yaml, bad_slot="left", inspect_linked=inspect_linked)
+            check_fanout(case, yaml=yaml, bad_slot="left", inspect_linked=inspect_linked,
+                         inactive_linked=inactive)
     journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
     for directory, trace, cut, pages in published:
         browse(directory, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
 
 
-def publish_linked_postgres(case, target, trace, rows, uid):
+def publish_linked_postgres(case, target, trace, rows, uid, *, inactive):
     pg = case.journey
     assert not case.cas.exists()
     assert pg.sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname = '{case.pg}'").strip() == "f"
+    if inactive:
+        original = f"{case.pg}_linked"
+        assert pg.sql("postgres", f"SELECT datallowconn FROM pg_database WHERE datname = '{original}'").strip() == "f"
+        trace = dict(trace, inactive_linked=True)
     namespace, incarnation = pg.sql(
         target, "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE singleton",
     ).strip().split("|")
@@ -415,12 +445,22 @@ def publish_linked_postgres(case, target, trace, rows, uid):
         "missing": f"DELETE FROM {link}",
         "inactive": "UPDATE flow_native_v1.deployment SET active = false",
     }
+    if inactive:
+        damage.pop("inactive")
+        damage.update(
+            activated="UPDATE flow_native_v1.deployment SET active = true",
+            bad_bundle="UPDATE flow_native_v1.acceptance SET bundle = decode('00', 'hex')",
+            extra_origin="INSERT INTO flow_native_v1.deployment_incarnation VALUES ('extra-origin')",
+        )
     copies = [f"{target}_{name}" for name in damage]
     for db, sql in zip(copies, damage.values(), strict=True):
         pg.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {target}")
         pg.sql(db, sql)
-    grant_reader(pg, (target, *copies), tables=(*TABLES, "preview_rerun_link", "deployment_incarnation"))
+    tables = None if inactive else (*TABLES, "preview_rerun_link", "deployment_incarnation")
+    grant_reader(pg, (target, *copies), tables=tables)
     anchor = dict(fresh["invocation"], attempt=fresh["attempt"])
+    if inactive:
+        anchor["inactive_linked"] = True
     profile = dict(
         version=1, socket_dir=str(pg.socket), socket_owner_uid=uid, port=5432, database=target,
         reader_role=READER, namespace=namespace, deployment_incarnation=incarnation, run=RUN,
@@ -453,8 +493,15 @@ def publish_linked_postgres(case, target, trace, rows, uid):
     refuse(dict(profile, deployment_incarnation=producer["deployment"]["incarnation"]))
     for db in copies:
         refuse(dict(profile, database=db))
-    refuse(dict(profile, database=copies[-1], ordinary_ancestry=dict(
-        anchor, receipt_origin_incarnation=producer["deployment"]["incarnation"])))
+    if inactive:
+        active_anchor = {key: value for key, value in anchor.items() if key != "inactive_linked"}
+        refuse(dict(profile, ordinary_ancestry=active_anchor))
+        refuse(dict(profile, ordinary_ancestry=dict(
+            active_anchor, receipt_origin_incarnation=producer["deployment"]["incarnation"])))
+        refuse(dict(profile, invocations=[trace["root"]]))
+    else:
+        refuse(dict(profile, database=copies[-1], ordinary_ancestry=dict(
+            anchor, receipt_origin_incarnation=producer["deployment"]["incarnation"])))
     pg.sql(target, f"GRANT UPDATE ON {link} TO {READER}")
     try:
         refuse(profile, "CATALOG_SOURCE_FAILED")
@@ -589,22 +636,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--postgres", action="store_true")
-    parser.add_argument("--passive-copy", action="store_true")
-    parser.add_argument("--linked", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--passive-copy", action="store_true")
+    mode.add_argument("--linked", action="store_true")
+    mode.add_argument("--inactive-linked", action="store_true")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     require(wheel.is_file() and not wheel.is_relative_to(ROOT), "provide a wheel outside the checkout")
     if args.passive_copy and not args.postgres:
         parser.error("--passive-copy requires --postgres")
-    if args.linked and args.passive_copy:
-        parser.error("--linked selects an active target, not a passive copy")
+    linked = args.linked or args.inactive_linked
+    retained = " from verified inactive metadata" if args.inactive_linked else ""
     if args.postgres:
         with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
-            check_pg = (check_linked_postgres if args.linked else
-                        check_passive_postgres if args.passive_copy else check_postgres)
-            check_pg(Path(scratch).resolve(), wheel)
-        if args.linked:
-            print("PostgreSQL Python/YAML selected named rerun: exact stopped GET-only ancestry passed")
+            directory = Path(scratch).resolve()
+            if linked:
+                check_linked_postgres(directory, wheel, inactive=args.inactive_linked)
+            else:
+                check_pg = check_passive_postgres if args.passive_copy else check_postgres
+                check_pg(directory, wheel)
+        if linked:
+            print(f"PostgreSQL Python/YAML selected named rerun: exact stopped GET-only ancestry{retained} passed")
         else:
             mode = " from a fresh inactive copy" if args.passive_copy else ""
             print(f"PostgreSQL Python/YAML named JSON pair and fanout: exact stopped GET-only ancestry{mode} passed")
@@ -613,10 +665,11 @@ def main():
         root = Path(scratch).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        if args.linked:
+        if linked:
             for yaml in (False, True):
-                check_linked(root / f"linked-{yaml=}", flow, python, env, yaml=yaml)
-            print("SQLite Python/YAML selected named rerun: exact stopped GET-only ancestry passed")
+                check_linked(root / f"linked-{yaml=}", flow, python, env, yaml=yaml,
+                             inactive=args.inactive_linked)
+            print(f"SQLite Python/YAML selected named rerun: exact stopped GET-only ancestry{retained} passed")
             return
         for mixed in (False, True):
             for yaml in (False, True):

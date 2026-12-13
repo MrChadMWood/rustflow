@@ -6,9 +6,10 @@ use flow_model::{
     protected_admission::MAX_WRITE_SCOPES,
 };
 
-enum CatalogReadCut {
+enum CatalogReadCut<'a> {
     Active,
     AttachedReadOnly,
+    InactiveNamedLink(&'a str),
 }
 
 #[cfg(target_os = "linux")]
@@ -509,14 +510,23 @@ impl SqliteTaskStore {
         &self,
         root: &InvocationId,
         attempt: &str,
+        inactive_incarnation: Option<&str>,
     ) -> Result<(CatalogAcceptedRun, OrdinaryAncestry)> {
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
                 && root.run == local_preview::RUN
                 && valid_digest(&root.revision),
         )?;
-        self.read_catalog_run_selection(&root.run, &[], &[], &[], |tx, read| {
-            self.read_ordinary_ancestry_at(tx, &root.task, attempt, Some((root, read)))
+        let cut =
+            inactive_incarnation.map_or(CatalogReadCut::Active, CatalogReadCut::InactiveNamedLink);
+        self.read_catalog_run_selection_at(&root.run, &[], &[], &[], cut, |tx, read| {
+            let ancestry =
+                self.read_ordinary_ancestry_at(tx, &root.task, attempt, Some((root, read)))?;
+            if inactive_incarnation.is_some() {
+                Ok(ancestry.with_inactive_linked_target()?)
+            } else {
+                Ok(ancestry)
+            }
         })
         .map(|(read, _, ancestry)| (read, ancestry))
     }
@@ -572,7 +582,7 @@ impl SqliteTaskStore {
         assets: &[String],
         batches: &[String],
         invocations: &[InvocationId],
-        cut: CatalogReadCut,
+        cut: CatalogReadCut<'_>,
         read_extra: impl FnOnce(&rusqlite::Transaction<'_>, &CatalogAcceptedRun) -> Result<T>,
     ) -> Result<(
         CatalogAcceptedRun,
@@ -609,6 +619,14 @@ impl SqliteTaskStore {
             CatalogReadCut::AttachedReadOnly => {
                 require(tx.is_readonly(rusqlite::MAIN_DB)?)?;
                 consumption::require_consumption_snapshot(&tx, &self.deployment)?;
+            }
+            CatalogReadCut::InactiveNamedLink(expected) => {
+                require(tx.is_readonly(rusqlite::MAIN_DB)?)?;
+                preview_recovery::validate_inactive_named_link_metadata(
+                    &tx,
+                    &self.deployment,
+                    expected,
+                )?;
             }
         }
         let captured_at = std::time::SystemTime::now()

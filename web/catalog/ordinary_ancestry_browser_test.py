@@ -154,6 +154,10 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
             parent = ancestry.get("parent")
             groups = {"Accepted DATA receipts": ancestry["nodes"]}
             if parent:
+                if ancestry.get("inactive_linked"):
+                    expect(detail.locator("dt:text-is('Target state at export') + dd")).to_have_text("Inactive")
+                    expect(detail).to_contain_text("Backup validation and artifact availability are not established")
+                    expect(detail.get_by_text("Inactive copy incarnation", exact=True)).to_have_count(0)
                 for label, identity in (
                     ("Target incarnation", ancestry["deployment"]["incarnation"]),
                     ("Native revision", ancestry["root"]["revision"]),

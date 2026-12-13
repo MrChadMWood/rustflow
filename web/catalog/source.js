@@ -181,8 +181,10 @@ async function ordinaryAncestry(run, root) {
     const fields = ["deployment", "root", "nodes", "edges"];
     const passive = v != null && Object.hasOwn(v, "receipt_origin");
     const linked = v != null && Object.hasOwn(v, "parent");
+    const inactiveLinked = v != null && Object.hasOwn(v, "inactive_linked");
     if (passive) fields.push("receipt_origin");
     if (linked) fields.push("parent");
+    if (inactiveLinked) fields.push("inactive_linked");
     const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
         && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
         && list(n.control_only, 64, nativeKey);
@@ -197,7 +199,8 @@ async function ordinaryAncestry(run, root) {
         && shape(v.deployment, "namespace", "incarnation")
         && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
         && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
-        && Array.isArray(run.attempts))) return false;
+        && Array.isArray(run.attempts)
+        && (!inactiveLinked || (linked && v.inactive_linked === true)))) return false;
     if (linked) return !passive && await linkedNamedAncestry(run, native.read_cut);
     if (!(list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task))) return false;

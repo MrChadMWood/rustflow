@@ -116,7 +116,11 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    if verb == "export-sqlite" && rest.iter().any(|arg| arg == "--ordinary-ancestry") {
+    if verb == "export-sqlite"
+        && rest
+            .iter()
+            .any(|arg| arg == "--ordinary-ancestry" || arg == "--inactive-linked-incarnation")
+    {
         return export_sqlite(Path::new(db), Path::new(destination), run, rest, false);
     }
     if verb == "export-sqlite"
@@ -190,8 +194,11 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
-    if rest.iter().any(|arg| arg == "--ordinary-ancestry") {
-        let [flag, revision, task, attempt] = rest else {
+    if rest
+        .iter()
+        .any(|arg| arg == "--ordinary-ancestry" || arg == "--inactive-linked-incarnation")
+    {
+        let [flag, revision, task, attempt, inactive @ ..] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));
         };
         if flag != "--ordinary-ancestry" {
@@ -199,6 +206,13 @@ fn export_sqlite(
         }
         let [run, revision, task, attempt] = [run, revision, task, attempt]
             .map(|word| word.to_str().ok_or(Error("INVALID_ARGUMENTS")));
+        let inactive_incarnation = match inactive {
+            [] => None,
+            [flag, incarnation] if flag == "--inactive-linked-incarnation" => {
+                Some(incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?)
+            }
+            _ => return Err(Error("INVALID_ARGUMENTS")),
+        };
         let root = InvocationId {
             run: run?.into(),
             revision: revision?.into(),
@@ -207,7 +221,7 @@ fn export_sqlite(
         let store =
             SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
         let (read, ancestry) = store
-            .read_catalog_export_with_ordinary_ancestry(&root, attempt?)
+            .read_catalog_export_with_ordinary_ancestry(&root, attempt?, inactive_incarnation)
             .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
         drop(store);
         return export_selected_with_invocations(

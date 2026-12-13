@@ -375,6 +375,17 @@ fn recovery_history(
 pub(super) use checkpoint_history::read as read_checkpoint_history;
 pub(super) use named_json::read_tasks as read_named_history;
 
+pub(crate) fn validate_inactive_named_link_metadata(
+    tx: &mut Transaction<'_>,
+    target: &Deployment,
+) -> Result<(), Error> {
+    let preview = recovery_identity(tx)?;
+    validate(preview.deployment == *target && !preview.active && preview.linked_json)?;
+    validate(rerun_target::read_link(tx)?.is_some_and(|link| link.named_input.is_some()))?;
+    linked_json::validate_settled(tx, target)?;
+    Ok(())
+}
+
 pub(crate) fn read_passive_named_ancestry_at(
     tx: &mut Transaction<'_>,
     copy: &Deployment,
