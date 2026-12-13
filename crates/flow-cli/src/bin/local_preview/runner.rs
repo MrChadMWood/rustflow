@@ -2490,12 +2490,19 @@ impl<'a> Graph<'a> {
             _ => return Err(Error::RepairMismatch),
         }
         let mut by_name = BTreeMap::new();
+        let invocations = if link.named_input.is_some() {
+            // The original named producer contract authenticates the evidence;
+            // the target uses the linked managed-object decoder projection.
+            link.invocations()?
+        } else {
+            link.invocations_with_object_contract(|_| {
+                self.entries[0].invocation.output_contract.clone()
+            })?
+        };
         let entries = link
             .tasks
             .iter()
-            .zip(link.invocations_with_object_contract(|_| {
-                self.entries[0].invocation.output_contract.clone()
-            })?)
+            .zip(invocations)
             .map(|(selected, invocation)| {
                 let original = self
                     .by_name
