@@ -10,7 +10,7 @@ const SEED: &str = "  seed: {callable: tasks.seed}\n";
 #[test]
 fn projects_stock_named_slots_with_distinct_limits_and_selected_input() {
     let source = format!(
-        "{HEADER}  seed:\n    callable: tasks.seed\n    outputs:\n      left: {{codec: {{id: json, max_bytes: 8}}}}\n      right: {{codec: {{id: json, version: 1, max_bytes: 48}}}}\n  next: {{callable: tasks.next, inputs: {{value: {{task: seed, output: right}}}}}}\n"
+        "{HEADER}  seed:\n    callable: tasks.seed\n    outputs:\n      left: {{codec: {{id: json, max_bytes: 8}}}}\n      right: {{codec: {{id: pickle, version: 1, max_bytes: 48}}}}\n  next: {{callable: tasks.next, inputs: {{value: {{task: seed, output: right}}}}}}\n"
     );
     let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
     assert_eq!(report["source_sha256"], blob_digest(source.as_bytes()));
@@ -20,12 +20,12 @@ fn projects_stock_named_slots_with_distinct_limits_and_selected_input() {
             {"name":"next","inputs":{"value":"seed"},"input_slots":{"value":"right"}},
             {"name":"seed","inputs":{},"named_outputs":{
                 "left":{"id":"json","version":1,"max_bytes":8},
-                "right":{"id":"json","version":1,"max_bytes":48}
+                "right":{"id":"pickle","version":1,"max_bytes":48}
             }}
         ])
     );
     for changed in [
-        source.replace("id: json", "id: pickle"),
+        source.replace("id: pickle", "id: custom, module: tasks.codec"),
         source.replace("version: 1, max_bytes", "version: 2, max_bytes"),
         source.replace("max_bytes: 48", "max_bytes: 67108864"),
         source.replace("left:", "result:"),

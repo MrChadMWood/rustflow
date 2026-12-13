@@ -111,8 +111,8 @@ CAS separately; the copy contains only SQLite metadata.
 
 ### Passive copy of a settled SQLite named pair
 
-An [ordinary named-output graph](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite),
-authored in Python or [YAML](ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs),
+An [ordinary named-output graph](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
+authored in Python or [YAML](ordinary-yaml.md#pass-one-slot-from-two-required-outputs),
 can be retained after the producer and its one or two scalar consumers have all succeeded.
 Stop the runner, then use the same `recovery-status`, `recovery-deactivate`,
 `recovery-copy`, and `recovery-validate` commands as above. Supply the

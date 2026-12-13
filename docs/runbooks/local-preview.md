@@ -279,21 +279,22 @@ Configured managed object runs do not include `--max-attempts`, legacy byte
 artifacts, custom codecs, prospective object `explain`, linked execution, or shared storage.
 PostgreSQL placed JSON byte restoration does not restore the database.
 
-### Pass one slot from two named JSON outputs on SQLite
+### Pass one slot from two named outputs on SQLite
 
 An unconfigured local SQLite Python run can have one producer with two
-required named JSON v1 outputs and one or two scalar consumers. Each
-consumer selects one exact slot:
+required named outputs and one or two scalar consumers. Each slot independently
+selects built-in JSON v1 or explicitly opts into trusted pickle v1. Each consumer
+selects one exact slot:
 
 ```python
 from flow_sdk.local import task
 
 @task(outputs={
     "label": {"id": "json", "max_bytes": 64},
-    "values": {"id": "json", "max_bytes": 256},
+    "values": {"id": "pickle", "max_bytes": 256},
 })
 def producer():
-    return {"label": "sample", "values": [19, 23]}
+    return {"label": "sample", "values": (19, 23)}
 
 @task(inputs={"payload": {"task": "producer", "output": "values"}})
 def consumer(payload):
@@ -317,6 +318,11 @@ for the pair). A wrong key set, encoding error, or over-limit output has no
 successful named receipt. Native acceptance verifies the pair under one
 attempt fence and publishes both references in one transaction.
 
+Pickle v1 uses Python protocol 5 and preserves Python-specific values such as
+tuples and bytes. Decoding can execute code: use it only with trusted producers,
+packages, and artifact storage. The selected slot uses its retained codec and
+compatible Python environment. There is no JSON coercion or codec fallback.
+
 `inspect` reports both artifacts and their retained codecs under
 `tasks.producer.named_outputs` without loading source or opening the artifact
 store. `resume` requires the original source and artifact root. Each pending
@@ -330,13 +336,13 @@ For the original single-consumer shape, missing or corrupt selected bytes
 refuse resume before replacement workers register.
 Accepted producers are not repeated, and uncertain dispatched work stays held.
 With one worker, `--max-attempts 1` can stop after producer acceptance for an
-explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs)
+explicit continuation. The [YAML form](ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
 uses the same format and requires both exact original authoring files on resume.
 After the producer and all consumers succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
-PostgreSQL, placement, linked selection, and recovery activation are outside
+PostgreSQL, custom named codecs, placement, linked selection, and recovery activation are outside
 this named-output route.
 
 ### Bounded local bytes on SQLite
@@ -2004,7 +2010,7 @@ revision. The output gives each task's attempt, commit and outcome digest.
 the query does not traverse their ancestry. Separate named inputs can point
 to the same upstream task.
 
-For the [stock SQLite named-output graph](#pass-one-slot-from-two-named-json-outputs-on-sqlite)
+For the [stock SQLite named-output graph](#pass-one-slot-from-two-named-outputs-on-sqlite)
 authored in Python or YAML, select the **consumer's exact successful attempt**
 on the original deployment. The graph contains the original consumer and
 producer attempt, commit, and outcome identifiers. Its one edge names the

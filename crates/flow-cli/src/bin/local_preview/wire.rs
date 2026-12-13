@@ -4,7 +4,7 @@ use flow_model::{
     native_task::MAX_PREDECESSORS,
     ordinary_retry::RetryPolicy,
     release::decode_hex,
-    result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
+    result_bundle::{NamedReturnContract, ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_task::local_preview::{MAX_TASKS, valid_preview_asset_key};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -576,21 +576,13 @@ impl Plan {
         let [producer] = producers.as_slice() else {
             return Err(Error::Contract);
         };
-        if producer.named_outputs.len() != 2
+        if !NamedReturnContract::is_builtin_pair(&producer.named_outputs)
             || !producer.inputs.is_empty()
             || !producer.input_slots.is_empty()
-            || producer.named_outputs.iter().any(|(slot, codec)| {
-                !identifier(slot)
-                    || slot == "result"
-                    || codec.id != CodecId::Json
-                    || !codec.is_valid()
-            })
             || producer
                 .named_outputs
-                .values()
-                .map(|codec| codec.max_bytes)
-                .sum::<u64>()
-                > flow_model::ordinary_object::MAX_OBJECT_BYTES
+                .keys()
+                .any(|slot| !identifier(slot) || slot == "result")
             || consumers.iter().any(|consumer| {
                 consumer.input_slots.len() != 1
                     || consumer.inputs.len() != 1

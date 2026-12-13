@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import DAG, MANIFEST, SDK_EXECUTE, SOURCE, native
+from ordinary_named_outputs import DAG, MANIFEST, SDK_EXECUTE, authoring_sources, native
 from ordinary_named_recovery import history
 from ordinary_placed_json_recovery import mutate_copy
 from ordinary_rerun import check_effects, install
@@ -18,23 +18,27 @@ def a_left(label):
     assert label is False
     return 17
 """
-PYTHON = DAG + '\n@task(inputs={"label": {"task": "producer", "output": "left"}})\n' + LEFT.lstrip()
-YAML = MANIFEST + """\
+LEFT_DECORATOR = '\n@task(inputs={"label": {"task": "producer", "output": "left"}})\n'
+LEFT_YAML = """\
   a_left:
     callable: tasks.a_left
     inputs:
       label: {task: producer, output: left}
 """
+PYTHON = DAG + LEFT_DECORATOR + LEFT.lstrip()
+YAML = MANIFEST + LEFT_YAML
 
 
-def check(root, flow, python, env, *, yaml, mode):
+def check(root, flow, python, env, *, yaml, mode, mixed=False):
     root.mkdir()
     cas = root / "cas"
     cas.mkdir(mode=0o700)
     source, manifest, db = (root / name for name in ("tasks.py", "dag.yaml", "run.sqlite"))
-    source.write_text(SOURCE + LEFT if yaml else PYTHON, encoding="utf-8")
+    implementation, decorated, manifest_text = authoring_sources(mixed=mixed)
+    source.write_text(implementation + LEFT if yaml else decorated + LEFT_DECORATOR + LEFT.lstrip(),
+                      encoding="utf-8")
     if yaml:
-        manifest.write_text(YAML, encoding="utf-8")
+        manifest.write_text(manifest_text + LEFT_YAML, encoding="utf-8")
     authoring = [source, "--yaml", manifest] if yaml else [source]
     (root / "mode").write_text("missing" if mode == "producer-failure" else "ok", encoding="utf-8")
     db_args = ["--db", db]
@@ -196,9 +200,11 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        for yaml in (False, True):
-            for mode in ("fresh", "ok", "missing", "corrupt", "producer-failure"):
-                check(root / f"{'yaml' if yaml else 'python'}-{mode}", flow, python, env, yaml=yaml, mode=mode)
+        for mixed in (False, True):
+            for yaml in (False, True):
+                for mode in ("fresh", "ok", "missing", "corrupt", "producer-failure"):
+                    check(root / f"{mixed}-{'yaml' if yaml else 'python'}-{mode}",
+                          flow, python, env, yaml=yaml, mode=mode, mixed=mixed)
     print(f"PASS installed ordinary Python and YAML named-slot fanout: {wheel}")
 
 

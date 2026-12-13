@@ -124,6 +124,16 @@ impl LocalNamedInput {
         Self::from_slot(parameter, producer, contract, name)
     }
 
+    pub fn new_stock(
+        parameter: &str,
+        producer: &InvocationId,
+        contract: &NamedReturnContract,
+        name: &str,
+    ) -> Result<Self> {
+        require(NamedReturnContract::is_builtin_pair(contract.slots()))?;
+        Self::from_slot(parameter, producer, contract, name)
+    }
+
     pub(in crate::native_task) fn new_sdk(
         parameter: &str,
         producer: &InvocationId,
@@ -602,7 +612,7 @@ impl SqliteTaskStore {
                 .iter()
                 .all(|(consumer, _)| consumer.output_contract == local_preview::output_contract()),
         )?;
-        require(super::named_returns::local_shape(contract))?;
+        require(NamedReturnContract::is_builtin_pair(contract.slots()))?;
         self.submit_local_named_dependencies(producer, contract, dependencies, None, true)
     }
 
@@ -754,6 +764,7 @@ impl SqliteTaskStore {
         consumer: &Invocation,
         input: &LocalNamedInput,
     ) -> Result<Vec<local_preview::TaskSnapshot>> {
+        require(super::named_returns::local_shape(contract))?;
         self.verify_named_dependencies(producer, contract, &[(consumer, input)], false)
     }
 

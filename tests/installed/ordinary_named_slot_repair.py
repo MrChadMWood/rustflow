@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import DAG, MANIFEST, SOURCE, native
+from ordinary_named_outputs import authoring_sources, native
 from ordinary_named_recovery import history
 from ordinary_rerun import check_effects, install
 
@@ -20,14 +20,15 @@ print(json.dumps(restore_artifact("producer", backup, db, artifact_root=cas, slo
 """
 
 
-def check(root, flow, python, env, *, yaml):
+def check(root, flow, python, env, *, yaml, mixed=False):
     root.mkdir()
     source, manifest = root / "tasks.py", root / "dag.yaml"
     db, target, cas = root / "run.sqlite", root / "retained.sqlite", root / "cas"
     cas.mkdir(mode=0o700)
-    source.write_text(SOURCE if yaml else DAG, encoding="utf-8")
+    implementation, decorated, manifest_text = authoring_sources(mixed=mixed)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
     if yaml:
-        manifest.write_text(MANIFEST, encoding="utf-8")
+        manifest.write_text(manifest_text, encoding="utf-8")
     paths = (source, manifest) if yaml else (source,)
     authoring = [source, "--yaml", manifest] if yaml else [source]
     files = {path: path.read_bytes() for path in paths}
@@ -167,8 +168,9 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        check(root / "python", flow, python, env, yaml=False)
-        check(root / "yaml", flow, python, env, yaml=True)
+        for mixed in (False, True):
+            for yaml in (False, True):
+                check(root / f"{mixed}-{yaml}", flow, python, env, yaml=yaml, mixed=mixed)
     print(f"PASS installed ordinary Python and YAML named slot repair: {wheel}")
 
 

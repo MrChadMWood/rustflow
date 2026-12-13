@@ -9,18 +9,12 @@ pub(super) const LOCAL_RUN: &str = "local-preview-v1";
 const LOCAL_NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
 
 pub(super) fn local_shape(contract: &NamedReturnContract) -> bool {
-    use flow_model::ordinary_object::{CodecId, MAX_OBJECT_BYTES};
-    contract.slots().len() == 2
+    use flow_model::ordinary_object::CodecId;
+    NamedReturnContract::is_builtin_pair(contract.slots())
         && contract
             .slots()
             .values()
             .all(|codec| codec.id == CodecId::Json)
-        && contract
-            .slots()
-            .values()
-            .map(|codec| codec.max_bytes)
-            .sum::<u64>()
-            <= MAX_OBJECT_BYTES
 }
 
 #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
@@ -84,6 +78,13 @@ pub(super) fn read_contract(
     if id.run == LOCAL_RUN && !local_shape(&contract) {
         #[cfg(all(target_os = "linux", feature = "named-decoder-fixture"))]
         if reviewed_sdk_shape(&contract) && super::executable_origin::has_sdk_named_pin(conn, id)? {
+            return Ok(Some(contract));
+        }
+        #[cfg(target_os = "linux")]
+        if NamedReturnContract::is_builtin_pair(contract.slots())
+            && !super::executable_origin::guarded(conn, id)?
+            && super::ordinary_inputs::pins_named_producer(conn, id)?
+        {
             return Ok(Some(contract));
         }
         return Err(CommandError::Format);
@@ -328,7 +329,7 @@ mod tests {
     };
 
     #[test]
-    fn default_local_named_recognition_requires_json_even_with_sdk_pin() {
+    fn mixed_local_contract_requires_stock_marker_even_with_sdk_pin() {
         let scratch = Scratch::new("native-named-contract-default");
         // Seed just the storage-layer pins, not a graph or execution grant.
         // The exact constructed SDK origin is exercised by the separate fixture.
@@ -393,6 +394,9 @@ mod tests {
                 assert_eq!(read.unwrap(), Some(contract));
             } else {
                 assert!(matches!(read, Err(CommandError::Format)));
+                assert!(
+                    LocalNamedInput::new("payload", &invocation.id, &contract, "right").is_err()
+                );
                 assert!(
                     LocalNamedInput::new_sdk("payload", &invocation.id, &contract, "right")
                         .is_err()

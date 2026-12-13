@@ -103,7 +103,6 @@ impl StockNamed {
     }
 
     pub(super) fn pin(self, tx: &Connection) -> Result<()> {
-        self.validate(tx)?;
         let plan = if self.consumers.len() == 1 {
             let (consumer, NamedBinding { parameter, slot }) = self
                 .consumers
@@ -120,7 +119,10 @@ impl StockNamed {
         } else {
             NamedPlan::StockNamedFanout(self)
         };
-        write(tx, &plan)
+        // Install the stock marker before checking mixed-codec recognition.
+        // A crossed plan rolls back alongside the invocations in this transaction.
+        write(tx, &plan)?;
+        require(read_named(tx)?.is_some())
     }
 
     fn validate(&self, tx: &Connection) -> Result<()> {
@@ -136,7 +138,9 @@ impl StockNamed {
         require(
             root.invocation.inputs == input_bindings_digest(&BTreeMap::new())?
                 && root.invocation.loss_policy == LossPolicy::Hold
-                && named_returns::local_shape(&contract)
+                && flow_model::result_bundle::NamedReturnContract::is_builtin_pair(
+                    contract.slots(),
+                )
                 && !executable_origin::guarded(tx, &producer)?
                 && tx.query_row(
                     "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 4)",
@@ -154,8 +158,12 @@ impl StockNamed {
                     && !executable_origin::guarded(tx, &consumer)?,
             )?;
             let follower = read_invocation(tx, &consumer)?.ok_or(CommandError::Format)?;
-            let input =
-                LocalNamedInput::new(&binding.parameter, &producer, &contract, &binding.slot)?;
+            let input = LocalNamedInput::new_stock(
+                &binding.parameter,
+                &producer,
+                &contract,
+                &binding.slot,
+            )?;
             input.verify_pins(tx, &follower.invocation)?;
             input.verify_accepted(tx, &consumer)?;
         }
@@ -224,6 +232,23 @@ pub(super) fn read_named(tx: &Connection) -> Result<Option<StockNamed>> {
 }
 
 fn named_from_bytes(tx: &Connection, bytes: &[u8]) -> Result<Option<StockNamed>> {
+    let plan = parse_named(bytes)?;
+    if let Some(plan) = &plan {
+        plan.validate(tx)?;
+    }
+    Ok(plan)
+}
+
+/// Read only the sealed stock marker for contract recognition. Full validation
+/// resolves named contracts and cannot be used while reading one.
+pub(super) fn pins_named_producer(tx: &Connection, id: &InvocationId) -> Result<bool> {
+    let Some(bytes) = read_bytes(tx)? else {
+        return Ok(false);
+    };
+    Ok(parse_named(&bytes)?.is_some_and(|plan| plan.is_producer(id)))
+}
+
+fn parse_named(bytes: &[u8]) -> Result<Option<StockNamed>> {
     let Ok(plan) = serde_json::from_slice::<NamedPlan>(bytes) else {
         return Ok(None);
     };
@@ -247,7 +272,6 @@ fn named_from_bytes(tx: &Connection, bytes: &[u8]) -> Result<Option<StockNamed>>
             plan
         }
     };
-    plan.validate(tx)?;
     Ok(Some(plan))
 }
 

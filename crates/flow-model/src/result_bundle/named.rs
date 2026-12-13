@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::{
-    ordinary_object::ObjectCodec,
+    ordinary_object::{CodecId, MAX_OBJECT_BYTES, ObjectCodec},
     workflow::partitions::ports::{PortKind, TaskOwner, TaskPort},
 };
 
@@ -36,6 +36,15 @@ pub struct NamedReturnContract {
 }
 
 impl NamedReturnContract {
+    /// The bounded built-in codec profile used by the stock local named runtime.
+    pub fn is_builtin_pair(slots: &BTreeMap<String, ObjectCodec>) -> bool {
+        slots.len() == 2
+            && slots.values().all(|codec| {
+                matches!(codec.id, CodecId::Json | CodecId::Pickle) && codec.is_valid()
+            })
+            && slots.values().map(|codec| codec.max_bytes).sum::<u64>() <= MAX_OBJECT_BYTES
+    }
+
     pub fn new(task: TaskOwner, slots: Vec<(String, ObjectCodec)>) -> Result<Self, Error> {
         // An existing shared owner may have been constructed with looser limits.
         let task = named_task(task.definition_id(), task.task_path())?;

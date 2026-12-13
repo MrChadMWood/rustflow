@@ -364,19 +364,19 @@ decodes the trusted pickle for the consumer.
 
 #### Restore one SQLite named output slot
 
-For an [ordinary Python or YAML named pair](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite),
+For an [ordinary Python or YAML named pair](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite),
 name the accepted producer and pass its exact slot:
 
 ```sh
-flow artifact-restore producer /private/backup/values.json --slot values \
+flow artifact-restore producer /private/backup/values.bytes --slot values \
   --db original.sqlite --artifact-root /absolute/private/cas
 ```
 
 The SDK equivalent is `local.restore_artifact("producer",
-"/private/backup/values.json", "original.sqlite",
+"/private/backup/values.bytes", "original.sqlite",
 artifact_root="/absolute/private/cas", slot="values")`. A named producer
 requires the selector. The acknowledgement includes `slot` and `object`
-with that slot's retained artifact and JSON v1 codec. PostgreSQL and private
+with that slot's retained artifact and JSON or pickle v1 codec. PostgreSQL and private
 named graphs are outside this route.
 
 The command verifies the backup against the accepted length, digest, and

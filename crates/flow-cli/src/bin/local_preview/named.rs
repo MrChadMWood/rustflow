@@ -51,8 +51,12 @@ impl Graph {
         for sink in sinks {
             let consumer = by_name[sink.name.as_str()];
             let (parameter, slot) = sink.input_slots.first_key_value().ok_or(Error::Contract)?;
-            let input =
-                LocalNamedInput::new(parameter, &entries[producer].invocation.id, &contract, slot)?;
+            let input = LocalNamedInput::new_stock(
+                parameter,
+                &entries[producer].invocation.id,
+                &contract,
+                slot,
+            )?;
             entries[consumer].invocation.inputs = input.digest();
             entries[consumer].invocation.output_contract = super::output_contract();
             consumers.insert(consumer, input);

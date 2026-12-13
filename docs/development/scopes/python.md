@@ -468,11 +468,12 @@ requires a different review. An asset output with the same owner and name
 is not the reviewed named port.
 
 The reviewed Definition constructor is separate from installed dispatch. The
-[stock YAML named-pair route](../../runbooks/ordinary-yaml.md#pass-one-slot-from-two-required-json-outputs)
+[stock YAML named-pair route](../../runbooks/ordinary-yaml.md#pass-one-slot-from-two-required-outputs)
 uses `tasks.NAME` for undecorated functions in one source file. Its passive
 ordinary projection carries normalized codec descriptors and exact slot
 bindings. The SDK lowers them into the same static declarations and stock
-format-87 plan used for Python-authored pairs. It pins the exact manifest
+format-87 plan used for Python-authored pairs with independent JSON and trusted
+pickle v1 slots. It pins the exact manifest
 digest in the lowered source alongside the original Python bytes.
 The ordinary single `result`
 can opt into a [managed codec](../../runbooks/ordinary-yaml.md#pass-an-ordinary-json-result-by-name)

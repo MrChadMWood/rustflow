@@ -255,7 +255,7 @@ pub(crate) fn named_outputs(node: &Node) -> Result<Value, Error> {
         let fields = asset_authoring::fields(&output.node, &["codec"], &["codec"])?;
         let descriptor = &fields["codec"].node;
         let codec = output_codec(descriptor)?;
-        if codec["id"] != "json" {
+        if !matches!(codec["id"].as_str(), Some("json" | "pickle")) {
             return Err(unsupported(descriptor));
         }
         bytes += codec["max_bytes"]

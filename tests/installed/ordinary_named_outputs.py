@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pickle
 import sqlite3
 import tempfile
 
@@ -63,6 +64,35 @@ producers:
       value: {task: producer, output: right}
 """
 
+PYTHON_VALUE = ((19, 23), b"\x00\xff", 2**100)
+
+
+def authoring_sources(*, mixed):
+    if not mixed:
+        return SOURCE, DAG, MANIFEST
+    edits = (
+        ('"right": object()', '"right": lambda: None'),
+        ('{"numbers": [19, 23]}', repr(PYTHON_VALUE)),
+        ('    if mode == "over_left_budget":',
+         '    if mode == "json_python_value":\n'
+         '        return {"left": (1, 2), "right": None}\n'
+         '    if mode == "over_left_budget":'),
+        ('    return sum(value["numbers"])',
+         '    assert type(value) is tuple and type(value[0]) is tuple\n'
+         '    assert type(value[1]) is bytes and type(value[2]) is int\n'
+         f'    assert value == {PYTHON_VALUE!r}\n'
+         '    return sum(value[0])'),
+    )
+    source, dag = SOURCE, DAG
+    for before, after in edits:
+        source, dag = source.replace(before, after), dag.replace(before, after)
+    return (
+        source,
+        dag.replace('"right": {"id": "json"', '"right": {"id": "pickle"'),
+        MANIFEST.replace("right: {codec: {id: json", "right: {codec: {id: pickle"),
+    )
+
+
 SDK_EXECUTE = """\
 import json
 import sys
@@ -86,15 +116,16 @@ def native(db):
         ).fetchall()
 
 
-def check(root, flow, python, env, mode, *, yaml=False):
+def check(root, flow, python, env, mode, *, yaml=False, mixed=False):
     root.mkdir()
     cas = root / "cas"
     cas.mkdir(mode=0o700)
     source, db = root / "dag.py", root / "run.sqlite"
-    source.write_text(SOURCE if yaml else DAG, encoding="utf-8")
+    implementation, decorated_source, manifest_text = authoring_sources(mixed=mixed)
+    source.write_text(implementation if yaml else decorated_source, encoding="utf-8")
     manifest = root / "dag.yaml"
     if yaml:
-        manifest.write_bytes(MANIFEST.replace("\n", "\r\n").encode("utf-8"))
+        manifest.write_bytes(manifest_text.replace("\n", "\r\n").encode("utf-8"))
     authoring = [source, "--yaml", manifest] if yaml else [source]
     (root / "mode").write_text(mode, encoding="utf-8")
 
@@ -113,6 +144,10 @@ def check(root, flow, python, env, mode, *, yaml=False):
     if mode != "ok":
         require(producer["status"] == "failed" and "named_outputs" not in producer,
                 f"{mode} exposed a named result")
+        if mode in ("unencodable", "json_python_value"):
+            require(producer.get("stage") == "encode", "encoding failure used a different codec")
+        if mode in ("over_budget", "over_left_budget"):
+            require(producer.get("stage") == "size_limit", "named slot did not enforce its own limit")
         require(consumer == {"status": "blocked"}, f"{mode} did not block the consumer")
         require(len(receipts) == 1 and receipts[0][0] == "producer" and receipts[0][2:] == (0, 0, None),
                 f"{mode} published a partial result receipt")
@@ -126,9 +161,11 @@ def check(root, flow, python, env, mode, *, yaml=False):
     outputs = producer["named_outputs"]
     require(outputs.keys() == {"left", "right"}, "report lacks an exact named pair")
     blobs = {}
-    for slot, data, limit in (("left", b"false", 8), ("right", b'{"numbers":[19,23]}', 48)):
+    right_codec = "pickle" if mixed else "json"
+    right_data = pickle.dumps(PYTHON_VALUE, protocol=5) if mixed else b'{"numbers":[19,23]}'
+    for slot, codec, data, limit in (("left", "json", b"false", 8), ("right", right_codec, right_data, 48)):
         info = outputs[slot]
-        require(info["codec"] == {"id": "json", "version": 1, "max_bytes": limit},
+        require(info["codec"] == {"id": codec, "version": 1, "max_bytes": limit},
                 f"wrong retained {slot} codec")
         ref = info["artifact"]
         digest = hashlib.sha256(data).hexdigest()
@@ -154,31 +191,37 @@ def check(root, flow, python, env, mode, *, yaml=False):
     unsupported = root / "unsupported.sqlite"
     fresh_store = ["--db", unsupported, "--artifact-root", cas]
     if yaml:
-        drifted.write_text(SOURCE + "\n# implementation drift\n", encoding="utf-8")
+        drifted.write_text(implementation + "\n# implementation drift\n", encoding="utf-8")
         invoke("refuse changed implementation", [flow, "resume", drifted, "--yaml", manifest, *store], code=2)
         changed_manifest = root / "changed.yaml"
         changed_authoring = [source, "--yaml", changed_manifest]
         for label, edit in (
-            ("comment-only manifest drift", MANIFEST + "# changed\n"),
-            ("slot drift", MANIFEST.replace("output: right", "output: left")),
-            ("codec drift", MANIFEST.replace("max_bytes: 48", "max_bytes: 49")),
+            ("comment-only manifest drift", manifest_text + "# changed\n"),
+            ("slot drift", manifest_text.replace("output: right", "output: left")),
+            ("codec drift", MANIFEST if mixed else manifest_text.replace("max_bytes: 48", "max_bytes: 49")),
         ):
             changed_manifest.write_bytes(edit.replace("\n", "\r\n").encode("utf-8"))
             invoke(f"refuse {label}", [flow, "resume", *changed_authoring, *store], code=2)
         for label, edit in (
-            ("unknown slot", MANIFEST.replace("output: right", "output: unknown")),
-            ("scalar result alias", MANIFEST.replace("output: right", "output: result")),
-            ("mixed named and managed return", MANIFEST.replace("    inputs:", "    output_codec: json\n    inputs:")),
-            ("extra task", MANIFEST + "  record: {callable: tasks.record}\n"),
+            ("unknown slot", manifest_text.replace("output: right", "output: unknown")),
+            ("scalar result alias", manifest_text.replace("output: right", "output: result")),
+            ("mixed named and managed return", manifest_text.replace("    inputs:", "    output_codec: json\n    inputs:")),
+            ("custom named codec", manifest_text.replace(
+                f"id: {right_codec}, version", "id: custom, module: tasks.codec, version")),
+            ("extra task", manifest_text + "  record: {callable: tasks.record}\n"),
         ):
             changed_manifest.write_text(edit, encoding="utf-8")
             invoke(f"refuse {label}", [flow, "run", *changed_authoring, *fresh_store], code=2)
         invoke("refuse a missing artifact root", [flow, "run", *authoring, "--db", unsupported], code=2)
     else:
-        for edit in (DAG.replace('"output": "right"', '"output": "left"'), DAG.replace('"max_bytes": 48', '"max_bytes": 49')):
+        for edit in (
+            decorated_source.replace('"output": "right"', '"output": "left"'),
+            decorated_source.replace('"id": "pickle"', '"id": "json"') if mixed
+            else decorated_source.replace('"max_bytes": 48', '"max_bytes": 49'),
+        ):
             drifted.write_text(edit, encoding="utf-8")
             invoke("refuse changed retained plan", [flow, "resume", drifted, *store], code=2)
-        drifted.write_text(DAG.replace('"output": "right"', '"output": "unknown"'), encoding="utf-8")
+        drifted.write_text(decorated_source.replace('"output": "right"', '"output": "unknown"'), encoding="utf-8")
         invoke("refuse an unknown named slot", [flow, "run", drifted, *fresh_store], code=2)
     require(not unsupported.exists(), "invalid named authoring created a database")
     right = blobs["right"]
@@ -210,7 +253,7 @@ def check(root, flow, python, env, mode, *, yaml=False):
     check_effects(root, {"producer": 1, "consumer": 1})
     if yaml:
         decorated = root / "decorated.py"
-        decorated.write_text(DAG, encoding="utf-8")
+        decorated.write_text(decorated_source, encoding="utf-8")
         require(invoke("YAML plan", [flow, "plan", *authoring, "--json"])
                 == invoke("equivalent Python plan", [flow, "plan", decorated]),
                 "installed authoring paths produced different task declarations")
@@ -242,9 +285,14 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, python = install(root, wheel, env)
-        for yaml in (False, True):
-            for mode in ("ok", "missing", "extra", "unencodable", "over_budget", "over_left_budget"):
-                check(root / f"{'yaml' if yaml else 'python'}-{mode}", flow, python, env, mode, yaml=yaml)
+        for mixed in (False, True):
+            modes = ("ok", "missing", "extra", "unencodable", "over_budget", "over_left_budget")
+            if mixed:
+                modes += ("json_python_value",)
+            for yaml in (False, True):
+                for mode in modes:
+                    check(root / f"{mixed}-{'yaml' if yaml else 'python'}-{mode}",
+                          flow, python, env, mode, yaml=yaml, mixed=mixed)
     print(f"PASS installed ordinary Python and YAML named output handoff: {wheel}")
 
 

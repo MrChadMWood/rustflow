@@ -333,9 +333,10 @@ def task(
     and custom codecs only with trusted code and object stores. A task body
     can opt into retry; codec and storage failures do not schedule retries.
 
-    On unconfigured SQLite, declare two required JSON v1 ``outputs`` with
-    separate byte limits. Each of up to two scalar consumers binds its one
-    keyword as ``inputs={"value": {"task": "producer", "output": "slot"}}``.
+    On unconfigured SQLite, declare two required ``outputs`` with independent
+    JSON or explicitly trusted pickle v1 codecs and byte limits. Each of up to
+    two scalar consumers binds its one keyword as
+    ``inputs={"value": {"task": "producer", "output": "slot"}}``.
     """
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
@@ -576,11 +577,11 @@ def _named_outputs(mapping):
                 or key.value == "result" or key.value in outputs):
             raise _declaration_error(mapping, "outputs needs two distinct named slots")
         codec = _task_codec(value)
-        if codec["id"] != "json":
-            raise _declaration_error(value, "named outputs require built-in JSON v1")
+        if codec["id"] not in _BUILTIN_OBJECT_CODECS:
+            raise _declaration_error(value, "named outputs require built-in JSON or trusted pickle v1")
         outputs[key.value] = codec
     if len(outputs) != 2 or sum(codec["max_bytes"] for codec in outputs.values()) > _OBJECT_BYTES:
-        raise _declaration_error(mapping, "outputs needs two required JSON slots sharing a 64 MiB budget")
+        raise _declaration_error(mapping, "outputs needs two required slots sharing a 64 MiB budget")
     return outputs
 
 
@@ -1012,7 +1013,7 @@ def _yaml_projection(report, raw, digest):
                 codecs = {slot: _codec_descriptor(codec, normalized=True) for slot, codec in slots.items()}
             except ValueError:
                 raise invalid from None
-            if (any(codec["id"] != "json" for codec in codecs.values())
+            if (any(codec["id"] not in _BUILTIN_OBJECT_CODECS for codec in codecs.values())
                     or sum(codec["max_bytes"] for codec in codecs.values()) > _OBJECT_BYTES):
                 raise invalid
             tasks[name]["named_outputs"] = codecs
@@ -2402,9 +2403,11 @@ def _report(
                 outputs = info["named_outputs"]
                 if (named or not 2 <= len(tasks) <= 3 or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
-                        or any(not _identifier(slot) or slot == "result" for slot in outputs)
-                        or sum(_check_object_reference(obj, json_only=True)["max_bytes"]
-                               for obj in outputs.values()) > _OBJECT_BYTES):
+                        or any(not _identifier(slot) or slot == "result" for slot in outputs)):
+                    raise ValueError
+                codecs = [_check_object_reference(obj) for obj in outputs.values()]
+                if (any(codec["id"] not in _BUILTIN_OBJECT_CODECS for codec in codecs)
+                        or sum(codec["max_bytes"] for codec in codecs) > _OBJECT_BYTES):
                     raise ValueError
                 if any(other.keys() & {"artifact", "object", "named_outputs"}
                        for task, other in tasks.items() if task != name and type(other) is dict):
@@ -3280,15 +3283,14 @@ def restore_artifact(task, file, db=None, *, postgres=False, artifact_root, slot
         if slot is not None:
             if report.keys() != {"version", "task", "slot", "object"} or report["slot"] != slot:
                 raise ValueError
-            _check_object_reference(report["object"], json_only=True)
         elif report.keys() == {"version", "task", "artifact"}:
             _check_artifact(report["artifact"])
-        elif report.keys() == {"version", "task", "object"}:
-            codec = _check_object_reference(report["object"], json_only=postgres)
-            if codec["id"] not in {"json", "pickle"}:
-                raise ValueError
-        else:
+        elif report.keys() != {"version", "task", "object"}:
             raise ValueError
+        if "object" in report:
+            codec = _check_object_reference(report["object"], json_only=postgres)
+            if codec["id"] not in _BUILTIN_OBJECT_CODECS:
+                raise ValueError
     except (ValueError, RecursionError):
         raise LocalCommandError(
             "local engine returned an invalid artifact restoration report"

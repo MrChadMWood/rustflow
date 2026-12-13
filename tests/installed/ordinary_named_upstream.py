@@ -9,19 +9,20 @@ import sqlite3
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_outputs import DAG, MANIFEST, SOURCE, native
+from ordinary_named_outputs import authoring_sources, native
 from ordinary_placed_json_recovery import mutate_copy
 from ordinary_rerun import check_effects, install
 
 
-def check(root, flow, env, *, yaml):
+def check(root, flow, env, *, yaml, mixed=False):
     root.mkdir()
     source, manifest = root / "tasks.py", root / "dag.yaml"
     db, cas = root / "run.sqlite", root / "cas"
     cas.mkdir(mode=0o700)
-    source.write_text(SOURCE if yaml else DAG, encoding="utf-8")
+    implementation, decorated, manifest_text = authoring_sources(mixed=mixed)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
     if yaml:
-        manifest.write_text(MANIFEST, encoding="utf-8")
+        manifest.write_text(manifest_text, encoding="utf-8")
     paths = (source, manifest) if yaml else (source,)
     files = {path: path.read_bytes() for path in paths}
     authoring = [source, "--yaml", manifest] if yaml else [source]
@@ -40,7 +41,7 @@ def check(root, flow, env, *, yaml):
     original_producer, = native(db)
     right = initial["tasks"]["producer"]["named_outputs"]["right"]["artifact"]
     blob = cas / right["workspace_id"] / ("blob-" + right["blob_digest"].removeprefix("sha256:"))
-    backup = root / "accepted-right.json"
+    backup = root / "accepted-right.bytes"
     blob.rename(backup)
     mode.unlink()
     for path in paths:
@@ -125,8 +126,9 @@ def main():
         root = Path(temp).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
         flow, _ = install(root, wheel, env)
-        check(root / "python", flow, env, yaml=False)
-        check(root / "yaml", flow, env, yaml=True)
+        for mixed in (False, True):
+            for yaml in (False, True):
+                check(root / f"{mixed}-{yaml}", flow, env, yaml=yaml, mixed=mixed)
     print(f"PASS installed ordinary Python and YAML exact named-slot ancestry: {wheel}")
 
 

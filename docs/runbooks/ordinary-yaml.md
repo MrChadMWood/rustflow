@@ -138,7 +138,7 @@ YAML JSON is available on `run` and `resume`, with or without configured
 placement. Unconfigured SQLite also supports [selected JSON reruns](#select-tasks-in-a-separate-run).
 YAML does not support body repair.
 
-### Pass one slot from two required JSON outputs
+### Pass one slot from two required outputs
 
 On unconfigured SQLite, declare two named outputs on one producer and select
 one exact slot from a scalar consumer:
@@ -151,7 +151,7 @@ producers:
     callable: tasks.producer
     outputs:
       label: {codec: {id: json, max_bytes: 64}}
-      values: {codec: {id: json, version: 1, max_bytes: 256}}
+      values: {codec: {id: pickle, version: 1, max_bytes: 256}}
   consumer:
     callable: tasks.consumer
     inputs:
@@ -160,10 +160,13 @@ producers:
 
 In `tasks.py`, define `producer()` and `consumer(payload)` as undecorated
 synchronous functions. For example, the producer returns
-`{"label": "sample", "values": [19, 23]}` and the consumer returns `sum(payload)`.
-Each slot uses built-in JSON v1 and has its own byte limit; their limits
-sum to at most 64 MiB. `codec: json` uses the default 16 MiB. Both keys must
-be present, with no extras, before either output is accepted.
+`{"label": "sample", "values": (19, 23)}` and the consumer returns `sum(payload)`.
+Each slot chooses built-in JSON v1 or explicitly trusted pickle v1 (Python
+protocol 5), with its own byte limit; the limits sum to at most 64 MiB.
+`codec: json` and `codec: pickle` use the default 16 MiB. Use pickle only with
+trusted producers, packages, and artifact storage. Both keys must be present,
+with no extras, before either output is accepted. The selected slot is decoded
+using its retained codec, with no coercion or fallback.
 
 ```sh
 flow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS"
@@ -186,12 +189,12 @@ original producer receipt and accept separate results. With two consumers,
 missing or corrupt bytes fail the affected consumer before its body runs;
 the other consumer can still run with its own verified slot.
 
-PostgreSQL, placement, retries, deferral, deadlines, further tasks or
+PostgreSQL, custom named codecs, placement, retries, deferral, deadlines, further tasks or
 edges, assets, linked rerun, and recovery activation are outside this route.
 Once the producer and all consumers succeed, the graph supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 See also the equivalent
-[Python declarations](local-preview.md#pass-one-slot-from-two-named-json-outputs-on-sqlite).
+[Python declarations](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
 
 ### Pass a trusted ordinary managed result
 
