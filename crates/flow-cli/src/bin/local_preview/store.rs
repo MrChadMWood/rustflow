@@ -4,20 +4,25 @@ use flow_model::{
     native_task::{
         Cancellation, Completion, Deployment, Fence, InvocationId, Receipt, Rejection, TaskCommands,
     },
-    ordinary_object::ObjectPlan,
+    ordinary_object::{ObjectFailure, ObjectPlan},
     preview_submission::PreviewSubmission,
-    result_bundle::ResultBundle,
+    result_bundle::{NamedReturnContract, ResultBundle},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        CommandError, RetainedPlacementDiscovery, RetainedPlacementExplanation, SqliteTaskStore,
+        CommandError, LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput,
+        RetainedPlacementDiscovery, RetainedPlacementExplanation, SqliteTaskStore,
         local_preview::{
             MAX_ARTIFACT_BYTES, NAMESPACE, OrdinaryInputBindings, PreviewEnvironment, PreviewRerun,
             TaskSnapshot,
         },
     },
 };
+
+use flow_model::native_task::Invocation;
+
+pub(super) type NamedDependencies<'a> = [(&'a Invocation, &'a LocalNamedInput)];
 use flow_store_postgres::PostgresTasks;
 use postgres::{
     Client, Config, NoTls,
@@ -51,6 +56,60 @@ pub(super) trait PreviewStore: TaskCommands {
     fn sqlite_mut(&mut self) -> Result<&mut SqliteTaskStore> {
         Err(Error::Contract)
     }
+    fn submit_stock_named_dependencies(
+        &mut self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        dependencies: &NamedDependencies<'_>,
+    ) -> Result<()>;
+    fn verify_stock_named_dependencies(
+        &self,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        dependencies: &NamedDependencies<'_>,
+    ) -> Result<Vec<TaskSnapshot>>;
+    fn claim_stock_named_producer(
+        &mut self,
+        invocation: &Invocation,
+        contract: &NamedReturnContract,
+        worker: &str,
+        lease: u32,
+    ) -> Result<Option<LocalNamedAttempt>>;
+    fn claim_stock_named_consumer(
+        &mut self,
+        invocation: &Invocation,
+        input: &LocalNamedInput,
+        worker: &str,
+        lease: u32,
+    ) -> Result<Option<LocalNamedConsumer>>;
+    fn complete_local_named_staged(
+        &mut self,
+        attempt: &LocalNamedAttempt,
+        cas: &LocalArtifacts,
+        deadline: Instant,
+    ) -> Result<Receipt>;
+    fn fail_local_named_attempt(
+        &mut self,
+        attempt: &LocalNamedAttempt,
+        failure: Option<ObjectFailure>,
+    ) -> Result<Receipt>;
+    fn retains_local_named_attempt(
+        &self,
+        attempt: &LocalNamedAttempt,
+        expected: &Completion,
+    ) -> bool;
+    fn complete_local_named_consumer(
+        &mut self,
+        attempt: &LocalNamedConsumer,
+        bundle: Option<&ResultBundle>,
+        failure: Option<ObjectFailure>,
+    ) -> Result<Receipt>;
+    fn retains_local_named_consumer(
+        &self,
+        attempt: &LocalNamedConsumer,
+        bundle: Option<&ResultBundle>,
+        failure: Option<ObjectFailure>,
+    ) -> bool;
     fn configure_local_preview(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -131,6 +190,34 @@ macro_rules! impl_preview_store {
             const ORDINARY_RENEWAL: bool = $renewal;
 
             $($extra)*
+
+            fn submit_stock_named_dependencies(&mut self, producer: &Invocation, contract: &NamedReturnContract, dependencies: &NamedDependencies<'_>) -> Result<()> {
+                <$store>::submit_stock_named_dependencies(self, producer, contract, dependencies).map_err(Into::into)
+            }
+            fn verify_stock_named_dependencies(&self, producer: &Invocation, contract: &NamedReturnContract, dependencies: &NamedDependencies<'_>) -> Result<Vec<TaskSnapshot>> {
+                <$store>::verify_stock_named_dependencies(self, producer, contract, dependencies).map_err(Into::into)
+            }
+            fn claim_stock_named_producer(&mut self, invocation: &Invocation, contract: &NamedReturnContract, worker: &str, lease: u32) -> Result<Option<LocalNamedAttempt>> {
+                <$store>::claim_stock_named_producer(self, invocation, contract, worker, lease).map_err(Into::into)
+            }
+            fn claim_stock_named_consumer(&mut self, invocation: &Invocation, input: &LocalNamedInput, worker: &str, lease: u32) -> Result<Option<LocalNamedConsumer>> {
+                <$store>::claim_stock_named_consumer(self, invocation, input, worker, lease).map_err(Into::into)
+            }
+            fn complete_local_named_staged(&mut self, attempt: &LocalNamedAttempt, cas: &LocalArtifacts, deadline: Instant) -> Result<Receipt> {
+                <$store>::complete_local_named_staged(self, attempt, cas, deadline).map_err($object_error)
+            }
+            fn fail_local_named_attempt(&mut self, attempt: &LocalNamedAttempt, failure: Option<ObjectFailure>) -> Result<Receipt> {
+                <$store>::fail_local_named_attempt(self, attempt, failure).map_err($object_error)
+            }
+            fn retains_local_named_attempt(&self, attempt: &LocalNamedAttempt, expected: &Completion) -> bool {
+                <$store>::retains_local_named_attempt(self, attempt, expected).unwrap_or(false)
+            }
+            fn complete_local_named_consumer(&mut self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<ObjectFailure>) -> Result<Receipt> {
+                <$store>::complete_local_named_consumer(self, attempt, bundle, failure).map_err($object_error)
+            }
+            fn retains_local_named_consumer(&self, attempt: &LocalNamedConsumer, bundle: Option<&ResultBundle>, failure: Option<ObjectFailure>) -> bool {
+                <$store>::retains_local_named_consumer(self, attempt, bundle, failure).unwrap_or(false)
+            }
 
             fn configure_local_preview(
                 &mut self,

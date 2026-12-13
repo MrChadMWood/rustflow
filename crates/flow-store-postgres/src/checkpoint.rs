@@ -11,6 +11,7 @@ use named_returns::evidence::Evidence as NamedEvidence;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
     Standard,
+    StockNamed,
     VerifiedLocalReturn,
     VerifiedLocalMaterialization,
     VerifiedLocalMixed,
@@ -172,7 +173,7 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
-                false,
+                None,
             )?
             .ok_or(Error::Invariant)?;
             if !materialization::late_route(tx, &completion.fence.invocation)? {
@@ -251,7 +252,7 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
-                false,
+                None,
             )?;
             if replay.is_none() {
                 active_fence(tx, invocation.as_ref(), fence)?;
@@ -295,7 +296,7 @@ impl PostgresTasks {
                 None,
                 Some(bundle.canonical_bytes()),
                 None,
-                false,
+                None,
             )?
             .ok_or(Error::Invariant)?;
             ordinary_object::validate_replay(tx, &self.deployment, completion, Some(bundle), true)?;
@@ -316,6 +317,16 @@ impl PostgresTasks {
             Evidence::Standard,
             Some(named),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn accept_stock_named(
+        &self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<NamedEvidence<'_>>,
+    ) -> Result<Receipt, Error> {
+        self.accept_evidence(completion, None, bundle, None, Evidence::StockNamed, named)
     }
 
     fn accept_evidence(
@@ -394,7 +405,7 @@ pub(super) fn lookup_preview_result(
         None,
         bundle.map(ResultBundle::canonical_bytes),
         None,
-        false,
+        None,
     )?;
     if accepted.is_some() {
         ordinary_object::validate_replay(tx, deployment, completion, bundle, true)?;
@@ -518,7 +529,7 @@ pub(super) fn replay_s3_return(
         None,
         Some(bundle.canonical_bytes()),
         None,
-        false,
+        None,
     )?
     .ok_or(Error::Invariant)?;
     ordinary_object::validate_replay(tx, deployment, completion, Some(bundle), true)?;
@@ -539,7 +550,7 @@ impl<'a> PreparedAcceptance<'a> {
                 && valid_key(&completion.commit)
                 && valid_digest(&completion.outcome)
                 && (named.is_none()
-                    || (route == Evidence::Standard
+                    || (matches!(route, Evidence::Standard | Evidence::StockNamed)
                         && bundle.is_none()
                         && capture.is_none()
                         && confirmation.is_none()))
@@ -624,9 +635,23 @@ impl<'a> PreparedAcceptance<'a> {
                 capture,
                 bytes,
                 consumed.as_deref(),
-                named.is_some(),
+                named.as_ref().map(|_| {
+                    if route == Evidence::StockNamed {
+                        named_returns::Storage::LocalPreview
+                    } else {
+                        named_returns::Storage::VersionedS3
+                    }
+                }),
             )?;
             if prior.is_some() {
+                local_preview::stock_named::check_completion(
+                    tx,
+                    deployment,
+                    completion,
+                    bundle,
+                    named.as_ref().map(NamedEvidence::bundle),
+                    route == Evidence::StockNamed,
+                )?;
                 if route == Evidence::VerifiedLateS3
                     && !materialization::late_route(tx, &completion.fence.invocation)?
                 {
@@ -709,6 +734,14 @@ impl<'a> PreparedAcceptance<'a> {
         // Sample the database clock *after* the source lock wait, not before it.
         let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
         let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
+        local_preview::stock_named::check_completion(
+            tx,
+            deployment,
+            completion,
+            bundle,
+            named.as_ref().map(NamedEvidence::bundle),
+            route == Evidence::StockNamed,
+        )?;
         ordinary_deferral::validate_dispatch(tx, deployment, invocation)?;
         let contract = named_returns::read_contract(tx, id)?;
         match (&contract, &named) {
@@ -921,7 +954,7 @@ fn replay_completion(
     capture: Option<&EmptyCapture>,
     bundle: Option<&[u8]>,
     consumption: Option<&str>,
-    named: bool,
+    named_storage: Option<named_returns::Storage>,
 ) -> Result<Option<Receipt>, Error> {
     let Some(row) = tx.query_opt(LOOKUP, &[&requested.commit])? else {
         return Ok(None);
@@ -937,12 +970,18 @@ fn replay_completion(
     {
         return Err(Rejection::Conflict.into());
     }
-    let named_accepted = named_returns::validate_accepted(tx, &row, namespace)?;
+    let expects_named = named_storage.is_some();
+    let named_accepted = named_returns::validate_accepted_storage(
+        tx,
+        &row,
+        namespace,
+        named_storage.unwrap_or(named_returns::Storage::VersionedS3),
+    )?;
     let accepted = receipt(row, namespace);
     if &accepted.completion != requested || captured != capture.is_some() {
         return Err(Rejection::Conflict.into());
     }
-    if named_accepted.is_some() != named {
+    if named_accepted.is_some() != expects_named {
         return Err(Rejection::Conflict.into());
     }
     if let Some(capture) = capture {

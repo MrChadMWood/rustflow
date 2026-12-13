@@ -408,7 +408,7 @@ impl Plan {
                 .map_err(|_| Error::Contract)?;
         plan.validate_deferral(ordinary_execution)?;
         if plan.has_named() {
-            if !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+            if ordinary_execution.is_none()
                 || !plan.artifacts
                 || plan.placement.is_some()
                 || plan.repair_source.is_some()
@@ -430,7 +430,16 @@ impl Plan {
             {
                 return Err(Error::Contract);
             }
-            plan.named_graph()?;
+            let (producer, consumers) = plan.named_graph()?;
+            if matches!(ordinary_execution, Some(OrdinaryExecution::Postgres))
+                && (consumers.len() != 1
+                    || producer
+                        .named_outputs
+                        .values()
+                        .any(|codec| codec.id != CodecId::Json))
+            {
+                return Err(Error::Contract);
+            }
         }
         #[cfg(feature = "sqlite-semantic-yield-candidate")]
         if !materialization && plan.tasks.iter().any(|task| task.semantic_yield.is_some()) {

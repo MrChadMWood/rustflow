@@ -1316,10 +1316,7 @@ fn command() -> Result<u8> {
             let plan = if matches!(mode, Mode::Run | Mode::Resume) {
                 match backend {
                     Backend::Sqlite(_) => Plan::read_ordinary_sqlite(input)?,
-                    Backend::Postgres if artifact_root.is_none() => {
-                        Plan::read_ordinary_postgres(input)?
-                    }
-                    Backend::Postgres => Plan::read(input)?,
+                    Backend::Postgres => Plan::read_ordinary_postgres(input)?,
                 }
             } else {
                 Plan::read(input)?
@@ -1330,7 +1327,7 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if (plan.has_objects() && artifact_root.is_none())
+            if ((plan.has_objects() || plan.has_named()) && artifact_root.is_none())
                 || (stop_after_attempt
                     && (!(plan.has_objects() || plan.has_named()) || workers != 1 || pg_local_json))
                 || (pg_local_json
@@ -2147,11 +2144,10 @@ where
     let deployment = store.deployment();
     let configured = matches!(workers, Workers::Configured(..));
     let deferral = graph.deferral_root();
-    let renewable = S::ORDINARY_RENEWAL
-        && deferral.is_none()
-        && (graph.objects.is_some()
-            || graph.named.is_some()
-            || (!configured && link.is_none() && !graph.artifacts));
+    let renewable = graph.named.is_some()
+        || S::ORDINARY_RENEWAL
+            && deferral.is_none()
+            && (graph.objects.is_some() || (!configured && link.is_none() && !graph.artifacts));
     let worker_error = run_worker_cohort(
         workers.members(),
         |worker, stop| {
@@ -2932,14 +2928,13 @@ where
         let ready = match cut {
             Some(cut) => cut.ordinary,
             None => match (named_revision, &store) {
-                (Some(revision), WorkerDb::Standard(store)) => {
+                (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => {
                     store
                         .sqlite()?
                         .local_named_ready(revision, MAX_TASKS)?
                         .ready
                 }
-                (Some(_), _) => return Err(Error::Contract),
-                (None, _) => store.ready()?,
+                _ => store.ready()?,
             },
         };
         let mut ran = false;
@@ -2962,14 +2957,13 @@ where
                 let WorkerDb::Standard(store) = &mut store else {
                     return Err(Error::Contract);
                 };
-                let sqlite = store.sqlite_mut()?;
-                let Some(attempt) = named.claim(sqlite, index, entry, &worker)? else {
+                let Some(attempt) = named.claim(store, index, entry, &worker)? else {
                     continue;
                 };
                 ran = true;
                 named.execute(
                     attempt,
-                    sqlite,
+                    store,
                     control.as_mut(),
                     entry,
                     (python, cas.ok_or(Error::Artifact)?),
@@ -3117,11 +3111,10 @@ where
             let has_work = match deferred_graph_has_work {
                 Some(has_work) => has_work,
                 None => match (named_revision, &mut store) {
-                    (Some(revision), WorkerDb::Standard(store)) => {
+                    (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => {
                         store.sqlite()?.local_named_has_work(revision)?
                     }
-                    (Some(_), _) => return Err(Error::Contract),
-                    (None, store) => store.has_work(offline_only)?,
+                    (_, store) => store.has_work(offline_only)?,
                 },
             };
             if !has_work {

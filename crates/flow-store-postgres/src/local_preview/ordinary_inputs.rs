@@ -24,11 +24,17 @@ pub(crate) fn pin(
     };
     let objects = ordinary_object::read(tx, deployment)?;
     validate_bindings(tx, deployment, revision, bindings, objects.as_ref())?;
-    let bytes = serde_json::to_vec(&Plan {
-        revision: revision.into(),
-        bindings,
-    })
-    .map_err(|_| Rejection::Invalid)?;
+    write(
+        tx,
+        &Plan {
+            revision: revision.into(),
+            bindings,
+        },
+    )
+}
+
+pub(super) fn write(tx: &mut impl TransactionSql, plan: &impl Serialize) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(plan).map_err(|_| Rejection::Invalid)?;
     validate(bytes.len() <= MAX_BYTES as usize)?;
     validate(
         tx.execute(
@@ -45,6 +51,27 @@ pub(crate) fn read(
     deployment: &Deployment,
     objects: Option<&ordinary_object::RetainedPlan>,
 ) -> Result<Option<(String, OrdinaryInputBindings)>, Error> {
+    let Some(bytes) = read_bytes(tx)? else {
+        return Ok(None);
+    };
+    if bytes.starts_with(super::stock_named::PREFIX) {
+        return Ok(None);
+    }
+    let plan: Plan<OrdinaryInputBindings> =
+        serde_json::from_slice(&bytes).map_err(|_| Error::Invariant)?;
+    if serde_json::to_vec(&plan).map_err(|_| Error::Invariant)? != bytes {
+        return Err(Error::Invariant);
+    }
+    validate_bindings(tx, deployment, &plan.revision, &plan.bindings, objects).map_err(
+        |error| match error {
+            Error::Rejected(Rejection::Invalid) => Error::Invariant,
+            error => error,
+        },
+    )?;
+    Ok(Some((plan.revision, plan.bindings)))
+}
+
+pub(super) fn read_bytes(tx: &mut impl TransactionSql) -> Result<Option<Vec<u8>>, Error> {
     let row = tx.query_one(
         "SELECT ordinary_inputs_sealed, ordinary_input_bindings IS NOT NULL,
                 CASE WHEN octet_length(ordinary_input_bindings) BETWEEN 1 AND $1 THEN ordinary_input_bindings END
@@ -58,21 +85,10 @@ pub(crate) fn read(
     if !present {
         return Ok(None);
     }
-    let bytes = row
-        .try_get::<_, Option<&[u8]>>(2)?
-        .ok_or(Error::Invariant)?;
-    let plan: Plan<OrdinaryInputBindings> =
-        serde_json::from_slice(bytes).map_err(|_| Error::Invariant)?;
-    if serde_json::to_vec(&plan).map_err(|_| Error::Invariant)? != bytes {
-        return Err(Error::Invariant);
-    }
-    validate_bindings(tx, deployment, &plan.revision, &plan.bindings, objects).map_err(
-        |error| match error {
-            Error::Rejected(Rejection::Invalid) => Error::Invariant,
-            error => error,
-        },
-    )?;
-    Ok(Some((plan.revision, plan.bindings)))
+    Ok(Some(
+        row.try_get::<_, Option<Vec<u8>>>(2)?
+            .ok_or(Error::Invariant)?,
+    ))
 }
 
 pub(crate) fn verify(

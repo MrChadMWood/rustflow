@@ -214,6 +214,15 @@ bytes. Settled configured JSON also supports
 This configured route excludes activation of a loaded database, linked
 execution, and shared storage.
 
+## Pass named JSON outputs to an ordinary task
+
+An unconfigured Python or YAML DAG can use [two required JSON slots and one
+scalar consumer](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).
+Use a fresh dedicated database and an existing private local artifact root.
+To stop after the producer accepts both slots, run with `--max-attempts 1`
+and one worker. `resume` verifies the exact plan and selected bytes; `inspect`
+needs only PostgreSQL and reports the retained references and codecs.
+
 ## Rerun named tasks in a separate database
 
 Keep `RUSTFLOW_POSTGRES_DSN` pointed at the original database and use the exact

@@ -140,8 +140,8 @@ YAML does not support body repair.
 
 ### Pass one slot from two required outputs
 
-On unconfigured SQLite, declare two named outputs on one producer and select
-one exact slot from a scalar consumer:
+On unconfigured SQLite or dedicated local PostgreSQL, declare two named
+outputs on one producer and select one exact slot from a scalar consumer:
 
 ```yaml
 schema_version: 1
@@ -181,7 +181,12 @@ refuses missing or corrupt bytes for a pending consumer's selected slot
 before the consumer runs. `inspect` reports both `named_outputs` with
 their codecs even when both authoring files and the CAS are offline.
 
-You can add a second independent scalar consumer with its own exact slot
+For PostgreSQL use `--postgres` instead of `--db`, with `json` for both slots
+and a JSON list for `values`. The [dedicated database and local artifact
+root](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite) are
+required. The PostgreSQL slice allows one scalar consumer.
+
+On SQLite you can add a second independent scalar consumer with its own exact slot
 binding. For example, add `label_length` with `callable: tasks.label_length`
 and `inputs: {label: {task: producer, output: label}}` and define
 `label_length(label)` as an undecorated function. The consumers share the
@@ -189,9 +194,9 @@ original producer receipt and accept separate results. With two consumers,
 missing or corrupt bytes fail the affected consumer before its body runs;
 the other consumer can still run with its own verified slot.
 
-PostgreSQL, custom named codecs, placement, retries, deferral, deadlines, further tasks or
+Custom named codecs, placement, retries, deferral, deadlines, further tasks or
 edges, assets, linked rerun, and recovery activation are outside this route.
-Once the producer and all consumers succeed, the graph supports
+Once the producer and all consumers succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 See also the equivalent
 [Python declarations](local-preview.md#pass-one-slot-from-two-named-outputs-on-sqlite).

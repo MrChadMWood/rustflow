@@ -90,6 +90,28 @@ pub struct LocalNamedAttempt {
 }
 
 impl LocalNamedAttempt {
+    /// Allocate the same anonymous stages used by the stock SQLite runner,
+    /// before another native backend takes its claim.
+    #[doc(hidden)]
+    pub fn prepare_stock(
+        contract: &NamedReturnContract,
+    ) -> Result<impl FnOnce(Admission) -> Self + use<>> {
+        require(NamedReturnContract::is_builtin_pair(contract.slots()))?;
+        let stages = prepare_stages(contract)?;
+        let contract = contract.clone();
+        Ok(move |admission| Self {
+            admission,
+            contract,
+            stages,
+            installed: None,
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn installed_bundle(&self) -> Option<&NamedReturnBundle> {
+        self.installed.as_ref()
+    }
+
     pub fn admission(&self) -> &Admission {
         &self.admission
     }

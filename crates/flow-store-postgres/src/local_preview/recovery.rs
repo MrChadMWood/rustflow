@@ -214,6 +214,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     let cutoff = has_cutoff_evidence(tx)?;
     let checkpoint = ordinary_deferral::has_evidence(tx)?;
     if outbox::local_history_bound(tx)?
+        || stock_named::read(tx, &deployment)?.is_some()
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))

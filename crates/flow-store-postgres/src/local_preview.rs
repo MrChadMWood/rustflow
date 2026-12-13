@@ -19,6 +19,7 @@ mod preprovision;
 mod recovery;
 mod rerun_source;
 mod rerun_target;
+pub(super) mod stock_named;
 #[cfg(feature = "unix-control")]
 pub(super) use rerun_target::initialize_preview;
 
@@ -561,6 +562,7 @@ fn read_tasks_at(
 ) -> Result<Vec<TaskSnapshot>, Error> {
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let linked = rerun_target::check_link_presence(tx)?;
+    let named = stock_named::read(tx, deployment)?;
     if (head.is_some() && objects.is_some_and(|plan| !plan.local_cas()))
         || (head.is_some() && linked)
     {
@@ -574,7 +576,7 @@ fn read_tasks_at(
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
-    let unconfigured_scalar = head.is_none() && objects.is_none() && !linked;
+    let unconfigured_scalar = head.is_none() && objects.is_none() && named.is_none() && !linked;
     let rows = tx.query(
         include_str!("local_preview.sql"),
         &[
@@ -587,6 +589,7 @@ fn read_tasks_at(
             &ordinary_object::MAX_BUNDLE_BYTES,
             &unconfigured_scalar,
             &now,
+            &named.as_ref().map(stock_named::Retained::producer_name),
         ],
     )?;
     if rows.len() > MAX_TASKS as usize || (head.is_some() && rows.is_empty()) {
@@ -622,7 +625,7 @@ fn read_tasks_at(
         let checkpoint: bool = row.try_get("checkpoint_v1")?;
         let witness: bool = row.try_get("deferral_witness")?;
         let wake = if checkpoint || witness {
-            if objects.is_some() || linked {
+            if objects.is_some() || named.is_some() || linked {
                 return Err(Error::Invariant);
             }
             ordinary_deferral::wake(tx, deployment, &id)?
@@ -710,19 +713,37 @@ fn read_tasks_at(
                 if !row.try_get::<_, bool>("ordinary_acceptance")? {
                     return Err(Error::Invariant);
                 }
+                let producer = named.as_ref().filter(|plan| plan.is_producer(&id));
+                if let Some(plan) = named.as_ref().filter(|_| producer.is_none()) {
+                    plan.check_accepted_consumer(tx, deployment, commit, &id)?;
+                }
                 match (row.try_get::<_, bool>("succeeded")?, bytes) {
                     (false, None)
                         if outcome == failure
-                            || (objects.is_some() && ordinary_object::matches_failure(outcome)) =>
+                            || ((objects.is_some() || named.is_some())
+                                && ordinary_object::matches_failure(outcome)) =>
                     {
-                        if let Some(stage) =
-                            objects.filter(|plan| plan.local_cas()).and_then(|_| {
-                                flow_model::ordinary_object::ObjectFailure::from_digest(outcome)
-                            })
+                        if let Some(plan) = producer {
+                            plan.check_producer_failure(tx, deployment, commit, &id)?;
+                        }
+                        if let Some(stage) = (named.is_some()
+                            || objects.is_some_and(|plan| plan.local_cas()))
+                        .then(|| flow_model::ordinary_object::ObjectFailure::from_digest(outcome))
+                        .flatten()
                         {
                             TaskState::ObjectFailed { worker, stage }
                         } else {
                             TaskState::Failed { worker }
+                        }
+                    }
+                    (true, Some(_)) if let Some(plan) = producer => {
+                        let (_, bundle) =
+                            named_returns::read_local_accepted(tx, commit, deployment)?
+                                .ok_or(Error::Invariant)?;
+                        TaskState::StockNamedSucceeded {
+                            worker,
+                            bundle,
+                            contract: plan.contract.clone(),
                         }
                     }
                     (true, Some(bytes)) => {
@@ -815,7 +836,9 @@ fn validate_graph(tasks: &[TaskSnapshot]) -> Result<(), Error> {
                 TaskState::Queued | TaskState::Cancelled | TaskState::DeadlineExpired { .. }
             ) && !matches!(
                 state,
-                TaskState::Succeeded { .. } | TaskState::ObjectSucceeded { .. }
+                TaskState::Succeeded { .. }
+                    | TaskState::ObjectSucceeded { .. }
+                    | TaskState::StockNamedSucceeded { .. }
             ) {
                 return Err(Error::Invariant);
             }

@@ -351,7 +351,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                     AND attname = 'installed_preview' AND NOT attisdropped)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname = 'invocation_named_returns_v2' AND contype = 'c' AND convalidated)
+                   AND conname = 'invocation_named_returns_v3' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.history_batch') IS NOT NULL

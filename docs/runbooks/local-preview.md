@@ -342,8 +342,14 @@ After the producer and all consumers succeed, SQLite supports
 [passive copy and validation](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair).
 Use [`artifact-restore --slot`](ordinary-rerun.md#restore-one-sqlite-named-output-slot)
 to restore exact bytes for one accepted slot before resume or passive copy.
-PostgreSQL, custom named codecs, placement, linked selection, and recovery activation are outside
-this named-output route.
+On [dedicated Unix-socket PostgreSQL](postgres-preview.md), use `--postgres`
+instead of `--db` (or `postgres=True` in the SDK), with a fresh dedicated
+database for `run` and the same trusted local artifact root. Use exactly one
+scalar consumer and set both slots to JSON v1; for the example above, return
+`[19, 23]` in `values` and omit `label_length`. PostgreSQL supports the same
+producer-only stop, selected-byte resume checks, and metadata-only `inspect`.
+Named slot repair, passive copy, placement, linked selection, and shared
+workers or storage are outside this PostgreSQL route.
 
 ### Bounded local bytes on SQLite
 

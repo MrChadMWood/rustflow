@@ -8,10 +8,17 @@ use flow_model::{
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
+    #[cfg(target_os = "linux")]
+    StockNamed {
+        expected: &'a Invocation,
+        argument: &'a mut Option<local_preview::stock_named::Resolved>,
+    },
     DeferredOrdinary(&'a mut Option<Vec<u8>>),
     PreviewMaterialization,
     Protected(ProtectedClaim<'a>),
-    Once { gated: bool },
+    Once {
+        gated: bool,
+    },
 }
 
 pub(super) struct ProtectedClaim<'a> {
@@ -201,12 +208,22 @@ impl<'a> ClaimRequest<'a> {
         } = self;
         let materialization = matches!(&route, ClaimRoute::PreviewMaterialization);
         let mut checkpoint = None;
+        #[allow(unused_mut)]
+        let mut named_output: Option<(
+            &Invocation,
+            &mut Option<local_preview::stock_named::Resolved>,
+        )> = None;
         let (protected, once_only, gated) = match route {
             ClaimRoute::DeferredOrdinary(bytes) => {
                 checkpoint = Some(bytes);
                 (None, false, false)
             }
             ClaimRoute::Ordinary | ClaimRoute::PreviewMaterialization => (None, false, false),
+            #[cfg(target_os = "linux")]
+            ClaimRoute::StockNamed { expected, argument } => {
+                named_output = Some((expected, argument));
+                (None, false, false)
+            }
             ClaimRoute::Protected(claim) => {
                 let gated = claim.gated;
                 (Some(claim), false, gated)
@@ -293,6 +310,13 @@ impl<'a> ClaimRequest<'a> {
         let Some(predecessors) = predecessors else {
             return Ok(None);
         };
+        let named_argument = local_preview::stock_named::check_claim(
+            tx,
+            deployment,
+            &invocation,
+            named_output.as_ref().map(|(expected, _)| *expected),
+            &predecessors,
+        )?;
         if let Some(revision) = policy.revision {
             placement::check_claim(tx, revision, &invocation, worker_incarnation, &slot)?;
         }
@@ -355,6 +379,9 @@ impl<'a> ClaimRequest<'a> {
         }
         if let Some(checkpoint) = checkpoint {
             *checkpoint = checkpoint_bytes;
+        }
+        if let Some((_, output)) = named_output {
+            *output = named_argument;
         }
         Ok(Some(Admission {
             fence: Fence {

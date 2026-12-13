@@ -2,14 +2,18 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        i.state AS invocation_state, t.id AS attempt_id, t.state AS attempt_state,
        t.worker, t.deadline_ms, i.deadline_at_ms, i.retry_safe, a.commit_id, a.succeeded, a.outcome,
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
-       CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL THEN 512 ELSE $7::int END
+       CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL AND NOT a.named_bundle THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
        i.output_contract = $5 AS artifacts, i.checkpoint_v1,
        (f.state IS NOT DISTINCT FROM 'deferred' OR EXISTS (
             SELECT 1 FROM flow_native_v1.ordinary_deferral d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
         )) AS deferral_witness,
-       (i.definition = i.revision AND CASE WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
+       (i.definition = i.revision
+        AND i.named_only = (i.task IS NOT DISTINCT FROM $10::text)
+        AND i.named_only = (i.named_returns IS NOT NULL)
+        AND CASE WHEN i.named_only THEN true
+                                         WHEN $6 IS NULL THEN i.output_contract IN ($1, $5)
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
             $8::boolean AND i.output_contract = $1 AND i.deadline_at_ms IS NULL
@@ -49,6 +53,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        ) AS ordinary,
        (a.attempt = t.id AND NOT a.captured AND NOT a.reconciled AND a.consumption IS NULL
         AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)
+        AND a.named_bundle = (i.named_only AND a.succeeded)
         AND CASE WHEN i.deadline_at_ms IS NULL THEN a.cutoff_accepted_at_ms IS NULL
                  ELSE a.cutoff_accepted_at_ms > 0 AND a.cutoff_accepted_at_ms < t.deadline_ms
                       AND t.deadline_ms <= i.deadline_at_ms END IS TRUE) AS ordinary_acceptance

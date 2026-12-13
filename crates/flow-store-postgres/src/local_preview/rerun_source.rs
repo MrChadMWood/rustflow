@@ -59,7 +59,10 @@ impl PostgresTasks {
             if rerun_target::read_link(tx)?.is_some() {
                 return Err(PreviewRerunError::LinkedSource.into());
             }
-            if placement::read_head(tx)?.is_some() || ordinary_deferral::has_evidence(tx)? {
+            if placement::read_head(tx)?.is_some()
+                || ordinary_deferral::has_evidence(tx)?
+                || stock_named::read(tx, &self.deployment)?.is_some()
+            {
                 return Err(Rejection::Conflict.into());
             }
             let retained = if let Some(objects) = objects {

@@ -93,6 +93,18 @@ checks canonical contract/bundle bytes, bindings and receipt history, not
 present artifact availability. The legacy bundle lookup does not interpret
 named returns as a single result or asset evidence.
 
+**Dedicated PostgreSQL local preview.** The installed ordinary runner seals
+one JSON-only pair and one exact scalar input binding in the existing local
+preview plan transaction. Its typed claim resolves the selected reference
+against the original fenced producer receipt before committing admission.
+It stages both outputs via the stock runner and verifies them against the
+trusted local CAS before native acceptance. The local acceptance route
+checks the sealed graph and first-attempt fence; exact replay compares
+retained metadata without reading the CAS. Stock `inspect` validates the
+entire pair and consumer predecessor from SQL, even with source and CAS
+offline. The trusted standalone PostgreSQL `complete_named_bundle` route
+still requires versioned S3.
+
 The acceptance and outbox triggers are part of the native format. SQLite
 compares the owned schema at open and restore. PostgreSQL attach and restore
 compare the two acceptance triggers' exact bounded definitions and function

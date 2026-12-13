@@ -10,7 +10,7 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput, SqliteTaskStore,
+        LocalNamedAttempt, LocalNamedConsumer, LocalNamedInput,
         local_preview::{NAMESPACE, TaskState},
     },
 };
@@ -82,14 +82,11 @@ impl Graph {
             .map(|(&index, input)| (&graph.entries[index].invocation, input))
             .collect();
         match mode {
-            Mode::Run => store.sqlite_mut()?.submit_stock_named_dependencies(
-                producer,
-                &self.contract,
-                &dependencies,
-            )?,
+            Mode::Run => {
+                store.submit_stock_named_dependencies(producer, &self.contract, &dependencies)?
+            }
             Mode::Resume => {
                 let cut = store
-                    .sqlite()?
                     .verify_stock_named_dependencies(producer, &self.contract, &dependencies)
                     .map_err(|_| Error::ResumeMismatch)?;
                 // Keep the original pair's pre-dispatch refusal. With two
@@ -126,7 +123,7 @@ impl Graph {
 
     pub(super) fn claim(
         &self,
-        store: &mut SqliteTaskStore,
+        store: &mut impl PreviewStore,
         index: usize,
         entry: &Entry<'_>,
         worker: &str,
@@ -155,7 +152,7 @@ impl Graph {
     pub(super) fn execute<S: PreviewStore + Send>(
         &self,
         mut attempt: Attempt,
-        store: &mut SqliteTaskStore,
+        store: &mut S,
         control: Option<&mut S>,
         entry: &Entry<'_>,
         (python, cas): (&Path, &LocalArtifacts),
@@ -247,7 +244,7 @@ impl Graph {
                         cas,
                         timing.verification_deadline(),
                     ) {
-                        Err(flow_store::native_task::CommandError::Artifact(_)) => {
+                        Err(Error::Artifact) => {
                             timing.check()?;
                             success = false;
                             stage = Some(ObjectFailure::OutputWrite);
@@ -259,10 +256,8 @@ impl Graph {
                     store.fail_local_named_attempt(&attempt, stage)
                 };
                 let expected = attempt.expected_completion(success, stage)?;
-                timing.confirm_exact(&expected, response.map_err(Into::into), || {
-                    store
-                        .retains_local_named_attempt(&attempt, &expected)
-                        .unwrap_or(false)
+                timing.confirm_exact(&expected, response, || {
+                    store.retains_local_named_attempt(&attempt, &expected)
                 })
             }
             (Attempt::Consumer(attempt), outcome) => {
@@ -287,10 +282,8 @@ impl Graph {
                 let expected = attempt.expected_completion(bundle.as_ref(), stage);
                 let response =
                     store.complete_local_named_consumer(&attempt, bundle.as_ref(), stage);
-                timing.confirm_exact(&expected, response.map_err(Into::into), || {
-                    store
-                        .retains_local_named_consumer(&attempt, bundle.as_ref(), stage)
-                        .unwrap_or(false)
+                timing.confirm_exact(&expected, response, || {
+                    store.retains_local_named_consumer(&attempt, bundle.as_ref(), stage)
                 })
             }
         }

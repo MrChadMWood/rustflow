@@ -1627,8 +1627,17 @@ def _execution_request(
         if any("retry" in entry for entry in plan["tasks"]):
             raise ValueError("YAML retry policy requires ordinary run or resume")
     objects = _has_objects(plan["tasks"])
-    if _has_named(plan["tasks"]) and (not unconfigured_object_sqlite or config is not None):
-        raise ValueError("named outputs require unconfigured SQLite run or resume with an artifact root")
+    named = _has_named(plan["tasks"])
+    if named:
+        if object_postgres and placement is None:
+            if len(plan["tasks"]) != 2 or any(
+                codec["id"] != "json"
+                for entry in plan["tasks"]
+                for codec in entry.get("named_outputs", {}).values()
+            ):
+                raise ValueError("PostgreSQL named outputs require two JSON slots and one scalar consumer")
+        elif not unconfigured_object_sqlite or config is not None:
+            raise ValueError("named outputs require unconfigured local run or resume with an artifact root")
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
@@ -1647,14 +1656,14 @@ def _execution_request(
             _check_linked_object_tasks(
                 plan["tasks"], json_only=postgres or repair_source is not None,
             )
-        elif object_postgres:
+        elif object_postgres and not named:
             if max_attempts is not None or any(
                 entry.get("output_codec", {}).get("id", "json") != "json"
                 or ("retry" in entry and (not placed_objects or len(entry["retry"]) > 1))
                 for entry in plan["tasks"]
             ):
                 raise ValueError(_PG_OBJECT_SCOPE_ERROR)
-        elif not (unconfigured_object_sqlite or placed_objects):
+        elif not (unconfigured_object_sqlite or placed_objects or object_postgres):
             raise ValueError(_OBJECT_SCOPE_ERROR)
     attempt_args = []
     if max_attempts is not None:
@@ -2401,7 +2410,8 @@ def _report(
                     raise ValueError
             if "named_outputs" in result_fields:
                 outputs = info["named_outputs"]
-                if (named or not 2 <= len(tasks) <= 3 or info.keys() != {"status", "worker", "named_outputs"}
+                if (named or not 2 <= len(tasks) <= (2 if json_objects_only else 3)
+                        or info.keys() != {"status", "worker", "named_outputs"}
                         or type(outputs) is not dict or len(outputs) != 2
                         or any(not _identifier(slot) or slot == "result" for slot in outputs)):
                     raise ValueError
@@ -2469,7 +2479,8 @@ def run(
     Bind it by name with ordinary task inputs. Supply only nonsecret values,
     and retain the original snapshot for exact resume.
     Unconfigured local Unix-socket PostgreSQL JSON runs do not support
-    retries, deadlines or max_attempts.
+    retries or deadlines. ``max_attempts=1`` is available for a named pair
+    with two JSON slots and one scalar consumer, using one worker.
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
@@ -2512,7 +2523,7 @@ def run(
         allow_placement=placement is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
-        allow_named=not postgres and placement is None and artifact_root is not None,
+        allow_named=placement is None and artifact_root is not None,
     )
 
 
@@ -2523,7 +2534,8 @@ def inspect(db=None, *, postgres=False):
     described by rerun(). Local artifact references are reported without
     opening the artifact store. Configured ordinary runs instead include their
     current placement_revision.
-    Stock SQLite named producers report their two retained ``named_outputs``.
+    Stock SQLite and dedicated local PostgreSQL named producers report their
+    two retained ``named_outputs``.
     A ``deadline_expired`` task reports only its status and ``deadline_at_ms``.
     A waiting deferral reports its ``eligible_at_ms``, never checkpoint bytes.
     """
@@ -2535,7 +2547,7 @@ def inspect(db=None, *, postgres=False):
         allow_placement=True,
         allow_objects=True,
         json_objects_only=postgres,
-        allow_named=not postgres,
+        allow_named=True,
     )
 
 
@@ -3523,7 +3535,8 @@ def resume(
     For placed managed objects, use the original artifact root. Replacement
     verifies required retained bytes and refuses if the task cut has changed.
     Trusted pickle replacement requires compatible Python and installed packages.
-    SQLite object plans with one worker may use ``max_attempts=1``.
+    SQLite object plans and PostgreSQL named JSON pairs with one worker may
+    use ``max_attempts=1``.
     If run used ``config=ConfigSnapshot(...)``, pass the same semantic
     snapshot again. Its lowered source is part of the exact retained plan;
     pending consumers read the accepted JSON object, not caller values.
@@ -3563,7 +3576,7 @@ def resume(
         allow_placement=placement is not None,
         allow_objects=artifact_root is not None,
         json_objects_only=postgres,
-        allow_named=not postgres and placement is None and artifact_root is not None,
+        allow_named=placement is None and artifact_root is not None,
     )
 
 

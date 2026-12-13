@@ -112,8 +112,12 @@ fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> R
     if (copied.namespace == NAMESPACE || local_preview::has_marker(tx)?)
         && tx
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE output_contract = $1)",
-                &[&artifact_output_contract()],
+                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation
+                                WHERE output_contract = $1 OR (run = $2 AND named_only))",
+                &[
+                    &artifact_output_contract(),
+                    &flow_store::native_task::local_preview::RUN,
+                ],
             )?
             .try_get::<_, bool>(0)?
     {

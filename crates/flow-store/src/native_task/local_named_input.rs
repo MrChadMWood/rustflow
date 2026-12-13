@@ -191,7 +191,8 @@ impl LocalNamedInput {
         self.port.name()
     }
 
-    fn matches_edge(&self, invocation: &Invocation) -> bool {
+    #[doc(hidden)]
+    pub fn matches_edge(&self, invocation: &Invocation) -> bool {
         invocation.is_valid()
             && invocation.id.run == self.producer.run
             && invocation.id.revision == self.producer.revision
@@ -366,6 +367,27 @@ pub struct LocalNamedConsumer {
     resolved: ResolvedInput,
 }
 impl LocalNamedConsumer {
+    /// Bind the original receipt and selected slot resolved by the native
+    /// claim. These fields are runner state, not completion authority.
+    #[doc(hidden)]
+    pub fn from_stock_admission(
+        admission: Admission,
+        input: LocalNamedInput,
+        receipt: Receipt,
+        codec: ObjectCodec,
+        reference: ArtifactRef,
+    ) -> Self {
+        Self {
+            admission,
+            input,
+            resolved: ResolvedInput {
+                receipt,
+                codec,
+                reference,
+            },
+        }
+    }
+
     pub fn admission(&self) -> &Admission {
         &self.admission
     }

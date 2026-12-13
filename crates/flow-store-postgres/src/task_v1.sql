@@ -59,11 +59,16 @@ CREATE TABLE flow_native_v1.invocation (
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     named_only boolean NOT NULL DEFAULT false,
     named_returns bytea,
-    CONSTRAINT invocation_named_returns_v2 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
+    CONSTRAINT invocation_named_returns_v3 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
         octet_length(named_returns) BETWEEN 1 AND 32768 AND NOT retry_safe
         AND placement IS NULL AND cardinality(predecessors) = 0 AND scope_count = 0
         AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
-        AND ordinary_retry_delay_ms IS NULL AND run <> 'local-preview-v1'
+        AND ordinary_retry_delay_ms IS NULL
+        AND (run <> 'local-preview-v1' OR (
+            definition = revision AND epoch <= 1 AND deadline_at_ms IS NULL AND NOT checkpoint_v1
+            AND protected_binding IS NULL AND protected_consumption IS NULL
+            AND NOT gated_dispatch AND NOT once_only
+        ))
     ))),
     PRIMARY KEY (run, revision, task),
     CONSTRAINT invocation_no_preview_materialization CHECK (run <> 'local-materialization-v1'),

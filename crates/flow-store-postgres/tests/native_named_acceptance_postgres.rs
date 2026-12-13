@@ -79,6 +79,174 @@ fn proposal(contract: &NamedReturnContract, a: &ArtifactRef, b: &ArtifactRef) ->
     .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a dedicated disposable PostgreSQL cluster via M402_ISOLATED_PG_SOCKET"]
+fn stock_named_local_fence_and_metadata_replay() {
+    use flow_model::native_task::{Cancellation, Rejection};
+    use flow_store::{
+        native_artifacts::LocalArtifacts,
+        native_task::{
+            LocalNamedInput,
+            local_preview::{
+                NAMESPACE, RUN, failed_outcome, input_bindings_digest, output_contract,
+            },
+        },
+    };
+    use std::{
+        collections::BTreeMap,
+        fs::{self, DirBuilder, File},
+        io::Write,
+        os::unix::fs::DirBuilderExt,
+    };
+
+    let socket = std::env::var_os("M402_ISOLATED_PG_SOCKET")
+        .expect("set to a dedicated disposable PG cluster's socket directory");
+    let socket = Path::new(&socket);
+    let db = format!("m402_named_local_{}", std::process::id());
+    let mut cluster = connect(socket, "postgres");
+    cluster
+        .batch_execute(&format!("CREATE DATABASE {db}"))
+        .unwrap();
+    let mut store = PostgresTasks::initialize_local_preview(connect(socket, &db)).unwrap();
+    let pinned = contract(8);
+    let definition = blob_digest(b"definition");
+    let producer = Invocation {
+        id: InvocationId {
+            run: RUN.into(),
+            revision: definition.clone(),
+            task: "producer".into(),
+        },
+        definition,
+        inputs: input_bindings_digest(&BTreeMap::new()).unwrap(),
+        output_contract: pinned.digest(),
+        loss_policy: LossPolicy::Hold,
+    };
+    let input = LocalNamedInput::new_stock("value", &producer.id, &pinned, "b").unwrap();
+    let consumer = Invocation {
+        id: InvocationId {
+            task: "consumer".into(),
+            ..producer.id.clone()
+        },
+        inputs: input.digest(),
+        output_contract: output_contract(),
+        ..producer.clone()
+    };
+    let deps = [(&consumer, &input)];
+    store
+        .submit_stock_named_dependencies(&producer, &pinned, &deps)
+        .unwrap();
+    let worker = store.register_worker("worker").unwrap();
+    assert!(store.claim(&producer.id, &worker, 60_000).is_err());
+    assert!(
+        store
+            .claim_stock_named_consumer(&consumer, &input, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    let mut attempt = store
+        .claim_stock_named_producer(&producer, &pinned, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let path = socket.parent().unwrap().join(&db);
+    DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let cas = LocalArtifacts::initialize(&path, NAMESPACE).unwrap();
+    let mut writers = attempt.writers().unwrap().into_iter().map(File::from);
+    writers.next().unwrap().write_all(b"false").unwrap();
+    writers.next().unwrap().write_all(b"42").unwrap();
+    attempt
+        .install(
+            &BTreeMap::from([("a".into(), 5), ("b".into(), 2)]),
+            &cas,
+            deadline(),
+        )
+        .unwrap();
+    let success = attempt.expected_completion(true, None).unwrap();
+    assert!(
+        store
+            .complete_named_bundle(
+                &success,
+                attempt.installed_bundle().unwrap(),
+                &NamedReturnStorage::default().with_local(&cas),
+                8,
+                deadline(),
+            )
+            .is_err()
+    );
+    let failure = attempt.expected_completion(false, None).unwrap();
+    assert!(store.complete(&failure).is_err());
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+
+    let mut sql = connect(socket, &db);
+    sql.batch_execute("CREATE FUNCTION flow_native_v1.reject_test_acceptance() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END; $$;
+        CREATE TRIGGER reject_test_acceptance AFTER UPDATE OF state ON flow_native_v1.invocation
+        FOR EACH ROW WHEN (NEW.state = 'complete') EXECUTE FUNCTION flow_native_v1.reject_test_acceptance()").unwrap();
+    assert!(
+        store
+            .complete_local_named_staged(&attempt, &cas, deadline())
+            .is_err()
+    );
+    assert!(store.pending_outcomes(10).unwrap().is_empty());
+    assert!(
+        !store
+            .retains_local_named_attempt(&attempt, &success)
+            .unwrap()
+    );
+    sql.batch_execute("DROP TRIGGER reject_test_acceptance ON flow_native_v1.invocation")
+        .unwrap();
+    let receipt = store
+        .complete_local_named_staged(&attempt, &cas, deadline())
+        .unwrap();
+    fs::rename(&path, path.with_extension("offline")).unwrap();
+    assert_eq!(
+        store
+            .complete_local_named_staged(&attempt, &cas, Instant::now())
+            .unwrap(),
+        receipt
+    );
+    assert!(
+        store
+            .retains_local_named_attempt(&attempt, &success)
+            .unwrap()
+    );
+    assert_eq!(store.pending_outcomes(10).unwrap(), [success.commit]);
+
+    assert!(store.claim(&consumer.id, &worker, 60_000).is_err());
+    let claimed = store
+        .claim_stock_named_consumer(&consumer, &input, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        claimed.admission().predecessors[0].commit,
+        receipt.completion.commit
+    );
+    assert_eq!(claimed.argument().1.blob_digest(), blob_digest(b"42"));
+    assert_eq!(
+        store.cancel(&consumer.id).unwrap(),
+        Cancellation::HeldForRecovery
+    );
+    let result = store.complete_local_named_consumer(&claimed, None, None);
+    assert!(matches!(
+        result,
+        Err(flow_store_postgres::Error::Rejected(Rejection::Stale))
+    ));
+    let failure = claimed.expected_completion(None, None);
+    assert_eq!(failure.outcome, failed_outcome());
+    assert!(store.lookup(&failure.commit).unwrap().is_none());
+    assert!(
+        store
+            .claim_stock_named_consumer(&consumer, &input, &worker, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    drop((store, sql));
+    cluster
+        .batch_execute(&format!("DROP DATABASE {db}"))
+        .unwrap();
+    fs::remove_dir_all(path.with_extension("offline")).unwrap();
+}
+
 struct Reader<F> {
     mode: Cell<bool>,
     calls: Cell<usize>,
@@ -540,8 +708,8 @@ fn native_named_pin_and_trigger_integrity_postgres() {
     );
     // Test-only relaxation of the SQL constraint: exercise the independent
     // application check on bad retained rows rather than testing CHECK twice.
-    sql.batch_execute("ALTER TABLE flow_native_v1.invocation DROP CONSTRAINT invocation_named_returns_v2;
-        ALTER TABLE flow_native_v1.invocation ADD CONSTRAINT invocation_named_returns_v2 CHECK (true)").unwrap();
+    sql.batch_execute("ALTER TABLE flow_native_v1.invocation DROP CONSTRAINT invocation_named_returns_v3;
+        ALTER TABLE flow_native_v1.invocation ADD CONSTRAINT invocation_named_returns_v3 CHECK (true)").unwrap();
     for (invocation, original) in &work {
         sql.execute(
             "UPDATE flow_native_v1.invocation SET named_returns = NULL WHERE run = $1",
