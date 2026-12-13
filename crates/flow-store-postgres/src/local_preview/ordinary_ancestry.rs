@@ -87,7 +87,7 @@ pub(crate) fn read_ordinary_ancestry_at(
 fn check_catalog_receipt(
     catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
     completion: Completion,
-) -> Result<(Completion, Option<i64>), Error> {
+) -> Result<Completion, Error> {
     if let Some((_, run)) = catalog {
         validate(
             run.tasks
@@ -104,7 +104,7 @@ fn accepted(
     id: &InvocationId,
     head: Option<i64>,
     named_producer: bool,
-) -> Result<Completion, Error> {
+) -> Result<(Completion, Option<i64>), Error> {
     let commit: String = tx.query_opt(
         "SELECT c.commit_id FROM flow_native_v1.acceptance c
          JOIN flow_native_v1.outcome_outbox o USING (commit_id)
