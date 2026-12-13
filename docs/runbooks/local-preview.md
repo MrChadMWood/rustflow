@@ -109,6 +109,8 @@ flow inspect --db objects.sqlite
 The first command exits 1 because the consumer is still pending. Resume needs
 the same source and exact retained bytes. Inspect needs neither and reports
 object references and codec metadata, never reconstructed values.
+On an unconfigured ordinary run where every task already succeeded, exact
+resume returns the retained report without registering or starting workers.
 
 JSON preserves plain Python dicts with string keys, lists, strings, finite
 floats, signed 64-bit integers, booleans and `None` without coercion. Choose

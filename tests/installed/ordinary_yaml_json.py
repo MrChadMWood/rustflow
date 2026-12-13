@@ -104,6 +104,13 @@ class ObjectCase(Case):
         with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
             return dict(db.execute("SELECT task, id FROM attempt"))
 
+    def worker_count(self):
+        if self.pg:
+            return int(self.journey.sql(self.pg, "SELECT count(*) FROM flow_native_v1.worker"))
+        with closing(sqlite3.connect(self.db.as_uri() + "?mode=ro", uri=True)) as db:
+            count, = db.execute("SELECT count(*) FROM worker").fetchone()
+            return count
+
     def check_offline(self, report):
         self.source.unlink()
         self.manifest.unlink()
@@ -199,6 +206,9 @@ print(json.dumps(local.run(source, yaml=yaml, artifact_root=cas, **backend)))
     accepted_blob(case, tasks["a_producer"], limit=16 * 1024 * 1024)
     assert tasks["b_held"]["value"] is None
     assert tasks["z_consumer"]["value"] == 42 and tasks["zz_independent"]["value"] is False
+    before = case.facts(), case.attempts(), case.worker_count()
+    assert case.report("resume", *case.execution, "--workers", "2") == report
+    assert (case.facts(), case.attempts(), case.worker_count()) == before
     case.effects("a_producer", "b_held", "late_return", "z_consumer", "zz_independent")
     case.check_offline(report)
 

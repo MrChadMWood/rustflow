@@ -2064,6 +2064,13 @@ where
                     (Mode::LinkedResume, _) => return Err(Error::Usage),
                 }
             }
+            if matches!(mode, Mode::Resume) && graph.deferral_root().is_none() {
+                let snapshot = store.snapshot()?;
+                if all_succeeded(&snapshot) {
+                    let revision = store.local_preview_placement_revision()?;
+                    return Ok(u8::from(!report(snapshot, None, revision)?));
+                }
+            }
             Workers::Unconfigured(workers)
         }
     };
@@ -2301,6 +2308,20 @@ fn report_run(store: &impl PreviewStore, link: Option<&PreviewRerun>) -> Result<
         link,
         store.local_preview_placement_revision()?,
     )
+}
+
+fn all_succeeded(snapshot: &[TaskSnapshot]) -> bool {
+    // A temporarily empty ready queue can still have recovery or future work.
+    // Return directly only when every task already has an accepted success.
+    !snapshot.is_empty()
+        && snapshot.iter().all(|row| {
+            matches!(
+                row.state,
+                TaskState::Succeeded { .. }
+                    | TaskState::ObjectSucceeded { .. }
+                    | TaskState::StockNamedSucceeded { .. }
+            )
+        })
 }
 
 struct Entry<'a> {

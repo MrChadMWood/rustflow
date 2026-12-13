@@ -3,6 +3,7 @@
 use super::{
     Error, Graph, Mode, Preparation, Publication, Result,
     admission::{Limits, LocalAdmission},
+    all_succeeded,
     child::LEASE_MS,
     lease::{
         Window,
@@ -17,7 +18,10 @@ use flow_model::{
     },
     result_bundle::ResultBundle,
 };
-use flow_store::{native_artifacts::LocalArtifacts, native_task::local_preview::DeferralWork};
+use flow_store::{
+    native_artifacts::LocalArtifacts,
+    native_task::local_preview::{DeferralWork, TaskSnapshot},
+};
 use flow_store_postgres::{
     Error as PgError,
     owned_control::{Acceptance, Control, PreviewSchedule},
@@ -37,6 +41,7 @@ pub(super) struct Cohort {
     launcher: Control,
     pub(super) workers: Vec<Worker>,
     route: Route,
+    completed: Option<Vec<TaskSnapshot>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,11 +97,19 @@ impl Cohort {
                 Some(root) => !launcher.preview_deferral_work(root, deadline())?.has_work,
                 None => !deadlines.is_empty() && !launcher.preview_has_work(deadline())?,
             };
-        if idle_resume {
+        let completed = if matches!(mode, Mode::Resume) && checkpoint_root.is_none() && !idle_resume
+        {
+            let snapshot = launcher.preview_snapshot(deadline())?;
+            all_succeeded(&snapshot).then_some(snapshot)
+        } else {
+            None
+        };
+        if idle_resume || completed.is_some() {
             return Ok(Self {
                 launcher,
                 workers: Vec::new(),
                 route: Route::Scalar,
+                completed,
             });
         }
         Self::attach_workers(&pool, &socket, &config, launcher, workers, Route::Scalar)
@@ -141,10 +154,14 @@ impl Cohort {
             launcher,
             workers,
             route,
+            completed: None,
         })
     }
 
     pub(super) fn report(&mut self) -> Result<u8> {
+        if let Some(snapshot) = self.completed.take() {
+            return Ok(u8::from(!report(snapshot, None, None)?));
+        }
         let (revision, tasks) = if self.route == Route::Scalar {
             (None, self.launcher.preview_snapshot(deadline())?)
         } else {

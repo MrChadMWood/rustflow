@@ -504,6 +504,7 @@ def independent():
     }
     result = check_report(stdout, expected)
     before = journey.sql(db, "SELECT task, commit_id FROM flow_native_v1.acceptance ORDER BY task")
+    worker_count = journey.sql(db, "SELECT count(*) FROM flow_native_v1.worker")
     resumed = journey.command("resume renewed scalar DAG", [
         journey.flow, "resume", source, "--postgres", "--workers", "2",
     ], cwd=cwd, env=env)
@@ -513,6 +514,8 @@ def independent():
         and (cwd / "body.entered").read_bytes() == b"entered\n",
         "resume repeated a body or replaced its commit",
     )
+    require(journey.sql(db, "SELECT count(*) FROM flow_native_v1.worker") == worker_count,
+            "completed scalar resume registered a worker")
 
 
 def _exact_bytes(stream, length):
