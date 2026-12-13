@@ -26,6 +26,8 @@ struct RetainedParent {
     deployment: Deployment,
     revision: String,
     nodes: Vec<RetainedNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_failure: Option<RetainedNode>,
 }
 
 #[derive(Serialize)]
@@ -36,6 +38,19 @@ struct RetainedNode {
     epoch: i64,
     commit: String,
     outcome: String,
+}
+
+impl From<&Completion> for RetainedNode {
+    fn from(receipt: &Completion) -> Self {
+        Self {
+            invocation: receipt.fence.invocation.clone(),
+            deployment: receipt.fence.deployment.clone(),
+            attempt: receipt.fence.attempt.clone(),
+            epoch: receipt.fence.epoch,
+            commit: receipt.commit.clone(),
+            outcome: receipt.outcome.clone(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -99,9 +114,6 @@ impl SqliteTaskStore {
                 && !local_preview::loss_recovery_graph(tx)?,
         )?;
         let read = Self::read_preview_with_inputs(tx, None, now(tx)?)?;
-        if catalog.is_some() {
-            require(link.is_none() && read.stock_named.is_some())?;
-        }
         match (&link, &read.stock_named) {
             (Some(link), None) => {
                 // Body repair preserves the named inputs and predecessor split.
@@ -113,7 +125,30 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     link,
-                    |id| accepted(tx, &self.deployment, id, None, None),
+                    |id| {
+                        let completion = accepted(tx, &self.deployment, id, None, None)?;
+                        if let Some((selected, run)) = catalog {
+                            // Only the stock single-consumer, named-slot link has
+                            // a static projection. Its parent is not in this run.
+                            let named = link.named_input.as_ref().ok_or(Rejection::Conflict)?;
+                            let [target] = run.tasks.as_slice() else {
+                                return Err(Rejection::Conflict.into());
+                            };
+                            require(
+                                selected == id
+                                    && target.receipt.completion == completion
+                                    && target.attempts.len() == 1
+                                    && completion.fence.deployment == run.deployment
+                                    && completion.commit == format!("local:{attempt}")
+                                    && completion.commit != named.failed_consumer().commit
+                                    && !link.tasks[0]
+                                        .retained
+                                        .values()
+                                        .any(|producer| producer.commit == completion.commit),
+                            )?;
+                        }
+                        Ok(completion)
+                    },
                 )
             }
             (None, named) => {
@@ -149,6 +184,7 @@ impl SqliteTaskStore {
                         },
                     )
                 } else {
+                    require(catalog.is_none())?;
                     OrdinaryAncestry::project(
                         &self.deployment,
                         root,
@@ -345,14 +381,7 @@ impl OrdinaryAncestry {
                         .ok_or(Rejection::Conflict)?;
                     parent_nodes
                         .entry(upstream)
-                        .or_insert_with(|| RetainedNode {
-                            invocation: retained.fence.invocation.clone(),
-                            deployment: retained.fence.deployment.clone(),
-                            attempt: retained.fence.attempt.clone(),
-                            epoch: retained.fence.epoch,
-                            commit: retained.commit.clone(),
-                            outcome: retained.outcome.clone(),
-                        });
+                        .or_insert_with(|| RetainedNode::from(retained));
                 } else if seen.insert(upstream.as_str()) {
                     pending.push_back(upstream.as_str());
                 }
@@ -402,6 +431,10 @@ impl OrdinaryAncestry {
                 deployment: link.parent.clone(),
                 revision: link.parent_revision.clone(),
                 nodes: parent_nodes.into_values().collect(),
+                original_failure: link
+                    .named_input
+                    .as_ref()
+                    .map(|input| RetainedNode::from(input.failed_consumer())),
             }),
         })
     }

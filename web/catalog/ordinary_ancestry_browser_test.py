@@ -147,16 +147,39 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
                     ancestry["receipt_origin"]["incarnation"])
             inputs = detail.locator("h3:text-is('Supplied inputs') + ul > li")
             expect(inputs).to_have_text(list(edge_labels))
-            expect(detail.get_by_role("heading", name="Accepted DATA receipts")).to_be_visible()
-            for node in ancestry["nodes"]:
-                section = detail.locator("details").filter(has=page.get_by_text(node["task"], exact=True))
-                section.locator("summary").click()
-                expect(section).to_contain_text(node["attempt"])
-                expect(section).to_contain_text(node["commit"])
-                expect(section).to_contain_text(node["outcome"])
-                expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text(
-                    ", ".join(node["control_only"]) or "None")
-            expect(detail.locator("summary")).to_have_count(len(ancestry["nodes"]))
+            parent = ancestry.get("parent")
+            groups = {"Accepted DATA receipts": ancestry["nodes"]}
+            if parent:
+                for label, identity in (
+                    ("Target incarnation", ancestry["deployment"]["incarnation"]),
+                    ("Native revision", ancestry["root"]["revision"]),
+                    ("Retained parent incarnation", parent["deployment"]["incarnation"]),
+                    ("Retained parent revision", parent["revision"]),
+                ):
+                    expect(detail.locator(f"dt:text-is('{label}') + dd")).to_have_text(identity)
+                target, = ancestry["nodes"]
+                expect(detail.locator("h3:text-is('Attempts') + ul > li")).to_have_text(
+                    [f"{target['attempt']}: accepted success (task {target['task']})"])
+                groups = {
+                    "Accepted target result": ancestry["nodes"],
+                    "Retained parent producer receipt": parent["nodes"],
+                    "Original failed attempt (input_read)": [parent["original_failure"]],
+                }
+            for heading, nodes in groups.items():
+                expect(detail.get_by_role("heading", name=heading)).to_be_visible()
+                section_list = detail.locator(f"h3:text-is('{heading}') + ul")
+                expect(section_list.locator("summary")).to_have_count(len(nodes))
+                for node in nodes:
+                    task = node.get("invocation", node)["task"]
+                    section = section_list.locator("details").filter(has=page.get_by_text(task, exact=True))
+                    section.locator("summary").click()
+                    expect(section).to_contain_text(node["attempt"])
+                    expect(section).to_contain_text(node["commit"])
+                    expect(section).to_contain_text(node["outcome"])
+                    if "control_only" in node:
+                        expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text(
+                            ", ".join(node["control_only"]) or "None")
+            expect(detail.locator("summary")).to_have_count(sum(map(len, groups.values())))
             expect(detail.get_by_role("button")).to_have_count(0)
             allowed = {url + name for name in ("", HEAD, "catalog.js", "source.js", "catalog.css", *pages)}
             assert requests.count(("GET", url + HEAD)) == 1

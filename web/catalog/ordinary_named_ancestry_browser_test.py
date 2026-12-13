@@ -1,9 +1,12 @@
 """Publish exact named-output ancestry and browse it over static GETs."""
 
 import argparse
+from contextlib import closing
+import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -12,7 +15,7 @@ from ordinary_ancestry_browser_test import HEAD, READER, TABLES, UNAVAILABLE, br
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
 from local_preview import ROOT, command, db_snapshot, require
-from ordinary_named_fanout import fanout_sources
+from ordinary_named_fanout import check as check_fanout_recovery, fanout_sources
 from ordinary_named_outputs import authoring_sources, native
 from ordinary_placed_json_recovery import mutate_copy
 from ordinary_postgres_named_json import NamedCase, check_exact_resume, check_fanout
@@ -271,6 +274,84 @@ def published_cut(destination, trace, result):
     return cut, (index["ref"]["path"], row["detail"]["path"])
 
 
+def check_linked(root, flow, python, env, *, yaml):
+    private = root / "private"
+    destination = root / "catalog"
+    destination.mkdir(parents=True)
+    published = []
+
+    def inspect_linked(target, trace, producer, failure):
+        def retained(completion):
+            fence = completion["fence"]
+            return {key: fence[key] for key in ("invocation", "deployment", "attempt", "epoch")} | {
+                key: completion[key] for key in ("commit", "outcome")
+            }
+
+        assert producer["status"] == "Succeeded" and failure["status"] == "Failed"
+        parent = trace["parent"]
+        assert parent["nodes"] == [retained(producer)] and parent["original_failure"] == retained(failure)
+        assert parent["deployment"] == producer["fence"]["deployment"] == failure["fence"]["deployment"]
+        assert parent["revision"] == producer["fence"]["invocation"]["revision"]
+        assert parent["deployment"]["incarnation"] != trace["deployment"]["incarnation"]
+        anchor = trace["root"]
+        assert parent["revision"] != anchor["revision"]
+        node, = trace["nodes"]
+        pins = [RUN, "--ordinary-ancestry", anchor["revision"], anchor["task"], node["attempt"]]
+
+        def export(db, selection, *, code=0):
+            return command("publish selected linked ancestry",
+                           [flow, "catalog", "export-sqlite", db, destination, *selection],
+                           private, env, code=code)
+
+        cut, pages = published_cut(destination, trace, json.loads(export(target, pins)))
+        index, = cut["indexes"]["run"]
+        row, = member(destination, index["ref"])
+        detail = member(destination, row["detail"])
+        assert detail["attempts"] == [{"id": node["attempt"], "status": "accepted success (task a_left)"}]
+        receipts = [[anchor["revision"], anchor["task"], node["commit"], node["outcome"], "Succeeded"]]
+        selection = ["rustflow.sqlite-accepted-catalog/1", trace["deployment"], detail, receipts, [], []]
+        encoded = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
+        assert cut["native"]["read_cut"] == hashlib.sha256(encoded).hexdigest()
+        sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+
+        def refuse(db, selection):
+            assert not export(db, selection, code=2)
+            assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
+            assert json.loads((destination / HEAD).read_bytes())["native"] == cut["native"]
+
+        for receipt in (producer, failure):
+            refuse(target, [*pins[:-1], receipt["fence"]["attempt"]])
+        refuse(target, [*pins[:2], parent["revision"], *pins[3:]])
+        refuse(target, [*pins[:-2], "producer", pins[-1]])
+        refuse(target, [*pins[:-1], "missing-attempt"])
+        for name, sql, trigger in (
+            ("missing-link", "DELETE FROM preview_rerun_link", "preview_linked_object_no_delete"),
+            ("crossed-slot", """UPDATE preview_rerun_link SET plan = CAST(
+                replace(CAST(plan AS TEXT), '"slot":"left"', '"slot":"right"') AS BLOB)""",
+             "preview_linked_object_no_update"),
+            ("missing-failure", """UPDATE preview_rerun_link SET plan = CAST(
+                json_remove(CAST(plan AS TEXT), '$.named_input.failed_consumer') AS BLOB)""",
+             "preview_linked_object_no_update"),
+        ):
+            damaged = private / f"{name}.sqlite"
+            mutate_copy(target, damaged, sql, trigger=trigger)
+            damaged.chmod(0o600)
+            if name != "missing-link":
+                # Keep the manifest marker coherent so refusal reaches the proof.
+                with closing(sqlite3.connect(damaged)) as db, db:
+                    plan, = db.execute("SELECT plan FROM preview_rerun_link").fetchone()
+                    marker = "sha256:" + hashlib.sha256(plan).hexdigest()
+                    db.execute("UPDATE deployment SET preview_rerun_digest = ?", (marker,))
+            refuse(damaged, pins)
+        published.append((trace, cut, pages))
+
+    check_fanout_recovery(private, flow, python, env, yaml=yaml, mode="missing",
+                          inspect_linked=inspect_linked)
+    private.rename(root.with_name(root.name + "-offline"))
+    (trace, cut, pages), = published
+    browse(root, trace, cut, pages, edge_labels=("producer (slot left) → a_left (label)",))
+
+
 def check_passive_postgres(root, wheel):
     journey = Journey(root, shutil.which("docker") or "docker")
     journey.install(wheel)
@@ -396,11 +477,14 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--postgres", action="store_true")
     parser.add_argument("--passive-copy", action="store_true")
+    parser.add_argument("--linked", action="store_true")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     require(wheel.is_file() and not wheel.is_relative_to(ROOT), "provide a wheel outside the checkout")
     if args.passive_copy and not args.postgres:
         parser.error("--passive-copy requires --postgres")
+    if args.linked and args.postgres:
+        parser.error("--linked is SQLite only")
     if args.postgres:
         with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
             check_pg = check_passive_postgres if args.passive_copy else check_postgres
@@ -411,7 +495,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rf-stopped-named-ancestry-") as scratch:
         root = Path(scratch).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-        flow, _ = install(root, wheel, env)
+        flow, python = install(root, wheel, env)
+        if args.linked:
+            for yaml in (False, True):
+                check_linked(root / f"linked-{yaml=}", flow, python, env, yaml=yaml)
+            print("SQLite Python/YAML selected named rerun: exact stopped GET-only ancestry passed")
+            return
         for mixed in (False, True):
             for yaml in (False, True):
                 for fanout in (False, True):

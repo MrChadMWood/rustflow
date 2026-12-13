@@ -132,12 +132,53 @@ async function suppliedInputs(asset, root, base) {
     return members.has(v.commit);
 }
 
-function ordinaryAncestry(run, root) {
+async function linkedNamedAncestry(run, cut) {
+    const v = run.ordinary_ancestry;
+    const parent = v.parent;
+    const key = s => nativeKey(s) && s.length <= 64 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+    const localReceipt = r => nativeKey(r.attempt) && nativeKey(r.commit)
+        && r.commit === `local:${r.attempt}` && digest(r.outcome);
+    const sameDeployment = (a, b) => shape(a, "namespace", "incarnation")
+        && a.namespace === b.namespace && a.incarnation === b.incarnation;
+    const parentReceipt = r => shape(r, "invocation", "deployment", "attempt", "epoch", "commit", "outcome")
+        && invocationId(r.invocation) && r.invocation.run === run.id && r.invocation.revision === parent.revision
+        && key(r.invocation.task) && sameDeployment(r.deployment, parent.deployment)
+        && r.epoch === 1 && localReceipt(r);
+    if (!(shape(parent, "deployment", "revision", "nodes", "original_failure")
+        && shape(parent.deployment, "namespace", "incarnation")
+        && parent.deployment.namespace === v.deployment.namespace && nativeKey(parent.deployment.incarnation)
+        && parent.deployment.incarnation !== v.deployment.incarnation
+        && digest(parent.revision) && parent.revision !== v.root.revision
+        && list(parent.nodes, 1, parentReceipt) && parent.nodes.length === 1
+        && parentReceipt(parent.original_failure) && parent.original_failure.invocation.task === v.root.task
+        && Array.isArray(v.nodes) && v.nodes.length === 1
+        && Array.isArray(v.edges) && v.edges.length === 1 && run.attempts.length === 1)) return false;
+    const [target] = v.nodes;
+    const [producer] = parent.nodes;
+    const [edge] = v.edges;
+    const [attempt] = run.attempts;
+    if (!(shape(target, "task", "attempt", "commit", "outcome", "control_only", "deployment")
+        && target.task === v.root.task && localReceipt(target)
+        && sameDeployment(target.deployment, v.deployment) && list(target.control_only, 0, nativeKey)
+        && attempt.id === target.attempt && attempt.status === `accepted success (task ${target.task})`
+        && new Set([target.attempt, producer.attempt, parent.original_failure.attempt]).size === 3
+        && shape(edge, "consumer", "input", "upstream", "upstream_scope", "upstream_slot")
+        && edge.consumer === target.task && edge.upstream === producer.invocation.task && edge.upstream !== edge.consumer
+        && edge.upstream_scope === "retained-parent" && key(edge.input) && key(edge.upstream_slot)
+        && edge.upstream_slot !== "result")) return false;
+    const receipts = [[v.root.revision, target.task, target.commit, target.outcome, "Succeeded"]];
+    const selection = ["rustflow.sqlite-accepted-catalog/1", v.deployment, run, receipts, [], []];
+    return await sha256(new TextEncoder().encode(canonical(selection))) === cut;
+}
+
+async function ordinaryAncestry(run, root) {
     const v = run.ordinary_ancestry;
     const {native, indexes} = root;
     const fields = ["deployment", "root", "nodes", "edges"];
     const passive = v != null && Object.hasOwn(v, "receipt_origin");
+    const linked = v != null && Object.hasOwn(v, "parent");
     if (passive) fields.push("receipt_origin");
+    if (linked) fields.push("parent");
     const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
         && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
         && list(n.control_only, 64, nativeKey);
@@ -152,9 +193,10 @@ function ordinaryAncestry(run, root) {
         && shape(v.deployment, "namespace", "incarnation")
         && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
         && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
-        && list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
-        && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task)
         && Array.isArray(run.attempts))) return false;
+    if (linked) return !passive && await linkedNamedAncestry(run, native.read_cut);
+    if (!(list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
+        && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task))) return false;
     const named = v.edges.some(e => Object.hasOwn(e, "upstream_slot"));
     if (passive && !(named && shape(v.receipt_origin, "namespace", "incarnation")
         && v.receipt_origin.namespace === native.workspace && nativeKey(v.receipt_origin.incarnation)
@@ -712,7 +754,7 @@ export async function openCatalog() {
             }
             check(hasPackedHistory === Boolean(root.packed_layout));
             if (hasSuppliedInputs) check(await suppliedInputs(v, root, base), "Invalid supplied input detail");
-            if (hasOrdinaryAncestry) check(fields.length === 7 && ordinaryAncestry(v, root),
+            if (hasOrdinaryAncestry) check(fields.length === 7 && await ordinaryAncestry(v, root),
                 "Invalid ordinary ancestry detail");
             if (hasPackedHistory) {
                 check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id

@@ -501,8 +501,9 @@ impl SqliteTaskStore {
             .map(|(read, points, _)| (read, points))
     }
 
-    /// Select one stock named-output consumer and its original producer receipt
-    /// in the same read-only snapshot as the run's accepted attempt list.
+    /// Select one stock named-output consumer or its named linked rerun in the
+    /// same read-only snapshot as the run's accepted attempt list. Linked
+    /// parent receipts are read from the validated target pins.
     #[doc(hidden)]
     pub fn read_catalog_export_with_ordinary_ancestry(
         &self,

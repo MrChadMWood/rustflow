@@ -2166,14 +2166,23 @@ read-only SQLite transaction. Source and CAS access are unnecessary. A wrong
 pin, a failed or missing attempt, or unavailable retained proof refuses before
 changing the serving head. Select one consumer per export; asset, archive,
 observation and other exact selectors cannot be combined with this selection.
-This selector covers only the stock named-output pair and fanout on the
-original active SQLite deployment.
+This selector covers the stock named-output pair and fanout on the original
+active SQLite deployment, and the exact stock JSON named-consumer
+[selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer). For the rerun,
+use the **target** database and the **target** revision, task and accepted
+attempt from `ordinary-upstream`. The retained link authenticates the original
+producer and the original `input_read` failure with the parent offline.
 
 After export exits, serve only the static tree. With the database, CAS,
 authoring files and all RustFlow processes offline, open the run page.
 **Supplied DATA ancestry** shows the producer slot, consumer parameter and the
 two exact accepted receipts. The general attempt list may include the sibling
 consumer; its binding and receipt are outside the selected ancestry.
+On the linked target page, the attempt list contains only the fresh target
+attempt. The ancestry section separately shows the target result, the retained
+parent producer and slot, and the original failed attempt under the parent
+identity. This is supplied-input evidence; it does not prove an actual read or
+authorize a retry.
 
 ### Export retained SQLite history
 

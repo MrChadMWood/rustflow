@@ -37,20 +37,31 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(anchor, "Inactive copy incarnation", ancestry.deployment.incarnation);
         field(anchor, "Original receipt incarnation", ancestry.receipt_origin.incarnation);
     }
+    const retained = ancestry.parent;
+    if (retained) {
+        field(anchor, "Target incarnation", ancestry.deployment.incarnation);
+        field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
+        field(anchor, "Retained parent revision", retained.revision);
+    }
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
     list(parent, "Supplied inputs", ancestry.edges, (li, edge) => {
         const upstream = edge.upstream_slot ? `${edge.upstream} (slot ${edge.upstream_slot})` : edge.upstream;
         add(li, "span", `${upstream} → ${edge.consumer} (${edge.input})`);
     });
-    list(parent, "Accepted DATA receipts", ancestry.nodes, (li, node) => {
+    const showReceipt = (li, node) => {
         const entry = add(li, "details", "");
-        add(entry, "summary", node.task);
+        add(entry, "summary", node.invocation?.task ?? node.task);
         const pins = add(entry, "dl", "");
         field(pins, "Attempt", node.attempt);
         field(pins, "Commit", node.commit);
         field(pins, "Outcome digest", node.outcome);
-        field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
-    });
+        if (node.control_only) field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
+    };
+    list(parent, retained ? "Accepted target result" : "Accepted DATA receipts", ancestry.nodes, showReceipt);
+    if (retained) {
+        list(parent, "Retained parent producer receipt", retained.nodes, showReceipt);
+        list(parent, "Original failed attempt (input_read)", [retained.original_failure], showReceipt);
+    }
 }
 
 function showInvocations(parent, evidence) {

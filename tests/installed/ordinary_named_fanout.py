@@ -32,7 +32,8 @@ def fanout_sources(*, mixed):
     return implementation + LEFT, decorated + LEFT_DECORATOR + LEFT.lstrip(), manifest + LEFT_YAML
 
 
-def check_linked_recovery(root, flow, python, authoring, db, cas, producer, backup_bytes, invoke):
+def check_linked_recovery(root, flow, python, authoring, db, cas, producer, backup_bytes, invoke,
+                          inspect_linked):
     parent_before = db_snapshot(db, ignore_empty_wal=True)
     failed, sibling, upstream = native(db)
     selected = producer["named_outputs"]["left"]
@@ -107,9 +108,11 @@ def check_linked_recovery(root, flow, python, authoring, db, cas, producer, back
                        [flow, "catalog", "ordinary-upstream", target, "a_left", attempt])["ancestry"]
         require(trace["edges"] == [{"consumer": "a_left", "input": "label", "upstream": "producer",
                                     "upstream_scope": "retained-parent", "upstream_slot": "left"}]
-                and [row["commit"] for row in trace["nodes"]] == [child[1]]
-                and [row["commit"] for row in trace["parent"]["nodes"]] == [upstream[1]],
-                "linked ancestry conflated the parent and target or lost the selected slot")
+                 and [row["commit"] for row in trace["nodes"]] == [child[1]]
+                 and [row["commit"] for row in trace["parent"]["nodes"]] == [upstream[1]],
+                 "linked ancestry conflated the parent and target or lost the selected slot")
+        if inspect_linked:
+            inspect_linked(target, trace, producer_completion, source_link["consumer"])
     finally:
         (root / "offline-linked-cas").rename(cas)
         offline_parent.rename(db)
@@ -119,7 +122,7 @@ def check_linked_recovery(root, flow, python, authoring, db, cas, producer, back
             "rerun or exact resume changed settled history")
 
 
-def check(root, flow, python, env, *, yaml, mode, mixed=False):
+def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=None):
     root.mkdir()
     cas = root / "cas"
     cas.mkdir(mode=0o700)
@@ -220,7 +223,8 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False):
         require(failure["status"] == "failed" and failure["stage"] == "input_read"
                 and "value" not in failure, "bad slot received consumer success authority")
         if mode == "missing" and not mixed:
-            check_linked_recovery(root, flow, python, authoring, db, cas, producer, data, invoke)
+            check_linked_recovery(root, flow, python, authoring, db, cas, producer, data, invoke,
+                                  inspect_linked)
 
     require(final["tasks"]["producer"] == producer and final["tasks"]["consumer"]["value"] == 42,
             "valid consumer lost its original producer or exact input")
