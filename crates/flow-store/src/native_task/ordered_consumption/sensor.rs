@@ -463,7 +463,7 @@ pub(in crate::native_task) fn verify_catalog_pass_admission(
     )?;
     let checked = checks
         .into_iter()
-        .find(|check| check.evaluation_commit == evaluation_commit)
+        .find(|check| check.evaluation_commit.as_str() == evaluation_commit)
         .ok_or(CommandError::Format)?;
     Ok((checked, trigger, admission))
 }
