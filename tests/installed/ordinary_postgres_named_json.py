@@ -9,7 +9,9 @@ import tempfile
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
 from ordinary_named_fanout import fanout_sources
-from ordinary_linked_json import stage_source
+from ordinary_linked_json import corrupt as corrupt_blob, stage_source
+from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retained_rows
+from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
 from postgres_preview import Journey
@@ -244,6 +246,93 @@ def check_atomic_failure(case, *, consumers=("consumer",)):
     check_effects(case.cwd, {"producer": 1})
 
 
+def check_passive_linked_consumer(case, target, report, selected_blob, target_incarnation):
+    pg = case.journey
+    loaded = f"{target}_copy"
+    pg.sql("postgres", f"CREATE DATABASE {loaded}")
+    expected = ["--expect-incarnation", target_incarnation]
+    storage = ["--artifact-root", case.cas]
+
+    def invoke(db, verb, *args, code=0):
+        raw = pg.command(verb, [pg.flow, verb, "--postgres", *args], cwd=case.cwd,
+                         env=pg.flow_env(db), code=code)
+        if code == 2:
+            assert not raw
+            return None
+        return json.loads(raw)
+
+    def retained(db):
+        plan = pg.sql(db, "SELECT encode(plan, 'hex') FROM flow_native_v1.preview_rerun_link").strip()
+        return retained_rows(pg, db), plan
+
+    active = identity(pg, target)
+    assert active["active"] and active["incarnation"] == target_incarnation
+    inactive = {**active, "active": False}
+    receipts, plan = retained(target)
+    assert len(receipts["acceptance"]) == 1
+    invoke(target, "recovery-validate", *expected, *storage, code=2)
+    assert invoke(target, "recovery-deactivate", *expected) == inactive
+    receipts["deployment"][0]["active"] = False
+    assert retained(target) == (receipts, plan)
+    copy_postgres(pg, target, loaded)
+    assert retained(loaded) == (receipts, plan) and invoke(loaded, "recovery-status") == inactive
+    before = pg.snapshot(loaded)
+    invoke(loaded, "recovery-validate", "--expect-incarnation",
+           report["rerun"]["parent"]["incarnation"], *storage, code=2)
+    invoke(loaded, "recovery-validate", *expected, code=2)
+
+    exact = selected_blob.read_bytes()
+    corrupt_blob(selected_blob, exact)
+    wrong = selected_blob.read_bytes()
+    invoke(loaded, "recovery-validate", *expected, *storage, code=2)
+    assert selected_blob.read_bytes() == wrong
+    selected_blob.unlink()
+    invoke(loaded, "recovery-validate", *expected, *storage, code=2)
+    selected_blob.write_bytes(exact)
+    selected_blob.chmod(0o400)
+    assert invoke(loaded, "recovery-validate", *expected, *storage) == inactive
+    sdk = [pg.flow.with_name("python"), "-I", "-c", SDK_VALIDATE, target_incarnation, case.cas]
+    assert json.loads(pg.command("SDK passive named link", sdk, cwd=case.cwd,
+                                 env=pg.flow_env(loaded))) == inactive
+    invoke(loaded, "recovery-copy", *expected, *storage, code=2)
+    invoke(loaded, "recovery-activate", *expected, *storage, code=2)
+    invoke(loaded, "resume-linked", *case.authoring, *storage, code=2)
+
+    offline = case.cas.with_name("passive-linked-cas-offline")
+    case.cas.rename(offline)
+    try:
+        assert invoke(loaded, "recovery-status") == inactive
+        assert invoke(loaded, "inspect") == report
+    finally:
+        offline.rename(case.cas)
+    assert pg.snapshot(loaded) == before and retained(loaded) == (receipts, plan)
+
+    # Exercise damaged cuts once; both authoring lanes use the same native pins.
+    if "--yaml" in case.authoring:
+        return
+    crossed = json.loads(bytes.fromhex(plan))
+    crossed["named_input"]["failed_consumer"]["fence"]["deployment"]["incarnation"] = target_incarnation
+    wrong_plan = json.dumps(crossed, separators=(",", ":")).encode().hex()
+    drop_outcome = ("DELETE FROM flow_native_v1.outcome_outbox; "
+                    "DELETE FROM flow_native_v1.acceptance; ")
+    faults = {
+        "crossed": f"UPDATE flow_native_v1.preview_rerun_link SET plan = decode('{wrong_plan}', 'hex')",
+        "bundle": "UPDATE flow_native_v1.acceptance SET bundle = decode('00', 'hex')",
+        "pending": drop_outcome + "DELETE FROM flow_native_v1.attempt; "
+                   "UPDATE flow_native_v1.invocation SET state = 'ready', epoch = 0",
+        "held": drop_outcome + "UPDATE flow_native_v1.attempt SET state = 'held'; "
+                "UPDATE flow_native_v1.invocation SET state = 'held'",
+    }
+    for fault, sql in faults.items():
+        damaged = f"named_link_{fault}"
+        pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {loaded}")
+        pg.sql(damaged, sql)
+        snapshot = pg.snapshot(damaged)
+        invoke(damaged, "recovery-status", code=2)
+        invoke(damaged, "recovery-validate", *expected, *storage, code=2)
+        assert pg.snapshot(damaged) == snapshot
+
+
 def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, inspect_linked):
     pg = case.journey
     target = case.pg + "_linked"
@@ -360,10 +449,12 @@ def check_linked_consumer(case, *, yaml, producer, blob, data, rows, corrupt, in
                     inspect_linked(case, target, ancestry, rows)
             finally:
                 offline_cas.rename(case.cas)
+            assert pg.snapshot(target) == target_settled
+            if inspect_linked is None:
+                check_passive_linked_consumer(case, target, report, blob, incarnation)
         finally:
             pg.sql("postgres", f"ALTER DATABASE {case.pg} WITH ALLOW_CONNECTIONS true")
         assert pg.sql(target, facts).splitlines() == [cut]
-        assert pg.snapshot(target) == target_settled
         assert case.snapshot() == parent_before
     finally:
         parked.rename(other_path)
@@ -520,7 +611,7 @@ def main():
             check_fanout(NamedCase(journey, "fanout_missing", fanout=True), yaml=False, bad_slot="left")
             check_fanout(NamedCase(journey, "fanout_corrupt", yaml=True, fanout=True),
                          yaml=True, bad_slot="left", corrupt=True)
-    print("PASS ordinary named JSON pair, exact slot repair and fanout on dedicated PostgreSQL")
+    print("PASS dedicated PostgreSQL named JSON pairs, fanout, exact slot repair and passive linked recovery")
 
 
 if __name__ == "__main__":

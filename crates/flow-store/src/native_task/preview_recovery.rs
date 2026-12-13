@@ -1,7 +1,8 @@
 //! Recovery for unconfigured workflows and settled scheduled capture, with
 //! passive-only copy and validation for bounded ordered sensor, checked
 //! materialization, owner-attested capture, configured built-in objects and
-//! stock named pairs and settled manual orders histories.
+//! stock named pairs, their settled selected-consumer links, and settled
+//! manual orders histories.
 //!
 //! Recovery requires the current SQLite schema. Linked targets must retain
 //! both the deployment's link digest and the matching link row so that recovery
@@ -261,7 +262,7 @@ fn validate_existing_preview(
         return placed_objects::validate(conn, deployment, &installed, head);
     }
     if predecessors::object_graph(conn)? {
-        return Err(Rejection::Conflict.into());
+        return validate_linked_named_graph(conn, deployment);
     }
     if deployment.namespace != NAMESPACE {
         return validate_capture_preview(conn, deployment);
@@ -318,6 +319,53 @@ fn validate_existing_preview(
         }
     }
     Ok(references)
+}
+
+fn validate_linked_named_graph(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<Vec<ArtifactRef>> {
+    // A decoder projection alone does not establish a supported passive cut.
+    // Read the complete linked named proof and check the ordinary target's
+    // single original, settled admission before collecting its selected DATA.
+    let link = read_validated_link(conn)?
+        .filter(|link| link.named_input.is_some())
+        .ok_or(Rejection::Conflict)?;
+    let plan = ordinary_object::read(conn)?.ok_or(CommandError::Format)?;
+    let (_, snapshot) = read_unconfigured_graph(conn)?;
+    let [target] = snapshot.as_slice() else {
+        return Err(CommandError::Format);
+    };
+    require(
+        matches!(&target.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
+            || matches!(
+                target.state,
+                TaskState::Failed { .. } | TaskState::ObjectFailed { .. }
+            ),
+    )?;
+    require(conn.query_row(
+        "SELECT (SELECT count(*) FROM deployment_history) = 1
+            AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
+            AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
+            AND NOT EXISTS (SELECT 1 FROM preview_environment)
+            AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
+            AND EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
+                WHERE a.commit_id = 'local:' || t.id AND t.epoch = 1 AND t.deadline > 0
+                  AND t.deployment = ?1 AND t.state = 'accepted')",
+        [&deployment.incarnation],
+        |row| row.get::<_, bool>(0),
+    )?)?;
+    restore::validate_passive_object_history(conn, &plan)?;
+    let (producer, retained) = link.tasks[0]
+        .retained
+        .first_key_value()
+        .ok_or(CommandError::Format)?;
+    // The complete bundle authenticates the slot; only the selected
+    // reference (already checked by the manifest) is required on disk.
+    Ok(vec![
+        link.retained_object(producer, retained)
+            .ok_or(CommandError::Format)?,
+    ])
 }
 
 fn validate_stock_named_graph(

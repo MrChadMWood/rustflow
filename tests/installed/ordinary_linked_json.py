@@ -393,10 +393,10 @@ def journey(root, flow, python, env, *, yaml=False, failed_parent=False, codec="
     check_effects(root, effects)
     require(not parent.exists() and snapshot(offline / parent.name) == parent_bytes,
             "continuation modified or recreated the parent")
-    if codec == "pickle":
-        settled = snapshot(target)
-        invoke("linked pickle has no restore authority", [flow, "recovery-status", "--db", target], code=2)
-        require(snapshot(target) == settled, "refused recovery changed the target")
+    settled = snapshot(target)
+    invoke("plain managed link has no SQLite restore authority",
+           [flow, "recovery-status", "--db", target], code=2)
+    require(snapshot(target) == settled, "refused recovery changed the target")
     if manifest:
         source.unlink()
         manifest.unlink()

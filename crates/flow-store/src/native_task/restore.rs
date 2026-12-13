@@ -320,9 +320,9 @@ pub(super) fn validate_manual_orders_history(conn: &Connection) -> Result<()> {
     validate_history_at(conn, None, None, None, Some(PassivePreview::ManualOrders))
 }
 
-/// The passive placed-object path has already checked the ordinary preview
-/// projection and its historical admissions. Generic restore still refuses it.
-pub(super) fn validate_placed_object_history(
+/// The bounded passive object route has already checked its projection and
+/// historical admissions. Generic restore still refuses object plans.
+pub(super) fn validate_passive_object_history(
     conn: &Connection,
     plan: &ordinary_object::RetainedPlan,
 ) -> Result<()> {
@@ -356,7 +356,7 @@ fn validate_history_at(
     conn: &Connection,
     ordered: Option<(&Deployment, Option<&InvocationId>)>,
     check: Option<&InvocationId>,
-    placed_objects: Option<&ordinary_object::RetainedPlan>,
+    passive_objects: Option<&ordinary_object::RetainedPlan>,
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] passive: Option<PassivePreview>,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
@@ -377,7 +377,7 @@ fn validate_history_at(
     }
     if (ordered.is_none() && super::ordered_consumption::present(conn)?)
         || super::executable_origin::present(conn)?
-        || (placed_objects.is_none() && predecessors::object_graph(conn)?)
+        || (passive_objects.is_none() && predecessors::object_graph(conn)?)
     {
         return Err(Rejection::Conflict.into());
     }
@@ -445,7 +445,7 @@ fn validate_history_at(
     if checkpoint_preview {
         // The checkpoint projection already checked ordinary inputs, attempt
         // prefix and results; generic retry recovery does not consume deferrals.
-    } else if let Some(plan) = placed_objects {
+    } else if let Some(plan) = passive_objects {
         super::preview_retry::validate_history(conn, &namespace, Some(plan))?;
     } else if !stock_named_preview && predecessors::closed_preview_graph(conn)? {
         if namespace != super::local_preview::NAMESPACE {

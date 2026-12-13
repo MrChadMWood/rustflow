@@ -32,7 +32,7 @@ pub(super) fn validate(
     require(revision.as_deref() == Some(&plan.revision))?;
     let names = tasks.iter().map(|task| task.name.clone()).collect();
     validate_admissions(conn, deployment, &names, head)?;
-    restore::validate_placed_object_history(conn, &plan)?;
+    restore::validate_passive_object_history(conn, &plan)?;
 
     let mut references = Vec::new();
     for task in tasks {

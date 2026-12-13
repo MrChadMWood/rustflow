@@ -1,12 +1,16 @@
 """Installed SQLite two-slot producer with two independent scalar consumers."""
 
 import argparse
+from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
+from ordinary_linked_json import corrupt
 from ordinary_named_outputs import SDK_EXECUTE, authoring_sources, native
 from ordinary_named_recovery import history
 from ordinary_placed_json_recovery import mutate_copy
@@ -30,6 +34,99 @@ SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.
 def fanout_sources(*, mixed):
     implementation, decorated, manifest = authoring_sources(mixed=mixed)
     return implementation + LEFT, decorated + LEFT_DECORATOR + LEFT.lstrip(), manifest + LEFT_YAML
+
+
+def check_passive_linked_consumer(root, flow, authoring, target, cas, selected, report,
+                                  target_incarnation, invoke):
+    copy = root / "passive-linked.sqlite"
+    expected = ["--expect-incarnation", target_incarnation]
+    storage = ["--artifact-root", cas]
+
+    def recover(verb, db, *args, code=0):
+        return invoke(verb, [flow, f"recovery-{verb}", "--db", db, *args], code=code)
+
+    def retained(db):
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+            tables = ("preview_rerun_link", "deployment_history", "invocation",
+                      "attempt", "accepted", "outcome_outbox", "worker")
+            return {table: reader.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                    for table in tables}
+
+    active = recover("status", target)
+    require(active["active"] and active["incarnation"] == target_incarnation,
+            "expected original target authority")
+    inactive = {**active, "active": False}
+    evidence = retained(target)
+    require(len(evidence["accepted"]) == 1, "target does not have one exact receipt")
+    recover("validate", target, *expected, *storage, code=2)
+    require(recover("deactivate", target, *expected) == inactive
+            and retained(target) == evidence, "deactivation changed linked evidence")
+    require(recover("copy", target, *expected, *storage, "--target-db", copy) == inactive,
+            "passive named copy lost original target authority")
+    require(history(copy) == history(target), "copy changed manifest or retained history")
+    before = history(copy)
+    recover("validate", copy, "--expect-incarnation", report["rerun"]["parent"]["incarnation"],
+            *storage, code=2)
+    recover("validate", copy, *expected, code=2)
+    exact = selected.read_bytes()
+    corrupt(selected, exact)
+    wrong = selected.read_bytes()
+    rejected = root / "rejected-linked.sqlite"
+    recover("copy", target, *expected, *storage, "--target-db", rejected, code=2)
+    recover("validate", copy, *expected, *storage, code=2)
+    require(not rejected.exists() and selected.read_bytes() == wrong,
+            "corrupt occupied object was changed or allowed publication")
+    selected.unlink()
+    recover("copy", target, *expected, *storage, "--target-db", rejected, code=2)
+    require(not rejected.exists(), "copy was published with missing selected bytes")
+    recover("validate", copy, *expected, *storage, code=2)
+    selected.write_bytes(exact)
+    selected.chmod(0o400)
+    require(recover("validate", copy, *expected, *storage) == inactive,
+            "exact selected bytes did not validate")
+    recover("activate", copy, *expected, *storage, code=2)
+    invoke("refuse linked resume on passive copy",
+           [flow, "resume-linked", *authoring, "--db", copy, *storage], code=2)
+
+    offline = root / "passive-cas-offline"
+    cas.rename(offline)
+    try:
+        require(recover("status", copy) == inactive
+                and invoke("inspect verified copy with CAS offline",
+                           [flow, "inspect", "--db", copy]) == report,
+                "offline copy inspection lost the exact target or original producer")
+    finally:
+        offline.rename(cas)
+    require(history(copy) == before and retained(target) == evidence,
+            "passive validation or reads changed linked evidence")
+
+    if "--yaml" in authoring:
+        return
+    _, encoded = evidence["preview_rerun_link"][0]
+    crossed = json.loads(encoded)
+    crossed["named_input"]["failed_consumer"]["fence"]["deployment"]["incarnation"] = target_incarnation
+    wrong_plan = json.dumps(crossed, separators=(",", ":")).encode()
+    marker = "sha256:" + hashlib.sha256(wrong_plan).hexdigest()
+    drop_outcome = "DELETE FROM outcome_outbox; DELETE FROM accepted; "
+    faults = {
+        "crossed": f"""DROP TRIGGER preview_linked_object_no_update;
+                       UPDATE preview_rerun_link SET plan = x'{wrong_plan.hex()}';
+                       UPDATE deployment SET preview_rerun_digest = '{marker}';""",
+        "bundle": "UPDATE accepted SET bundle = x'00'",
+        "pending": drop_outcome + "DELETE FROM attempt; UPDATE invocation SET state = 'ready', epoch = 0",
+        "held": drop_outcome + "UPDATE attempt SET state = 'held'; UPDATE invocation SET state = 'held'",
+    }
+    for fault, sql in faults.items():
+        damaged = root / f"named-link-{fault}.sqlite"
+        with (closing(sqlite3.connect(copy.as_uri() + "?mode=ro", uri=True)) as reader,
+              closing(sqlite3.connect(damaged)) as writer):
+            reader.backup(writer)
+            writer.executescript(sql)
+        damaged.chmod(0o600)
+        damaged_before = history(damaged)
+        recover("status", damaged, code=2)
+        recover("validate", damaged, *expected, *storage, code=2)
+        require(history(damaged) == damaged_before, f"refusing {fault} changed the copy")
 
 
 def check_linked_recovery(root, flow, python, authoring, db, cas, producer, backup_bytes, invoke,
@@ -115,11 +212,19 @@ def check_linked_recovery(root, flow, python, authoring, db, cas, producer, back
             inspect_linked(target, trace, producer_completion, source_link["consumer"])
     finally:
         (root / "offline-linked-cas").rename(cas)
+    try:
+        require(db_snapshot(target, ignore_empty_wal=True) == target_before,
+                "rerun or exact resume changed settled history")
+        if inspect_linked is None:
+            selected_ref = selected["artifact"]
+            selected_blob = cas / selected_ref["workspace_id"] / ("blob-" + selected_ref["blob_digest"].removeprefix("sha256:"))
+            check_passive_linked_consumer(root, flow, authoring, target, cas, selected_blob,
+                                          report, trace["deployment"]["incarnation"], invoke)
+    finally:
         offline_parent.rename(db)
         (root / "offline-right").rename(other_path)
-    require(db_snapshot(db, ignore_empty_wal=True) == parent_before
-            and db_snapshot(target, ignore_empty_wal=True) == target_before,
-            "rerun or exact resume changed settled history")
+    require(db_snapshot(db, ignore_empty_wal=True) == parent_before,
+            "rerun or passive recovery changed the original history")
 
 
 def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=None):
@@ -300,7 +405,7 @@ def main():
                 for mode in ("fresh", "ok", "missing", "corrupt", "producer-failure"):
                     check(root / f"{mixed}-{'yaml' if yaml else 'python'}-{mode}",
                           flow, python, env, yaml=yaml, mode=mode, mixed=mixed)
-    print(f"PASS installed ordinary Python and YAML named-slot fanout: {wheel}")
+    print(f"PASS installed SQLite Python/YAML named-slot fanout and passive linked recovery: {wheel}")
 
 
 if __name__ == "__main__":

@@ -7,8 +7,9 @@ pickle graphs and settled ordinary named-output graphs support passive copy and
 validation on SQLite, as does the bounded typed manual orders capture below.
 Configured JSON
 also supports passive validation of an offline dump/load on local PostgreSQL.
-Settled unconfigured linked JSON also supports
-passive PostgreSQL validation. Settled scalar checkpoints support inactive
+Settled unconfigured linked JSON also supports passive PostgreSQL validation,
+and a settled [selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
+supports passive SQLite copy and validation. Settled scalar checkpoints support inactive
 copies under fresh incarnations on both stores, as do stock named JSON pairs
 and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
@@ -135,6 +136,25 @@ Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Activation and resume on either inactive database are refused.
+
+### Passive copy of a settled SQLite linked named consumer
+
+For a [selected named-slot rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
+fence and copy the **linked target**, after its one consumer has accepted a
+first-attempt terminal receipt. Use the SQLite status, deactivation, copy and
+validation commands above with the linked target's original incarnation.
+Supply the local `--artifact-root` to copy and validation. The linked target
+and its metadata copy keep that same inactive incarnation; activation and
+linked resume are refused.
+
+Copy and validation check the original consumer's `input_read` receipt, the
+original producer receipt and complete named bundle, and the linked consumer's
+own acceptance. The only required CAS bytes are those of the selected
+producer slot. The original parent database, authoring files, and the
+unselected slot's bytes are not needed. `flow inspect` on the verified copy
+also works with the CAS offline. Missing or occupied corrupt objects,
+crossed receipts and pending or held targets are refused. Other unconfigured
+managed-object links are outside this SQLite passive route.
 
 ### Passive copy of settled manual orders polls
 
@@ -314,6 +334,15 @@ control-only producer needs its retained receipt, not its bytes. Historical
 outputs replaced by new target tasks also need only their pinned metadata.
 Required objects must match their recorded sizes and digests; a supplied input
 does not prove a task read it.
+
+This route also accepts the settled target of a
+[stock named-slot consumer rerun](postgres-preview.md#recover-one-failed-named-slot-consumer).
+The complete named producer bundle and original `input_read` receipt stay
+distinct from the linked target's own receipt. Only the selected slot's
+bytes are required. After validation, `flow inspect` on the inactive copy
+shows the retained lineage with the CAS offline. Keep the original **target**
+incarnation when validating the offline load; this route does not use
+`recovery-copy --postgres` to assign a fresh identity.
 
 Neither the original parent database nor the original and repaired source files
 are needed. The original target and its copy stay inactive.
