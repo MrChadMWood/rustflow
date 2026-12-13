@@ -90,9 +90,9 @@ destination group to a compatible online replacement. Omit `retain_offline`
 from the replacement. Resume uses the existing policy revision check and
 retains prior receipts. An object consumer receives the original accepted value
 from the same artifact root; missing or corrupt required bytes refuse
-replacement before the consumer runs. Offline declarations stay in your
-placement file; `flow discover-placement` lists only registered policy members
-and attempts.
+replacement before the consumer runs. `flow discover-placement` can show why
+the retained task has compatible offline capacity even when the placement
+file is unavailable.
 
 ### Explain a proposed placement before launch
 
@@ -131,15 +131,28 @@ flow discover-placement load --db run.sqlite
 Use `--postgres` for the trusted local PostgreSQL socket. The versioned JSON
 reports `invocation.run`, `invocation.revision`, `invocation.task`, and the
 executable `definition`. `placement_revision` is the policy head at that
-snapshot; `current_workers` lists its exact registered incarnations with their
-logical slots. Membership alone gives no answer about compatibility for the
-task or whether a process is alive.
+snapshot. The response distinguishes registered workers from offline declarations:
+
+- `current_workers` lists the head's registered incarnations and logical slots.
+  `compatible_registered_workers` lists the incarnation IDs from that list
+  that satisfy the task's retained hard placement rules.
+- `offline_profiles` lists declared offline slots (`worker_slot`), with a
+  `compatible` flag and the same hard-policy `reasons` used by `flow explain`.
+  These slots have no registered incarnation under that policy.
+
+For a `pending` task (see `flow inspect`), an empty
+`compatible_registered_workers` list and a compatible offline profile indicate
+that the installed policy has compatible capacity declared offline. If neither
+list shows a compatible member, the retained policy has no recorded compatible
+capacity. These fields describe the selected policy revision; they do not
+report process liveness or whether the task is ready to dispatch.
 
 `attempts` lists that task's admissions in epoch order, each with an
 `attempt` ID, `attempt_epoch`, original `placement_revision`, `worker_slot` and
 `worker_incarnation`. A task that has never been admitted has an empty list.
 Replacement may change the incarnation while keeping the logical slot; each
-attempt keeps the identity it was admitted with.
+attempt keeps the identity it was admitted with. Offline profiles shown by
+discovery come from the current revision.
 
 ### Inspect the current policy after launch
 

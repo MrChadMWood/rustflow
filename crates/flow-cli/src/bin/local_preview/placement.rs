@@ -3,9 +3,9 @@
 
 use super::{Error, Graph, Mode, Result, wire::Object};
 use flow_core::worker_policy::{
-    DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Ineligible, Route, TaskGroup,
-    TaskRequirements, TaskSelection, WorkerEligibility, WorkerFacts,
-    prebound::{PlacementDenial, PolicySnapshot, TaskPlacement},
+    DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Route, TaskGroup, TaskRequirements,
+    TaskSelection, WorkerEligibility, WorkerFacts,
+    prebound::{CompatibilityReason, PlacementDenial, PolicySnapshot, TaskPlacement},
 };
 use flow_store::native_task::{
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
@@ -173,34 +173,6 @@ pub(super) struct CompatibilityRow {
     online: bool,
     compatible: bool,
     reasons: Vec<CompatibilityReason>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "code", rename_all = "snake_case")]
-enum CompatibilityReason {
-    UnknownTask,
-    UnsupportedRevision,
-    OutsideAllowList,
-    ExplicitlyExcluded,
-    SlotMismatch,
-    PoolMismatch,
-    QueueMismatch,
-    MissingCapability { capability: String },
-}
-
-impl From<Ineligible> for CompatibilityReason {
-    fn from(reason: Ineligible) -> Self {
-        match reason {
-            Ineligible::UnknownTask => Self::UnknownTask,
-            Ineligible::UnsupportedRevision => Self::UnsupportedRevision,
-            Ineligible::OutsideAllowList => Self::OutsideAllowList,
-            Ineligible::ExplicitlyExcluded => Self::ExplicitlyExcluded,
-            Ineligible::SlotMismatch => Self::SlotMismatch,
-            Ineligible::PoolMismatch => Self::PoolMismatch,
-            Ineligible::QueueMismatch => Self::QueueMismatch,
-            Ineligible::MissingCapability(capability) => Self::MissingCapability { capability },
-        }
-    }
 }
 
 pub(super) fn retained_report(
@@ -479,9 +451,15 @@ impl Config {
             return Err(Error::PlacementOffline(name.clone()));
         }
         let mut snapshot = compiled.snapshot;
-        snapshot
-            .workers
-            .retain(|slot, _| self.profiles[slot].online);
+        for (slot, profile) in &self.profiles {
+            if !profile.online {
+                let facts = snapshot
+                    .workers
+                    .remove(slot)
+                    .ok_or(Error::PlacementConfig)?;
+                snapshot.offline_profiles.insert(slot.clone(), facts);
+            }
+        }
         Ok(Prepared {
             expected: self.expected_revision,
             bindings,

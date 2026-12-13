@@ -64,6 +64,13 @@ impl PostgresTasks {
             {
                 return Err(Error::Invariant);
             }
+            let compatibility = snapshot
+                .discover_task(
+                    task,
+                    &stored.invocation.definition,
+                    stored.placement.as_deref(),
+                )
+                .map_err(|_| Error::Invariant)?;
             let current_workers = snapshot
                 .workers
                 .into_iter()
@@ -119,6 +126,7 @@ impl PostgresTasks {
                 definition: stored.invocation.definition,
                 placement_revision: head,
                 current_workers,
+                compatibility,
                 attempts,
             }))
         })
@@ -212,7 +220,10 @@ impl PostgresTasks {
         expected_revision: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<i64, Error> {
-        validate(expected_revision.is_none_or(|revision| revision > 0))?;
+        validate(
+            expected_revision.is_none_or(|revision| revision > 0)
+                && snapshot.offline_profiles.is_empty(),
+        )?;
         let bytes = snapshot.encode_for_activation()?;
         self.command(|tx| {
             let head = lock_head_state(tx, true)?;

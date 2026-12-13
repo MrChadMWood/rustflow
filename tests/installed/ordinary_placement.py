@@ -288,6 +288,39 @@ def discover(case, task, **kwargs):
     )
 
 
+def check_damaged_offline_policy(case):
+    table = f"{case.schema}placement_policy"
+    selector = " WHERE revision = 1"
+    column = "encode(snapshot, 'hex')" if case.pg else "hex(snapshot)"
+    sql = f"SELECT {column} FROM {table}{selector}"
+    [(original,)] = case.rows(sql)
+
+    def replace_snapshot(encoded):
+        value = f"decode('{encoded}', 'hex')" if case.pg else f"X'{encoded}'"
+        statement = f"UPDATE {table} SET snapshot = {value}{selector}"
+        if case.pg:
+            case.journey.sql(case.pg, statement)
+        else:
+            with closing(sqlite3.connect(case.db)) as database, database:
+                database.execute(statement)
+
+    try:
+        for label in ("crossed definitions", "malformed slot"):
+            snapshot = json.loads(bytes.fromhex(original))
+            primary = snapshot["offline_profiles"]["primary"]
+            if label == "crossed definitions":
+                for item in primary["supported"]:
+                    item["revision"] = "sha256:" + "0" * 64
+            else:
+                primary["slot"] = "peer"
+            replace_snapshot(json.dumps(snapshot, separators=(",", ":")).encode().hex())
+            before = case.snapshot()
+            require(not discover(case, "c_capped", codes=(2,)), f"{label}: returned a report")
+            require(case.snapshot() == before, f"{label}: discovery changed the store")
+    finally:
+        replace_snapshot(original)
+
+
 def check_retained_placement(case, final, *, slot="replacement"):
     placed = json.loads(discover(case, "c_capped"))
     original = json.loads(discover(case, "a_held"))
@@ -881,6 +914,7 @@ def check_sdk(case):
 
 def check_offline_retention(case, *, all_offline=False):
     offline = policy(unavailable="offline")
+    offline["profiles"]["replacement"]["exclude"] = {"tasks": ["a_held"]}
     accepted = () if all_offline else ("d_peer",)
     if all_offline:
         offline["profiles"]["peer"]["online"] = False
@@ -913,23 +947,59 @@ def check_offline_retention(case, *, all_offline=False):
         "offline waiting consumed an epoch",
     )
     receipt_table = f"{case.schema}acceptance" if case.pg else "accepted"
-    receipt_sql = f"SELECT commit_id FROM {receipt_table} WHERE task = 'd_peer'"
+    receipt_sql = f"SELECT * FROM {receipt_table} WHERE task = 'd_peer'"
     peer_receipt = case.rows(receipt_sql)
     require(len(peer_receipt) == len(accepted), "incorrect independent receipt count")
 
     before = case.snapshot()
     original_source = case.source.with_suffix(".saved")
     case.source.rename(original_source)
+    case.config.unlink()
     require(json.loads(case.inspect()) == json.loads(output), "stopped report changed")
     blocked = json.loads(discover(case, "c_capped"))
     require(
         blocked["placement_revision"] == 1 and blocked["attempts"] == []
+        and blocked["compatible_registered_workers"] == []
         and [worker["worker_slot"] for worker in blocked["current_workers"]]
         == ([] if all_offline else ["peer"]),
         "discovery confused offline profiles with admissions",
     )
+    offline_profiles = {profile["worker_slot"]: profile for profile in blocked["offline_profiles"]}
+    require(
+        offline_profiles["primary"]["compatible"] is True
+        and offline_profiles["primary"]["reasons"] == []
+        and offline_profiles["replacement"]["compatible"] is True,
+        "discovery lost compatible offline capacity",
+    )
+    routed = json.loads(discover(case, "a_held"))
+    rejected = {profile["worker_slot"]: profile for profile in routed["offline_profiles"]}[
+        "replacement"
+    ]
+    require(
+        rejected["compatible"] is False
+        and {reason["code"] for reason in rejected["reasons"]}
+        == {"explicitly_excluded", "slot_mismatch"},
+        "discovery lost the hard-policy exclusion or route",
+    )
+    if not all_offline:
+        peer = json.loads(discover(case, "d_peer"))
+        require(
+            peer["compatible_registered_workers"] ==
+            [peer["current_workers"][0]["worker_incarnation"]]
+            and peer["current_workers"][0].keys() == {"worker_incarnation", "worker_slot"}
+            and not any(profile["compatible"] for profile in peer["offline_profiles"]),
+            "discovery confused retained registration with an offline profile or liveness",
+        )
+    sdk_found = case.run("SDK discover pending", case.sdk("discover_pending", "c_capped"))
+    require(json.loads(sdk_found) == blocked, "SDK discovery disagreed with source-free CLI")
+    require(case.snapshot() == before, "source-free discovery changed durable state")
+    if not all_offline:
+        check_damaged_offline_policy(case)
+        before = case.snapshot()
     original_source.rename(case.source)
 
+    original_policy_sql = f"SELECT snapshot FROM {case.schema}placement_policy WHERE revision = 1"
+    original_policy = case.rows(original_policy_sql)
     imports = case.imports.read_bytes() if case.imports.exists() else None
     case.run(
         "resume without replacement",
@@ -963,10 +1033,13 @@ def check_offline_retention(case, *, all_offline=False):
     if accepted:
         require(claims["d_peer"] == initial_attempts[0], "resume replaced peer's fence")
         require(case.rows(receipt_sql) == peer_receipt, "resume changed peer's receipt")
+    require(case.rows(original_policy_sql) == original_policy, "resume changed historical policy")
     found = json.loads(discover(case, "c_capped"))
     require(
         found["invocation"] == blocked["invocation"]
         and found["definition"] == blocked["definition"]
+        and found["compatible_registered_workers"] == [claims["c_capped"][2]]
+        and [profile["worker_slot"] for profile in found["offline_profiles"]] == ["primary"]
         and len(found["attempts"]) == 1
         and found["attempts"][0]["placement_revision"] == 2,
         "replacement did not admit the exact retained invocation under revision 2",

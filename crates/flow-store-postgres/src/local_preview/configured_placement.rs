@@ -115,6 +115,7 @@ impl PostgresTasks {
         )?;
         let bindings = encode_bindings(tasks, bindings)?;
         snapshot.encode_for_activation()?;
+        snapshot.verify_offline_definitions(&tasks[0].invocation.id.revision)?;
 
         self.command(|tx| {
             require_preview(tx, &self.deployment)?;

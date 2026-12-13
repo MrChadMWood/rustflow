@@ -12,14 +12,17 @@ from flow_sdk.local import (
 action, source, config, store, manifest, *selector = sys.argv[1:]
 backend = {"postgres": True} if store == "--postgres" else {"db": store}
 code = 0
-if action == "discover":
+if action in ("discover", "discover_pending"):
     [task] = selector
     found = discover_placement(task, **backend)
-    [attempt] = found["attempts"]
-    report = [found, inspect_placement(
-        **found["invocation"], worker_incarnation=attempt["worker_incarnation"],
-        attempt_epoch=attempt["attempt_epoch"], **backend,
-    )]
+    if action == "discover_pending":
+        report = found
+    else:
+        [attempt] = found["attempts"]
+        report = [found, inspect_placement(
+            **found["invocation"], worker_incarnation=attempt["worker_incarnation"],
+            attempt_epoch=attempt["attempt_epoch"], **backend,
+        )]
 else:
     placement = json.loads(Path(config).read_bytes())
     if action == "explain":

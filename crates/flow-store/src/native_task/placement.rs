@@ -37,7 +37,9 @@ pub(super) enum CompletionPin<'a> {
         gated_recipe: Option<&'a str>,
     },
 }
-use flow_core::worker_policy::prebound::{PlacementCheckError, check_accepted};
+use flow_core::worker_policy::prebound::{
+    PlacementCheckError, RetainedTaskCompatibility, check_accepted,
+};
 pub use flow_core::worker_policy::prebound::{PlacementDenial, PolicySnapshot, TaskPlacement};
 use serde::Serialize;
 
@@ -51,6 +53,8 @@ pub struct RetainedPlacementDiscovery {
     pub definition: String,
     pub placement_revision: i64,
     pub current_workers: Vec<PlacementWorkerSelector>,
+    #[serde(flatten)]
+    pub compatibility: RetainedTaskCompatibility,
     pub attempts: Vec<AdmittedPlacementSelector>,
 }
 
@@ -129,6 +133,13 @@ impl SqliteTaskStore {
         {
             return Err(CommandError::Format);
         }
+        let compatibility = snapshot
+            .discover_task(
+                task,
+                &stored.invocation.definition,
+                stored.placement.as_deref(),
+            )
+            .map_err(|_| CommandError::Format)?;
         let current_workers = snapshot
             .workers
             .into_iter()
@@ -200,6 +211,7 @@ impl SqliteTaskStore {
             definition: stored.invocation.definition,
             placement_revision: head,
             current_workers,
+            compatibility,
             attempts,
         }))
     }
@@ -300,7 +312,10 @@ impl SqliteTaskStore {
         expected_revision: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<i64> {
-        require(expected_revision.is_none_or(|revision| revision > 0))?;
+        require(
+            expected_revision.is_none_or(|revision| revision > 0)
+                && snapshot.offline_profiles.is_empty(),
+        )?;
         self.write(|tx, deployment| {
             #[cfg(target_os = "linux")]
             super::ordinary_deferral::refuse_present(tx)?;

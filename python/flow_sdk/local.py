@@ -2599,10 +2599,13 @@ def _placement_read(request, invocation, **selectors):
 
 
 def discover_placement(task, db=None, *, postgres=False):
-    """Read one configured ordinary task's current worker and admitted attempt selectors.
+    """Read a configured task's policy compatibility and admitted attempts.
 
-    The installed policy and history come from one read-only snapshot. The
-    returned workers are registered policy members; their liveness is unknown.
+    From one read-only snapshot, ``current_workers`` lists registered members,
+    ``compatible_registered_workers`` lists compatible incarnation IDs, and
+    ``offline_profiles`` lists declared offline slots with compatibility and
+    hard-policy reasons. The report requires no source or placement file and
+    makes no assertion about worker liveness.
     """
     return _placement_read(
         _discover_placement_request(task, db, postgres=postgres), {"task": task},

@@ -29,6 +29,50 @@ pub struct PolicySnapshot {
     pub group_routes: Vec<(GroupSelector, Route)>,
     pub require_explicit_routes: bool,
     pub workers: BTreeMap<String, WorkerFacts>,
+    /// Authored offline slots for ordinary discovery. These never admit work.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub offline_profiles: BTreeMap<String, WorkerFacts>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct RetainedTaskCompatibility {
+    pub compatible_registered_workers: Vec<String>,
+    pub offline_profiles: Vec<OfflineProfileCompatibility>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct OfflineProfileCompatibility {
+    pub worker_slot: String,
+    pub compatible: bool,
+    pub reasons: Vec<CompatibilityReason>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum CompatibilityReason {
+    UnknownTask,
+    UnsupportedRevision,
+    OutsideAllowList,
+    ExplicitlyExcluded,
+    SlotMismatch,
+    PoolMismatch,
+    QueueMismatch,
+    MissingCapability { capability: String },
+}
+
+impl From<Ineligible> for CompatibilityReason {
+    fn from(reason: Ineligible) -> Self {
+        match reason {
+            Ineligible::UnknownTask => Self::UnknownTask,
+            Ineligible::UnsupportedRevision => Self::UnsupportedRevision,
+            Ineligible::OutsideAllowList => Self::OutsideAllowList,
+            Ineligible::ExplicitlyExcluded => Self::ExplicitlyExcluded,
+            Ineligible::SlotMismatch => Self::SlotMismatch,
+            Ineligible::PoolMismatch => Self::PoolMismatch,
+            Ineligible::QueueMismatch => Self::QueueMismatch,
+            Ineligible::MissingCapability(capability) => Self::MissingCapability { capability },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -108,27 +152,34 @@ impl PolicySnapshot {
                     .group_routes
                     .iter()
                     .all(|(group, route)| valid_key(&group.name) && valid_route(route))
-                && self.workers.len() <= MAX_WORKERS
-                && self.workers.iter().all(|(incarnation, worker)| {
-                    valid_key(incarnation)
-                        && valid_key(&worker.slot)
-                        && labels(&worker.pools, MAX_FACTS)
-                        && labels(&worker.queues, MAX_FACTS)
-                        && labels(&worker.capabilities, MAX_FACTS)
-                        && worker.supported.len() <= MAX_TASKS
-                        && worker.supported.iter().all(|definition| {
-                            valid_key(&definition.task) && valid_digest(&definition.revision)
-                        })
-                        && worker
-                            .allow
-                            .iter()
-                            .chain([&worker.exclude])
-                            .all(|selector| {
-                                labels(&selector.tasks, MAX_TASKS)
-                                    && selector.groups.len() <= MAX_GROUPS * 2
-                                    && selector.groups.iter().all(|group| valid_key(&group.name))
+                && self.workers.len() + self.offline_profiles.len() <= MAX_WORKERS
+                && self
+                    .workers
+                    .iter()
+                    .chain(&self.offline_profiles)
+                    .all(|(key, worker)| {
+                        valid_key(key)
+                            && valid_key(&worker.slot)
+                            && labels(&worker.pools, MAX_FACTS)
+                            && labels(&worker.queues, MAX_FACTS)
+                            && labels(&worker.capabilities, MAX_FACTS)
+                            && worker.supported.len() <= MAX_TASKS
+                            && worker.supported.iter().all(|definition| {
+                                valid_key(&definition.task) && valid_digest(&definition.revision)
                             })
-                }),
+                            && worker
+                                .allow
+                                .iter()
+                                .chain([&worker.exclude])
+                                .all(|selector| {
+                                    labels(&selector.tasks, MAX_TASKS)
+                                        && selector.groups.len() <= MAX_GROUPS * 2
+                                        && selector
+                                            .groups
+                                            .iter()
+                                            .all(|group| valid_key(&group.name))
+                                })
+                    }),
         )?;
         let by_group: BTreeMap<_, _> = self.group_routes.iter().cloned().collect();
         require(by_group.len() == self.group_routes.len())?;
@@ -154,9 +205,87 @@ impl PolicySnapshot {
             require(slots.insert(&worker.slot))?;
             policy.for_worker(worker).map_err(|_| Rejection::Invalid)?;
         }
+        for (slot, profile) in &self.offline_profiles {
+            require(slot == &profile.slot && slots.insert(slot))?;
+            policy.for_worker(profile).map_err(|_| Rejection::Invalid)?;
+        }
         let bytes = serde_json::to_vec(self).map_err(|_| Rejection::Invalid)?;
         require(bytes.len() <= MAX_SNAPSHOT_BYTES)?;
         Ok(bytes)
+    }
+
+    /// Local offline profiles describe the exact executable graph from which
+    /// the trusted launcher derived them.
+    pub fn verify_offline_definitions(&self, revision: &str) -> Result<(), Rejection> {
+        require(self.offline_profiles.values().all(|profile| {
+            profile.supported.len() == self.tasks.len()
+                && profile.supported.iter().all(|definition| {
+                    definition.revision == revision && self.tasks.contains(&definition.task)
+                })
+        }))
+    }
+
+    /// Explain recorded compatibility for one exact invocation. The adapter
+    /// separately verifies the head's real worker registrations.
+    pub fn discover_task(
+        &self,
+        task: &str,
+        definition: &str,
+        placement: Option<&[u8]>,
+    ) -> Result<RetainedTaskCompatibility, PlacementCheckError> {
+        use PlacementCheckError::InvalidStoredFacts;
+        self.verify_offline_definitions(definition)
+            .map_err(|_| InvalidStoredFacts)?;
+        let bytes = placement
+            .filter(|bytes| bytes.len() <= MAX_BINDING_BYTES)
+            .ok_or(InvalidStoredFacts)?;
+        let binding: TaskPlacement =
+            serde_json::from_slice(bytes).map_err(|_| InvalidStoredFacts)?;
+        if binding.task != task
+            || !valid_digest(definition)
+            || binding
+                .encode_for_submit()
+                .map_err(|_| InvalidStoredFacts)?
+                != bytes
+        {
+            return Err(InvalidStoredFacts);
+        }
+        let required = TaskRequirements {
+            definition: DefinitionRevision {
+                task: binding.task,
+                revision: definition.into(),
+            },
+            capabilities: binding.capabilities,
+        };
+        let policy = self.compile().map_err(|_| InvalidStoredFacts)?;
+        let reasons = |worker| -> Result<Vec<Ineligible>, PlacementCheckError> {
+            Ok(policy
+                .for_worker(worker)
+                .map_err(|_| InvalidStoredFacts)?
+                .reasons(&required))
+        };
+        let mut compatible_registered_workers = Vec::new();
+        for (incarnation, worker) in &self.workers {
+            if reasons(worker)?.is_empty() {
+                compatible_registered_workers.push(incarnation.clone());
+            }
+        }
+        let offline_profiles = self
+            .offline_profiles
+            .iter()
+            .map(|(slot, worker)| {
+                let reasons = reasons(worker)?;
+                Ok(OfflineProfileCompatibility {
+                    worker_slot: slot.clone(),
+                    compatible: reasons.is_empty(),
+                    reasons: reasons.into_iter().map(CompatibilityReason::from).collect(),
+                })
+            })
+            .collect::<Result<_, PlacementCheckError>>()?;
+        Ok(RetainedTaskCompatibility {
+            compatible_registered_workers,
+            offline_profiles,
+        })
     }
 }
 

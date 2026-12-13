@@ -117,6 +117,7 @@ impl SqliteTaskStore {
         }
         let placements = encode_bindings(tasks, bindings)?;
         let graph_revision = &tasks[0].invocation.id.revision;
+        snapshot.verify_offline_definitions(graph_revision)?;
 
         self.write(|tx, deployment| {
             if let Some(expected) = expected {

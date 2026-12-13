@@ -968,6 +968,20 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
     require(case.invoke("stopped offline object report", inspect) == first, "stopped report changed")
     require(case.invoke("stopped SDK offline object report", [*sdk, "inspect", target[-1]]) == first,
             "stopped SDK report changed")
+    discovery = case.invoke(
+        "discover offline object consumer without source or object bytes",
+        [case.flow, "discover-placement", "consumer", *target],
+    )
+    require(
+        discovery["placement_revision"] == 1
+        and discovery["attempts"] == []
+        and discovery["compatible_registered_workers"] == []
+        and discovery["offline_profiles"] == [
+            {"worker_slot": "reader", "compatible": True, "reasons": []},
+        ],
+        "discovery lost the consumer's compatible offline profile",
+    )
+    require(placed_native_facts(case, postgres) == before, "discovery changed native history")
     if repair_package is None:
         saved.rename(blob)
     else:
