@@ -21,6 +21,7 @@ class QualificationTests(unittest.TestCase):
         self.gate = qualify.Gate(
             SimpleNamespace(installed_jobs=2, python_jobs=2, commit=self.cut,
                             tmp_dir=self.root, release=False, local_hij_browser=None,
+                            installed_supplements=False,
                             pg_image=qualify.POSTGRES_IMAGE, pg_major=qualify.POSTGRES_MAJOR),
             self.root,
             {},
@@ -116,6 +117,10 @@ class QualificationTests(unittest.TestCase):
         self.assertIn(qualify.journey("ordinary_materialization_dag"), pool)
         self.assertIn(qualify.journey("ordinary_yaml_json"), pool)
         self.assertTrue(all(len(spec.args) == 1 for spec in pool))
+        self.assertNotIn("installed-supplements/", qualify.sys.stdout.getvalue())
+        self.assertEqual(qualify.main(["--list", "--installed-supplements"]), 0)
+        self.assertIn("installed-supplements/paired-exact-resume (3.14):",
+                      qualify.sys.stdout.getvalue())
 
     def test_fixture_scratch_uses_system_default_or_explicit_path(self):
         explicit = self.root / "scratch"
@@ -361,8 +366,9 @@ class QualificationTests(unittest.TestCase):
     def test_parallel_python_lanes_isolate_scratch_and_join_before_workspace(self):
         interpreters = (("3.13", "/mock/python313"), ("3.14", "/mock/python314"))
         self.gate.args.local_hij_browser = Path("/mock/playwright")
-        for failing_minor in (None, "3.13"):
-            with self.subTest(failing_minor=failing_minor):
+        for failing_minor, supplements in ((None, False), (None, True), ("3.13", True)):
+            with self.subTest(failing_minor=failing_minor, supplements=supplements):
+                self.gate.args.installed_supplements = supplements
                 both_started = threading.Barrier(2, timeout=5)
                 roots = {}
                 finished = set()
@@ -391,6 +397,11 @@ class QualificationTests(unittest.TestCase):
                 def local_hij(lanes):
                     self.assertEqual(lanes, interpreters)
                     self.assertEqual(workspace_finished, {"workspace"})
+                    workspace_finished.add("local-hij")
+
+                def installed_supplements(lanes):
+                    self.assertEqual(lanes, interpreters)
+                    self.assertEqual(workspace_finished, {"workspace", "local-hij"})
 
                 with (
                     patch.object(qualify, "NATIVE", ()),
@@ -399,6 +410,8 @@ class QualificationTests(unittest.TestCase):
                     patch.object(qualify.Gate, "wheel_lane", autospec=True, side_effect=lane),
                     patch.object(self.gate, "check", side_effect=workspace) as check,
                     patch.object(self.gate, "local_hij", side_effect=local_hij) as hij,
+                    patch.object(self.gate, "installed_supplements",
+                                 side_effect=installed_supplements) as run_supplements,
                 ):
                     if failing_minor is None:
                         self.gate.run(interpreters)
@@ -409,6 +422,10 @@ class QualificationTests(unittest.TestCase):
                             self.gate.run(interpreters)
                         check.assert_not_called()
                         hij.assert_not_called()
+                    if supplements and failing_minor is None:
+                        run_supplements.assert_called_once_with(interpreters)
+                    else:
+                        run_supplements.assert_not_called()
                     self.assertEqual(finished, {"3.13", "3.14"})
                     self.assertTrue(all(not root.exists() for root in roots.values()))
                     self.assertEqual(self.gate.env["TMPDIR"], str(self.root))
@@ -456,6 +473,72 @@ class QualificationTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 self.gate.wheel_lane("3.13", "/mock/cpython")
+
+    def test_supplements_keep_child_and_evidence_failures_distinct_and_recheck_hashes(self):
+        lane = self.root / "python3.14"
+        lane.mkdir()
+        wheel = lane / f"preview-0.1.0.dev0+g{self.cut}-cp314-none-linux_x86_64.whl"
+        archive = lane / f"rustflow-source-{self.cut}.tar.gz"
+        wheel.write_bytes(b"wheel")
+        archive.write_bytes(b"source")
+        digest = qualify.sha256(wheel)
+        hashes = "".join(f"{qualify.sha256(path)}  {path.name}\n" for path in (wheel, archive))
+        (lane / "SHA256SUMS").write_text(hashes)
+
+        for failure in ("child", "evidence", None):
+            with self.subTest(failure=failure):
+                stdout = qualify.sys.stdout
+                stdout.truncate(0)
+                stdout.seek(0)
+
+                def command(argv, log, **kwargs):
+                    if log.name == "observation.log":
+                        self.assertEqual(argv[-2:], qualify.OBSERVATION_MODULES)
+                        self.assertEqual(kwargs["extra"]["FLOW_INSTALLED_OBSERVATION"],
+                                         str(argv[0].with_name("flow")))
+                        log.write_text(
+                            "test_pinned_snapshot_excludes_late_ingestion_and_poison "
+                            "(fixture) ... skipped 'requires the staged native snapshot fixture'\n"
+                        )
+                    elif log.name == "deferral-lifecycle.log":
+                        self.assertEqual(kwargs["extra"]["RF_DEFERRAL_WHEEL"], str(wheel))
+                        self.assertEqual(kwargs["cwd"], Path(kwargs["extra"]["TMPDIR"]))
+                    elif log.name == "paired-exact-resume.log":
+                        self.assertEqual(argv[0], "/mock/cpython314")
+                        self.assertEqual(argv[argv.index("--wheel-sha256") + 1], digest)
+                        self.assertEqual(argv[argv.index("--source-commit") + 1], self.cut)
+                        self.assertEqual(argv[-2:], ("--smoke", "--exact-resume"))
+                        self.assertTrue(kwargs["capture"])
+                        if failure == "child":
+                            raise subprocess.CalledProcessError(7, argv)
+                        return SimpleNamespace(stdout="" if failure == "evidence" else "{}\n")
+
+                with patch.object(self.gate, "command", side_effect=command):
+                    interpreters = (("3.14", "/mock/cpython314"),)
+                    if failure == "child":
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            self.gate.installed_supplements(interpreters)
+                        self.assertIn("child exited with status 7", qualify.sys.stderr.getvalue())
+                        self.assertNotIn("paired-exact-resume-evidence", stdout.getvalue())
+                    elif failure == "evidence":
+                        with self.assertRaises(json.JSONDecodeError):
+                            self.gate.installed_supplements(interpreters)
+                        self.assertRegex(stdout.getvalue(), r"paired-exact-resume-evidence .* FAILED")
+                    else:
+                        self.gate.installed_supplements(interpreters)
+                        self.assertEqual((lane / "paired-exact-resume.json").read_text(), "{}\n")
+                self.assertIn("supplements/hash-after passed", stdout.getvalue())
+
+        def mutate(*args):
+            archive.write_bytes(b"changed during supplements")
+            raise subprocess.CalledProcessError(8, "fixture")
+
+        with (
+            patch.object(self.gate, "supplement_checks", side_effect=mutate),
+            self.assertRaisesRegex(ValueError, "differs from the maintained lane"),
+        ):
+            self.gate.installed_supplements((("3.14", "/mock/cpython314"),))
+        self.assertIn("child exited with status 8", qualify.sys.stderr.getvalue())
 
     def test_release_wheel_rejects_mismatched_metadata(self):
         self.gate.args.release = True

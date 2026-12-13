@@ -36,6 +36,15 @@ MAPPED_ROLES = (
     "unshare", "--user", "--map-root-user", "--map-auto", "--mount",
     "--propagation", "private", "--pid", "--fork", "--kill-child", "--net", "--",
 )
+OBSERVATION_MODULES = (
+    "tools.tests.test_standard_observation_journey",
+    "tools.tests.test_indexed_observation_producer",
+)
+DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
+PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
+PAIRED_RESUME_ARGS = (
+    "--sqlite-format", "88", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+)
 
 
 @dataclass(frozen=True)
@@ -530,11 +539,12 @@ class Gate:
         capture=False,
         check=True,
         timeout=None,
+        cwd=None,
     ):
         with log.open("a") as output:
             return subprocess.run(
                 (*REDUCED, *argv) if reduced else argv,
-                cwd=ROOT,
+                cwd=ROOT if cwd is None else cwd,
                 env=self.env | (extra or {}),
                 stdout=subprocess.PIPE if capture else output,
                 stderr=output,
@@ -850,13 +860,7 @@ class Gate:
         log = lane / "schedule-timer-install.log"
         with tempfile.TemporaryDirectory(prefix="rf-timer-", dir=self.args.tmp_dir) as scratch:
             venv = Path(scratch) / "venv"
-            python = venv / "bin/python"
-            self.command((interpreter, "-I", "-m", "venv", venv), log)
-            self.command(
-                (python, "-I", "-m", "pip", "--isolated",
-                 "--disable-pip-version-check", "install", "--no-index", wheel),
-                log,
-            )
+            python = self.install_wheel(interpreter, venv, wheel, log)
             engine = Path(self.command(
                 (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
                 log, capture=True,
@@ -868,6 +872,16 @@ class Gate:
             }
             for spec in INSTALLED_TIMER:
                 self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), installed)
+
+    def install_wheel(self, interpreter, venv, wheel, log):
+        python = venv / "bin/python"
+        self.command((interpreter, "-I", "-m", "venv", venv), log)
+        self.command(
+            (python, "-I", "-m", "pip", "--isolated",
+             "--disable-pip-version-check", "install", "--no-index", wheel),
+            log,
+        )
+        return python
 
     def wheel_lane(self, minor, interpreter):
         lane = self.out / f"python{minor}"
@@ -1013,14 +1027,8 @@ class Gate:
                 ):
                     work = Path(scratch)
                     # A regular venv is needed for system wrapper interpreters in mapped roles.
-                    self.command((interpreter, "-I", "-m", "venv", work / "venv"), log)
-                    python = work / "venv/bin/python"
+                    python = self.install_wheel(interpreter, work / "venv", wheel, log)
                     flow = python.with_name("flow")
-                    self.command(
-                        (python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                         "install", "--no-index", wheel),
-                        log,
-                    )
                     engine = Path(self.command(
                         (python, "-I", "-c", "from flow_sdk.local import _NATIVE; print(_NATIVE)"),
                         log, capture=True,
@@ -1105,6 +1113,77 @@ class Gate:
             finally:
                 verify_lane_hashes(wheel, archive, hashes)
 
+    def installed_supplements(self, interpreters):
+        release = (
+            build_local_preview.release_versions(ROOT, self.args.commit)
+            if self.args.release else None
+        )
+        for minor, interpreter in interpreters:
+            lane = self.out / f"python{minor}"
+            wheel, archive = wheel_artifacts(lane, self.args.commit, minor, release)
+            hashes = (lane / "SHA256SUMS").read_text()
+            with timed(f"{lane.name}/supplements/hash-before"):
+                verify_lane_hashes(wheel, archive, hashes)
+            try:
+                with tempfile.TemporaryDirectory(prefix="rf-sup-", dir=self.args.tmp_dir) as scratch:
+                    self.supplement_checks(
+                        minor, interpreter, lane, wheel, hashes.split()[0], Path(scratch)
+                    )
+            except subprocess.CalledProcessError as error:
+                # Keep the child status visible even if the final hash check fails too.
+                print(f"{lane.name}/supplements: child exited with status {error.returncode}",
+                      file=sys.stderr, flush=True)
+                raise
+            finally:
+                with timed(f"{lane.name}/supplements/hash-after"):
+                    verify_lane_hashes(wheel, archive, hashes)
+
+    def supplement_checks(self, minor, interpreter, lane, wheel, wheel_digest, scratch):
+        log = lane / "supplements-install.log"
+        with timed(f"{lane.name}/supplements/install ({log})"):
+            python = self.install_wheel(interpreter, scratch / "venv", wheel, log)
+
+        log = lane / "observation.log"
+        env = {"TMPDIR": str(scratch)}
+        with timed(f"{lane.name}/supplements/observation ({log})"):
+            self.command(
+                (python, "-IB", "-c",
+                 'import sys, unittest; sys.path.insert(0, "."); unittest.main(module=None)',
+                 "-v", *OBSERVATION_MODULES),
+                log, extra=env | {"FLOW_INSTALLED_OBSERVATION": str(python.with_name("flow"))},
+                cwd=ROOT,
+            )
+        with timed(f"{lane.name}/supplements/observation-skips ({log})"):
+            skipped = re.findall(r"^.* \.\.\. skipped .*$", log.read_text(), flags=re.M)
+            require(
+                len(skipped) == 1
+                and skipped[0].startswith("test_pinned_snapshot_excludes_late_ingestion_and_poison ")
+                and skipped[0].endswith("'requires the staged native snapshot fixture'"),
+                f"expected only the staged native snapshot skip; see {log}",
+            )
+
+        log = lane / "deferral-lifecycle.log"
+        with timed(f"{lane.name}/supplements/deferral-lifecycle ({log})"):
+            self.command(
+                (python, "-IB", ROOT / DEFERRAL_LIFECYCLE, "-v"),
+                log, extra=env | {"RF_DEFERRAL_WHEEL": str(wheel)}, cwd=scratch,
+            )
+
+        if minor == "3.14":
+            log = lane / "paired-exact-resume.log"
+            with timed(f"{lane.name}/supplements/paired-exact-resume ({log})"):
+                report = self.command(
+                    (interpreter, "-EsB", ROOT / PAIRED_RESUME,
+                     "--wheel", wheel, "--wheel-sha256", wheel_digest,
+                     "--source-commit", self.args.commit, "--temp-parent", scratch,
+                     *PAIRED_RESUME_ARGS),
+                    log, capture=True, extra=env,
+                ).stdout
+            evidence = lane / "paired-exact-resume.json"
+            with timed(f"{lane.name}/supplements/paired-exact-resume-evidence ({evidence})"):
+                json.loads(report)
+                evidence.write_text(report)
+
     def run(self, interpreters):
         for phase, checks in NATIVE:
             with timed(phase):
@@ -1133,6 +1212,10 @@ class Gate:
         if self.args.local_hij_browser:
             self.local_hij(interpreters)
             clean_cut(self.args.commit)
+        if self.args.installed_supplements:
+            with timed("installed-supplements"):
+                self.installed_supplements(interpreters)
+                clean_cut(self.args.commit)
 
 
 def sha256(path):
@@ -1200,7 +1283,7 @@ def workspace_summary(reports):
     )
 
 
-def inventory():
+def inventory(installed_supplements=False):
     for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:
@@ -1210,6 +1293,10 @@ def inventory():
             print(
                 " ".join(filter(None, (f"{phase}/{spec.name}:", *spec.args, bindings)))
             )
+    if installed_supplements:
+        print("installed-supplements/observation (3.13, 3.14):", *OBSERVATION_MODULES)
+        print("installed-supplements/deferral-lifecycle (3.13, 3.14):", DEFERRAL_LIFECYCLE)
+        print("installed-supplements/paired-exact-resume (3.14):", PAIRED_RESUME, *PAIRED_RESUME_ARGS)
 
 
 def preflight(args, env):
@@ -1220,6 +1307,12 @@ def preflight(args, env):
                 (INSTALLED / spec.args[0]).is_file(),
                 f"cut lacks required installed journey: {spec.args[0]}",
             )
+    if args.installed_supplements:
+        for path in (
+            *(Path(module.replace(".", "/") + ".py") for module in OBSERVATION_MODULES),
+            DEFERRAL_LIFECYCLE, PAIRED_RESUME,
+        ):
+            require((ROOT / path).is_file(), f"cut lacks installed supplement: {path}")
     interpreters = tuple((minor, getattr(args, key)) for minor, key in PYTHON_LANES)
     for minor, interpreter in interpreters:
         require(
@@ -1283,6 +1376,10 @@ def main(argv=None):
         "--local-hij-browser", type=Path,
         help="also run exact-wheel local H/I/J with a provisioned CPython 3.14 Playwright interpreter",
     )
+    parser.add_argument(
+        "--installed-supplements", action="store_true",
+        help="also run same-wheel OpenLineage and deferral on both lanes and paired exact resume on 3.14",
+    )
     parser.add_argument("--release", action="store_true",
                         help="build and qualify the versioned alpha release artifacts")
     parser.add_argument("--pg-image", default=POSTGRES_IMAGE, help="cached PostgreSQL fixture image")
@@ -1300,7 +1397,7 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     if args.list:
-        inventory()
+        inventory(args.installed_supplements)
         return 0
     if not all((args.commit, args.out_dir, args.cargo_target_dir)):
         parser.error(
