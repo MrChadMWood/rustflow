@@ -96,6 +96,17 @@ even though the graph had already settled; it did not repeat a body or replace
 a receipt. Fresh run includes schema creation, so the table does not isolate
 steady-state per-task WAL.
 
+The same 40-sample workload on exact `8519a086` CPython 3.14.7 repeated
+the receipt and artifact checks after completed resume stopped registering
+workers. The median completed-resume WAL advance was zero for all four
+PostgreSQL groups. Eighteen of twenty intervals recorded zero advance; the
+other two advanced by 128 and 79,592 bytes. All twenty inspect intervals
+recorded zero advance. The installed worker-table regression independently
+verified that completed resume registered no worker. The WAL probe is
+cluster-wide, so the nonzero deltas cannot be attributed to the command.
+Native qualification builds ran on the same host during this follow-up;
+these observations are not a latency comparison.
+
 ### Recorded local JSON worker comparison
 
 The `9b9b2ffe` driver ran the exact maintained `a41b75f3` CPython 3.14.7 wheel
