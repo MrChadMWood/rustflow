@@ -129,25 +129,31 @@ class LocalArtifactRestore(unittest.TestCase):
                     local.restore_artifact(_TASK, "copy", artifact_root="root", **backend)
                 run.assert_called_once()
 
-    def test_named_acknowledgement_is_bound_to_requested_slot_and_json_codec(self):
+    def test_named_acknowledgement_is_bound_to_requested_slot_and_builtin_codec(self):
         obj = {"artifact": _REF, "codec": {"id": "json", "version": 1, "max_bytes": 2048}}
         report = {"version": 1, "task": _TASK, "slot": "right", "object": obj}
-        with patch.object(local.subprocess, "run", return_value=_result(report)) as run:
-            self.assertEqual(
-                local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot="right"),
-                report,
-            )
-            self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
-            with redirect_stdout(StringIO()) as stdout:
-                self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS, "--slot", "right"]), 0)
-            self.assertEqual(json.loads(stdout.getvalue()), report)
-            self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
-            with self.assertRaises(local.LocalCommandError):
-                local.restore_artifact(_TASK, "copy", "db", artifact_root="root")
+        for codec in ("json", "pickle"):
+            valid = {**report, "object": {**obj, "codec": {**obj["codec"], "id": codec}}}
+            with (
+                self.subTest(codec=codec),
+                patch.object(local.subprocess, "run", return_value=_result(valid)) as run,
+            ):
+                self.assertEqual(
+                    local.restore_artifact(_TASK, "copy", "db", artifact_root="root", slot="right"),
+                    valid,
+                )
+                self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
+                with redirect_stdout(StringIO()) as stdout:
+                    self.assertEqual(_local_cli.main(["artifact-restore", *_ARGS, "--slot", "right"]), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), valid)
+                self.assertEqual(run.call_args.args[0][-2:], ["--slot", "right"])
+                with self.assertRaises(local.LocalCommandError):
+                    local.restore_artifact(_TASK, "copy", "db", artifact_root="root")
         for invalid in (
             _REPORT,
             {**report, "slot": "left"},
-            {**report, "object": {**obj, "codec": {**obj["codec"], "id": "pickle"}}},
+            {**report, "object": {**obj, "codec": {**obj["codec"], "id": "custom", "module": "codec"}}},
+            {**report, "object": {**obj, "codec": {**obj["codec"], "id": "pickle", "version": 2}}},
             {**report, "object": {**obj, "codec": {**obj["codec"], "max_bytes": 2047}}},
         ):
             with (

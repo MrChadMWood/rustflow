@@ -72,6 +72,8 @@ def authoring_sources(*, mixed):
         return SOURCE, DAG, MANIFEST
     edits = (
         ('"right": object()', '"right": lambda: None'),
+        # JSON for this string fits in 48 bytes; protocol 5 pickle does not.
+        ('"right": "x" * 48', '"right": "x" * 40'),
         ('{"numbers": [19, 23]}', repr(PYTHON_VALUE)),
         ('    if mode == "over_left_budget":',
          '    if mode == "json_python_value":\n'
