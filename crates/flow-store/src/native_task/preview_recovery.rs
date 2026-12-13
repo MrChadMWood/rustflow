@@ -338,6 +338,16 @@ fn validate_stock_named_graph(
     require(tasks.iter().filter(|row| row.name != producer.name).all(|row|
         matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
     ))?;
+    validate_settled_stock_named_metadata(conn, deployment)?;
+    Ok(bundle.artifacts().cloned().collect())
+}
+
+/// Checks shared by stock named passive copy and selected source planning
+/// after each has verified its own allowed terminal outcomes and slot pins.
+pub(super) fn validate_settled_stock_named_metadata(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
             AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
@@ -354,8 +364,7 @@ fn validate_stock_named_graph(
         |row| row.get::<_, bool>(0),
     )?)?;
     check_ordinary_graph(conn, false, false, true)?;
-    restore::validate_stock_named_history(conn)?;
-    Ok(bundle.artifacts().cloned().collect())
+    restore::validate_stock_named_history(conn)
 }
 
 fn validate_capture_preview(

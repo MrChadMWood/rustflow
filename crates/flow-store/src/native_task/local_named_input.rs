@@ -312,6 +312,14 @@ impl LocalNamedInput {
     }
 
     pub(super) fn verify_accepted(&self, tx: &Connection, consumer: &InvocationId) -> Result<()> {
+        self.read_accepted_input(tx, consumer).map(|_| ())
+    }
+
+    pub(super) fn read_accepted_input(
+        &self,
+        tx: &Connection,
+        consumer: &InvocationId,
+    ) -> Result<Option<(Receipt, ResolvedInput)>> {
         let commit: Option<String> = tx
             .query_row(
                 "SELECT commit_id FROM accepted WHERE (run,revision,task) = (?1,?2,?3)",
@@ -319,7 +327,9 @@ impl LocalNamedInput {
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(commit) = commit else { return Ok(()) };
+        let Some(commit) = commit else {
+            return Ok(None);
+        };
         let receipt = lookup(tx, local_preview::NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
         let evidence = super::predecessors::successful(
             tx,
@@ -332,7 +342,8 @@ impl LocalNamedInput {
             tx,
             &commit,
             &self.canonical_link(&receipt.completion, &resolved)?,
-        )
+        )?;
+        Ok(Some((receipt, resolved)))
     }
 }
 
@@ -809,8 +820,21 @@ impl SqliteTaskStore {
     ) -> Result<Vec<local_preview::TaskSnapshot>> {
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
+        let snapshot =
+            Self::verify_named_dependencies_at(&tx, producer, contract, dependencies, stock)?;
+        tx.commit()?;
+        Ok(snapshot)
+    }
+
+    pub(super) fn verify_named_dependencies_at(
+        tx: &Connection,
+        producer: &Invocation,
+        contract: &NamedReturnContract,
+        dependencies: &[(&Invocation, &LocalNamedInput)],
+        stock: bool,
+    ) -> Result<Vec<local_preview::TaskSnapshot>> {
         if stock
-            && ordinary_inputs::read_named(&tx)?
+            && ordinary_inputs::read_named(tx)?
                 != Some(ordinary_inputs::StockNamed::new(
                     &producer.id,
                     dependencies,
@@ -818,25 +842,24 @@ impl SqliteTaskStore {
         {
             return Err(Rejection::Conflict.into());
         }
-        let (_, snapshot) = Self::read_local_preview(&tx)?;
+        let (_, snapshot) = Self::read_local_preview(tx)?;
         if snapshot.len() != dependencies.len() + 1
-            || super::executable_origin::guarded(&tx, &producer.id)?
-            || super::named_returns::read_contract(&tx, &producer.id)?.as_ref() != Some(contract)
+            || super::executable_origin::guarded(tx, &producer.id)?
+            || super::named_returns::read_contract(tx, &producer.id)?.as_ref() != Some(contract)
         {
             return Err(Rejection::Conflict.into());
         }
-        super::preview_retry::verify_pins(&tx, producer, &[], None, None)?;
+        super::preview_retry::verify_pins(tx, producer, &[], None, None)?;
         for &(consumer, input) in dependencies {
             require(
                 producer.id == input.producer
-                    && !super::executable_origin::guarded(&tx, &consumer.id)?
+                    && !super::executable_origin::guarded(tx, &consumer.id)?
                     && contract.task() == input.port.owner()
                     && contract.slots().contains_key(input.slot()),
             )?;
-            input.verify_pins(&tx, consumer)?;
-            input.verify_accepted(&tx, &consumer.id)?;
+            input.verify_pins(tx, consumer)?;
+            input.verify_accepted(tx, &consumer.id)?;
         }
-        tx.commit()?;
         Ok(snapshot)
     }
 

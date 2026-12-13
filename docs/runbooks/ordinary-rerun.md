@@ -62,6 +62,11 @@ refused. Do not use rerun to resolve uncertainty or assume a failed ordinary
 task had no external effects. Only repeat work whose effects you can safely
 repeat.
 
+Stock named-output consumers are outside the current linked rerun route.
+`artifact-restore --slot` can restore exact producer bytes; it does not
+reopen an already accepted `input_read` failure. Ordinary resume preserves
+that failure and the sibling's acceptance.
+
 ## Execute and inspect both histories
 
 Resolve the external condition that caused `B` to fail without editing

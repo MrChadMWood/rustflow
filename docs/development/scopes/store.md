@@ -18,6 +18,26 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Stock SQLite named-slot selection (R32-M3-02 prerequisite)
+
+`prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1
+fanout and a single consumer's accepted `input_read` outcome in one read-only
+snapshot of the original active deployment, with the sibling already accepted
+successfully. The stock JSON route classifies input read failure before loading
+the consumer body. The pin carries the failed consumer's receipt, exact parameter
+and slot, and original producer receipt, complete named bundle and codec
+contract. Byte verification is separate and reads just the selected artifact
+after exact repair. This proof does not authorize a retry or an admission.
+
+`PreviewRerun` currently verifies omitted values by reconstructing a scalar or
+single-artifact result digest. A selected slot cannot reproduce the digest of a
+complete named bundle, and the current linked DATA map has no slot or named
+contract. The stock named claim also resolves and rechecks a same-revision
+predecessor row. To execute with an offline parent, the existing linked manifest
+and native claim/completion path need to validate the original named receipt and
+bundle, bind the selected slot to the linked invocation, and expose it through
+linked ancestry. The public CLI continues to refuse the unsupported route.
+
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
 In an explicitly opted-in native `flow` build, `asset exact-upstream` reads

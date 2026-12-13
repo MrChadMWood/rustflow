@@ -17,6 +17,9 @@ use flow_model::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod named;
+pub use named::StockNamedRerunSource;
+
 impl SqliteTaskStore {
     /// Verify the complete source plan and pin only the exact selected work and
     /// its omitted direct predecessors. This is not a continuation or a grant

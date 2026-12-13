@@ -3,7 +3,7 @@
 pub(super) mod environment;
 pub use environment::PreviewEnvironment;
 
-pub use super::preview_rerun_source::plan_preview_rerun;
+pub use super::preview_rerun_source::{StockNamedRerunSource, plan_preview_rerun};
 pub use super::preview_revision::{
     PreviewAssetSelection, PreviewLinkedInputs, PreviewRepair, PreviewRerun, PreviewRerunError,
     PreviewRerunTask, PreviewRetained, valid_preview_asset_key,

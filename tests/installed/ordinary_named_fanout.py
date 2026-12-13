@@ -131,6 +131,20 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False):
         failure = final["tasks"]["a_left"]
         require(failure["status"] == "failed" and failure["stage"] == "input_read"
                 and "value" not in failure, "bad slot received consumer success authority")
+        if mode == "missing" and not mixed:
+            settled = db_snapshot(db, ignore_empty_wal=True)
+            backup = root / "left-backup"
+            backup.write_bytes(data)
+            repaired = invoke("repair after definitive input-read failure",
+                              [flow, "artifact-restore", "producer", backup, "--slot", "left", *store])
+            require(repaired["object"] == producer["named_outputs"]["left"],
+                    "repair selected a different artifact")
+            target = root / "unsupported-linked.sqlite"
+            invoke("refuse named-slot linked rerun", [flow, "rerun", *authoring, "--from-db", db,
+                                                      "--db", target, "--task", "a_left",
+                                                      "--artifact-root", cas], code=2)
+            require(not target.exists() and db_snapshot(db, ignore_empty_wal=True) == settled,
+                    "unsupported rerun created a target or changed accepted attempts")
 
     require(final["tasks"]["producer"] == producer and final["tasks"]["consumer"]["value"] == 42,
             "valid consumer lost its original producer or exact input")
