@@ -1,20 +1,24 @@
-"""Publish exact SQLite named-output ancestry and browse it over static GETs."""
+"""Publish exact named-output ancestry and browse it over static GETs."""
 
 import argparse
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from ordinary_ancestry_browser_test import HEAD, browse, member
+from ordinary_ancestry_browser_test import HEAD, READER, TABLES, UNAVAILABLE, browse, member, provision_reader
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "installed"))
 from local_preview import ROOT, command, db_snapshot, require
 from ordinary_named_fanout import fanout_sources
 from ordinary_named_outputs import authoring_sources, native
 from ordinary_placed_json_recovery import mutate_copy
+from ordinary_postgres_named_json import NamedCase, check_exact_resume
 from ordinary_rerun import check_effects, install
+from postgres_preview import Journey
+from preview_matrix import POSTGRES_IMAGE
 
 RUN = "local-preview-v1"
 
@@ -122,11 +126,148 @@ def check(root, flow, env, *, yaml, fanout, mixed):
         browse(directory, trace, cut, pages, edge_labels=(label,))
 
 
+def postgres_receipts(case):
+    rows = [line.split("|") for line in case.receipts()]
+    assert [row[0] for row in rows] == ["consumer", "producer"]
+    namespace, run_incarnation = case.journey.sql(
+        case.pg, "SELECT namespace, incarnation FROM flow_native_v1.deployment WHERE singleton",
+    ).strip().split("|")
+    nodes = []
+    for task, commit, success, named, _, _, run, revision, attempt, epoch, _, incarnation, outcome in rows:
+        assert success == epoch == "1" and incarnation == run_incarnation
+        assert named == ("1" if task == "producer" else "0")
+        if task == "consumer":
+            root = dict(run=run, revision=revision, task=task)
+        else:
+            assert (run, revision) == (root["run"], root["revision"])
+        nodes.append(dict(task=task, attempt=attempt, commit=commit, outcome=outcome, control_only=[]))
+    return dict(
+        deployment=dict(namespace=namespace, incarnation=run_incarnation), root=root, nodes=nodes,
+        edges=[dict(consumer="consumer", input="value", upstream="producer", upstream_slot="right")],
+    )
+
+
+def damage_named_databases(case):
+    journey = case.journey
+    marker = "flow_native_v1.local_preview_v1"
+    changes = {
+        "named_missing": f"UPDATE {marker} SET ordinary_input_bindings = NULL, ordinary_inputs_sealed = false",
+        "named_crossed": f"""UPDATE {marker} SET ordinary_input_bindings = convert_to(
+            replace(convert_from(ordinary_input_bindings, 'UTF8'), '"slot":"right"', '"slot":"left"'),
+            'UTF8')""",
+    }
+    for db, change in changes.items():
+        journey.sql("postgres", f"CREATE DATABASE {db} TEMPLATE {case.pg}")
+        journey.sql(db, f"""
+            ALTER TABLE {marker} DISABLE TRIGGER ordinary_inputs_immutable;
+            {change};
+            ALTER TABLE {marker} ENABLE TRIGGER ordinary_inputs_immutable
+        """)
+    missing_receipt = "named_no_outbox"
+    journey.sql("postgres", f"CREATE DATABASE {missing_receipt} TEMPLATE {case.pg}")
+    journey.sql(missing_receipt, """
+        DELETE FROM flow_native_v1.outcome_outbox
+        WHERE commit_id = (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'producer')
+    """)
+    return (*changes, missing_receipt)
+
+
+def check_postgres(root, wheel):
+    journey = Journey(root, shutil.which("docker") or "docker")
+    journey.install(wheel)
+    published = []
+    with journey.server(POSTGRES_IMAGE, expected_major=16):
+        cases = [NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)]
+        for case in cases:
+            check_exact_resume(case)
+        damaged = damage_named_databases(cases[0])
+        uid = provision_reader(journey, (*(case.pg for case in cases), *damaged),
+                               tables=(*TABLES, "source_capture"))
+        for case in cases:
+            published.append(publish_postgres(case, uid, damaged if case is cases[0] else ()))
+    journey.command("PostgreSQL removed", [*journey.docker, "inspect", journey.name], code=1)
+    for directory, trace, cut, pages in published:
+        browse(directory, trace, cut, pages, edge_labels=("producer (slot right) → consumer (value)",))
+
+
+def publish_postgres(case, uid, damaged):
+    journey = case.journey
+    expected = postgres_receipts(case)
+    consumer, producer = expected["nodes"]
+    anchor = dict(expected["root"], attempt=consumer["attempt"])
+    deployment = expected["deployment"]
+    profile = dict(
+        version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,
+        database=case.pg, reader_role=READER, namespace=deployment["namespace"],
+        deployment_incarnation=deployment["incarnation"], run=RUN, assets=[], ordinary_ancestry=anchor,
+    )
+    profile_path = case.cwd / "export.json"
+    profile_path.touch(mode=0o600)
+    directory = journey.root / f"published-{case.pg}"
+    destination = directory / "catalog"
+    destination.mkdir(parents=True, mode=0o700)
+
+    def export(selection, error=None):
+        profile_path.write_text(json.dumps(selection), encoding="utf-8")
+        return case.cli("publish named ancestry", "catalog", "export-postgres", profile_path, destination,
+                        code=0 if error is None else 2, error=error)
+
+    before = {db: journey.snapshot(db) for db in (case.pg, *damaged)}
+    trace = json.loads(case.cli("exact named ancestry", "catalog", "ordinary-upstream", "--postgres",
+                                "consumer", consumer["attempt"]))["ancestry"]
+    assert trace == expected
+    result = json.loads(export(profile))
+    head = (destination / HEAD).read_bytes()
+    cut = json.loads(head)
+    assert cut["native"] == result["native"] and cut["generation"] == result["generation"]
+    assert cut["observation"] is None and cut["archives"] == [] and cut["indexes"]["asset"] == []
+    assert (destination / "generations" / cut["generation"] / "root.json").read_bytes() == head
+    index, = cut["indexes"]["run"]
+    row, = member(destination, index["ref"])
+    detail = member(destination, row["detail"])
+    assert detail["ordinary_ancestry"] == trace and detail["lineage"] is None
+    sealed = {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()}
+
+    def refuse(selection, error=UNAVAILABLE):
+        assert not export(selection, error)
+        assert {p: p.read_bytes() for p in destination.rglob("*") if p.is_file()} == sealed
+
+    for pin in (
+        dict(anchor, run="missing-run"),
+        dict(anchor, revision="sha256:" + "0" * 64),
+        dict(anchor, task="missing-task"),
+        dict(anchor, attempt="missing-attempt"),
+        dict(anchor, attempt=producer["attempt"]),
+        dict(anchor, task="producer", attempt=producer["attempt"]),
+    ):
+        refuse(dict(profile, ordinary_ancestry=pin))
+    for db in damaged:
+        refuse(dict(profile, database=db))
+        assert not journey.command(
+            "damaged retained ancestry", [journey.flow, "catalog", "ordinary-upstream", "--postgres",
+                                          "consumer", consumer["attempt"]],
+            env=journey.flow_env(db), code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE",
+        )
+    assert not case.cli("crossed named ancestry", "catalog", "ordinary-upstream", "--postgres",
+                        "consumer", producer["attempt"], code=2, error="ORDINARY_ANCESTRY_UNAVAILABLE")
+    refuse(dict(profile, ordinary_ancestry=expected["root"]), "INVALID_CATALOG_POSTGRES_PROFILE")
+    refuse(dict(profile, invocations=[expected["root"]]))
+    assert {db: journey.snapshot(db) for db in before} == before
+    return directory, trace, cut, (index["ref"]["path"], row["detail"]["path"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--postgres", action="store_true")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     require(wheel.is_file() and not wheel.is_relative_to(ROOT), "provide a wheel outside the checkout")
+    if args.postgres:
+        with tempfile.TemporaryDirectory(prefix="rf-pg-named-ancestry-") as scratch:
+            check_postgres(Path(scratch).resolve(), wheel)
+        print("PostgreSQL Python/YAML named JSON pair: exact stopped GET-only ancestry passed")
+        return
     with tempfile.TemporaryDirectory(prefix="rf-stopped-named-ancestry-") as scratch:
         root = Path(scratch).resolve()
         env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}

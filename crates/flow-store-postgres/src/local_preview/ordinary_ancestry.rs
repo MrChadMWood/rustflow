@@ -21,8 +21,8 @@ impl PostgresTasks {
 }
 
 /// Used only inside a pinned read transaction. Static publication narrows
-/// the existing CLI reader to a configured, unlinked JSON graph and binds
-/// the proof to the selected catalog run's exact accepted receipts.
+/// the existing CLI reader to a configured unlinked JSON graph or a stock
+/// named JSON consumer, and binds the proof to the selected run's receipts.
 pub(crate) fn read_ordinary_ancestry_at(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
@@ -30,6 +30,27 @@ pub(crate) fn read_ordinary_ancestry_at(
     attempt: &str,
     catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
 ) -> Result<OrdinaryAncestry, Error> {
+    if let Some(named) = stock_named::read(tx, deployment)? {
+        let root = named.consumer_id();
+        validate(root.task == task && catalog.is_none_or(|(selected, _)| selected == &root))?;
+        let tasks = read_tasks_with_objects(tx, deployment, Some(&root), None)?;
+        let (producer, _, _) = named.accepted_argument(tx, deployment, &root)?;
+        return OrdinaryAncestry::project_named(
+            deployment,
+            root,
+            attempt,
+            &tasks,
+            named.ancestry_binding(),
+            |id| {
+                let named_producer = named.is_producer(id);
+                let completion = accepted(tx, deployment, id, None, named_producer)?;
+                if named_producer {
+                    validate(completion == producer.completion)?;
+                }
+                check_catalog_receipt(catalog, completion)
+            },
+        );
+    }
     let head = placement::read_head_state(tx)?.preview_revision()?;
     let objects = ordinary_object::read(tx, deployment)?;
     let inputs = ordinary_inputs::read(tx, deployment, objects.as_ref())?;
@@ -43,15 +64,7 @@ pub(crate) fn read_ordinary_ancestry_at(
     }
     let tasks = read_tasks_with_objects(tx, deployment, None, objects.as_ref())?;
     let accepted = |id: &InvocationId| {
-        let completion = accepted(tx, deployment, id, head)?;
-        if let Some((_, run)) = catalog {
-            validate(
-                run.tasks
-                    .iter()
-                    .any(|task| task.receipt.completion == completion),
-            )?;
-        }
-        Ok::<_, Error>(completion)
+        check_catalog_receipt(catalog, accepted(tx, deployment, id, head, false)?)
     };
     if let Some(link) = link {
         validate(inputs.is_none() && link.objects.is_some())?;
@@ -71,11 +84,26 @@ pub(crate) fn read_ordinary_ancestry_at(
     OrdinaryAncestry::project(deployment, root, attempt, &tasks, &bindings, accepted)
 }
 
+fn check_catalog_receipt(
+    catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
+    completion: Completion,
+) -> Result<Completion, Error> {
+    if let Some((_, run)) = catalog {
+        validate(
+            run.tasks
+                .iter()
+                .any(|task| task.receipt.completion == completion),
+        )?;
+    }
+    Ok(completion)
+}
+
 fn accepted(
     tx: &mut Transaction<'_>,
     deployment: &Deployment,
     id: &InvocationId,
     head: Option<i64>,
+    named_producer: bool,
 ) -> Result<Completion, Error> {
     let commit: String = tx.query_opt(
         "SELECT c.commit_id FROM flow_native_v1.acceptance c
@@ -85,13 +113,16 @@ fn accepted(
          WHERE (c.run,c.revision,c.task) = ($1,$2,$3)
             AND i.state = 'complete' AND a.epoch = i.epoch AND a.state = 'complete'
             AND (a.epoch = 1 OR $4)
-           AND c.succeeded AND c.bundled AND NOT c.named_bundle AND NOT c.captured
+           AND c.succeeded AND c.bundled AND c.named_bundle = $5 AND NOT c.captured
            AND NOT c.reconciled AND c.consumption IS NULL AND c.cutoff_accepted_at_ms IS NULL",
-         &[&id.run, &id.revision, &id.task, &head.is_some()],
+         &[&id.run, &id.revision, &id.task, &head.is_some(), &named_producer],
     )?.ok_or(Rejection::Conflict)?.try_get(0)?;
-    let completion = lookup_receipt(tx, &commit, &deployment.namespace)?
-        .ok_or(Error::Invariant)?
-        .completion;
+    let receipt = if named_producer {
+        named_returns::read_local_accepted(tx, &commit, deployment)?.map(|(receipt, _)| receipt)
+    } else {
+        lookup_receipt(tx, &commit, &deployment.namespace)?
+    };
+    let completion = receipt.ok_or(Error::Invariant)?.completion;
     if completion.fence.deployment != *deployment {
         return Err(Rejection::Conflict.into());
     }

@@ -92,11 +92,16 @@ impl Retained {
         self.pin.stock_named.producer == *id
     }
 
-    fn consumer_id(&self) -> InvocationId {
+    pub(super) fn consumer_id(&self) -> InvocationId {
         InvocationId {
             task: self.pin.stock_named.consumer.clone(),
             ..self.pin.stock_named.producer.clone()
         }
+    }
+
+    pub(super) fn ancestry_binding(&self) -> (&str, &str, &str) {
+        let plan = &self.pin.stock_named;
+        (&plan.producer.task, &plan.parameter, &plan.slot)
     }
 
     fn check_member(&self, id: &InvocationId) -> Result<(), Error> {
@@ -150,7 +155,7 @@ impl Retained {
         Ok(())
     }
 
-    fn accepted_argument(
+    pub(super) fn accepted_argument(
         &self,
         tx: &mut impl TransactionSql,
         deployment: &Deployment,

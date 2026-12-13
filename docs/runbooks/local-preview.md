@@ -1846,7 +1846,7 @@ generation while its published files remain available. The absence of a
 visible hold does not establish physical stop or external settlement and
 does not authorize retry or resolution.
 
-#### Publish one exact configured ordinary DATA ancestry root
+#### Publish one exact PostgreSQL ordinary DATA ancestry root
 
 Use the same SELECT-only PostgreSQL catalog profile. Set `run` to
 `local-preview-v1`, set `assets` to `[]`, and omit `invocations`,
@@ -1875,9 +1875,12 @@ On the stopped run page, **Supplied DATA ancestry** shows named arguments,
 their upstream receipts and separate control-only predecessors. It does
 not prove code read an argument. The browser needs only the sealed static
 files; neither project source nor CAS access is required even at export.
-This selection covers one configured local JSON root with supplied inputs,
-including a successful accepted retry. Linked reruns, archive joins and
-general lineage are outside this selection.
+This selection covers one configured local JSON root with supplied inputs
+(including a successful accepted retry), or the exact successful consumer of
+a stock unconfigured PostgreSQL named JSON pair. The named edge shows the
+producer's slot and original accepted receipt. A producer attempt cannot
+select the named view. Linked reruns, archive joins and general lineage are
+outside this selection.
 
 #### Attach acknowledged batches to a PostgreSQL run catalog
 
@@ -2016,9 +2019,10 @@ revision. The output gives each task's attempt, commit and outcome digest.
 the query does not traverse their ancestry. Separate named inputs can point
 to the same upstream task.
 
-For the [stock SQLite named-output graph](#pass-one-slot-from-two-named-outputs-on-sqlite)
+For the [stock named-output graph](#pass-one-slot-from-two-named-outputs-on-sqlite)
 authored in Python or YAML, select the **consumer's exact successful attempt**
-on the original deployment. The graph contains the original consumer and
+on the original deployment. This covers SQLite pair/fanout and the dedicated
+PostgreSQL JSON pair. The graph contains the original consumer and
 producer attempt, commit, and outcome identifiers. Its one edge names the
 consumer parameter in `input` and the producer slot in `upstream_slot`.
 With two consumers, each query follows only the selected consumer's receipt:
@@ -2027,10 +2031,12 @@ With two consumers, each query follows only the selected consumer's receipt:
 {"consumer":"consumer","input":"payload","upstream":"producer","upstream_slot":"values"}
 ```
 
-The reader checks the sealed slot binding against the consumer's retained
-receipt link. It works after exact resume or slot repair with both authoring
-files and the CAS offline. The same proof is available in a
-[selected static SQLite export](#publish-one-exact-sqlite-named-output-consumers-ancestry).
+The reader checks the sealed slot binding and the consumer's admitted
+predecessor against the original accepted producer receipt. It works after
+exact resume or slot repair with both authoring files and the CAS offline.
+The same proof is available in a
+[selected static SQLite export](#publish-one-exact-sqlite-named-output-consumers-ancestry)
+or [selected PostgreSQL export](#publish-one-exact-postgresql-ordinary-data-ancestry-root).
 
 This route covers accepted first attempts in ordinary unplaced and unlinked
 SQLite and dedicated local PostgreSQL runs, including scalar, local byte,

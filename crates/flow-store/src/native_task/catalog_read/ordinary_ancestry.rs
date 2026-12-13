@@ -63,7 +63,7 @@ struct DataEdge {
 enum GraphScope<'a> {
     SameRun,
     Linked(&'a PreviewRerun),
-    Named(&'a StockNamed),
+    Named { producer: &'a str, slot: &'a str },
 }
 
 impl SqliteTaskStore {
@@ -128,20 +128,12 @@ impl SqliteTaskStore {
                     let binding = named.consumers.get(task).ok_or(Rejection::Conflict)?;
                     // The stock snapshot checked the immutable slot pin and
                     // the exact consumer link against the original receipt.
-                    let bindings = BTreeMap::from([
-                        (named.producer.clone(), BTreeMap::new()),
-                        (
-                            task.into(),
-                            BTreeMap::from([(binding.parameter.clone(), named.producer.clone())]),
-                        ),
-                    ]);
-                    OrdinaryAncestry::project_cut(
+                    OrdinaryAncestry::project_named(
                         &self.deployment,
                         root,
                         attempt,
                         &read.tasks,
-                        &bindings,
-                        GraphScope::Named(named),
+                        (&named.producer, &binding.parameter, &binding.slot),
                         |id| {
                             let completion = accepted(tx, &self.deployment, id, None, Some(named))?;
                             if let Some((_, run)) = catalog {
@@ -171,6 +163,36 @@ impl SqliteTaskStore {
 }
 
 impl OrdinaryAncestry {
+    /// Project one named consumer and the original accepted producer. The
+    /// adapter verifies the retained slot binding and both receipts in the
+    /// same native snapshot before returning the projection.
+    #[doc(hidden)]
+    pub fn project_named<E: From<Rejection>>(
+        deployment: &Deployment,
+        root: InvocationId,
+        attempt: &str,
+        tasks: &[TaskSnapshot],
+        (producer, parameter, slot): (&str, &str, &str),
+        accepted: impl FnMut(&InvocationId) -> std::result::Result<Completion, E>,
+    ) -> std::result::Result<Self, E> {
+        let bindings = BTreeMap::from([
+            (producer.into(), BTreeMap::new()),
+            (
+                root.task.clone(),
+                BTreeMap::from([(parameter.into(), producer.into())]),
+            ),
+        ]);
+        Self::project_cut(
+            deployment,
+            root,
+            attempt,
+            tasks,
+            &bindings,
+            GraphScope::Named { producer, slot },
+            accepted,
+        )
+    }
+
     /// Traverse already verified graph pins. The adapter resolves each DATA
     /// node's precise accepted receipt in the same read-only store snapshot.
     /// Adapters only allow a later epoch with a verified configured JSON
@@ -236,7 +258,7 @@ impl OrdinaryAncestry {
         let (link, named) = match scope {
             GraphScope::SameRun => (None, None),
             GraphScope::Linked(link) => (Some(link), None),
-            GraphScope::Named(named) => (None, Some(named)),
+            GraphScope::Named { producer, slot } => (None, Some((producer, slot))),
         };
         let tasks: BTreeMap<_, _> = tasks.iter().map(|row| (row.name.as_str(), row)).collect();
         let linked_tasks: BTreeMap<_, _> = link
@@ -258,14 +280,15 @@ impl OrdinaryAncestry {
                 task: name.into(),
                 ..root.clone()
             };
-            if !succeeded(row, named) {
+            let named_producer = named.map(|(producer, _)| producer);
+            if !succeeded(row, named_producer) {
                 return Err(Rejection::Conflict.into());
             }
             let completion = accepted(&id)?;
             if completion.fence.deployment.namespace != deployment.namespace
                 || (link.is_none() && completion.fence.deployment != *deployment)
                 || completion.fence.invocation != id
-                || (link.is_some() && completion.fence.epoch != 1)
+                || ((link.is_some() || named.is_some()) && completion.fence.epoch != 1)
                 || completion.status != OutcomeStatus::Succeeded
                 || (name == task && completion.fence.attempt != attempt)
             {
@@ -283,7 +306,7 @@ impl OrdinaryAncestry {
                 // The unique, immutable accepted receipt cannot be superseded.
                 if !tasks
                     .get(parent.as_str())
-                    .is_some_and(|row| succeeded(row, named))
+                    .is_some_and(|row| succeeded(row, named_producer))
                 {
                     return Err(Rejection::Conflict.into());
                 }
@@ -323,9 +346,7 @@ impl OrdinaryAncestry {
                             "target"
                         }
                     }),
-                    upstream_slot: named
-                        .and_then(|plan| plan.consumers.get(name))
-                        .map(|binding| binding.slot.clone()),
+                    upstream_slot: named.map(|(_, slot)| slot.into()),
                 });
             }
             nodes.push(OrdinaryNode {
@@ -358,13 +379,12 @@ impl OrdinaryAncestry {
     }
 }
 
-fn succeeded(row: &TaskSnapshot, named: Option<&StockNamed>) -> bool {
-    if let Some(plan) = named {
-        return if row.name == plan.producer {
+fn succeeded(row: &TaskSnapshot, named_producer: Option<&str>) -> bool {
+    if let Some(producer) = named_producer {
+        return if row.name == producer {
             matches!(row.state, TaskState::StockNamedSucceeded { .. })
         } else {
-            plan.consumers.contains_key(&row.name)
-                && matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
+            matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
         };
     }
     matches!(

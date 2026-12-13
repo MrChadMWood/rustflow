@@ -128,8 +128,8 @@ impl PostgresTasks {
         Ok((read, supplied))
     }
 
-    /// Select one configured JSON DATA ancestry root alongside its accepted
-    /// run. Both reads use the same snapshot and exact accepted receipts.
+    /// Select one configured JSON DATA ancestry root or stock named JSON
+    /// consumer alongside its accepted run in the same snapshot.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn read_catalog_export_with_ordinary_ancestry(

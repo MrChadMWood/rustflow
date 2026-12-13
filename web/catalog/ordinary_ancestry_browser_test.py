@@ -28,7 +28,7 @@ HEAD = "catalog-v1.json"
 UNAVAILABLE = "CATALOG_SELECTION_UNAVAILABLE"
 
 
-def publish(journey, ancestry, destination, *, retry=False):
+def provision_reader(journey, databases, *, tables=TABLES):
     # Journey starts a disposable Unix-only server. Make its existing
     # socket and directory private to the fixture operator, as the stock
     # profile requires (the socket inode was created by container postgres).
@@ -39,15 +39,20 @@ def publish(journey, ancestry, destination, *, retry=False):
         f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
     ])
     journey.sql("postgres", f"CREATE ROLE {READER} LOGIN")
-    damaged = ["crossed_policy", "missing_seal"]
-    if retry:
-        damaged.extend(("crossed_retry_policy", "crossed_accepted_policy", "wrong_retry_timing", "wrong_object_pin"))
-    for db in (DATABASE, *damaged):
+    for db in databases:
         journey.sql(db, f"""
             REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC;
             GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
-            GRANT SELECT ON {", ".join(f"flow_native_v1.{table}" for table in TABLES)} TO {READER}
+            GRANT SELECT ON {", ".join(f"flow_native_v1.{table}" for table in tables)} TO {READER}
         """)
+    return uid
+
+
+def publish(journey, ancestry, destination, *, retry=False):
+    damaged = ["crossed_policy", "missing_seal"]
+    if retry:
+        damaged.extend(("crossed_retry_policy", "crossed_accepted_policy", "wrong_retry_timing", "wrong_object_pin"))
+    uid = provision_reader(journey, (DATABASE, *damaged))
     anchor = dict(ancestry["root"], attempt=ancestry["nodes"][0]["attempt"])
     profile = dict(
         version=1, socket_dir=str(journey.socket), socket_owner_uid=uid, port=5432,

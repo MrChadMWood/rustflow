@@ -999,36 +999,41 @@ input receipts come from one read-only repeatable-read transaction. The
 shared static asset page displays the original pins without deriving
 reads, asset-to-asset lineage, or any archive or observation join.
 
-#### Include one exact configured ordinary ancestry root
+#### Include one exact ordinary ancestry root
 
-Use the [owner profile](../../docs/runbooks/local-preview.md#publish-one-exact-configured-ordinary-data-ancestry-root)
+Use the [owner profile](../../docs/runbooks/local-preview.md#publish-one-exact-postgresql-ordinary-data-ancestry-root)
 with one `ordinary_ancestry` object naming the exact run, revision, task and
 attempt. The accepted run and the shared ordinary DATA verifier run in the
 same read-only repeatable-read transaction. Each DATA receipt must match
-that exact run snapshot. Only the configured, unlinked local JSON path with
-sealed inputs and at least one supplied input at the root is eligible.
-Successful classified retries use the same verifier, including the original
-audit and placement policy for every epoch in the prefix. No archive, assets
-or other exact points are included.
+that exact run snapshot. Eligible roots are a configured, unlinked local
+JSON task with sealed inputs and at least one supplied input, or the exact
+settled consumer of a stock unconfigured named JSON pair. Successful
+classified retries on the configured route verify the original audit and
+placement policy for every epoch in the prefix. On the named route, the
+verifier checks the sealed parameter and slot against the original accepted
+producer receipt. No archive, assets or other exact points are included.
 
 Grant `SELECT` on `flow_native_v1` relations `deployment`, `invocation`,
 `attempt`, `acceptance`, `worker`, `local_preview_v1`, `preview_object_plan`,
 `placement_head`, `placement_policy`, `outcome_outbox`, `ordinary_deferral`,
 `declared_write`, `write_reservation`, `protected_key`, and `once_guard`
 to the separate SELECT-only login, in addition to database `CONNECT` and
-schema `USAGE`. Some relations are read to rule out ineligible routes.
+schema `USAGE`. Add `SELECT` on `source_capture` for the named route; the
+named receipt verifier checks that it does not carry capture evidence.
+Some relations are read to rule out ineligible routes.
 
 The v1 run-detail page optionally carries `ordinary_ancestry`, using the
 same `{deployment, root, nodes, edges}` projection as `ordinary-upstream`
 on this route. The existing run detail seal and native selection digest
-include it. The browser displays accepted DATA receipts and control-only
-predecessors separately, without inferring actual reads.
+include it. The browser displays accepted DATA receipts, named slots when
+present, and control-only predecessors, without inferring actual reads.
 
 With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres
 ```
 
 #### Attach acknowledged native history batches
