@@ -17,6 +17,8 @@ pub(super) mod ordinary_inputs;
 mod preprovision;
 #[cfg(target_os = "linux")]
 mod recovery;
+#[cfg(target_os = "linux")]
+pub(super) use recovery::read_passive_named_ancestry_at;
 mod rerun_source;
 mod rerun_target;
 pub(super) mod stock_named;

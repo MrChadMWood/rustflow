@@ -83,7 +83,10 @@ pub(super) fn read(
             }
             _ => return Err(Rejection::Conflict.into()),
         };
-        validate(receipt.completion.fence.invocation.task == task.name)?;
+        validate(
+            receipt.completion.fence.invocation.task == task.name
+                && receipt.completion.fence.deployment == origin,
+        )?;
         outcomes.push(Outcome {
             receipt,
             deadline_ms: row.try_get(1)?,
@@ -97,4 +100,39 @@ pub(super) fn read(
         outcomes,
         references,
     })
+}
+
+impl Cut {
+    pub(super) fn project_ancestry(
+        &self,
+        copy: &Deployment,
+        root: &InvocationId,
+        attempt: &str,
+        run: &flow_store::native_task::CatalogAcceptedRun,
+    ) -> Result<flow_store::native_task::OrdinaryAncestry, Error> {
+        validate(
+            self.plan.consumer_id(&root.task)? == *root
+                && run.deployment == *copy
+                && run.tasks.len() == self.outcomes.len()
+                && self
+                    .outcomes
+                    .iter()
+                    .all(|outcome| run.tasks.iter().any(|task| task.receipt == outcome.receipt)),
+        )?;
+        let graph = flow_store::native_task::OrdinaryAncestry::project_named(
+            &self.origin,
+            root.clone(),
+            attempt,
+            &self.tasks,
+            self.plan.ancestry_binding(root)?,
+            |id| {
+                self.outcomes
+                    .iter()
+                    .find(|outcome| outcome.receipt.completion.fence.invocation == *id)
+                    .map(|outcome| outcome.receipt.completion.clone())
+                    .ok_or(Error::from(Rejection::Conflict))
+            },
+        )?;
+        Ok(graph.with_passive_named_copy(copy)?)
+    }
 }

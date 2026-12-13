@@ -33,6 +33,10 @@ function showOrdinaryAncestry(parent, ancestry) {
     field(anchor, "Root task", ancestry.root.task);
     field(anchor, "Native revision", ancestry.root.revision);
     field(anchor, "Root attempt", ancestry.nodes[0].attempt);
+    if (ancestry.receipt_origin) {
+        field(anchor, "Inactive copy incarnation", ancestry.deployment.incarnation);
+        field(anchor, "Original receipt incarnation", ancestry.receipt_origin.incarnation);
+    }
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
     list(parent, "Supplied inputs", ancestry.edges, (li, edge) => {
         const upstream = edge.upstream_slot ? `${edge.upstream} (slot ${edge.upstream_slot})` : edge.upstream;

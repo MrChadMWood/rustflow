@@ -1038,7 +1038,19 @@ Some relations are read to rule out ineligible routes.
 
 The v1 run-detail page optionally carries `ordinary_ancestry`, using the
 same `{deployment, root, nodes, edges}` projection as `ordinary-upstream`
-on this route. The existing run detail seal and native selection digest
+on this route. For a fresh inactive stock named JSON copy, the same profile
+pins the current copy in `deployment_incarnation` and additionally pins
+`ordinary_ancestry.receipt_origin_incarnation`. On the disposable dedicated
+copy, grant the reviewed reader `SELECT ON ALL TABLES IN SCHEMA flow_native_v1`
+so it can verify closed recovery history, including the absence of incompatible
+route evidence. Use `CONNECT` and schema `USAGE` as usual; no writer privileges
+or owner credentials. `ordinary-upstream --postgres-profile PROFILE TASK ATTEMPT`
+accepts the same passive profile and exact attempt. Publication and direct reads
+work with the original database, authoring files and CAS offline.
+
+For that passive view the run detail additionally carries `receipt_origin`;
+`deployment` still matches the native snapshot header. Both identities are
+shown in the browser. The existing run detail seal and native selection digest
 include it. The browser displays accepted DATA receipts, named slots when
 present, and control-only predecessors, without inferring actual reads.
 
@@ -1048,6 +1060,7 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --passive-copy
 ```
 
 #### Attach acknowledged native history batches

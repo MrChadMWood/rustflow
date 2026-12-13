@@ -135,6 +135,9 @@ async function suppliedInputs(asset, root, base) {
 function ordinaryAncestry(run, root) {
     const v = run.ordinary_ancestry;
     const {native, indexes} = root;
+    const fields = ["deployment", "root", "nodes", "edges"];
+    const passive = v != null && Object.hasOwn(v, "receipt_origin");
+    if (passive) fields.push("receipt_origin");
     const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
         && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
         && list(n.control_only, 64, nativeKey);
@@ -145,7 +148,7 @@ function ordinaryAncestry(run, root) {
         && root.observation === null && !root.archives.length && !indexes.asset.length
         && indexes.run.length === 1 && indexes.run[0].first === run.id && indexes.run[0].last === run.id
         && run.id === "local-preview-v1" && run.lineage === null && run.source_url === null
-        && shape(v, "deployment", "root", "nodes", "edges")
+        && shape(v, ...fields)
         && shape(v.deployment, "namespace", "incarnation")
         && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
         && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
@@ -153,6 +156,9 @@ function ordinaryAncestry(run, root) {
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task)
         && Array.isArray(run.attempts))) return false;
     const named = v.edges.some(e => Object.hasOwn(e, "upstream_slot"));
+    if (passive && !(named && shape(v.receipt_origin, "namespace", "incarnation")
+        && v.receipt_origin.namespace === native.workspace && nativeKey(v.receipt_origin.incarnation)
+        && v.receipt_origin.incarnation !== native.incarnation)) return false;
     if (named && !(v.edges.length === 1 && v.nodes.length === 2
         && v.edges[0].consumer === v.root.task && v.edges[0].upstream === v.nodes[1].task
         && v.nodes.every(n => n.control_only.length === 0))) return false;

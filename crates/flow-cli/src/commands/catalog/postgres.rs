@@ -12,7 +12,8 @@ use flow_model::{
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::native_task::{
-    CatalogSuppliedInputSelection, MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS,
+    CatalogAcceptedRun, CatalogSuppliedInputSelection, MAX_CATALOG_BATCHES,
+    MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
     history_scope::{LocalHistoryArchive, UnregisteredGuard},
     local_preview::valid_preview_asset_key,
     preview_materialization,
@@ -47,6 +48,35 @@ struct AncestrySelection {
     revision: String,
     task: String,
     attempt: String,
+    // Absence means the existing active route. An explicit null is invalid.
+    #[serde(default, deserialize_with = "select_origin")]
+    receipt_origin_incarnation: Option<String>,
+}
+
+fn select_origin<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
+}
+
+impl AncestrySelection {
+    fn read(
+        self,
+        client: &mut ::postgres::Client,
+        deployment: &Deployment,
+    ) -> Result<(CatalogAcceptedRun, OrdinaryAncestry), Error> {
+        let root = InvocationId {
+            run: self.run,
+            revision: self.revision,
+            task: self.task,
+        };
+        PostgresTasks::read_catalog_export_with_ordinary_ancestry(
+            client,
+            deployment,
+            &root,
+            &self.attempt,
+            self.receipt_origin_incarnation.as_deref(),
+        )
+        .map_err(|_| SELECTION)
+    }
 }
 
 fn select_ancestry<'de, D: serde::Deserializer<'de>>(
@@ -145,6 +175,12 @@ impl Profile {
                     || !valid_digest(&root.revision)
                     || !valid_key(&root.task)
                     || !valid_key(&root.attempt)
+                    || root
+                        .receipt_origin_incarnation
+                        .as_ref()
+                        .is_some_and(|origin| {
+                            !valid_key(origin) || origin == &profile.deployment_incarnation
+                        })
                     || !profile.assets.is_empty()
                     || !profile.invocations.is_empty()
                     || profile.supplied_inputs.is_some()
@@ -212,18 +248,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
         );
     }
     let (read, details) = if let Some(selection) = profile.ordinary_ancestry {
-        let root = InvocationId {
-            run: selection.run,
-            revision: selection.revision,
-            task: selection.task,
-        };
-        let (read, ancestry) = PostgresTasks::read_catalog_export_with_ordinary_ancestry(
-            &mut client,
-            &deployment,
-            &root,
-            &selection.attempt,
-        )
-        .map_err(|_| SELECTION)?;
+        let (read, ancestry) = selection.read(&mut client, &deployment)?;
         (read, Details::postgres(&[], &[], None, Some(ancestry)))
     } else if let Some(selection) = &profile.supplied_inputs {
         let [asset] = profile.assets.as_slice() else {
@@ -251,6 +276,25 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
     };
     drop(client);
     publish_postgres_installed(Path::new(destination), &profile.run, read, details, None)
+}
+
+pub(crate) fn passive_ordinary_upstream(args: &[OsString]) -> Result<Value, Error> {
+    let [path, task, attempt] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
+    let profile = Profile::load(Path::new(path))?;
+    let deployment = profile.deployment();
+    let reader = profile.reader();
+    let selection = profile.ordinary_ancestry.ok_or(SELECTION)?;
+    if selection.receipt_origin_incarnation.is_none()
+        || task != selection.task.as_str()
+        || attempt != selection.attempt.as_str()
+    {
+        return Err(SELECTION);
+    }
+    let mut client = reader.connect("rustflow_ordinary_ancestry", SOURCE)?;
+    let (_, ancestry) = selection.read(&mut client, &deployment)?;
+    Ok(json!({"scope": "ORDINARY_ACCEPTED_TASK_DATA", "ancestry": ancestry}))
 }
 
 fn export_archive(

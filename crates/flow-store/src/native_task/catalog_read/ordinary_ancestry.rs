@@ -12,6 +12,8 @@ const MAX_EDGES: usize = 512;
 #[derive(Serialize)]
 pub struct OrdinaryAncestry {
     deployment: Deployment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_origin: Option<Deployment>,
     root: InvocationId,
     nodes: Vec<OrdinaryNode>,
     edges: Vec<DataEdge>,
@@ -163,6 +165,25 @@ impl SqliteTaskStore {
 }
 
 impl OrdinaryAncestry {
+    /// Attribute a named projection from a verified passive snapshot to its
+    /// current read cut without changing the original receipt authority.
+    #[doc(hidden)]
+    pub fn with_passive_named_copy(
+        mut self,
+        copy: &Deployment,
+    ) -> std::result::Result<Self, Rejection> {
+        if self.receipt_origin.is_some()
+            || copy.namespace != self.deployment.namespace
+            || copy.incarnation == self.deployment.incarnation
+            || self.edges.len() != 1
+            || self.edges[0].upstream_slot.is_none()
+        {
+            return Err(Rejection::Conflict);
+        }
+        self.receipt_origin = Some(std::mem::replace(&mut self.deployment, copy.clone()));
+        Ok(self)
+    }
+
     /// Project one named consumer and the original accepted producer. The
     /// adapter verifies the retained slot binding and both receipts in the
     /// same native snapshot before returning the projection.
@@ -367,6 +388,7 @@ impl OrdinaryAncestry {
         }
         Ok(Self {
             deployment: deployment.clone(),
+            receipt_origin: None,
             root,
             nodes,
             edges,

@@ -129,7 +129,8 @@ impl PostgresTasks {
     }
 
     /// Select one configured JSON DATA ancestry root or stock named JSON
-    /// consumer alongside its accepted run in the same snapshot.
+    /// consumer alongside its accepted run in the same snapshot. A receipt
+    /// origin pin selects only a fresh inactive stock named JSON copy.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn read_catalog_export_with_ordinary_ancestry(
@@ -137,6 +138,7 @@ impl PostgresTasks {
         deployment: &Deployment,
         root: &InvocationId,
         attempt: &str,
+        receipt_origin_incarnation: Option<&str>,
     ) -> Result<
         (
             CatalogAcceptedRun,
@@ -149,20 +151,33 @@ impl PostgresTasks {
                 && root.is_valid()
                 && root.run == flow_store::native_task::local_preview::RUN
                 && valid_digest(&root.revision)
-                && valid_key(attempt),
+                && valid_key(attempt)
+                && receipt_origin_incarnation
+                    .is_none_or(|origin| valid_key(origin) && origin != deployment.incarnation),
         )?;
         let mut tx = read_transaction(client)?;
-        let captured_at = pin(&mut tx, deployment)?;
-        local_preview::require_preview_server(&mut tx)?;
-        local_preview::require_preview(&mut tx, deployment)?;
+        let captured_at = if receipt_origin_incarnation.is_some() {
+            pin_deployment(&mut tx, deployment, false)?
+        } else {
+            let captured_at = pin(&mut tx, deployment)?;
+            local_preview::require_preview_server(&mut tx)?;
+            local_preview::require_preview(&mut tx, deployment)?;
+            captured_at
+        };
         let read = read_at(&mut tx, deployment, &root.run, &[], captured_at)?;
-        let ancestry = local_preview::read_ordinary_ancestry_at(
-            &mut tx,
-            deployment,
-            &root.task,
-            attempt,
-            Some((root, &read)),
-        )?;
+        let ancestry = if let Some(origin) = receipt_origin_incarnation {
+            local_preview::read_passive_named_ancestry_at(
+                &mut tx, deployment, origin, root, attempt, &read,
+            )?
+        } else {
+            local_preview::read_ordinary_ancestry_at(
+                &mut tx,
+                deployment,
+                &root.task,
+                attempt,
+                Some((root, &read)),
+            )?
+        };
         tx.commit()?;
         Ok((read, ancestry))
     }
@@ -406,12 +421,20 @@ fn invocation_at(
 }
 
 fn pin(tx: &mut Transaction<'_>, deployment: &Deployment) -> Result<u64, Error> {
+    pin_deployment(tx, deployment, true)
+}
+
+fn pin_deployment(
+    tx: &mut Transaction<'_>,
+    deployment: &Deployment,
+    active: bool,
+) -> Result<u64, Error> {
     check_format(tx)?;
     if tx
         .query_opt(
             "SELECT 1 FROM flow_native_v1.deployment
-        WHERE singleton AND namespace = $1 AND incarnation = $2 AND active",
-            &[&deployment.namespace, &deployment.incarnation],
+        WHERE singleton AND namespace = $1 AND incarnation = $2 AND active = $3",
+            &[&deployment.namespace, &deployment.incarnation, &active],
         )?
         .is_none()
     {

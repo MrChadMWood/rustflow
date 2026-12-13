@@ -39,11 +39,13 @@ def provision_reader(journey, databases, *, tables=TABLES):
         f"chown {uid} /run/rustflow/.s.PGSQL.5432 && chmod 0700 /run/rustflow/.s.PGSQL.5432",
     ])
     journey.sql("postgres", f"CREATE ROLE {READER} LOGIN")
+    relations = (", ".join(f"flow_native_v1.{table}" for table in tables)
+                 if tables is not None else "ALL TABLES IN SCHEMA flow_native_v1")
     for db in databases:
         journey.sql(db, f"""
             REVOKE CREATE,TEMPORARY ON DATABASE {db} FROM PUBLIC;
             GRANT USAGE ON SCHEMA flow_native_v1 TO {READER};
-            GRANT SELECT ON {", ".join(f"flow_native_v1.{table}" for table in tables)} TO {READER}
+            GRANT SELECT ON {relations} TO {READER}
         """)
     return uid
 
@@ -138,6 +140,11 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
             detail = page.locator("#detail")
             expect(detail.get_by_role("heading", name="Supplied DATA ancestry")).to_be_visible()
             expect(detail).to_contain_text("They do not prove actual code reads")
+            if "receipt_origin" in ancestry:
+                expect(detail.locator("dt:text-is('Inactive copy incarnation') + dd")).to_have_text(
+                    ancestry["deployment"]["incarnation"])
+                expect(detail.locator("dt:text-is('Original receipt incarnation') + dd")).to_have_text(
+                    ancestry["receipt_origin"]["incarnation"])
             inputs = detail.locator("h3:text-is('Supplied inputs') + ul > li")
             expect(inputs).to_have_text(list(edge_labels))
             expect(detail.get_by_role("heading", name="Accepted DATA receipts")).to_be_visible()

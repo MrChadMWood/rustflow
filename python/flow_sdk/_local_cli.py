@@ -165,7 +165,10 @@ def main(argv=None):
         "ordinary-upstream", help="read supplied DATA ancestry for one accepted ordinary task attempt",
         allow_abbrev=False,
     )
-    ordinary_upstream.add_argument("--postgres", action="store_true", help="existing dedicated local PostgreSQL preview")
+    ancestry_backend = ordinary_upstream.add_mutually_exclusive_group()
+    ancestry_backend.add_argument("--postgres", action="store_true", help="active dedicated local PostgreSQL preview")
+    ancestry_backend.add_argument("--postgres-profile", metavar="PROFILE",
+                                 help="reviewed read-only profile for an inactive named JSON copy")
     ordinary_upstream.add_argument("db", metavar="DB", nargs="?", help="existing private ordinary SQLite database")
     ordinary_upstream.add_argument("task", metavar="TASK", help="exact ordinary task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
@@ -1075,11 +1078,16 @@ def main(argv=None):
                 options.evaluation_commit,
             ], None
         elif options.command == "catalog" and options.operation == "ordinary-upstream":
-            if options.postgres == (options.db is not None):
-                ordinary_upstream.error("select an existing SQLite DB or --postgres")
-            selector = "--postgres" if options.postgres else os.path.abspath(options.db)
+            if sum((options.postgres, options.postgres_profile is not None, options.db is not None)) != 1:
+                ordinary_upstream.error("select an existing SQLite DB, --postgres or --postgres-profile")
+            if options.postgres_profile is not None:
+                verb = "__catalog_passive_ordinary_upstream"
+                selector = os.path.abspath(options.postgres_profile)
+            else:
+                verb = "__catalog_ordinary_upstream"
+                selector = "--postgres" if options.postgres else os.path.abspath(options.db)
             request = [
-                "__catalog_ordinary_upstream", selector,
+                verb, selector,
                 options.task, options.attempt,
             ], None
         elif options.command == "catalog" and options.operation == "export-sqlite":

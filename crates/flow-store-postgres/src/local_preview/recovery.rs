@@ -375,6 +375,20 @@ fn recovery_history(
 pub(super) use checkpoint_history::read as read_checkpoint_history;
 pub(super) use named_json::read_tasks as read_named_history;
 
+pub(crate) fn read_passive_named_ancestry_at(
+    tx: &mut Transaction<'_>,
+    copy: &Deployment,
+    origin_incarnation: &str,
+    root: &InvocationId,
+    attempt: &str,
+    run: &flow_store::native_task::CatalogAcceptedRun,
+) -> Result<flow_store::native_task::OrdinaryAncestry, Error> {
+    let preview = recovery_identity(tx)?;
+    validate(preview.deployment == *copy && !preview.active && preview.named_json)?;
+    let cut = named_json::read(tx, copy, false)?;
+    validate(cut.origin.incarnation == origin_incarnation && cut.origin != *copy)?;
+    cut.project_ancestry(copy, root, attempt, run)
+}
 fn remember(refs: &mut BTreeMap<String, ArtifactRef>, reference: ArtifactRef) -> Result<(), Error> {
     if refs
         .insert(reference.blob_digest().to_owned(), reference.clone())

@@ -1943,6 +1943,30 @@ producer receipt. A producer attempt cannot
 select the named view. Linked reruns, archive joins and general lineage are
 outside this selection.
 
+For a [verified passive named JSON copy](ordinary-recovery.md#passive-copy-of-settled-postgresql-named-json),
+point the SELECT-only profile at the copy database. Set `deployment_incarnation`
+to the fresh inactive copy's incarnation and add `"receipt_origin_incarnation":
+"ORIGINAL_INCARNATION"` inside `ordinary_ancestry`, alongside the original run,
+revision, consumer task and accepted attempt. Use the `source_incarnation`
+reported by `recovery-copy` for the original incarnation. Keep `assets` empty
+and omit other evidence selectors. The closed-copy verification needs the
+additional SELECT grants described in `web/catalog/README.md`.
+
+Use the same private profile to print the exact ancestry or publish it:
+
+```sh
+flow catalog ordinary-upstream --postgres-profile /private/catalog-copy.json TASK ATTEMPT
+flow catalog export-postgres /private/catalog-copy.json /srv/rustflow/catalog
+```
+
+Both commands recheck the copy's closed settled history and original slot
+receipts in one read-only transaction. The original database, authoring files
+and CAS can be offline. The snapshot header identifies the inactive copy; the
+ancestry identifies the original receipt incarnation separately. A source that
+has merely been deactivated, an active database or a different recovery route
+cannot be read with these passive pins. This inspection grants no activation
+or replay authority.
+
 #### Attach acknowledged batches to a PostgreSQL run catalog
 
 For an ordinary run on an active, unlinked dedicated PostgreSQL deployment,

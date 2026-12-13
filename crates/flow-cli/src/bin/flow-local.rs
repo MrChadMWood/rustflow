@@ -84,6 +84,10 @@ fn main() -> std::process::ExitCode {
         #[cfg(not(test))]
         Some("__catalog_export_postgres") => catalog_publication::postgres::execute,
         #[cfg(not(test))]
+        Some("__catalog_passive_ordinary_upstream") => {
+            catalog_publication::postgres::passive_ordinary_upstream
+        }
+        #[cfg(not(test))]
         Some("__catalog_export_capture") => catalog_publication::catalog::export_capture,
         #[cfg(not(test))]
         Some("__catalog_check_sqlite") => catalog_publication::catalog::check_sqlite,
