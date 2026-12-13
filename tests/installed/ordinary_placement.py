@@ -327,14 +327,24 @@ def check_retained_placement(case, final, *, slot="replacement"):
     run, revision = (placed["invocation"][key] for key in ("run", "revision"))
     definition = placed["definition"]
     require(run == "local-preview-v1" and definition == revision, "wrong ordinary invocation pin")
+    current_workers = {
+        worker["worker_slot"]: worker["worker_incarnation"] for worker in placed["current_workers"]
+    }
     for task, report in (("c_capped", placed), ("a_held", original)):
         _, attempt, worker, worker_slot, epoch, admitted, _ = final[task]
+        reasons = [{"code": "slot_mismatch"}] if task == "a_held" else []
+        offline_profiles = (
+            [{"worker_slot": "primary", "compatible": not reasons, "reasons": reasons}]
+            if slot == "replacement" else []
+        )
         require(
             report == {
                 "version": 1, "deployment": placed["deployment"],
                 "invocation": {"run": run, "revision": revision, "task": task},
                 "definition": definition, "placement_revision": 2,
                 "current_workers": placed["current_workers"],
+                "compatible_registered_workers": [current_workers[slot]],
+                "offline_profiles": offline_profiles,
                 "attempts": [{
                     "attempt": attempt, "attempt_epoch": epoch, "placement_revision": admitted,
                     "worker_incarnation": worker, "worker_slot": worker_slot,
@@ -342,9 +352,6 @@ def check_retained_placement(case, final, *, slot="replacement"):
             },
             f"discovery did not preserve exact admitted facts: {report}",
         )
-    current_workers = {
-        worker["worker_slot"]: worker["worker_incarnation"] for worker in placed["current_workers"]
-    }
     require(
         len(placed["current_workers"]) == 2
         and current_workers == {slot: final["c_capped"][2], "peer": final["e_joined"][2]},
