@@ -1084,6 +1084,17 @@ class Gate:
                          "--published-capture-recency", recency / "catalog"),
                         log,
                     )
+                    attested = lane / "attested-capture"
+                    self.command(
+                        (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
+                         "--attested-catalog-output", attested),
+                        log,
+                    )
+                    self.command(
+                        (browser, "-B", catalog / "managed_native_browser_test.py",
+                         "--attested-catalog", attested),
+                        log,
+                    )
                     env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
                     self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
                     self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
