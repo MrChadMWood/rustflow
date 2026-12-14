@@ -680,6 +680,42 @@ cargo test --offline --locked -j1 -p flow-store \
   --lib mapped_admission::binding::tests -- --include-ignored
 ```
 
+### Fixed UTC daily campaign preparation (R32-E)
+
+The v1 core campaign declaration pins its immutable campaign key, inclusive
+UTC days, staged-input producer and source snapshot, and protected apply
+scope. It requests all selected days, one day per stage/apply. The protected
+scope must establish the first day as its origin. Each day advances the
+settled prefix only with confirmed application or accepted completed-empty
+coverage. An empty day therefore cannot jump over an earlier unresolved
+apply. Selection does not confer permission to repeat an operation.
+
+The compact range defines membership and stable epoch-day keys independently
+of the current source. The planner prepares only one page at a time, within
+the native trigger envelope's 64 requests per evaluation, including a
+possibly shorter last page. Original cursor bytes reproduce the
+same page. The cursor binds its position to the complete declaration, so a
+changed producer, range, snapshot, apply scope or limit cannot reopen it.
+
+The declared maximum active fetches is independent of request paging. Each
+unsettled stage day reserves the configured maximum bytes per day, including
+after fetch success while the bytes are still needed for apply. Effective
+capacity is the lesser of the declared unsettled-day ceiling and the number
+of full reservations that fit the declared byte budget. Neither ceiling
+is capped by the page size or limits the entire requested range. The range
+must have representable UTC-second boundaries; the byte count must fit a
+signed SQLite integer. The 1,000-day selection is a supported-path acceptance
+target, not a hard range limit.
+
+Stage candidates lie within one staging-capacity window starting at the first
+unsettled apply and ending no later than accepted request progress. Out-of-order
+fetches cannot reserve all space while leaving no room for the predecessor.
+
+This is the preparation contract; it does not register a campaign, accept a
+page, reserve staging space or grant execution authority. Native integration
+must enforce the reservation and ordered-evidence checks in the owning
+transactions before an installed command can expose these declarations.
+
 ### Private bounded backfill selection (R32-E / R32-J)
 
 The SQLite offline fixture requests up to four **explicit daily slices** of
