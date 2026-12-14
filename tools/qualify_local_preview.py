@@ -352,6 +352,8 @@ JOURNEYS = (
             journey("ordinary_objects", "--placed-custom", name="sqlite-placed-custom-codec"),
             journey("ordinary_objects", "--placed-custom-checkpoint",
                     name="sqlite-placed-custom-codec-checkpoint"),
+            journey("ordinary_objects", "--placed-custom-checkpoint-lost-report",
+                    name="sqlite-placed-custom-codec-checkpoint-lost-report"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_placed_json_retry"),
             journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),

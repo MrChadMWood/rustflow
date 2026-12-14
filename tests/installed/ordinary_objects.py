@@ -1139,7 +1139,7 @@ raise SystemExit(result.returncode)
         hidden.rename(package)
 
 
-def check_placed_custom_checkpoint(root, flow, python, env):
+def check_placed_custom_checkpoint(root, flow, python, env, *, lose_report=False):
     case = Case(root / "custom-checkpoint", flow, python, env, CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
     source = case.source.read_text(encoding="utf-8").replace(
         "from flow_sdk.local import task", "from flow_sdk.local import defer, task"
@@ -1162,9 +1162,18 @@ def check_placed_custom_checkpoint(root, flow, python, env):
     replacement.write_text(
         '{"expected_revision":1,"profiles":{"replacement":{}}}', encoding="utf-8",
     )
-    first = case.invoke("commit and stop at the checkpoint", [
-        flow, "run", case.source, *case.storage, "--placement", initial,
-    ], code=1)
+    run = [flow, "run", case.source, *case.storage, "--placement", initial]
+    if lose_report:
+        # The installed console inherits stdout into the native runner.
+        # Fail the report write after the native store commits the checkpoint.
+        with open("/dev/full", "wb") as sink:
+            result = subprocess.run(run, cwd=case.cwd, env=env, stdout=sink,
+                                    stderr=subprocess.PIPE, timeout=30, check=False)
+        require(result.returncode == 2 and result.stderr.strip() == b"flow-local: could not write local report",
+                "expected the native report write to fail")
+        first = case.invoke("inspect after losing the native report", [flow, "inspect", "--db", case.db])
+    else:
+        first = case.invoke("commit and stop at the checkpoint", run, code=1)
     blob = check_object(first["tasks"]["producer"], CUSTOM, case.cas)
 
     def checkpoint_history():
@@ -1637,6 +1646,8 @@ def main():
                            help="only run configured SQLite custom-codec replacement")
     selectors.add_argument("--placed-custom-checkpoint", action="store_true",
                            help="only run configured SQLite custom-codec checkpoint replacement")
+    selectors.add_argument("--placed-custom-checkpoint-lost-report", action="store_true",
+                           help="run the checkpoint replacement with the first native report undeliverable")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -1654,8 +1665,10 @@ def main():
                 "LANG": "C.UTF-8",
             }
             flow, python = install(root, wheel, env)
-            if args.placed_custom_checkpoint:
-                check_placed_custom_checkpoint(root, flow, python, env)
+            if args.placed_custom_checkpoint or args.placed_custom_checkpoint_lost_report:
+                check_placed_custom_checkpoint(
+                    root, flow, python, env, lose_report=args.placed_custom_checkpoint_lost_report,
+                )
             elif args.placed_custom:
                 check_placed_custom(root, flow, python, env)
             else:
@@ -1670,7 +1683,9 @@ def main():
     ) as error:
         print(f"FAIL installed ordinary objects (SQLite): {error}", file=sys.stderr)
         return 1
-    if args.placed_custom_checkpoint:
+    if args.placed_custom_checkpoint_lost_report:
+        scope = "configured custom-codec checkpoint with lost native report"
+    elif args.placed_custom_checkpoint:
         scope = "configured custom-codec checkpoint"
     else:
         scope = "configured custom-codec objects" if args.placed_custom else "ordinary objects"

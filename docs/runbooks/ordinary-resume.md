@@ -141,6 +141,11 @@ unconfigured-only for scalar tasks. A run with its one continuation accepted
 and all other work settled can be [copied for passive inspection](ordinary-recovery.md#passive-copy-of-a-settled-scalar-checkpoint).
 Waiting, live, held and incomplete checkpoint histories do not qualify.
 
+If the SQLite run report was lost, use `flow inspect --db ...` to check
+the retained status before choosing what to do next. A `deferred` result
+retains the original checkpoint and wake time. Use `resume`, with the
+original source and verified inputs, to continue from that checkpoint.
+
 On dedicated socket PostgreSQL, configured checkpoint tasks use separate
 command, renewal, acceptance and readback connections. If the first
 checkpoint's acknowledgement is lost, the runner retires that worker and
