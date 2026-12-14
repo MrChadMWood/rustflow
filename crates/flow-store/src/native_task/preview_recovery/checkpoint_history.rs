@@ -83,26 +83,7 @@ pub(in crate::native_task) fn read(
 
 pub(super) fn stage(conn: &Connection, source: &Deployment) -> Result<Deployment> {
     let tx = conn.unchecked_transaction()?;
-    let incarnation = restore::fresh_incarnation(&tx)?;
-    restore::require_unrecorded(&tx, &incarnation)?;
-    require(
-        tx.execute(
-            "INSERT INTO deployment_history (incarnation,generation_floor)
-         SELECT ?1,highwater FROM write_generation
-         WHERE (SELECT count(*) FROM deployment_history) = 1",
-            [&incarnation],
-        )? == 1,
-    )?;
-    require(
-        tx.execute(
-            "UPDATE deployment SET incarnation = ?1 WHERE NOT active AND incarnation = ?2",
-            params![incarnation, source.incarnation],
-        )? == 1,
-    )?;
-    let copy = Deployment {
-        namespace: source.namespace.clone(),
-        incarnation,
-    };
+    let copy = restore::stage_inactive_incarnation(&tx, source)?;
     read(&tx, &copy)?;
     tx.commit()?;
     Ok(copy)

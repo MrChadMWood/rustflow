@@ -4,6 +4,7 @@
 use flow_model::{
     Error,
     identity::{blob_digest, sha256_bytes},
+    native_consumption::{ConsumptionConfirmation, ProtectedConsumptionIntent},
     native_task::{valid_digest, valid_key},
     native_trigger::{MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest},
     partition::window::LocalGrain,
@@ -19,7 +20,27 @@ pub const STAGE_REQUEST_PREFIX: &str = "stage-day-v1:";
 /// The installed read-only, Merkle-pinned local source and idempotent CAS.
 pub const LOCAL_STAGE_DEFINITION: &[u8] = b"rustflow/utc-local-snapshot-fetch/v2";
 pub const LOCAL_STAGE_OUTPUT: &[u8] = b"rustflow/utc-key-value-stage/v1";
+pub const LOCAL_APPLY_DEFINITION: &[u8] = b"rustflow/utc-key-value-local-apply/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_CAMPAIGN");
+
+/// Exact receipt framing shared by the local destination and passive history
+/// validation. Constructing this envelope is not evidence of a destination write.
+pub fn local_apply_confirmation(
+    identity: &str,
+    day: i64,
+    intent: &ProtectedConsumptionIntent,
+    changed_rows: u64,
+) -> Result<ConsumptionConfirmation, Error> {
+    let digest = blob_digest(
+        format!(
+            "rustflow/key-value-apply-receipt/v1\0{identity}\0{day}\0{}\0{}\0{changed_rows}",
+            intent.operation(),
+            intent.selection_digest()
+        )
+        .as_bytes(),
+    );
+    ConsumptionConfirmation::for_intent(intent, &digest, changed_rows)
+}
 
 pub fn reserves_stage_request(request: &TriggerRequest) -> bool {
     request.key.starts_with(STAGE_REQUEST_PREFIX) || request.payload.starts_with(REQUEST)

@@ -1502,6 +1502,34 @@ it does not stop an already authorized process or erase its evidence.
 Stock scheduled catch-up and retained-occurrence selection remain available
 for their original schedule-owned decisions; they are not campaign paging.
 
+##### Restore and inspect a fully settled campaign
+
+Read the original incarnation with `recovery-status`. After all selected days
+have settled and the execution processes are stopped, deactivate the original
+workspace and copy it to a fresh private workspace directory:
+
+```sh
+flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+  --target-db "$restored/native.sqlite" --artifact-root "$workspace/cas"
+flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$new" \
+  --artifact-root "$workspace/cas"
+flow backfill inspect "$restored_profile" 0
+```
+
+Use the new incarnation returned by `recovery-copy` for `$new`. In the private
+restored profile, change only `workspace` to the new directory. Follow
+`next` to read subsequent pages. Each settled member shows its original stage
+receipt and explicit coverage. Nonempty members also show the original apply
+receipt and destination confirmation, including `changed_rows: 0` for
+confirmed no-change. Inspection works with the source, destination and CAS
+offline. Copy and validation require the referenced CAS bytes; copy does not
+duplicate them or the destination. The supported copy contains only fully
+settled installed campaign execution. It cannot claim work or dispatch an
+apply, and campaign activation is refused. Deactivation fences RustFlow
+authority; it does not establish that an external process stopped or perform
+the destination handoff.
+
 For a public-command workload driver, `inspect`, `queue`, `stage`, and `apply`
 are sufficient to drive the complete local campaign. This adapter has no
 public remote source or controlled source-latency option, bulk stage/apply

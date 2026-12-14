@@ -48,14 +48,27 @@ original destination confirmation or audited reconciliation settles it. An
 empty day advances the same prefix with its typed stage receipt and no
 destination operation. Cancellation stops fresh admission while preserving
 granted attempts, exact confirmation, reconciliation and receipts. Campaign
-restart here is reopening the original active database. Generic restore into
-a new incarnation refuses a database with campaign history pending a campaign
-restore verifier; standalone noncampaign restore uses its existing route.
+restart reopens the original active database. Installed SQLite recovery can
+also copy a fully settled, campaign-only workspace under a fresh **inactive**
+incarnation. It replays the pinned request pages from the initial cursor,
+checks their native run and stage bindings, rebuilds the original stage
+bundles and protected apply envelopes, checks ordered reservations and original
+destination receipts (including reconciled and nonempty no-change results),
+and verifies each referenced local CAS object before publishing. A
+completed-empty stage has its original receipt and no apply binding. Stopped
+inspection exposes this evidence in bounded pages without requiring the
+source, destination, CAS or running workers.
+
+Partial, failed, unresolved or mixed execution histories are outside this
+passive boundary. Both the original's deactivation and the new identity fence
+native writes; neither establishes physical stop. Activation remains refused
+until there is supported old-side fencing and an exact destination handoff.
 
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
 ```
 
 ### Stock named-slot selection (R32-M3-02)

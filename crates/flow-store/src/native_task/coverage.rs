@@ -410,7 +410,11 @@ fn has_semantic_outputs(bundle: &ResultBundle) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {
+pub(super) fn validate_history(
+    conn: &Connection,
+    namespace: &str,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] validated_campaign: bool,
+) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT i.run,i.revision,i.task,i.output_contract,i.required_outputs,
         a.succeeded,a.bundle,a.digest,coalesce(a.captured,0) = 0 AND a.consumption IS NULL AND coalesce(a.reconciled,0) = 0
@@ -422,6 +426,12 @@ pub(super) fn validate_history(conn: &Connection, namespace: &str) -> Result<()>
     let mut rows = stmt.query([&late_pin])?;
     while let Some(row) = rows.next()? {
         let id = read_id(row)?;
+        // The passive campaign projection checked this stage's exact slot,
+        // bundle and receipt in the same snapshot.
+        #[cfg(target_os = "linux")]
+        if validated_campaign && super::backfill_campaign::history::has_stage_binding(conn, &id)? {
+            continue;
+        }
         if id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN {
             retained_preview_check(conn, namespace, &id)?;
             continue;
