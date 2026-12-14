@@ -440,6 +440,7 @@ JOURNEYS = (
                     "ordinary_postgres_artifact",
                     "ordinary_postgres_capture",
                     "ordinary_postgres_ordered_inbox",
+                    "ordinary_postgres_orders_merge",
                     "ordinary_postgres_json",
                     "ordinary_postgres_named_json",
                     "ordinary_postgres_named_recovery",
@@ -462,6 +463,10 @@ JOURNEYS = (
             ),
             journey(
                 "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
+            ),
+            journey(
+                "ordinary_postgres_orders_merge", "--late-receipt-trigger",
+                name="postgres-orders-merge-trigger-refusal",
             ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),

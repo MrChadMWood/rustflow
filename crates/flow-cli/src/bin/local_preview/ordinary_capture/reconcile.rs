@@ -16,7 +16,7 @@ pub(super) struct Selector<'a> {
     attempt: &'a str,
     generation: i64,
     uid: u32,
-    reader_pins: Option<&'a orders::ReaderPins>,
+    orders: Option<orders::Selection<'a>>,
 }
 
 impl<'a> Selector<'a> {
@@ -25,7 +25,7 @@ impl<'a> Selector<'a> {
         attempt: &'a str,
         generation: &str,
         uid: u32,
-        reader_pins: Option<&'a orders::ReaderPins>,
+        orders: Option<orders::Selection<'a>>,
     ) -> Result<Self> {
         let generation = generation.parse().map_err(|_| Error::InboxConfig)?;
         if generation <= 0 || !flow_model::native_task::valid_key(attempt) {
@@ -36,7 +36,7 @@ impl<'a> Selector<'a> {
             attempt,
             generation,
             uid,
-            reader_pins,
+            orders,
         })
     }
 }
@@ -84,9 +84,9 @@ pub(super) fn original(
     writer.check_reconciliation_authority()?;
     validate_file(selector.path, selector.uid)?;
     let scope_digest = scope.digest();
-    let mut inbox = match selector.reader_pins {
-        Some(pins) => {
-            InboxRecovery::open_orders(selector.path, &scope_digest, hold.writes.clone(), pins)
+    let mut inbox = match selector.orders {
+        Some(orders) => {
+            InboxRecovery::open_orders(selector.path, &scope_digest, hold.writes.clone(), orders)
         }
         None => InboxRecovery::open(selector.path, &scope_digest, hold.writes.clone()),
     }

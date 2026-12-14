@@ -18,26 +18,24 @@ pub mod orders;
 
 const APPLICATION_ID: i32 = 0x5246_4942; // RFIB
 const FORMAT_VERSION: i32 = 2;
-const SCHEMA: &str = "
-    CREATE TABLE inbox_config (
+const CONFIG_SCHEMA: &str = "CREATE TABLE inbox_config (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         scope_digest TEXT NOT NULL,
         writes TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE inbox_terminal (
+    ) STRICT";
+const TERMINAL_SCHEMA: &str = "CREATE TABLE inbox_terminal (
         operation TEXT PRIMARY KEY,
         intent TEXT NOT NULL,
         confirmation TEXT,
         stop_digest TEXT,
         CHECK ((confirmation IS NULL) <> (stop_digest IS NULL))
-    ) STRICT, WITHOUT ROWID;
-    CREATE TABLE inbox_delivery (
+    ) STRICT, WITHOUT ROWID";
+const DELIVERY_SCHEMA: &str = "CREATE TABLE inbox_delivery (
         operation TEXT NOT NULL REFERENCES inbox_terminal(operation),
         ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
         materialization TEXT NOT NULL UNIQUE,
         PRIMARY KEY (operation, ordinal)
-    ) STRICT, WITHOUT ROWID;
-";
+    ) STRICT, WITHOUT ROWID";
 
 /// Errors expose categories only: never include paths, SQL, intent or receipt bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,11 +93,11 @@ struct Binding {
     scope_digest: String,
     writes: WriteSet,
     encoded_writes: String,
-    orders: bool,
+    orders: Option<orders::Target>,
 }
 
 impl Binding {
-    fn new(scope_digest: &str, writes: &WriteSet, orders: bool) -> Result<Self> {
+    fn new(scope_digest: &str, writes: &WriteSet, orders: Option<orders::Target>) -> Result<Self> {
         if !valid_digest(scope_digest) || writes.scopes().is_empty() {
             return Err(InboxError::BindingMismatch);
         }
@@ -125,10 +123,10 @@ impl Binding {
     }
 
     fn format(&self) -> i32 {
-        if self.orders {
-            orders::FORMAT
-        } else {
-            FORMAT_VERSION
+        match self.orders {
+            None => FORMAT_VERSION,
+            Some(orders::Target::Audit) => orders::FORMAT,
+            Some(orders::Target::Merge) => orders::merge::FORMAT,
         }
     }
 
@@ -172,7 +170,11 @@ impl Binding {
             Some((version, count)) => (
                 blob_digest(
                     &serde_json::to_vec(&(
-                        "rustflow/destination-inbox/orders-receipt/v1",
+                        if self.orders == Some(orders::Target::Merge) {
+                            "rustflow/destination-inbox/orders-merge-receipt/v1"
+                        } else {
+                            "rustflow/destination-inbox/orders-receipt/v1"
+                        },
                         &self.scope_digest,
                         &self.encoded_writes,
                         raw_intent,
@@ -204,11 +206,16 @@ pub struct Inbox {
 impl Inbox {
     /// Create a new inbox, never adopting or overwriting an existing file.
     pub fn initialize(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        Self::initialize_bound(path, Binding::new(scope_digest, writes, false)?)
+        Self::initialize_bound(path, Binding::new(scope_digest, writes, None)?)
     }
 
-    pub fn initialize_orders(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        Self::initialize_bound(path, Binding::new(scope_digest, writes, true)?)
+    pub fn initialize_orders(
+        path: &Path,
+        scope_digest: &str,
+        writes: &WriteSet,
+        target: orders::Target,
+    ) -> Result<Self> {
+        Self::initialize_bound(path, Binding::new(scope_digest, writes, Some(target))?)
     }
 
     fn initialize_bound(path: &Path, binding: Binding) -> Result<Self> {
@@ -228,10 +235,16 @@ impl Inbox {
             row.get::<_, String>(0)
         })?)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        if binding.orders {
-            tx.execute_batch(orders::SCHEMA)?;
-            orders::observe_schema(&tx)?;
+        for ddl in [CONFIG_SCHEMA, TERMINAL_SCHEMA, DELIVERY_SCHEMA] {
+            tx.execute_batch(ddl)?;
+        }
+        match binding.orders {
+            Some(orders::Target::Audit) => {
+                tx.execute_batch(orders::SCHEMA)?;
+                orders::observe_schema(&tx)?;
+            }
+            Some(orders::Target::Merge) => orders::merge::initialize(&tx)?,
+            None => (),
         }
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", binding.format())?;
@@ -249,22 +262,27 @@ impl Inbox {
 
     /// Open an existing, exactly configured inbox for appends and lookups.
     pub fn open_writer(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        Self::open(path, Binding::new(scope_digest, writes, false)?, true)
+        Self::open(path, Binding::new(scope_digest, writes, None)?, true)
     }
 
     /// Open an existing, exactly configured inbox with SQLite read-only access.
     /// SQLite can still manage WAL/SHM coordination sidecars.
     pub fn open_reader(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        Self::open(path, Binding::new(scope_digest, writes, false)?, false)
+        Self::open(path, Binding::new(scope_digest, writes, None)?, false)
     }
 
     pub fn open_orders(
         path: &Path,
         scope_digest: &str,
         writes: &WriteSet,
+        target: orders::Target,
         writable: bool,
     ) -> Result<Self> {
-        Self::open(path, Binding::new(scope_digest, writes, true)?, writable)
+        Self::open(
+            path,
+            Binding::new(scope_digest, writes, Some(target))?,
+            writable,
+        )
     }
 
     fn open(path: &Path, binding: Binding, writable: bool) -> Result<Self> {
@@ -276,8 +294,14 @@ impl Inbox {
         }
         check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
         binding.check(&conn)?;
-        if binding.orders {
-            orders::observe_schema(&conn)?;
+        match binding.orders {
+            Some(orders::Target::Audit) => {
+                orders::observe_schema(&conn)?;
+            }
+            Some(orders::Target::Merge) => {
+                orders::merge::observe_schema(&conn)?;
+            }
+            None => (),
         }
         Ok(Self {
             conn,
@@ -316,8 +340,8 @@ impl Inbox {
             return Err(InboxError::ReadOnly);
         }
         if *writes != self.binding.writes
-            || self.binding.orders != batch.is_some()
-            || (self.binding.orders && intent.inputs().len() != 1)
+            || self.binding.orders.is_some() != batch.is_some()
+            || (batch.is_some() && intent.inputs().len() != 1)
         {
             return Err(InboxError::BindingMismatch);
         }
@@ -326,36 +350,50 @@ impl Inbox {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.binding.check(&tx)?;
-        let effect = batch
-            .map(|batch| {
-                let schema = orders::observe_schema(&tx)?;
-                let version = batch.version(intent.operation(), &schema)?;
-                Ok::<_, InboxError>((batch, schema, version))
-            })
-            .transpose()?;
-        let confirmation = self.binding.confirmation(
-            intent,
-            &raw,
-            effect
-                .as_ref()
-                .map(|(batch, _, version)| (version.as_str(), batch.rows.len() as u64)),
-        )?;
         let reader_pins = batch.map(|batch| &batch.pins);
         if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw, reader_pins)? {
-            tx.commit()?;
-            return match original {
-                InboxTerminal::Delivered(original) if original == confirmation => Ok(original),
-                InboxTerminal::Delivered(_) => Err(InboxError::OperationConflict),
-                InboxTerminal::Stopped { .. } => Err(InboxError::OperationStopped),
+            let InboxTerminal::Delivered(original) = original else {
+                return Err(InboxError::OperationStopped);
             };
+            let matches = match self.binding.orders.zip(batch) {
+                Some((orders::Target::Audit, batch)) => {
+                    let effect = orders::Effect::apply(
+                        &tx,
+                        intent.operation(),
+                        orders::Target::Audit,
+                        batch,
+                    )?;
+                    self.binding
+                        .confirmation(intent, &raw, Some(effect.proof()))?
+                        == original
+                }
+                Some((orders::Target::Merge, batch)) => {
+                    orders::merge::matches_submission(&tx, intent.operation(), batch)?
+                }
+                None => true,
+            };
+            if !matches {
+                return Err(InboxError::OperationConflict);
+            }
+            tx.commit()?;
+            return Ok(original);
         }
 
+        let effect = self
+            .binding
+            .orders
+            .zip(batch)
+            .map(|(target, batch)| orders::Effect::apply(&tx, intent.operation(), target, batch))
+            .transpose()?;
+        let confirmation =
+            self.binding
+                .confirmation(intent, &raw, effect.as_ref().map(orders::Effect::proof))?;
         tx.execute(
             "INSERT INTO inbox_terminal (operation, intent, confirmation) VALUES (?1, ?2, ?3)",
             params![intent.operation(), raw, confirmation.canonical_json()],
         )?;
-        if let Some((batch, schema, version)) = effect {
-            batch.insert(&tx, intent.operation(), &schema, &version)?;
+        if let Some((effect, pins)) = effect.as_ref().zip(reader_pins) {
+            effect.insert(&tx, intent.operation(), pins)?;
         }
         {
             let mut insert = tx.prepare(
@@ -386,7 +424,7 @@ impl Inbox {
         intent: &ProtectedConsumptionIntent,
         writes: &WriteSet,
     ) -> Result<InboxTerminal> {
-        if !self.writable || self.binding.orders {
+        if !self.writable || self.binding.orders.is_some() {
             return Err(InboxError::ReadOnly);
         }
         if *writes != self.binding.writes {
@@ -500,7 +538,7 @@ fn lookup_terminal(
     raw_intent: &str,
     pins: Option<&orders::ReaderPins>,
 ) -> Result<Option<InboxTerminal>> {
-    if binding.orders != pins.is_some() {
+    if binding.orders.is_some() != pins.is_some() {
         return Err(InboxError::BindingMismatch);
     }
     let stored: Option<(String, Option<String>, Option<String>)> = conn
@@ -533,16 +571,17 @@ fn lookup_terminal(
         }
         _ => return Err(InboxError::InconsistentTerminal),
     };
-    let effect = pins
-        .map(|pins| orders::verified_version(conn, intent.operation(), pins))
-        .transpose()?;
-    let expected = binding.confirmation(
-        intent,
-        raw_intent,
-        effect
-            .as_ref()
-            .map(|(version, count)| (version.as_str(), *count)),
-    )?;
+    let expected = match binding.orders.zip(pins) {
+        Some((orders::Target::Audit, pins)) => {
+            let (version, count) = orders::verified_version(conn, intent.operation(), pins)?;
+            binding.confirmation(intent, raw_intent, Some((&version, count)))?
+        }
+        Some((orders::Target::Merge, pins)) => {
+            let effect = orders::merge::verified_effect(conn, intent.operation(), pins)?;
+            binding.confirmation(intent, raw_intent, Some(effect.proof()))?
+        }
+        None => binding.confirmation(intent, raw_intent, None)?,
+    };
     if stored_confirmation != expected.canonical_json() {
         return Err(InboxError::InconsistentTerminal);
     }

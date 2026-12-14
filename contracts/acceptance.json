@@ -1047,7 +1047,10 @@
         "covers": "The destination starts with matching rows and no receipt. Its first application changes zero rows and stores one genuine original receipt in the same SQLite transaction. After reply loss, independent receipt verification and original native reconciliation advance consumption once and append one outbox entry, without a target materialization or second apply.",
         "limitations": "Disposable local Linux test-only format-77 and single-input SQLite merge fixture. Does not qualify grouped consumption, an installed sensor route, or arbitrary destination adapters.",
         "inputs": "Use the locked Rust test executable in $fixture and the separately built sensor_fresh_writer example with sensor-fresh-writer-fixture in an isolated CARGO_TARGET_DIR. See docs/development/scopes/store.md#disposable-fresh-first-apply-for-the-checked-root for build and mapped-namespace setup."
-      }
+      },
+      "adjustments": [
+        "The local W11/P26 supplement tests/installed/ordinary_postgres_orders_merge.py joins installed stock capture and PostgreSQL ordered confirmation to a fixed SQLite singleton orders merge. A distinct capture with equal business values records zero changed rows and no target materialization. Lost acknowledgement preserves the original receipt and hold; exact reconciliation enables the successor while the separate audit consumer progresses independently. The --late-receipt-trigger variant refuses a trigger that could mutate business state after the observed no-op, without changing receipts or progress. This does not qualify grouped or arbitrary destinations, installed sensors, or shared hosts."
+      ]
     },
     {
       "acceptance_id": "R32-W12",

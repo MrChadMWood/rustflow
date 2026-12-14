@@ -45,6 +45,12 @@ impl PostgresTasks {
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<CaptureOrderRead, Error> {
         let after = coverage_after(order.cut, suffix).map_err(Error::Selection)?;
+        let local = ordered_consumption::local_orders_kind(
+            order.scope.target(),
+            order.scope.consumer(),
+            None,
+        )?
+        .is_some();
         let page = Self::read_capture_batches_for(
             tx,
             order.namespace,
@@ -52,7 +58,7 @@ impl PostgresTasks {
             order.cut,
             after,
             MAX_CAPTURE_BATCH_PAGE,
-            order.scope.target() == ordered_consumption::LOCAL_ORDERS_INBOX,
+            local,
         )?;
         let coverage = tx.query_one(
             "SELECT count(*), count(c.batch_digest), count(a.commit_id)
@@ -71,7 +77,7 @@ impl PostgresTasks {
             coverage.try_get(2)?,
         )
         .map_err(Error::Selection)?;
-        check_empty_coverage(tx, order, after)?;
+        check_empty_coverage(tx, order, after, local)?;
         let confirmed = confirmations(tx, order, &page)?;
         CaptureOrderRead::from_verified_read(order, page, suffix, confirmed)
             .map_err(Error::Selection)
@@ -82,6 +88,7 @@ fn check_empty_coverage(
     tx: &mut impl TransactionSql,
     order: &AuthorizedOrder<'_>,
     after: i64,
+    local: bool,
 ) -> Result<(), Error> {
     let rows = tx.query(
         "SELECT c.revision,c.next_cursor,c.window_digest,c.schema_digest,a.outcome,c.commit_id
@@ -100,7 +107,7 @@ fn check_empty_coverage(
         if empty.outcome_digest().as_deref() != Some(row.try_get(4)?) {
             return Err(Error::Invariant);
         }
-        if order.scope.target() == LOCAL_ORDERS_INBOX {
+        if local {
             checkpoint::validate_ordered_history(
                 tx,
                 order.namespace,
@@ -165,6 +172,7 @@ pub(super) fn confirmed_receipt(
     let receipt = receipt(row, namespace);
     let completion = &receipt.completion;
     let id = &completion.fence.invocation;
+    ordered_consumption::local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?;
     let pins = tx
         .query_opt(
             "SELECT inputs,consumption_contract,output_contract

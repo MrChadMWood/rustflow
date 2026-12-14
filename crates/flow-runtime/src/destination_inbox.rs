@@ -35,11 +35,11 @@ impl InboxRecovery {
         path: &Path,
         scope_digest: &str,
         writes: WriteSet,
-        pins: &orders::ReaderPins,
+        selection: orders::Selection<'_>,
     ) -> Result<Self, Error> {
-        let inbox =
-            Inbox::open_orders(path, scope_digest, &writes, false).map_err(|_| UNAVAILABLE)?;
-        Ok(Self::new(inbox, writes, Some(pins.clone())))
+        let inbox = Inbox::open_orders(path, scope_digest, &writes, selection.target, false)
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(Self::new(inbox, writes, Some(selection.pins.clone())))
     }
 
     fn new(inbox: Inbox, writes: WriteSet, reader_pins: Option<orders::ReaderPins>) -> Self {
@@ -127,11 +127,15 @@ impl InboxWriter {
         path: &Path,
         scope_digest: &str,
         writes: WriteSet,
-        pins: &orders::ReaderPins,
+        selection: orders::Selection<'_>,
     ) -> Result<Self, Error> {
-        let inbox =
-            Inbox::open_orders(path, scope_digest, &writes, true).map_err(|_| UNAVAILABLE)?;
-        Ok(Self(InboxRecovery::new(inbox, writes, Some(pins.clone()))))
+        let inbox = Inbox::open_orders(path, scope_digest, &writes, selection.target, true)
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(Self(InboxRecovery::new(
+            inbox,
+            writes,
+            Some(selection.pins.clone()),
+        )))
     }
 
     pub(crate) fn apply_bound(

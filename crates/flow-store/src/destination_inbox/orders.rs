@@ -3,6 +3,20 @@
 use super::*;
 use serde::Serialize;
 
+pub mod merge;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Audit,
+    Merge,
+}
+
+#[derive(Clone, Copy)]
+pub struct Selection<'a> {
+    pub target: Target,
+    pub pins: &'a ReaderPins,
+}
+
 pub(super) const FORMAT: i32 = 3;
 pub(super) const SCHEMA: &str = "
     CREATE TABLE inbox_order_effect (
@@ -50,6 +64,55 @@ pub struct ReaderPins {
 pub struct Batch {
     pub pins: ReaderPins,
     pub rows: Vec<Order>,
+}
+
+pub(super) enum Effect<'a> {
+    Audit {
+        batch: &'a Batch,
+        schema: String,
+        version: String,
+    },
+    Merge(merge::Effect),
+}
+
+impl<'a> Effect<'a> {
+    pub(super) fn apply(
+        tx: &rusqlite::Transaction<'_>,
+        operation: &str,
+        target: Target,
+        batch: &'a Batch,
+    ) -> Result<Self> {
+        match target {
+            Target::Audit => {
+                let schema = observe_schema(tx)?;
+                let version = batch.version(operation, &schema)?;
+                Ok(Self::Audit {
+                    batch,
+                    schema,
+                    version,
+                })
+            }
+            Target::Merge => Ok(Self::Merge(merge::Effect::apply(tx, operation, batch)?)),
+        }
+    }
+
+    pub(super) fn proof(&self) -> (&str, u64) {
+        match self {
+            Self::Audit { batch, version, .. } => (version, batch.rows.len() as u64),
+            Self::Merge(effect) => effect.proof(),
+        }
+    }
+
+    pub(super) fn insert(&self, tx: &Connection, operation: &str, pins: &ReaderPins) -> Result<()> {
+        match self {
+            Self::Audit {
+                batch,
+                schema,
+                version,
+            } => batch.insert(tx, operation, schema, version),
+            Self::Merge(effect) => effect.insert(tx, operation, pins),
+        }
+    }
 }
 
 /// Contract pin for the fixed target. The observed digest is computed from

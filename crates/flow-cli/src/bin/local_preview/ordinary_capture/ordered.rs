@@ -15,7 +15,9 @@ use flow_store::{
     destination_inbox::{Inbox, orders},
     native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
 };
-use flow_store_postgres::{LOCAL_ORDERS_INBOX, OrderedConsumptionPins, OrderedConsumptionStatus};
+use flow_store_postgres::{
+    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, OrderedConsumptionPins, OrderedConsumptionStatus,
+};
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 const LEASE_MS: u32 = 10_000;
@@ -66,38 +68,54 @@ pub(super) fn execute(
     endpoint: &SocketEndpoint,
     uid: u32,
 ) -> Result<u8> {
-    let (normalized, reader_name, args) = match args {
-        [mode, reader, rest @ ..] if mode == "normalize-orders" => (true, reader.as_str(), rest),
-        _ => (false, "", args),
+    let (target, reader_name, args) = match args {
+        [mode, reader, rest @ ..] if mode == "normalize-orders" => {
+            (Some(orders::Target::Audit), reader.as_str(), rest)
+        }
+        [mode, reader, rest @ ..] if mode == "merge-orders" => {
+            (Some(orders::Target::Merge), reader.as_str(), rest)
+        }
+        _ => (None, "", args),
     };
     let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
     let issued = load(plan.as_ref(), uid)?;
     let deployment = &issued.plan.deployment;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
     let landing = Landing::read(&reader, &issued)?;
-    let policy = if normalized {
-        blob_digest(
+    let kind = if target == Some(orders::Target::Merge) {
+        LOCAL_ORDERS_MERGE
+    } else {
+        LOCAL_ORDERS_INBOX
+    };
+    let policy = match target {
+        Some(orders::Target::Audit) => blob_digest(
             format!(
                 "rustflow/normalize-orders-nullable-currency/v1\0{}",
                 orders::target_schema()
             )
             .as_bytes(),
-        )
-    } else {
-        blob_digest(b"rustflow/local-postgres-stock-orders-inbox-policy/v1")
+        ),
+        Some(orders::Target::Merge) => blob_digest(
+            format!(
+                "rustflow/merge-orders-nullable-currency/v1\0{}",
+                orders::merge::target_schema()
+            )
+            .as_bytes(),
+        ),
+        None => blob_digest(b"rustflow/local-postgres-stock-orders-inbox-policy/v1"),
     };
     let writes = WriteSet::new(
         StableKey::new(&deployment.namespace).map_err(|_| Error::InboxConfig)?,
         &[WriteScope::Resource(
-            StableKey::new(LOCAL_ORDERS_INBOX).map_err(|_| Error::InboxConfig)?,
+            StableKey::new(kind).map_err(|_| Error::InboxConfig)?,
         )],
     )
     .map_err(|_| Error::InboxConfig)?;
     let scope = |incarnation: &str| {
         ConsumptionScope::new(
             &deployment.namespace,
-            LOCAL_ORDERS_INBOX,
-            LOCAL_ORDERS_INBOX,
+            kind,
+            kind,
             incarnation,
             NonZeroU64::MIN,
         )
@@ -132,10 +150,9 @@ pub(super) fn execute(
             &policy,
             landing.boundary(),
         )?;
-        if normalized {
-            Inbox::initialize_orders(inbox, &scope.digest(), &writes)
-        } else {
-            Inbox::initialize(inbox, &scope.digest(), &writes)
+        match target {
+            Some(target) => Inbox::initialize_orders(inbox, &scope.digest(), &writes, target),
+            None => Inbox::initialize(inbox, &scope.digest(), &writes),
         }
         .map_err(|_| Error::InboxConfig)?;
         write_response(&json!({
@@ -174,7 +191,7 @@ pub(super) fn execute(
             })
     };
     let scope = scope(incarnation)?;
-    let reader_pin = if normalized {
+    let reader_pin = if target.is_some() {
         let (expected, digest) = orders_inbox_reader(&landing.schema).ok_or(Error::InboxConfig)?;
         if expected != reader_name {
             return Err(Error::InboxConfig);
@@ -183,15 +200,18 @@ pub(super) fn execute(
     } else {
         blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1")
     };
-    let recovery_pins = normalized.then(|| orders::ReaderPins {
+    let reader_pins = target.map(|_| orders::ReaderPins {
         source_schema: landing.schema.clone(),
         reader: reader_pin.clone(),
     });
+    let orders = target
+        .zip(reader_pins.as_ref())
+        .map(|(target, pins)| orders::Selection { target, pins });
     let readers = BTreeMap::from([(landing.schema.clone(), reader_pin)]);
     let inputs = std::slice::from_ref(&landing.materialization);
     let request = CaptureSelectionRequest {
-        consumer: LOCAL_ORDERS_INBOX,
-        target: LOCAL_ORDERS_INBOX,
+        consumer: kind,
+        target: kind,
         target_incarnation: incarnation,
         generation: NonZeroU64::MIN,
         policy: &policy,
@@ -207,11 +227,11 @@ pub(super) fn execute(
         .application_digest(&inputs[0])
         .map_err(|_| Error::InboxConfig)?;
     let id = InvocationId {
-        run: LOCAL_ORDERS_INBOX.into(),
+        run: kind.into(),
         revision: blob_digest(incarnation.as_bytes()),
         task: format!("orders-{}", landing.revision),
     };
-    let definition = if normalized {
+    let definition = if target.is_some() {
         blob_digest(format!("rustflow/normalized-orders-inbox-definition/v1\0{policy}").as_bytes())
     } else {
         blob_digest(b"rustflow/local-postgres-stock-orders-inbox-definition/v1")
@@ -245,8 +265,7 @@ pub(super) fn execute(
         if !submitted {
             return Err(Error::InboxUnconfirmed);
         }
-        let selector =
-            reconcile::Selector::new(path, attempt, generation, uid, recovery_pins.as_ref())?;
+        let selector = reconcile::Selector::new(path, attempt, generation, uid, orders)?;
         let settled = status()?.ok_or(Error::InboxUnconfirmed)?;
         return report(
             &landing.receipt,
@@ -294,7 +313,7 @@ pub(super) fn execute(
         },
         &cas,
         Instant::now() + Duration::from_secs(5),
-        recovery_pins.as_ref(),
+        orders,
         |store, d, admission, intent| {
             store.submit_ordered_gated_consumption(
                 id.clone(),

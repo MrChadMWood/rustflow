@@ -36,10 +36,75 @@ struct Recipe {
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
 pub const LOCAL_ORDERS_INBOX: &str = "local-postgres-stock-orders-inbox-v1";
+pub const LOCAL_ORDERS_MERGE: &str = "local-postgres-stock-orders-merge-v1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocalOrdersKind {
+    Inbox,
+    Merge,
+}
+
+impl LocalOrdersKind {
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            LOCAL_ORDERS_INBOX => Some(Self::Inbox),
+            LOCAL_ORDERS_MERGE => Some(Self::Merge),
+            _ => None,
+        }
+    }
+
+    fn check_writes(self, writes: &WriteSet) -> Result<(), Error> {
+        let id = match self {
+            Self::Inbox => LOCAL_ORDERS_INBOX,
+            Self::Merge => LOCAL_ORDERS_MERGE,
+        };
+        use flow_model::protected_admission::WriteScope;
+        validate(
+            matches!(writes.scopes(), [WriteScope::Resource(resource)] if resource.as_str() == id),
+        )
+    }
+}
+
+/// Only a closed set of paired stock identities may select local CAS history.
+/// Neither a reserved target nor a reserved consumer/run is a fallback.
+pub(super) fn local_orders_kind(
+    target: &str,
+    consumer: &str,
+    run: Option<&str>,
+) -> Result<Option<LocalOrdersKind>, Error> {
+    let kind = LocalOrdersKind::from_id(target);
+    validate(
+        kind == LocalOrdersKind::from_id(consumer)
+            && run.is_none_or(|run| kind == LocalOrdersKind::from_id(run)),
+    )?;
+    Ok(kind)
+}
 
 pub(super) fn local_orders_source(namespace: &str, source: &str) -> bool {
     flow_model::identity::is_event_id("workspace", namespace)
         && source == flow_model::native_task::STOCK_ORDERS_STREAM
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn stock_routes_require_matching_consumer_target_and_invocation_kind() {
+        for target in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "warehouse"] {
+            for consumer in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "warehouse"] {
+                for run in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "orders-job"] {
+                    let expected = target == consumer
+                        && (target == run || target == "warehouse" && run == "orders-job");
+                    assert_eq!(
+                        local_orders_kind(target, consumer, Some(run)).is_ok(),
+                        expected,
+                        "{target}, {consumer}, {run}",
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl Recipe {
@@ -107,7 +172,9 @@ pub(super) fn refuse_transfer(
     tx: &mut impl TransactionSql,
     intent: &ProtectedConsumptionIntent,
 ) -> Result<(), Error> {
-    if binding(tx, intent.scope())?.is_some() {
+    if local_orders_kind(intent.scope().target(), intent.scope().consumer(), None)?.is_some()
+        || binding(tx, intent.scope())?.is_some()
+    {
         return Err(Rejection::Conflict.into());
     }
     Ok(())
@@ -123,12 +190,14 @@ impl PostgresTasks {
         policy: &str,
         initial: InitialBoundary<'_>,
     ) -> Result<(), Error> {
+        let local = local_orders_kind(scope.target(), scope.consumer(), None)?.is_some();
         validate(
             valid_key(source)
                 && valid_digest(policy)
                 && valid_key(initial.commit)
                 && (1..=MAX_ORIGIN_CUT).contains(&initial.revision)
-                && scope.is_in_namespace(&authority.namespace),
+                && scope.is_in_namespace(&authority.namespace)
+                && (!local || local_orders_source(&authority.namespace, source)),
         )?;
         if &self.deployment != authority {
             return Err(Rejection::Stale.into());
@@ -161,7 +230,7 @@ impl PostgresTasks {
             initial.revision,
             0,
             1,
-            scope.target() == LOCAL_ORDERS_INBOX,
+            local,
         )?;
         if !matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
             && first.commit == initial.commit && first.materializations.len() == 1)
@@ -212,11 +281,15 @@ impl PostgresTasks {
         }
         let recipe = Recipe::new(exact, &boundary)?;
         let raw = recipe.encode()?;
+        let kind = local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?;
+        validate(kind == local_orders_kind(request.target, request.consumer, Some(&id.run))?)?;
+        if let Some(kind) = kind {
+            kind.check_writes(writes)?;
+        }
         validate(
             raw.len() <= ExactCaptureRequest::MAX_BYTES
                 && writes.namespace().as_str() == self.deployment.namespace
                 && !writes.scopes().is_empty()
-                && (id.run == LOCAL_ORDERS_INBOX) == (scope.target() == LOCAL_ORDERS_INBOX)
                 && id.run != preview_materialization::RUN
                 && !id
                     .run
@@ -231,7 +304,7 @@ impl PostgresTasks {
                 request.cut,
                 request.after,
                 request.limit,
-                scope.target() == LOCAL_ORDERS_INBOX,
+                kind.is_some(),
             )?;
             let selection = CaptureSelection::from_page(&self.deployment.namespace, &request, page)
                 .map_err(Error::Selection)?;
@@ -328,7 +401,14 @@ impl PostgresTasks {
         client: &mut Client,
         pins: &OrderedConsumptionPins<'_>,
     ) -> Result<Option<OrderedConsumptionStatus>, Error> {
-        validate(pins.scope.target() != LOCAL_ORDERS_INBOX)?;
+        validate(
+            local_orders_kind(
+                pins.scope.target(),
+                pins.scope.consumer(),
+                Some(&pins.id.run),
+            )?
+            .is_none(),
+        )?;
         Self::resolve_ordered_status(client, pins)
     }
 
@@ -338,7 +418,14 @@ impl PostgresTasks {
         client: &mut Client,
         pins: &OrderedConsumptionPins<'_>,
     ) -> Result<Option<OrderedConsumptionStatus>, Error> {
-        validate(pins.scope.target() == LOCAL_ORDERS_INBOX && pins.id.run == LOCAL_ORDERS_INBOX)?;
+        validate(
+            local_orders_kind(
+                pins.scope.target(),
+                pins.scope.consumer(),
+                Some(&pins.id.run),
+            )?
+            .is_some(),
+        )?;
         Self::resolve_ordered_status(client, pins)
     }
 
@@ -409,6 +496,11 @@ impl PostgresTasks {
         let Some([input]) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
         };
+        let kind = local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?;
+        validate(kind == local_orders_kind(request.target, request.consumer, Some(&id.run))?)?;
+        if let Some(kind) = kind {
+            kind.check_writes(writes)?;
+        }
         validate(
             id.is_valid()
                 && valid_digest(definition)
@@ -451,7 +543,7 @@ impl PostgresTasks {
             request.cut,
             request.after,
             request.limit,
-            scope.target() == LOCAL_ORDERS_INBOX,
+            kind.is_some(),
         )?;
         let selection = CaptureSelection::from_page(&deployment.namespace, &request, page)
             .map_err(Error::Selection)?;
@@ -494,6 +586,13 @@ impl PostgresTasks {
         admission: &ProtectedAdmission,
         intent: &ProtectedConsumptionIntent,
     ) -> Result<Option<Fence>, Error> {
+        if let Some(kind) = local_orders_kind(
+            intent.scope().target(),
+            intent.scope().consumer(),
+            Some(&id.run),
+        )? {
+            kind.check_writes(admission.writes())?;
+        }
         self.claim_inner(
             id,
             worker,
@@ -517,11 +616,16 @@ impl PostgresTasks {
     ) -> Result<bool, Error> {
         let recipe = read_recipe(tx, id)?;
         let Some(intent) = intent else {
-            return Ok(recipe.is_none() && !ordered);
+            return Ok(recipe.is_none() && !ordered && LocalOrdersKind::from_id(&id.run).is_none());
         };
+        let kind = local_orders_kind(
+            intent.scope().target(),
+            intent.scope().consumer(),
+            Some(&id.run),
+        )?;
         let active = binding(tx, intent.scope())?;
         let Some((scope, raw)) = recipe else {
-            return Ok(active.is_none() && !ordered);
+            return Ok(kind.is_none() && active.is_none() && !ordered);
         };
         let active = active.ok_or(Error::Invariant)?;
         if !ordered {
@@ -537,6 +641,8 @@ impl PostgresTasks {
         }
         let exact =
             ExactCaptureRequest::parse_retained(&recipe.exact).map_err(|_| Error::Invariant)?;
+        let request = exact.as_request();
+        validate(kind == local_orders_kind(request.target, request.consumer, Some(&id.run))?)?;
         Self::check_order(tx, namespace, &active, intent, &exact, &recipe)
     }
 

@@ -92,13 +92,15 @@ fn normalized_lookup_and_replay_require_both_exact_reader_pins() {
     ];
     for (index, pins) in substitutions.into_iter().enumerate() {
         let path = scratch.path().join(format!("crossed-{index}.sqlite"));
-        let mut writer = Inbox::initialize_orders(&path, &scope, &writes).unwrap();
+        let mut writer =
+            Inbox::initialize_orders(&path, &scope, &writes, orders::Target::Audit).unwrap();
         let crossed = orders::Batch {
             pins,
             rows: original.rows.clone(),
         };
         let receipt = writer.apply_orders(&intent, &writes, &crossed).unwrap();
-        let reader = Inbox::open_orders(&path, &scope, &writes, false).unwrap();
+        let reader =
+            Inbox::open_orders(&path, &scope, &writes, orders::Target::Audit, false).unwrap();
         // The destination's whole receipt and effect are self-consistent.
         assert_eq!(
             reader.lookup_orders(&intent, &crossed.pins),
@@ -114,6 +116,131 @@ fn normalized_lookup_and_replay_require_both_exact_reader_pins() {
         );
         assert_eq!(reader.effect_count(), Ok(1));
     }
+}
+
+#[test]
+fn merge_receipt_reopens_original_zero_after_business_row_changes() {
+    let scratch = Scratch::new("destination-merge-noop");
+    let path = scratch.path().join("merge.sqlite");
+    let scope = scope("first").digest();
+    let writes = writes();
+    let mut writer =
+        Inbox::initialize_orders(&path, &scope, &writes, orders::Target::Merge).unwrap();
+    assert!(matches!(
+        Inbox::open_orders(&path, &scope, &writes, orders::Target::Audit, false),
+        Err(InboxError::Format)
+    ));
+    let batch = |sequence, units| orders::Batch {
+        pins: orders::ReaderPins {
+            source_schema: blob_digest(b"orders-v2"),
+            reader: blob_digest(b"reader-v2"),
+        },
+        rows: vec![orders::Order {
+            sequence,
+            order: "A-17".into(),
+            units,
+            currency: None,
+        }],
+    };
+    let first = intent("first", "cut-1", &[1]);
+    let noop = intent("noop", "cut-2", &[2]);
+    let changed = intent("changed", "cut-3", &[3]);
+    assert_eq!(
+        writer
+            .apply_orders(&first, &writes, &batch(1, 2))
+            .unwrap()
+            .changed_rows(),
+        1
+    );
+    let equal = batch(2, 2);
+    let receipt = writer.apply_orders(&noop, &writes, &equal).unwrap();
+    assert_eq!(receipt.changed_rows(), 0);
+    assert_eq!(
+        writer
+            .apply_orders(&changed, &writes, &batch(3, 3))
+            .unwrap()
+            .changed_rows(),
+        1
+    );
+    let reader = Inbox::open_orders(&path, &scope, &writes, orders::Target::Merge, false).unwrap();
+    assert_eq!(
+        reader.lookup_orders(&noop, &equal.pins).unwrap(),
+        Some(receipt.clone())
+    );
+    let changes = writer.conn.total_changes();
+    assert_eq!(
+        writer.apply_orders(&noop, &writes, &equal).unwrap(),
+        receipt
+    );
+    assert_eq!(writer.conn.total_changes(), changes);
+    writer
+        .conn
+        .execute(
+            "UPDATE inbox_order_merge SET changed_rows = 1 WHERE operation = 'noop'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        reader.lookup_orders(&noop, &equal.pins),
+        Err(InboxError::InconsistentTerminal)
+    );
+    assert_eq!(reader.effect_count(), Ok(3));
+}
+
+#[test]
+fn merge_refuses_persistent_trigger_on_the_last_receipt_write() {
+    let scratch = Scratch::new("destination-merge-late-trigger");
+    let path = scratch.path().join("merge.sqlite");
+    let scope = scope("first").digest();
+    let writes = writes();
+    let mut writer =
+        Inbox::initialize_orders(&path, &scope, &writes, orders::Target::Merge).unwrap();
+    let batch = |sequence| orders::Batch {
+        pins: orders::ReaderPins {
+            source_schema: blob_digest(b"orders-v2"),
+            reader: blob_digest(b"reader-v2"),
+        },
+        rows: vec![orders::Order {
+            sequence,
+            order: "A-17".into(),
+            units: 2,
+            currency: None,
+        }],
+    };
+    let first = intent("first", "cut-1", &[1]);
+    let noop = intent("noop", "cut-2", &[2]);
+    let original = writer.apply_orders(&first, &writes, &batch(1)).unwrap();
+    let body = |conn: &Connection| -> Vec<u8> {
+        conn.query_row("SELECT body FROM orders WHERE id = 1", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = body(&writer.conn);
+    // Install the trigger after the writer opened. The insert it intercepts
+    // happens after business-row observation and construction of the receipt.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE unrelated (value INTEGER);
+             CREATE TRIGGER late_receipt_effect AFTER INSERT ON inbox_delivery BEGIN
+                 UPDATE orders SET body = CAST('unobserved' AS BLOB) WHERE id = 1;
+                 INSERT INTO unrelated VALUES (1);
+             END;",
+        )
+        .unwrap();
+    let next = batch(2);
+    assert_eq!(
+        writer.apply_orders(&noop, &writes, &next),
+        Err(InboxError::BindingMismatch)
+    );
+    assert_eq!(body(&writer.conn), before);
+    let unrelated: i64 = writer
+        .conn
+        .query_row("SELECT count(*) FROM unrelated", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(unrelated, 0);
+    assert_eq!(writer.effect_count(), Ok(1));
+    assert_eq!(writer.lookup_orders(&noop, &next.pins), Ok(None));
+    assert_eq!(writer.lookup_orders(&first, &next.pins), Ok(Some(original)));
 }
 
 #[test]

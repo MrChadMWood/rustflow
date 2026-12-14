@@ -1,0 +1,298 @@
+"""Prove a distinct stock capture is confirmed without a business data change."""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+from incremental_capture import canonical, digest
+from local_preview import ROOT, require
+from ordinary_capture_declaration import COLUMNS, ROW, STREAM, private_file
+from ordinary_postgres_ordered_inbox import copy_inbox, wait_for
+from postgres_preview import Journey
+
+DATABASE = "orders_merge"
+COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
+
+
+def journey(root, wheel, pg, *, late_trigger=False):
+    pg.install(wheel)
+    pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
+    workspace = root / "capture"
+    destination = root / "merge.sqlite"
+    second_merge = root / "second-merge.sqlite"
+    other = root / "audit.sqlite"
+    env = pg.flow_env(DATABASE)
+
+    def args(operation, *operands):
+        return [pg.flow, "capture", operation, workspace, *operands]
+
+    def run(operation, *operands, code=0):
+        output = pg.command(operation, args(operation, *operands), env=env, code=code)
+        require(code == 0 or not output, "refused operation produced a receipt")
+        return json.loads(output) if code == 0 else None
+
+    def native(statement):
+        return pg.sql(DATABASE, statement).strip()
+
+    initialized = run("init", "--postgres")
+    deployment = {name: initialized[name] for name in ("namespace", "incarnation")}
+
+    def poll(sequence, quantity, *, columns=COLUMNS_V2):
+        coverage = "empty" if quantity is None else "batch"
+        changes = [] if quantity is None else [{**ROW, "seq": sequence, "quantity": quantity}]
+        if changes and columns == COLUMNS_V2:
+            changes[0]["currency"] = None
+        snapshot = canonical({
+            "stream": STREAM, "sealed_through": sequence, "columns": columns, "changes": changes,
+        })
+        path = private_file(root / f"source-{sequence}.json", snapshot)
+        plan = private_file(root / f"plan-{sequence}.json", canonical({
+            "version": 1, "deployment": deployment, "expected_revision": sequence - 1,
+            "after": sequence - 1, "through": sequence, "snapshot_sha256": digest(snapshot),
+            "schema": digest(canonical(["fixture-order-columns-v1", columns])), "coverage": coverage,
+        }))
+        receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", path)
+        require(receipt["status"] == "accepted", "stock capture did not accept")
+        path.unlink()
+        return plan, receipt
+
+    first, first_capture = poll(1, 2, columns=COLUMNS)
+    empty, empty_capture = poll(2, None)
+    same, same_capture = poll(3, 2)
+    changed, changed_capture = poll(4, 3)
+    late = poll(5, 3)[0] if late_trigger else None
+    require(not empty_capture["materializations"]
+            and first_capture["materializations"] != same_capture["materializations"]
+            and first_capture["schema"] != same_capture["schema"],
+            "the no-op did not start with a distinct nonempty capture")
+    source_history = native("""
+        SELECT revision, next_cursor, commit_id, batch_digest
+        FROM flow_native_v1.source_capture ORDER BY revision
+    """)
+    merge = run("ordered-init", "--plan", first, "--destination", destination, "--merge-orders")
+    run("ordered-init", "--plan", first, "--destination", destination, "--merge-orders", code=2)
+    second = run("ordered-init", "--plan", first, "--destination", second_merge, "--merge-orders")
+    audit = run("ordered-init", "--plan", first, "--destination", other, "--normalize-orders")
+
+    def pins(plan, cut, prior=None, *, target=merge):
+        mode = "--normalize-orders" if target == audit else "--merge-orders"
+        reader = "orders-v1" if plan == first else "orders-v2"
+        return ("--plan", plan, "--cut", str(cut), "--target-incarnation", target["target_incarnation"],
+                *(("--prior-plan", prior) if prior else ()), mode, "--reader", reader)
+
+    def merge_snapshot():
+        with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as conn:
+            rows = conn.execute("SELECT id, body FROM orders").fetchall()
+            terminal = conn.execute("SELECT operation, confirmation FROM inbox_terminal").fetchall()
+        return rows, {operation: json.loads(confirmation) for operation, confirmation in terminal}
+
+    def deliver(delivery_pins, path=destination):
+        return run("ordered-deliver", *delivery_pins, "--destination", path)
+
+    first_pins = pins(first, 2)
+    same_pins = pins(same, 3, first)
+    changed_pins = pins(changed, 4, same)
+    run("ordered-deliver", *first_pins, "--destination", other, code=2)
+    run("ordered-deliver", *pins(first, 2, target=audit), "--destination", destination, code=2)
+    require(native("SELECT count(*) FROM flow_native_v1.attempt WHERE task = 'orders-1'") == "0",
+            "a crossed audit/merge destination reserved an attempt")
+    first_result = deliver(first_pins)
+    require(first_result["status"] == "accepted"
+            and first_result["capture_receipt"] == first_capture["receipt"],
+            "initial merge did not retain the exact producer receipt")
+    before, first_terminal = merge_snapshot()
+    require(len(before) == len(first_terminal) == 1
+            and next(iter(first_terminal.values()))["changed_rows"] == 1,
+            "initial merge did not write one business row")
+    require(deliver(pins(first, 2, target=audit), other)["status"] == "accepted",
+            "independent audit consumer could not confirm the same input")
+
+    new_attempt = interrupt_confirmation(pg, env, args("ordered-deliver", *same_pins, "--destination", destination),
+                                         lambda: len(merge_snapshot()[1]) == 2)
+    after, terminal = merge_snapshot()
+    [noop] = [receipt for operation, receipt in terminal.items() if operation not in first_terminal]
+    require(after == before and noop["changed_rows"] == 0
+            and noop["applied"] == same_capture["materializations"],
+            "the distinct capture did not commit a destination-confirmed business no-op")
+    with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as conn:
+        [ddl] = conn.execute("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'orders'").fetchone()
+        [retained] = conn.execute("""
+            SELECT before_body, after_body, target_schema, target_version, changed_rows
+            FROM inbox_order_merge WHERE changed_rows = 0
+        """).fetchall()
+        body = before[0][1]
+        require(retained == (body, body, digest(ddl.encode()), digest(body), 0),
+                "no-op evidence did not retain the observed target schema and unchanged business version")
+    require(native("SELECT count(*) FROM flow_native_v1.consumed_input") == "2",
+            "interrupted no-op advanced PostgreSQL progress")
+
+    def recover():
+        nonlocal held
+        held = run("ordered-recover", *same_pins)
+        return held["status"] == "held"
+
+    held = None
+    wait_for(recover, "interrupted no-op did not preserve its original hold", seconds=15)
+    require(held["fence"]["attempt"] == new_attempt, "the original dispatch fence changed")
+    require(deliver(changed_pins)["status"] == "not_admitted",
+            "a destination receipt alone released the ordered successor")
+    alias_pins = pins(first, 2, target=second)
+    run("ordered-deliver", *alias_pins, "--destination", destination, code=2)
+    require(run("ordered-status", *alias_pins)["status"] == "unissued",
+            "a second target declared delivery into the held target's physical database")
+    require(deliver(pins(same, 3, first, target=audit), other)["status"] == "accepted",
+            "the merged target hold blocked an independent consumer")
+    require(merge_snapshot() == (after, terminal), "another attempt modified the no-op effect")
+
+    offline_cas = (workspace / "cas").rename(root / "offline-cas")
+    selector = ("--attempt", new_attempt, "--hold-generation", str(held["hold_generation"]))
+    damaged = copy_inbox(destination, root / "damaged-count.sqlite",
+                         "UPDATE inbox_order_merge SET changed_rows = 1 WHERE changed_rows = 0")
+    run("ordered-reconcile", *same_pins, *selector, "--destination", damaged, code=2)
+    require(run("ordered-status", *same_pins) == held, "incorrect zero-row readback settled the hold")
+    reconciled = run("ordered-reconcile", *same_pins, *selector, "--destination", destination)
+    require(reconciled["status"] == "accepted"
+            and reconciled["receipt"]["completion"]["fence"] == held["fence"]
+            and reconciled["capture_receipt"] == same_capture["receipt"]
+            and merge_snapshot() == (after, terminal),
+            "reconciliation did not settle the original no-op without repeat")
+    commit = reconciled["receipt"]["completion"]["commit"]
+    expected_commit = digest(
+        f"rustflow/protected-consumption-commit/v1\0{deployment['namespace']}"
+        f"\0{deployment['incarnation']}\0{new_attempt}".encode()
+    )
+    require(commit == expected_commit, "reconciliation replaced the original commit")
+    records = native(f"""
+        SELECT a.captured, a.bundled, a.reconciled, a.consumption
+        FROM flow_native_v1.acceptance a WHERE commit_id = '{commit}'
+    """).split("|", 3)
+    require(records[:3] == ["f", "f", "t"] and json.loads(records[3]) == noop,
+            "native no-op fabricated coverage or changed the destination confirmation")
+    require(native("SELECT count(*) FROM flow_native_v1.consumed_input") == "4",
+            "reconciliation did not advance just the exact held input")
+
+    offline_cas.rename(workspace / "cas")
+    successor = deliver(changed_pins)
+    require(successor["status"] == "accepted" and successor["capture_receipt"] == changed_capture["receipt"],
+            "the original confirmation did not release the successor")
+    successor_rows, successor_terminal = merge_snapshot()
+    require(successor_rows != before and len(successor_terminal) == 3
+            and all(successor_terminal[operation] == receipt for operation, receipt in terminal.items()),
+            "the changed successor did not update business state exactly once")
+    require(run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
+            and merge_snapshot() == (successor_rows, successor_terminal),
+            "original no-op replay depended on the changed current row")
+    if late is not None:
+        # This insert used to run after the business effect had been observed.
+        with closing(sqlite3.connect(destination)) as conn:
+            conn.executescript("""
+                CREATE TABLE unrelated (value INTEGER);
+                CREATE TRIGGER late_receipt_effect AFTER INSERT ON inbox_delivery BEGIN
+                    UPDATE orders SET body = CAST('unobserved' AS BLOB) WHERE id = 1;
+                    INSERT INTO unrelated VALUES (1);
+                END;
+            """)
+        consumed = native("SELECT count(*) FROM flow_native_v1.consumed_input")
+        refusal = deliver(pins(late, 5, changed))
+        require(native("""
+            SELECT count(*) FROM flow_native_v1.attempt
+            WHERE task = 'orders-5' AND epoch = 1 AND dispatch_gate = 'authorized'
+        """) == "1", "the trigger control did not reach the authorized destination write")
+        require(merge_snapshot() == (successor_rows, successor_terminal)
+                and native("SELECT count(*) FROM flow_native_v1.consumed_input") == consumed,
+                f"the late trigger mutated the target or advanced consumption (status: {refusal['status']})")
+        require(refusal["status"] == "unconfirmed" and "receipt" not in refusal,
+                "the late trigger produced a receipt")
+        with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as conn:
+            require(conn.execute("SELECT count(*) FROM unrelated").fetchone() == (0,),
+                    "the late trigger wrote to the unrelated table")
+    require(native("""
+        SELECT revision, next_cursor, commit_id, batch_digest
+        FROM flow_native_v1.source_capture ORDER BY revision
+    """) == source_history, "delivery changed the original source checkpoint or history")
+    (workspace / "cas").rename(offline_cas)
+    destination.rename(root / "offline-merge.sqlite")
+    pg.sql("postgres", f"ALTER DATABASE {DATABASE} SET default_transaction_read_only = on")
+    require(run("ordered-status", *same_pins) == reconciled
+            and run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
+            and run("ordinary-receipt", "--postgres", "--plan", same) == same_capture,
+            "exact replay did not recover the original no-op with all operands offline")
+
+
+def interrupt_confirmation(pg, env, command, committed):
+    def native(sql):
+        return pg.sql(DATABASE, sql).strip()
+
+    psql = [*pg.docker, "exec", pg.name, "psql", "-h", "/run/rustflow", "-U", "postgres",
+            "-d", DATABASE, "-XAt", "-v", "ON_ERROR_STOP=1", "-c"]
+    lock = subprocess.Popen(
+        [*psql, "BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE; SELECT pg_sleep(15)"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    delivery = None
+    try:
+        wait_for(
+            lambda: native("""
+                SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'flow_native_v1.acceptance'::regclass
+                               AND mode = 'ShareLock' AND granted)
+            """) == "t", "acceptance blockade did not start",
+        )
+        delivery = subprocess.Popen(command, env=env, cwd=pg.root, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        wait_for(committed, "destination did not commit an original no-op receipt")
+        attempt = native("""
+            SELECT id FROM flow_native_v1.attempt
+            WHERE task = 'orders-3' AND epoch = 1 AND dispatch_gate = 'authorized'
+        """)
+        require(attempt and delivery.poll() is None, "no original authorized attempt to interrupt")
+        os.killpg(delivery.pid, signal.SIGKILL)
+        stdout, _ = delivery.communicate(timeout=5)
+        require(not stdout, "interrupted command returned a native receipt")
+        return attempt
+    finally:
+        if delivery is not None and delivery.poll() is None:
+            os.killpg(delivery.pid, signal.SIGKILL)
+            delivery.communicate(timeout=5)
+        native("""
+            SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+              AND query LIKE 'BEGIN; LOCK TABLE flow_native_v1.acceptance IN SHARE MODE;%'
+        """)
+        lock.communicate(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument("--late-receipt-trigger", action="store_true",
+                        help="also refuse a persistent trigger on the final receipt-side insert")
+    options = parser.parse_args()
+    wheel = options.wheel.resolve()
+    if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
+        parser.error("provide an existing wheel outside this checkout")
+    try:
+        with tempfile.TemporaryDirectory(prefix="rf-pg-orders-merge-") as temp:
+            root = Path(temp).resolve()
+            docker = shutil.which("docker")
+            require(docker, "Docker with a cached PostgreSQL image is required")
+            pg = Journey(root, docker)
+            with pg.server(options.image):
+                journey(root, wheel, pg, late_trigger=options.late_receipt_trigger)
+    except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+        print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
+        return 1
+    variant = " with late receipt-trigger refusal" if options.late_receipt_trigger else ""
+    print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
