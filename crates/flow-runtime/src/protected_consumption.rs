@@ -383,16 +383,9 @@ fn apply_admitted<S: ProtectedConsumptionCommands>(
         applied: confirmation.applied(),
         changed_rows: confirmation.changed_rows(),
     };
-    let commit = blob_digest(
-        format!(
-            "rustflow/protected-consumption-commit/v1\0{}\0{}\0{}",
-            fence.deployment.namespace, fence.deployment.incarnation, fence.attempt
-        )
-        .as_bytes(),
-    );
     let completion = Completion {
+        commit: protected_consumption_commit(&fence),
         fence,
-        commit,
         status: OutcomeStatus::Succeeded,
         outcome: confirmation.outcome_digest(),
     };
@@ -412,4 +405,16 @@ fn apply_admitted<S: ProtectedConsumptionCommands>(
             },
         };
     Ok(DispatchResult::Accepted(Box::new(receipt)))
+}
+
+/// The one completion key for an original admitted destination operation,
+/// whether confirmed on dispatch or by a later verified reconciliation.
+pub fn protected_consumption_commit(fence: &Fence) -> String {
+    blob_digest(
+        format!(
+            "rustflow/protected-consumption-commit/v1\0{}\0{}\0{}",
+            fence.deployment.namespace, fence.deployment.incarnation, fence.attempt
+        )
+        .as_bytes(),
+    )
 }

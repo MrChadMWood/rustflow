@@ -564,6 +564,27 @@ uses the same pins and retains the original attempt as a hold once its
 lease expires. It has no authority to apply again or settle destination
 finality.
 
+If the inbox still has the original terminal delivery, a trusted local
+operator can reconcile that exact hold. Supply the `fence.attempt` and
+`hold_generation` reported by `ordered-status` or `ordered-recover`:
+
+```sh
+flow capture ordered-reconcile ./orders-capture --plan next.json --cut 3 \
+  --prior-plan first.json --target-incarnation "$target_incarnation" \
+  --attempt "$attempt" --hold-generation "$hold_generation" \
+  --destination ./destination/orders.sqlite
+```
+
+The operator opens the inbox read-only and verifies the original operation,
+scope, receipt, and exact materialization delivery rows. PostgreSQL then
+rechecks the current deployment and the original authorized hold. Positive
+verification records the same original fence and completion key, audits the
+local operator, and makes that exact confirmation available to successors.
+Missing or mismatched evidence leaves the hold in place. A stale deployment
+or inactive copy cannot reconcile. Exact replay returns the recorded receipt
+without opening the inbox. Reconciliation does not read the landing bytes,
+apply the operation again, or attest that a process physically stopped.
+
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox
 effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python

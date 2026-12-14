@@ -20,6 +20,9 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 const LEASE_MS: u32 = 10_000;
 
+#[path = "reconcile.rs"]
+mod reconcile;
+
 struct Landing {
     receipt: Receipt,
     materialization: String,
@@ -125,6 +128,7 @@ pub(super) fn execute(
     };
     let path = match (operation, operands) {
         ("ordered-status" | "ordered-recover", []) => None,
+        ("ordered-reconcile", [_, _, _]) => None,
         ("ordered-deliver", [path]) => Some(Path::new(path)),
         _ => return Err(Error::Usage),
     };
@@ -201,6 +205,20 @@ pub(super) fn execute(
         first,
         &writes,
     )?;
+    if let ("ordered-reconcile", [path, attempt, generation]) = (operation, operands) {
+        if !submitted {
+            return Err(Error::InboxUnconfirmed);
+        }
+        let selector = reconcile::Selector::new(path, attempt, generation, uid)?;
+        let settled = status()?.ok_or(Error::InboxUnconfirmed)?;
+        return report(
+            &landing.receipt,
+            Some(reconcile::original(
+                &reader, endpoint, &id, &scope, &selector, settled,
+            )?),
+            "unconfirmed",
+        );
+    }
     if submitted && let Some(settled) = status()? {
         return report(&landing.receipt, Some(settled), "unconfirmed");
     }
@@ -274,9 +292,10 @@ fn report(
             report["status"] = json!("accepted");
             report["receipt"] = json!(receipt);
         }
-        Some(OrderedConsumptionStatus::Held { fence, .. }) => {
+        Some(OrderedConsumptionStatus::Held { fence, hold }) => {
             report["status"] = json!("held");
             report["fence"] = json!(fence);
+            report["hold_generation"] = json!(hold.summary.generation);
         }
         None => (),
     }

@@ -30,7 +30,7 @@ def wait_for(probe, message, *, seconds=5):
     require(False, message)
 
 
-def journey(root, wheel, pg):
+def journey(root, wheel, pg, *, reconcile=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -42,8 +42,8 @@ def journey(root, wheel, pg):
     def args(operation, *operands):
         return [pg.flow, "capture", operation, workspace, *operands]
 
-    def run(operation, *operands, code=0):
-        output = pg.command(operation, args(operation, *operands), env=env, code=code)
+    def run(operation, *operands, code=0, database=DATABASE):
+        output = pg.command(operation, args(operation, *operands), env=pg.flow_env(database), code=code)
         require(code == 0 or not output, "refused operation reported accepted output")
         return json.loads(output) if code == 0 else None
 
@@ -174,6 +174,12 @@ def journey(root, wheel, pg):
     require(waiting["status"] == "not_admitted" and delivered() == rows
             and native("SELECT epoch FROM flow_native_v1.invocation WHERE task = 'orders-4'") == "0",
             "a held predecessor's destination effect authorized its successor")
+    if reconcile:
+        reconcile_original(
+            root, pg, run, workspace, destination, decoy, third, third_pins,
+            pins(fourth, 4, prior=third), recovered, original_third, delivered,
+        )
+        return
     (workspace / "cas").rename(root / "offline-cas")
     offline_destination = destination_dir.rename(root / "offline-destination")
     pg.sql("postgres", f"ALTER DATABASE {DATABASE} SET default_transaction_read_only = on")
@@ -187,10 +193,103 @@ def journey(root, wheel, pg):
     require(delivered() == rows, "readback repeated the destination effect")
 
 
+def reconcile_original(
+    root, pg, run, workspace, destination, decoy, plan, pins, successor,
+    held, capture, delivered,
+):
+    fence = held["fence"]
+    attempt, generation = fence["attempt"], held["hold_generation"]
+    selector = ("--attempt", attempt, "--hold-generation", str(generation))
+    effects = delivered()
+    cas = (workspace / "cas").rename(root / "offline-cas")
+
+    def reconcile(path, *, delivery_pins=pins, hold_pins=selector, code=0, database=DATABASE):
+        return run("ordered-reconcile", *delivery_pins, *hold_pins, "--destination", path,
+                   code=code, database=database)
+
+    reconcile(destination, hold_pins=("--attempt", "wrong-attempt", "--hold-generation", str(generation)), code=2)
+    reconcile(destination, hold_pins=("--attempt", attempt, "--hold-generation", str(generation + 1)), code=2)
+    stale = json.loads(plan.read_bytes())
+    stale["deployment"]["incarnation"] = "stale-owner"
+    stale_plan = private_file(root / "stale-plan.json", canonical(stale))
+    reconcile(destination, delivery_pins=(pins[0], stale_plan, *pins[2:]), code=2)
+    passive = "passive_ordered"
+    pg.sql("postgres", f"CREATE DATABASE {passive} TEMPLATE {DATABASE}")
+    pg.sql(passive, "UPDATE flow_native_v1.deployment SET active = false")
+    reconcile(destination, code=2, database=passive)
+    require(pg.sql(passive, "SELECT count(*) FROM flow_native_v1.consumption_reconciliation").strip() == "0",
+            "a passive copy accepted an operator decision")
+
+    reconcile(decoy, code=2)
+    missing = root / "missing.sqlite"
+    reconcile(missing, code=2)
+    require(not missing.exists(), "readback created a missing destination")
+    [input_id] = capture["materializations"]
+    operations = (
+        ("absent", "DELETE FROM inbox_delivery WHERE materialization = ?", (input_id,)),
+        ("wrong-version", "UPDATE inbox_delivery SET materialization = ? WHERE materialization = ?",
+         ("materialization:sha256:" + "0" * 64, input_id)),
+        ("damaged", "UPDATE inbox_terminal SET confirmation = 'damaged'", ()),
+    )
+    for name, statement, parameters in operations:
+        path = root / f"{name}.sqlite"
+        with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as original:
+            with closing(sqlite3.connect(path)) as copy:
+                original.backup(copy)
+                if name == "absent":
+                    [operation] = copy.execute(
+                        "SELECT operation FROM inbox_delivery WHERE materialization = ?", (input_id,),
+                    ).fetchone()
+                    copy.execute(statement, parameters)
+                    copy.execute("DELETE FROM inbox_terminal WHERE operation = ?", (operation,))
+                else:
+                    copy.execute(statement, parameters)
+                copy.commit()
+        path.chmod(0o600)
+        reconcile(path, code=2)
+        require(run("ordered-status", *pins) == held,
+                f"{name} readback changed the original hold")
+    require(delivered() == effects and run("ordered-status", *pins) == held, "refused evidence changed the original delivery")
+    require(pg.sql(DATABASE, "SELECT count(*) FROM flow_native_v1.consumption_reconciliation").strip() == "0",
+            "refused evidence created an audit")
+
+    result = reconcile(destination)
+    require(result["status"] == "accepted" and result["capture_receipt"] == capture["receipt"]
+            and result["receipt"]["completion"]["fence"] == fence,
+            "reconciliation replaced the original capture or delivery fence")
+    expected_commit = digest(
+        f"rustflow/protected-consumption-commit/v1\0{fence['deployment']['namespace']}"
+        f"\0{fence['deployment']['incarnation']}\0{attempt}".encode()
+    )
+    require(result["receipt"]["completion"]["commit"] == expected_commit
+            and delivered() == effects and run("ordered-status", *pins) == result,
+            "reconciliation changed the original operation key or repeated the effect")
+    audit = pg.sql(DATABASE, """
+        SELECT a.attempt, x.hold_generation, x.prior_state
+        FROM flow_native_v1.consumption_reconciliation x
+        JOIN flow_native_v1.acceptance a USING (commit_id)
+    """).strip()
+    require(audit == f"{attempt}|{generation}|held", "reconciliation did not audit the original hold")
+    require(pg.sql(DATABASE, "SELECT count(*) FROM flow_native_v1.attempt WHERE task = 'orders-3'").strip() == "1",
+            "reconciliation admitted another attempt for the held delivery")
+
+    cas.rename(workspace / "cas")
+    resumed = run("ordered-deliver", *successor, "--destination", destination)
+    require(resumed["status"] == "accepted" and len(delivered()) == len(effects) + 1,
+            "the exact confirmation did not release the dependent successor")
+    (workspace / "cas").rename(cas)
+    destination.parent.rename(root / "offline-destination")
+    pg.sql("postgres", f"ALTER DATABASE {DATABASE} SET default_transaction_read_only = on")
+    require(run("ordered-status", *pins) == result and reconcile(destination) == result,
+            "source-free reconciliation replay required another effect or changed the receipt")
+    reconcile(destination, hold_pins=("--attempt", attempt, "--hold-generation", str(generation + 1)), code=2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument("--reconcile", action="store_true", help="verify original-operation reconciliation")
     options = parser.parse_args()
     wheel = options.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -202,11 +301,12 @@ def main():
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
             with pg.server(options.image):
-                journey(root, wheel, pg)
+                journey(root, wheel, pg, reconcile=options.reconcile)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL inbox: {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed ordered PostgreSQL inbox: {wheel}")
+    operation = "reconciliation" if options.reconcile else "delivery"
+    print(f"PASS installed ordered PostgreSQL inbox {operation}: {wheel}")
     return 0
 
 
