@@ -2,6 +2,10 @@
 # Run from the repository root with cached PostgreSQL, Cargo and browser inputs.
 set -euo pipefail
 umask 077
+if [[ $# -ne 0 && ( $# -ne 1 || $1 != --archive-only ) ]]; then
+    echo "usage: $0 [--archive-only]" >&2
+    exit 2
+fi
 uid=$(id -u)
 gid=$(id -g)
 test "$uid" != 0
@@ -68,17 +72,19 @@ EOF
 export CATALOG_PG_SOCKET="$work/s" CATALOG_PG_CAS="$work/cas"
 export CATALOG_PG_PROFILE="$work/owner.json" CATALOG_PG_FLOW="$INSTALLED_FLOW"
 export CATALOG_PG_OUTPUT="$work/http/catalog"
-cargo test --offline --locked -j1 -p flow-cli --bin flow \
-    commands::catalog::postgres_fixture::postgres_static_generation \
-    -- --ignored --exact --nocapture | tee "$work/fixture.log"
-CATALOG_PG_OUTPUT="$work/holds-http/catalog" \
+if [[ $# -eq 0 ]]; then
     cargo test --offline --locked -j1 -p flow-cli --bin flow \
-    commands::catalog::postgres_fixture::postgres_static_invocation_generations \
-    -- --ignored --exact --nocapture | tee "$work/fixture-holds.log"
-CATALOG_PG_OUTPUT="$work/inputs-http/catalog" \
-    cargo test --offline --locked -j1 -p flow-cli --bin flow \
-    commands::catalog::postgres_fixture::supplied_inputs::postgres_static_supplied_input_generations \
-    -- --ignored --exact --nocapture | tee "$work/fixture-inputs.log"
+        commands::catalog::postgres_fixture::postgres_static_generation \
+        -- --ignored --exact --nocapture | tee "$work/fixture.log"
+    CATALOG_PG_OUTPUT="$work/holds-http/catalog" \
+        cargo test --offline --locked -j1 -p flow-cli --bin flow \
+        commands::catalog::postgres_fixture::postgres_static_invocation_generations \
+        -- --ignored --exact --nocapture | tee "$work/fixture-holds.log"
+    CATALOG_PG_OUTPUT="$work/inputs-http/catalog" \
+        cargo test --offline --locked -j1 -p flow-cli --bin flow \
+        commands::catalog::postgres_fixture::supplied_inputs::postgres_static_supplied_input_generations \
+        -- --ignored --exact --nocapture | tee "$work/fixture-inputs.log"
+fi
 CATALOG_PG_OUTPUT="$work/archive-http/catalog" \
     cargo test --offline --locked -j1 -p flow-cli --bin flow \
     commands::catalog::postgres_fixture::acknowledged_archive::postgres_static_acknowledged_archive \
@@ -93,15 +99,17 @@ echo "PostgreSQL stopped and removed; CAS disconnected before Chromium"
 test ! -e "$work/catalog_static_inputs-cas" && test ! -e "$work/catalog_static_inputs_next-cas"
 test ! -e "$work/enrolled-archive"
 mkdir -m700 "$work/detached" "$work/detached-holds" "$work/detached-inputs" "$work/detached-archive"
-cp -a "$work/http/catalog" "$work/detached/catalog"
-cp -a "$work/holds-http/catalog" "$work/detached-holds/catalog"
-cp -a "$work/inputs-http/catalog" "$work/detached-inputs/catalog"
 cp -a "$work/archive-http/catalog" "$work/detached-archive/catalog"
-"${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
-    "$work/detached" "$work/fixture.log"
-"${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
-    "$work/detached-holds" "$work/fixture-holds.log" --invocations
-"${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/dependent_materialization_browser_test.py \
-    --postgres "$work/detached-inputs" "$work/fixture-inputs.log"
+if [[ $# -eq 0 ]]; then
+    cp -a "$work/http/catalog" "$work/detached/catalog"
+    cp -a "$work/holds-http/catalog" "$work/detached-holds/catalog"
+    cp -a "$work/inputs-http/catalog" "$work/detached-inputs/catalog"
+    "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
+        "$work/detached" "$work/fixture.log"
+    "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
+        "$work/detached-holds" "$work/fixture-holds.log" --invocations
+    "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/dependent_materialization_browser_test.py \
+        --postgres "$work/detached-inputs" "$work/fixture-inputs.log"
+fi
 "${CATALOG_BROWSER_PYTHON:-python3}" -B web/catalog/postgres_browser_test.py \
     "$work/detached-archive" "$work/fixture-archive.log" --archive

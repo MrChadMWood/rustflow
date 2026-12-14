@@ -185,6 +185,7 @@ def check_archive(host, fixture_log):
     batches = {batch["pin"]["sha256"].removeprefix("sha256:"): batch for batch in expected["batches"]}
     roots = [expected[name] for name in ("original", "previous", "head")]
     sealed = []
+    required = {}
     for root, side in zip(roots, ("older", "previous", "head"), strict=True):
         pin = retention[side]["root"]
         assert pin["path"] == f'generations/{root["generation"]}/root.json'
@@ -192,6 +193,14 @@ def check_archive(host, fixture_log):
         assert len(body) == pin["size"] and "sha256:" + sha256(body).hexdigest() == pin["sha256"]
         assert json.loads(body) == root
         sealed.append(body)
+        for ref in root["archives"]:
+            batch = batches[ref["sha256"]]
+            for kind, original in (("manifest", batch["pin"]), ("parquet", batch["manifest"]["parquet"])):
+                record = required.setdefault(original["path"], dict(kind=kind, pin=original, required_by=[]))
+                assert record["pin"] == original
+                record["required_by"].insert(0, pin)
+    assert retention["required_archive_objects"] == [required[path] for path in sorted(required)]
+    assert retention["removal_authority"] is False
     assert sealed[-1] == head_bytes
 
     def install_pointer(body):

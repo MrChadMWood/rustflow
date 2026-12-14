@@ -1,6 +1,6 @@
 //! Descriptor-pinned archive for the dedicated SQL history operator.
 use super::*;
-use crate::native_history::DurableBatch;
+use crate::native_history::{DurableBatch, PinnedBatchReadError};
 use flow_model::native_history::OutcomeBatch;
 
 const BINDING_FORMAT: &str = "rustflow.pg-local-history/1";
@@ -73,12 +73,24 @@ impl LocalHistoryArchive {
     /// Read the acknowledged objects through the same pinned directory, without
     /// running publication or recovery. Verify the typed rows against SQL too.
     pub fn read_acknowledged_manifest(&self, batch: &OutcomeBatch) -> Result<Vec<u8>> {
-        let pin = batch.manifest.as_ref().ok_or(CommandError::Format)?;
+        self.inspect_acknowledged_manifest(batch)
+            .map_err(|error| io::Error::from(error).into())
+    }
+
+    /// As above, preserving the exact failing archive pin for the retained
+    /// catalog reader's diagnostics.
+    pub fn inspect_acknowledged_manifest(
+        &self,
+        batch: &OutcomeBatch,
+    ) -> std::result::Result<Vec<u8>, PinnedBatchReadError> {
+        use PinnedBatchReadError::Evidence;
+        let invalid = || Evidence(io::ErrorKind::InvalidData.into());
+        let pin = batch.manifest.as_ref().ok_or_else(invalid)?;
         let (bytes, manifest, events) =
-            HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
+            HistoryArchive::from_bound_directory(self.0.dir.try_clone().map_err(Evidence)?)
                 .read_pinned_batch_bytes(pin)?;
         if !manifest.matches(batch) || events != batch.events {
-            return Err(CommandError::Format);
+            return Err(invalid());
         }
         Ok(bytes)
     }

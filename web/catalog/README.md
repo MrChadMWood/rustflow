@@ -1191,10 +1191,15 @@ to reconcile. Use
 [`flow history inspect-retention-postgres`](../../docs/runbooks/local-preview.md#inspect-postgresql-archive-objects-after-a-catalog-switch)
 with the head's profile to check both sets of selected objects and their live
 ACKs in one SQL snapshot. With `--include-older`, the same inspector follows
-one more sealed pin and reports `older` alongside the unchanged pair
-fields. It checks older-only manifest and Parquet objects even when the
-serving head selects a disjoint batch. The browser treats the link as metadata; it does
-not follow the predecessor or use it to infer reader reachability.
+one more sealed pin and reports `older` alongside the pair. The owner-side
+`required_archive_objects` report names each original object and all
+inspected roots that require it, including shared and older-only files.
+It grants no removal authority, and the owner-side report is not served by
+the browser. The browser verifies the generation-local manifest copies.
+
+Run the archive-only installed and stopped-browser fixture with
+`INSTALLED_FLOW=/absolute/path/to/flow CATALOG_BROWSER_PYTHON=/absolute/path/to/python
+bash web/catalog/postgres_operator_fixture.sh --archive-only`.
 
 #### Verify the installed PostgreSQL exports
 
