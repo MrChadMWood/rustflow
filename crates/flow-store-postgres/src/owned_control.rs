@@ -24,15 +24,16 @@ use {
 
 mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
-#[cfg(feature = "unix-control-test")]
+#[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
 mod db_host_registration;
 #[cfg(feature = "unix-control")]
 mod preview;
 #[cfg(feature = "unix-control-test")]
 #[doc(hidden)]
+pub use db_host_registration::register_db_host_once;
+#[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
 pub use db_host_registration::{
-    RegistrationPins, RegistrationSelection, RetainedRegistration, register_db_host_once,
-    register_retained_db_host_once,
+    RegistrationPins, RegistrationSelection, RetainedRegistration, register_retained_db_host_once,
 };
 #[cfg(feature = "unix-control")]
 pub use preview::PreviewSchedule;

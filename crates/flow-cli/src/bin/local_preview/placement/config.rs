@@ -1,0 +1,144 @@
+//! Wire shapes for placement declarations, without policy execution.
+
+use crate::runner::wire::Object;
+use flow_core::worker_policy::{GroupScope, GroupSelector, TaskSelection};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, MapAccess, Visitor},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    marker::PhantomData,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::runner) struct Config {
+    #[serde(default, deserialize_with = "positive_revision")]
+    pub(super) expected_revision: Option<i64>,
+    #[serde(default)]
+    pub(super) retain_offline: bool,
+    #[serde(default, deserialize_with = "object_map")]
+    pub(super) groups: BTreeMap<String, Group>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub(super) group_routes: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub(super) requires: BTreeMap<String, BTreeSet<String>>,
+    #[serde(deserialize_with = "object_map")]
+    pub(super) profiles: BTreeMap<String, Profile>,
+}
+
+fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    struct Unique<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Unique<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an object with unique keys")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut input: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = input.next_entry()? {
+                if result.insert(key, value).is_some() {
+                    return Err(de::Error::custom("duplicate placement key"));
+                }
+            }
+            Ok(result)
+        }
+    }
+    d.deserialize_map(Unique(PhantomData))
+}
+
+fn object_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    Ok(unique_map::<D, Object<T>>(d)?
+        .into_iter()
+        .map(|(key, Object(value))| (key, value))
+        .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Group {
+    #[serde(default)]
+    pub(super) tasks: BTreeSet<String>,
+    #[serde(default)]
+    pub(super) children: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Profile {
+    #[serde(default)]
+    pub(super) capabilities: BTreeSet<String>,
+    #[serde(default = "online")]
+    pub(super) online: bool,
+    #[serde(default, deserialize_with = "allow_selection")]
+    pub(super) allow: Option<TaskSelection>,
+    #[serde(default, deserialize_with = "selection")]
+    pub(super) exclude: TaskSelection,
+}
+
+// Authoring uses explicit lower-case scope names. Project only the shape here;
+// the native policy validates references and expands the accepted selectors.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    #[serde(default)]
+    tasks: BTreeSet<String>,
+    #[serde(default)]
+    groups: Vec<Object<Selector>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selector {
+    name: String,
+    #[serde(with = "Scope")]
+    scope: GroupScope,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "GroupScope", rename_all = "snake_case")]
+enum Scope {
+    Direct,
+    Recursive,
+}
+
+fn selection<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<TaskSelection, D::Error> {
+    let Object(input) = Object::<Selection>::deserialize(d)?;
+    Ok(TaskSelection {
+        tasks: input.tasks,
+        groups: input
+            .groups
+            .into_iter()
+            .map(|Object(Selector { name, scope })| GroupSelector { name, scope })
+            .collect(),
+    })
+}
+
+fn allow_selection<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<TaskSelection>, D::Error> {
+    selection(d).map(Some)
+}
+
+fn online() -> bool {
+    true
+}
+
+fn positive_revision<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    let revision = i64::deserialize(d)?;
+    if revision <= 0 {
+        return Err(serde::de::Error::custom("expected positive revision"));
+    }
+    Ok(Some(revision))
+}

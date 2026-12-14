@@ -413,14 +413,14 @@ cargo install --offline --locked --path crates/flow-cli \
   --root "$DB_OPERATOR_INSTALL"
 ```
 
-The installed executable is separate from the worker wheel. The local
-operator build currently shares the existing operator feature surface:
-retained registration is exported by `flow-store-postgres` under its
-`unix-control-test` feature. Keep this out of stock artifacts. Before approving
-a production operator build, review a retained-only export with the PostgreSQL
-owner and compile the existing prepared-envelope decoder independently of the
-fixture inventory. This does not require a different native registration
-decision.
+The installed executable is separate from the worker wheel. Its
+`operator-db-host-registration` feature selects PostgreSQL
+`retained-registration` and its bounded Unix peer transport. Fresh
+registration and fixture SQL exports stay under `unix-control-test`. The
+registrar compiles the ordinary plan parser, invocation lowering and prepared
+envelope decoder, without the execution runner, publication inventory or
+remote TLS startup. Deploy only the approved executable under the scoped
+DB-host peer principal.
 
 On the DB host, have the service owner confirm the successor, then use
 `tools.db_host_owner.stage_native_retained_registration` with the existing
