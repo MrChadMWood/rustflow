@@ -954,6 +954,59 @@ def check_eligible_fallback(journey, postgres):
                 "resume re-admitted an accepted task")
 
 
+def check_preferred_worker(case):
+    # Exactly one ready task at a time. The preferred slot is not the first
+    # launched member, and the choice does not rely on which worker scans first.
+    case.source.write_text("""\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task
+def extract():
+    with Path("extract.effect").open("ab") as effect:
+        effect.write(b"once\\n")
+    return 42
+
+@task(inputs={"value": "extract"})
+def load(value):
+    assert value == 42
+    with Path("load.effect").open("ab") as effect:
+        effect.write(b"once\\n")
+    return False
+""", encoding="utf-8")
+    case.set_policy({
+        "profiles": {"a_peer": {"capabilities": ["write"]}, "z_preferred": {}},
+        "requires": {"load": ["write"]},
+        "prefer": {"extract": "z_preferred", "load": "z_preferred"},
+    })
+    start = case.cli("run") if case.pg else case.sdk("run")
+    output = case.run("run with eligible and hard-denied preferences", start)
+    report = json.loads(output)
+    require(report.pop("placement_revision") == 1, "incorrect placement revision")
+    check_report(json.dumps(report), {"extract": ("succeeded", 42), "load": ("succeeded", False)})
+    state = "complete" if case.pg else "accepted"
+    attempts = case.attempts()
+    require(
+        [(row[0], *row[3:]) for row in attempts] == [
+            ("extract", "z_preferred", 1, 1, state),
+            ("load", "a_peer", 1, 1, state),
+        ],
+        f"eligible preference or hard-capability fallback did not win: {attempts}",
+    )
+    case.effects(("extract", "load"))
+    case.source.unlink()
+    case.config.unlink()
+    require(json.loads(case.inspect()) == json.loads(output), "stopped report changed")
+    extract = json.loads(discover(case, "extract"))
+    load = json.loads(discover(case, "load"))
+    require(
+        set(extract["compatible_registered_workers"]) == {row[2] for row in attempts}
+        and load["compatible_registered_workers"] == [attempts[1][2]],
+        "preferences changed native compatibility",
+    )
+    print("Eligible idle preference: extract=z_preferred; hard-denied load=a_peer; both epoch 1, revision 1", flush=True)
+
+
 def check_busy_fallback(case):
     # Make the two contested tasks ready only after the primary crosses
     # its body barrier. Initial claim order is intentionally unspecified.
@@ -978,6 +1031,7 @@ def check_busy_fallback(case):
         "routed": {"tasks": ["b_routed"], "children": []},
     }
     config["group_routes"] = {"held": ["primary"], "routed": ["primary", "peer"]}
+    config["prefer"] = {"b_routed": "primary", "c_capped": "peer"}
     case.set_policy(config)
     with case.live(case.cli("run")) as runner:
         wait_for(case.cwd / "a_held.effect", runner)
@@ -1000,6 +1054,7 @@ def check_busy_fallback(case):
         )
         for task, attempt in in_flight.items():
             require(completed[task][:-1] == attempt[:-1], "fallback replaced an original claim")
+    print("Busy preference: b_routed=peer while a_held=primary and c_capped epoch 0; original fences retained", flush=True)
 
 
 def check_offline_retention(case, *, all_offline=False):
@@ -1345,6 +1400,7 @@ def check_cases(journey, postgres):
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
     check_eligible_fallback(journey, postgres)
+    check_preferred_worker(Case(journey, "placement_preferred", postgres))
     check_busy_fallback(Case(journey, "placement_busy_fallback", postgres))
 
 

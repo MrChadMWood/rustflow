@@ -1414,7 +1414,7 @@ def _check_placement(placement, command):
         raise ValueError("placement is supported only with run, resume and explain")
     if not fields(
         placement,
-        {"expected_revision", "groups", "group_routes", "requires", "profiles",
+        {"expected_revision", "groups", "group_routes", "requires", "prefer", "profiles",
          "retain_offline", "domains"},
     ):
         raise ValueError("placement must be an object with only supported fields")
@@ -1449,6 +1449,10 @@ def _check_placement(placement, command):
         lambda value: names(value, _PLACEMENT_FACT_LIMIT),
     ):
         raise ValueError("invalid placement requires")
+    if not mapping(placement.get("prefer", {}), _TASK_LIMIT, _identifier, _native_key):
+        raise ValueError("invalid placement prefer")
+    if placement.get("prefer") and "domains" in placement:
+        raise ValueError("placement prefer cannot be combined with owned domains")
     if "domains" in placement and (
         not placement["domains"] or not mapping(
             placement["domains"], _TASK_LIMIT, _native_key,

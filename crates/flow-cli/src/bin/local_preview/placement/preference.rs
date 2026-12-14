@@ -50,7 +50,11 @@ pub(in crate::runner) struct RankedWorker<'a> {
 impl RankedWorker<'_> {
     // Only invoked after the worker and task have passed the ordinary local
     // eligibility filter. Holding this guard does not imply a native claim.
-    pub(in crate::runner) fn consider(&self, task: &str, index: usize) -> Option<Consideration<'_>> {
+    pub(in crate::runner) fn consider(
+        &self,
+        task: &str,
+        index: usize,
+    ) -> Option<Consideration<'_>> {
         let mut state = self.rank.workers.lock().expect("availability");
         let working = Availability::Working(index);
         if let Some(&preferred) = self.rank.preferred.get(task)
@@ -93,7 +97,10 @@ mod tests {
     #[test]
     fn only_online_eligible_preferences_order_claim_candidates() {
         let eligible = BTreeMap::from([
-            ("a".into(), BTreeSet::from(["shared".into(), "other".into()])),
+            (
+                "a".into(),
+                BTreeSet::from(["shared".into(), "other".into()]),
+            ),
             ("z".into(), BTreeSet::from(["shared".into(), "held".into()])),
         ]);
         let rank = Preference::new(

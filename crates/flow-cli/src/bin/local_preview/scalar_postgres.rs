@@ -116,6 +116,7 @@ pub(super) fn run_owned(
             })
             .collect(),
         BTreeSet::new(),
+        None,
     );
     let mut cohort = postgres_cohort(endpoint, store, &workers, Route::PlacedScalar)?;
     if cohort.workers.is_empty() {
