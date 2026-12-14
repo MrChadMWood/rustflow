@@ -1084,18 +1084,19 @@ class Gate:
                          "--published-capture-recency", recency / "catalog"),
                         log,
                     )
-                    attested = lane / "attested-capture" / "catalog"
-                    attested.parent.mkdir()
-                    self.command(
-                        (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
-                         "--attested-catalog-output", attested),
-                        log,
-                    )
-                    self.command(
-                        (browser, "-B", catalog / "managed_native_browser_test.py",
-                         "--attested-catalog", attested),
-                        log,
-                    )
+                    for mode in ("attested-catalog", "inactive-attested-catalog"):
+                        attested = lane / mode / "catalog"
+                        attested.parent.mkdir()
+                        self.command(
+                            (interpreter, "-B", INSTALLED / "incremental_capture.py", wheel,
+                             f"--{mode}-output", attested),
+                            log,
+                        )
+                        self.command(
+                            (browser, "-B", catalog / "managed_native_browser_test.py",
+                             f"--{mode}", attested),
+                            log,
+                        )
                     env = {"INSTALLED_FLOW": str(flow), "CATALOG_BROWSER_PYTHON": str(browser)}
                     self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
                     self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
