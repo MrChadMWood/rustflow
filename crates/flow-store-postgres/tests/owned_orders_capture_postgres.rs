@@ -128,7 +128,9 @@ fn owned_orders_completion_requires_the_original_source_position_and_route() {
     let scratch = Scratch(path);
     let cas = LocalArtifacts::initialize(&scratch.0, &namespace).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let artifact = cas.install(br#"[{"seq":1}]"#, 4096, deadline).unwrap();
+    let artifact = cas
+        .install(br#"[{"seq":1}]"#.as_slice(), 4096, deadline)
+        .unwrap();
     let slot = stock_capture_landing_slot(STOCK_ORDERS_STREAM);
     let contract = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
     let bundle = ResultBundle::new(
