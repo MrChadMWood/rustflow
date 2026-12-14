@@ -257,6 +257,7 @@ def main(argv=None):
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
+        ("ordered-reconcile", "confirm an authorized held delivery from its original local inbox receipt"),
         ("run-linked", "run an ordinary DAG with an exact accepted capture as input"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
@@ -283,12 +284,15 @@ def main(argv=None):
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
-            if verb in ("ordered-init", "ordered-deliver"):
+            if verb in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
                 operation.add_argument("--destination", metavar="INBOX", required=True)
             if verb != "ordered-init":
                 operation.add_argument("--target-incarnation", required=True)
                 operation.add_argument("--cut", type=int, required=True)
                 operation.add_argument("--prior-plan", metavar="FILE")
+            if verb == "ordered-reconcile":
+                operation.add_argument("--attempt", required=True)
+                operation.add_argument("--hold-generation", type=int, required=True)
         elif verb != "init":
             operation.add_argument("source", metavar="SOURCE", help="stable source name")
         if verb == "record":
@@ -1295,8 +1299,10 @@ def main(argv=None):
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),
                                  os.path.abspath(options.prior_plan) if options.prior_plan else ""))
-                if options.operation in ("ordered-init", "ordered-deliver"):
+                if options.operation in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
                     args.append(os.path.abspath(options.destination))
+                if options.operation == "ordered-reconcile":
+                    args.extend((options.attempt, str(options.hold_generation)))
             elif options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":
