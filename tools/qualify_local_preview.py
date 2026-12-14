@@ -325,6 +325,7 @@ JOURNEYS = (
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
+            journey("ordinary_monthly_window"),
             journey("daily_backfill_campaign", "--restore"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_capture_link"),

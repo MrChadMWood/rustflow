@@ -289,6 +289,10 @@ pub struct Plan {
     pub source: String,
     #[serde(deserialize_with = "task_objects")]
     pub tasks: Vec<Task>,
+    // The ordinary graph digest keeps its existing encoding. A validated
+    // monthly envelope commits to that digest and its window pin separately.
+    #[serde(default, skip_serializing, deserialize_with = "present_monthly_window")]
+    pub monthly_window: Option<super::mapped::ordinary_window::BoundWindow>,
     #[serde(
         default,
         deserialize_with = "present_string",
@@ -319,6 +323,12 @@ pub struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     pub empty_asset: Option<String>,
+}
+
+fn present_monthly_window<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<super::mapped::ordinary_window::BoundWindow>, D::Error> {
+    Object::deserialize(d).map(|Object(window)| Some(window))
 }
 
 fn present_asset_pair<'de, D: Deserializer<'de>>(
@@ -413,6 +423,11 @@ impl Plan {
         let Object(mut plan): Object<Self> =
             serde_json::from_str(std::str::from_utf8(&raw).map_err(|_| Error::Contract)?)
                 .map_err(|_| Error::Contract)?;
+        if plan.monthly_window.is_some()
+            && !matches!(ordinary_execution, Some(OrdinaryExecution::Sqlite))
+        {
+            return Err(Error::Contract);
+        }
         plan.validate_deferral(ordinary_execution)?;
         if plan.has_named() {
             if (ordinary_execution.is_none() && !allow_linked_named)
@@ -717,6 +732,14 @@ impl Plan {
     }
 
     pub fn digest(&self) -> Result<String> {
+        let graph_revision = self.graph_revision()?;
+        Ok(match &self.monthly_window {
+            Some(window) => window.revision(&graph_revision),
+            None => graph_revision,
+        })
+    }
+
+    pub fn graph_revision(&self) -> Result<String> {
         let mut bytes = b"rustflow/local-preview/plan/v1\0".to_vec();
         serde_json::to_writer(&mut bytes, self).map_err(|_| Error::Contract)?;
         Ok(blob_digest(&bytes))

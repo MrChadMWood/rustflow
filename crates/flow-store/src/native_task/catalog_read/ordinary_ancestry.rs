@@ -112,6 +112,84 @@ enum GraphScope<'a> {
 }
 
 impl SqliteTaskStore {
+    /// Reopen the exact same-run ordinary DATA inputs for a stopped window
+    /// explanation. Matching a declaration is not an execution grant.
+    pub fn read_ordinary_window_inputs(
+        &self,
+        incarnation: &str,
+        revision: &str,
+        consumer: &str,
+        expected: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, Option<Completion>>> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)?
+                && self.deployment.namespace == NAMESPACE
+                && self.deployment.incarnation == incarnation
+                && valid_digest(revision)
+                && valid_key(consumer),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        require_active(&tx, &self.deployment)?;
+        require(
+            preview_retry::unconfigured_route(&tx)?
+                && !predecessors::control_graph(&tx)?
+                && !predecessors::deadline_graph(&tx)?
+                && !local_preview::loss_recovery_graph(&tx)?
+                && ordinary_object::read(&tx)?.is_none()
+                && !named_returns::local_graph(&tx)?,
+        )?;
+        let snapshot = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
+        require(snapshot.revision.as_deref() == Some(revision))?;
+        let root = InvocationId {
+            run: RUN.into(),
+            revision: revision.into(),
+            task: consumer.into(),
+        };
+        let root = read_invocation(&tx, &root)?.ok_or(Rejection::Stale)?;
+        require(
+            root.invocation.output_contract == local_preview::output_contract()
+                && root.retry.is_none()
+                && snapshot
+                    .inputs
+                    .as_ref()
+                    .and_then(|edges| edges.get(consumer))
+                    == Some(expected),
+        )?;
+        let mut reports = BTreeMap::new();
+        for (input, producer) in expected {
+            let task = snapshot
+                .tasks
+                .iter()
+                .find(|task| task.name == *producer)
+                .ok_or(CommandError::Format)?;
+            let id = InvocationId {
+                run: RUN.into(),
+                revision: revision.into(),
+                task: producer.clone(),
+            };
+            require(
+                read_invocation(&tx, &id)?
+                    .ok_or(CommandError::Format)?
+                    .retry
+                    .is_none(),
+            )?;
+            let receipt = if let TaskState::Succeeded { bundle, .. } = &task.state {
+                require(bundle.is_inline_ordinary())?;
+                let (completion, _) = accepted(&tx, &self.deployment, &id, None, None)?;
+                require(
+                    completion.fence.invocation == id
+                        && completion.fence.deployment == self.deployment,
+                )?;
+                Some(completion)
+            } else {
+                None
+            };
+            reports.insert(input.clone(), receipt);
+        }
+        tx.commit()?;
+        Ok(reports)
+    }
+
     /// Resolve one exact accepted attempt using the original retained input maps.
     #[doc(hidden)]
     pub fn read_ordinary_ancestry(&self, task: &str, attempt: &str) -> Result<OrdinaryAncestry> {

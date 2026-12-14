@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 #[path = "mapped_operator.rs"]
 pub(crate) mod operator;
+#[path = "ordinary_window.rs"]
+pub(in crate::runner) mod ordinary_window;
 
 const LOADER: &str = include_str!("mapped_loader.py");
 const AUTHORING: &str = include_str!("../../../../../../python/flow_sdk/authoring.py");
