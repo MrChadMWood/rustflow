@@ -523,6 +523,52 @@ or CAS. A held occurrence cannot be replaced by changing its source or
 definition. This route does not enable shared workers, PostgreSQL
 capture-to-DAG links, generic local-CAS capture, or independent-host recovery.
 
+### Deliver a stock landing to the fixed local inbox
+
+The source owner issues and accepts polls as above. A separate trusted
+destination operator provisions a fresh inbox file in a private local
+directory before submitting any consumption, with the original plan for the
+first nonempty capture:
+
+```sh
+flow capture ordered-init ./orders-capture --plan first.json \
+  --destination ./destination/orders.sqlite
+```
+
+Keep the returned `target_incarnation` and the inbox together. The inbox is
+an append-only SQLite destination that applies one exact accepted
+materialization to its transactional delivery table. PostgreSQL owns the
+ordering and consumption progress. A source checkpoint or a standalone
+destination row cannot advance that progress.
+
+```sh
+flow capture ordered-deliver ./orders-capture --plan first.json --cut 2 \
+  --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
+flow capture ordered-deliver ./orders-capture --plan next.json --cut 3 \
+  --prior-plan first.json \
+  --target-incarnation "$target_incarnation" --destination ./destination/orders.sqlite
+```
+
+Here revisions 1 and 3 are nonempty; revision 2 explicitly completed empty.
+The first delivery still finds revision 1 at cut 2. For a successor, supply
+the exact previous nonempty plan; the native gate requires its confirmed
+receipt in the same destination scope before reserving an attempt. A fresh
+dispatch grant permits the inbox write. Only the inbox's verified durable
+confirmation permits PostgreSQL to accept consumption.
+
+Keep the original delivery's plan, cut, scope incarnation, and any
+`--prior-plan`. Use those same pins with `ordered-status` to read its original
+capture receipt and consumption receipt or hold, without the source,
+landing bytes or inbox. After an unacknowledged delivery, `ordered-recover`
+uses the same pins and retains the original attempt as a hold once its
+lease expires. It has no authority to apply again or settle destination
+finality.
+
+The source and destination roles are separate contracts on one host; this
+preview does not provision separate OS identities. The fixed SQLite inbox
+effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python
+adapters, shared object versions, and independent-host operation.
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)

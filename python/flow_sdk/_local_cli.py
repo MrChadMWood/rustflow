@@ -253,6 +253,10 @@ def main(argv=None):
         ("poll", "observe and accept an exact sealed orders snapshot window"),
         ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
         ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
+        ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
+        ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
+        ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
+        ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
         ("run-linked", "run an ordinary DAG with an exact accepted capture as input"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
@@ -277,6 +281,14 @@ def main(argv=None):
             if verb == "ordinary-poll":
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
+        elif verb.startswith("ordered-"):
+            operation.add_argument("--plan", metavar="FILE", required=True)
+            if verb in ("ordered-init", "ordered-deliver"):
+                operation.add_argument("--destination", metavar="INBOX", required=True)
+            if verb != "ordered-init":
+                operation.add_argument("--target-incarnation", required=True)
+                operation.add_argument("--cut", type=int, required=True)
+                operation.add_argument("--prior-plan", metavar="FILE")
         elif verb != "init":
             operation.add_argument("source", metavar="SOURCE", help="stable source name")
         if verb == "record":
@@ -1239,7 +1251,7 @@ def main(argv=None):
             ], None
         elif options.command == "capture":
             operation = options.operation
-            if getattr(options, "postgres", False):
+            if getattr(options, "postgres", False) or operation.startswith("ordered-"):
                 operation = f"pg-{operation}"
             args = ["capture", operation, os.path.abspath(options.directory)]
             frame = None
@@ -1265,6 +1277,13 @@ def main(argv=None):
 
                         frame = _read_declaration(options.declaration)
                         args.append("python-declaration")
+            elif options.operation.startswith("ordered-"):
+                args.append(os.path.abspath(options.plan))
+                if options.operation != "ordered-init":
+                    args.extend((options.target_incarnation, str(options.cut),
+                                 os.path.abspath(options.prior_plan) if options.prior_plan else ""))
+                if options.operation in ("ordered-init", "ordered-deliver"):
+                    args.append(os.path.abspath(options.destination))
             elif options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":

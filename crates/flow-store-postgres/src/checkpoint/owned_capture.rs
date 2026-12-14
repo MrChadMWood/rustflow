@@ -86,6 +86,51 @@ fn landing<'a>(namespace: &str, bundle: &'a ResultBundle) -> Result<&'a Artifact
     Ok(artifact)
 }
 
+pub(crate) fn validate_ordered_history(
+    tx: &mut impl TransactionSql,
+    namespace: &str,
+    commit: &str,
+    capture: &EmptyCapture,
+    bundle: Option<&ResultBundle>,
+) -> Result<(), Error> {
+    let id = InvocationId::stock_ordinary_orders(capture.expected_revision);
+    validate(commit == format!("{}:accepted", id.run))?;
+    let row = tx.query_one(LOOKUP, &[&commit])?;
+    let accepted = receipt(row, namespace);
+    let completion = &accepted.completion;
+    let predecessor = Checkpoint {
+        revision: capture.expected_revision,
+        cursor: if capture.expected_revision == 0 {
+            None
+        } else {
+            Some(tx.query_one(
+                "SELECT next_cursor FROM flow_native_v1.source_capture WHERE source = $1 AND revision = $2",
+                &[&capture.source, &capture.expected_revision],
+            )?.try_get(0)?)
+        },
+    };
+    let stored = read_invocation(tx, &id, false)?.ok_or(Error::Invariant)?;
+    validate_issued(tx, namespace, &stored, &predecessor, capture, bundle)?;
+    validate(
+        completion.fence.invocation == id
+            && valid_fence(&completion.fence)
+            && completion.fence.epoch == 1
+            && stored.state == "complete"
+            && stored.epoch == 1
+            && replay_completion(
+                tx,
+                namespace,
+                completion,
+                Some(capture),
+                bundle.map(ResultBundle::canonical_bytes),
+                None,
+                None,
+            )?
+            .as_ref()
+                == Some(&accepted),
+    )
+}
+
 pub(super) fn validate_issued(
     tx: &mut impl TransactionSql,
     namespace: &str,

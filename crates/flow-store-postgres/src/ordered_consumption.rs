@@ -35,6 +35,13 @@ struct Recipe {
 }
 const FORMAT: &str = "rustflow/ordered-gated-capture/v1";
 
+pub const LOCAL_ORDERS_INBOX: &str = "local-postgres-stock-orders-inbox-v1";
+
+pub(super) fn local_orders_source(namespace: &str, source: &str) -> bool {
+    flow_model::identity::is_event_id("workspace", namespace)
+        && source == flow_model::native_task::STOCK_ORDERS_STREAM
+}
+
 impl Recipe {
     fn new(
         exact: &ExactCaptureRequest,
@@ -147,13 +154,14 @@ impl PostgresTasks {
         if tx.query_one("SELECT EXISTS (SELECT 1 FROM flow_native_v1.invocation WHERE consumption_contract IS NOT NULL)", &[])?.try_get::<_, bool>(0)? {
             return Err(Rejection::Conflict.into());
         }
-        let page = Self::read_capture_batches(
+        let page = Self::read_capture_batches_for(
             &mut tx,
             &self.deployment.namespace,
             source,
             initial.revision,
             0,
             1,
+            scope.target() == LOCAL_ORDERS_INBOX,
         )?;
         if !matches!(page.batches.as_slice(), [first] if first.capture.revision() == Some(initial.revision)
             && first.commit == initial.commit && first.materializations.len() == 1)
@@ -208,6 +216,7 @@ impl PostgresTasks {
             raw.len() <= ExactCaptureRequest::MAX_BYTES
                 && writes.namespace().as_str() == self.deployment.namespace
                 && !writes.scopes().is_empty()
+                && (id.run == LOCAL_ORDERS_INBOX) == (scope.target() == LOCAL_ORDERS_INBOX)
                 && id.run != preview_materialization::RUN
                 && !id
                     .run
@@ -215,13 +224,14 @@ impl PostgresTasks {
         )?;
         self.command(|tx| {
             let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-            let page = Self::read_capture_batches(
+            let page = Self::read_capture_batches_for(
                 tx,
                 &self.deployment.namespace,
                 request.source,
                 request.cut,
                 request.after,
                 request.limit,
+                scope.target() == LOCAL_ORDERS_INBOX,
             )?;
             let selection = CaptureSelection::from_page(&self.deployment.namespace, &request, page)
                 .map_err(Error::Selection)?;
@@ -315,6 +325,24 @@ impl PostgresTasks {
     /// receipt or unreleased hold in one active, repeatable read-only snapshot.
     /// Does not consult artifacts or a destination or authorize another attempt.
     pub fn resolve_ordered_s3_status(
+        client: &mut Client,
+        pins: &OrderedConsumptionPins<'_>,
+    ) -> Result<Option<OrderedConsumptionStatus>, Error> {
+        validate(pins.scope.target() != LOCAL_ORDERS_INBOX)?;
+        Self::resolve_ordered_status(client, pins)
+    }
+
+    /// Read the exact original local inbox receipt or hold with no artifact
+    /// or destination access. An absent result never authorizes dispatch.
+    pub fn resolve_local_orders_status(
+        client: &mut Client,
+        pins: &OrderedConsumptionPins<'_>,
+    ) -> Result<Option<OrderedConsumptionStatus>, Error> {
+        validate(pins.scope.target() == LOCAL_ORDERS_INBOX && pins.id.run == LOCAL_ORDERS_INBOX)?;
+        Self::resolve_ordered_status(client, pins)
+    }
+
+    fn resolve_ordered_status(
         client: &mut Client,
         pins: &OrderedConsumptionPins<'_>,
     ) -> Result<Option<OrderedConsumptionStatus>, Error> {
@@ -416,15 +444,14 @@ impl PostgresTasks {
             return Err(Rejection::Conflict.into());
         }
         let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-        // Shared capture batches decode the accepted bundle and require S3
-        // materializations; this only reads their retained metadata.
-        let page = Self::read_capture_batches(
+        let page = Self::read_capture_batches_for(
             tx,
             &deployment.namespace,
             request.source,
             request.cut,
             request.after,
             request.limit,
+            scope.target() == LOCAL_ORDERS_INBOX,
         )?;
         let selection = CaptureSelection::from_page(&deployment.namespace, &request, page)
             .map_err(Error::Selection)?;

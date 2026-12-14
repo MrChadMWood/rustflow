@@ -10,6 +10,9 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
 };
 
+#[path = "ordered.rs"]
+mod ordered;
+
 pub(in crate::runner) fn execute(
     operation: &str,
     root: &Path,
@@ -26,6 +29,9 @@ pub(in crate::runner) fn execute(
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
         return Err(Error::CaptureConfig);
     }
+    if operation.starts_with("ordered-") {
+        return ordered::execute(operation, root, args, &endpoint, uid);
+    }
     let (plan_path, snapshot, declaration) = match (operation, args) {
         ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None),
         ("ordinary-poll", [plan, snapshot, mode @ ..]) => (
@@ -35,14 +41,8 @@ pub(in crate::runner) fn execute(
         ),
         _ => return Err(Error::Usage),
     };
-    let owner_plan: Plan = read_private_json(plan_path, uid)?;
-    let deployment = owner_plan.deployment.clone();
-    if !is_event_id("workspace", &deployment.namespace) {
-        return Err(Error::CaptureConfig);
-    }
-    let mut issued = Issued::from_plan(owner_plan, &deployment)?;
-    issued.invocation.inputs =
-        PostgresTasks::owned_orders_inputs(&issued.predecessor, &issued.capture)?;
+    let issued = load(plan_path, uid)?;
+    let deployment = issued.plan.deployment.clone();
     issued.check_declaration(declaration.as_deref())?;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
     let state = reader.read_local_owned_orders_capture(
@@ -63,6 +63,18 @@ pub(in crate::runner) fn execute(
     drop(reader);
     let writer = PostgresTasks::attach(endpoint.connect(false)?, deployment)?;
     poll(writer, &issued, snapshot, &root.join("cas"), uid)
+}
+
+fn load(path: &Path, uid: u32) -> Result<Issued> {
+    let plan: Plan = read_private_json(path, uid)?;
+    let deployment = plan.deployment.clone();
+    if !is_event_id("workspace", &deployment.namespace) {
+        return Err(Error::CaptureConfig);
+    }
+    let mut issued = Issued::from_plan(plan, &deployment)?;
+    issued.invocation.inputs =
+        PostgresTasks::owned_orders_inputs(&issued.predecessor, &issued.capture)?;
+    Ok(issued)
 }
 
 fn initialize(endpoint: &SocketEndpoint, root: &Path) -> Result<u8> {

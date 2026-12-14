@@ -1,0 +1,285 @@
+//! Dedicated PostgreSQL ordering joined to a separately provisioned local inbox.
+
+use super::*;
+use flow_core::capture_order::InitialBoundary;
+use flow_model::{
+    native_consumption::ConsumptionScope,
+    native_selection::{CaptureSelectionRequest, ExactCaptureRequest},
+    protected_admission::{StableKey, WriteScope, WriteSet},
+};
+use flow_runtime::{
+    capture_inbox::{InboxBinding, dispatch_ordered_local_inbox},
+    protected_consumption::{Dispatch, DispatchResult},
+};
+use flow_store::{
+    destination_inbox::Inbox,
+    native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
+};
+use flow_store_postgres::{LOCAL_ORDERS_INBOX, OrderedConsumptionPins, OrderedConsumptionStatus};
+use std::{collections::BTreeMap, num::NonZeroU64};
+
+const LEASE_MS: u32 = 10_000;
+
+struct Landing {
+    receipt: Receipt,
+    materialization: String,
+    schema: String,
+    revision: i64,
+}
+
+impl Landing {
+    fn read(store: &PostgresTasks, issued: &Issued) -> Result<Self> {
+        if &issued.plan.deployment != store.deployment() {
+            return Err(Error::CaptureConfig);
+        }
+        let state = store.read_local_owned_orders_capture(
+            &issued.invocation,
+            &issued.predecessor,
+            &issued.capture,
+        )?;
+        let Some((receipt, [output])) = state.accepted() else {
+            return Err(Error::CaptureConfig);
+        };
+        Ok(Self {
+            receipt: receipt.clone(),
+            materialization: output.id.clone(),
+            schema: issued.capture.schema.clone(),
+            revision: issued.capture.revision().ok_or(Error::CaptureConfig)?,
+        })
+    }
+
+    fn boundary(&self) -> InitialBoundary<'_> {
+        InitialBoundary {
+            revision: self.revision,
+            commit: &self.receipt.completion.commit,
+        }
+    }
+}
+
+pub(super) fn execute(
+    operation: &str,
+    root: &Path,
+    args: &[String],
+    endpoint: &SocketEndpoint,
+    uid: u32,
+) -> Result<u8> {
+    let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
+    let issued = load(plan.as_ref(), uid)?;
+    let deployment = &issued.plan.deployment;
+    let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
+    let landing = Landing::read(&reader, &issued)?;
+    let policy = blob_digest(b"rustflow/local-postgres-stock-orders-inbox-policy/v1");
+    let writes = WriteSet::new(
+        StableKey::new(&deployment.namespace).map_err(|_| Error::InboxConfig)?,
+        &[WriteScope::Resource(
+            StableKey::new(LOCAL_ORDERS_INBOX).map_err(|_| Error::InboxConfig)?,
+        )],
+    )
+    .map_err(|_| Error::InboxConfig)?;
+    let scope = |incarnation: &str| {
+        ConsumptionScope::new(
+            &deployment.namespace,
+            LOCAL_ORDERS_INBOX,
+            LOCAL_ORDERS_INBOX,
+            incarnation,
+            NonZeroU64::MIN,
+        )
+        .map_err(|_| Error::InboxConfig)
+    };
+
+    if operation == "ordered-init" {
+        let [inbox] = rest else {
+            return Err(Error::Usage);
+        };
+        let inbox = Path::new(inbox);
+        super::super::super::trusted_parents(inbox, uid).map_err(|_| Error::InboxConfig)?;
+        if !fs::symlink_metadata(inbox)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(Error::InboxConfig);
+        }
+        let mut nonce = [0; 16];
+        fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut nonce))
+            .map_err(|_| Error::Native)?;
+        let incarnation = hex(&nonce);
+        let scope = scope(&incarnation)?;
+        let mut writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
+        writer.bind_ordered_capture_scope(
+            deployment,
+            &scope,
+            orders_snapshot::STREAM,
+            &policy,
+            landing.boundary(),
+        )?;
+        Inbox::initialize(inbox, &scope.digest(), &writes).map_err(|_| Error::InboxConfig)?;
+        write_response(&json!({
+            "version": 1, "status": "bound", "target_incarnation": incarnation,
+            "capture_receipt": landing.receipt,
+        }))?;
+        return Ok(0);
+    }
+
+    let [incarnation, cut, prior, operands @ ..] = rest else {
+        return Err(Error::Usage);
+    };
+    let path = match (operation, operands) {
+        ("ordered-status" | "ordered-recover", []) => None,
+        ("ordered-deliver", [path]) => Some(Path::new(path)),
+        _ => return Err(Error::Usage),
+    };
+    if incarnation.len() != 32 || !incarnation.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::InboxConfig);
+    }
+    let prior = if prior.is_empty() {
+        None
+    } else {
+        Some(Landing::read(&reader, &load(prior.as_ref(), uid)?)?)
+    };
+    let first = landing.boundary();
+    let boundary = || {
+        prior
+            .as_ref()
+            .map_or(OrderedCaptureBoundary::Initial, |prior| {
+                OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                    prior: prior.boundary(),
+                    first,
+                })
+            })
+    };
+    let scope = scope(incarnation)?;
+    let readers = BTreeMap::from([(
+        landing.schema.clone(),
+        blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1"),
+    )]);
+    let inputs = std::slice::from_ref(&landing.materialization);
+    let request = CaptureSelectionRequest {
+        consumer: LOCAL_ORDERS_INBOX,
+        target: LOCAL_ORDERS_INBOX,
+        target_incarnation: incarnation,
+        generation: NonZeroU64::MIN,
+        policy: &policy,
+        source: orders_snapshot::STREAM,
+        cut: cut.parse().map_err(|_| Error::InboxConfig)?,
+        after: landing.revision - 1,
+        limit: 1,
+        readers: &readers,
+        exact_inputs: Some(inputs),
+    };
+    let exact = ExactCaptureRequest::from_request(&request).map_err(|_| Error::InboxConfig)?;
+    let operation_key = scope
+        .application_digest(&inputs[0])
+        .map_err(|_| Error::InboxConfig)?;
+    let id = InvocationId {
+        run: LOCAL_ORDERS_INBOX.into(),
+        revision: blob_digest(incarnation.as_bytes()),
+        task: format!("orders-{}", landing.revision),
+    };
+    let definition = blob_digest(b"rustflow/local-postgres-stock-orders-inbox-definition/v1");
+    let status = || -> Result<Option<OrderedConsumptionStatus>> {
+        Ok(PostgresTasks::resolve_local_orders_status(
+            &mut endpoint.connect(true)?,
+            &OrderedConsumptionPins {
+                deployment,
+                id: &id,
+                definition: &definition,
+                scope: &scope,
+                exact: &exact,
+                boundary: boundary(),
+                first,
+                writes: &writes,
+            },
+        )?)
+    };
+    let submitted = reader.matches_ordered_gated_consumption(
+        deployment,
+        &id,
+        &definition,
+        &scope,
+        &exact,
+        boundary(),
+        first,
+        &writes,
+    )?;
+    if submitted && let Some(settled) = status()? {
+        return report(&landing.receipt, Some(settled), "unconfirmed");
+    }
+    let Some(path) = path else {
+        if operation == "ordered-recover" && submitted {
+            let mut writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
+            writer.recover_expired(&id)?;
+            return report(&landing.receipt, status()?, "unconfirmed");
+        }
+        return report(
+            &landing.receipt,
+            None,
+            if submitted { "unconfirmed" } else { "unissued" },
+        );
+    };
+    validate_file(path, uid)?;
+    let cas = LocalArtifacts::open(&root.join("cas"), &deployment.namespace)
+        .map_err(|_| Error::Artifact)?;
+    let mut writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
+    let worker = writer.register_worker("local-ordered-stock-inbox")?;
+    let result = dispatch_ordered_local_inbox(
+        &mut writer,
+        InboxBinding {
+            deployment,
+            path,
+            scope: &scope,
+            writes: &writes,
+        },
+        Dispatch {
+            id: &id,
+            worker: &worker,
+            lease_ms: LEASE_MS,
+            request: &request,
+            operation: &operation_key,
+            writes: &writes,
+        },
+        &cas,
+        Instant::now() + Duration::from_secs(5),
+        |store, d, admission, intent| {
+            store.submit_ordered_gated_consumption(
+                id.clone(),
+                definition.clone(),
+                &scope,
+                &exact,
+                boundary(),
+                &writes,
+            )?;
+            store.reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, admission, intent)
+        },
+    )
+    .map_err(|_| Error::InboxUnconfirmed)?;
+    match result {
+        DispatchResult::Accepted(receipt) => report(
+            &landing.receipt,
+            Some(OrderedConsumptionStatus::Accepted(*receipt)),
+            "unconfirmed",
+        ),
+        DispatchResult::NotAdmitted => report(&landing.receipt, status()?, "not_admitted"),
+        DispatchResult::Uncertain => report(&landing.receipt, status()?, "unconfirmed"),
+    }
+}
+
+fn report(
+    capture: &Receipt,
+    settled: Option<OrderedConsumptionStatus>,
+    pending: &str,
+) -> Result<u8> {
+    let mut report = json!({"version": 1, "status": pending, "capture_receipt": capture});
+    match settled {
+        Some(OrderedConsumptionStatus::Accepted(receipt)) => {
+            report["status"] = json!("accepted");
+            report["receipt"] = json!(receipt);
+        }
+        Some(OrderedConsumptionStatus::Held { fence, .. }) => {
+            report["status"] = json!("held");
+            report["fence"] = json!(fence);
+        }
+        None => (),
+    }
+    write_response(&report)?;
+    Ok(0)
+}

@@ -167,7 +167,13 @@ impl PostgresTasks {
                 && valid_key(&completion.commit)
                 && completion.status == OutcomeStatus::Succeeded,
         )?;
-        let selection = self.plan_capture_inputs(request)?;
+        let local = request.target == LOCAL_ORDERS_INBOX;
+        validate((completion.fence.invocation.run == LOCAL_ORDERS_INBOX) == local)?;
+        let selection = if local {
+            self.plan_protected_inputs(request)?
+        } else {
+            self.plan_capture_inputs(request)?
+        };
         let confirmation = ConsumptionConfirmation::for_selection(&selection, evidence)
             .map_err(Error::Selection)?;
         validate(confirmation.outcome_digest() == completion.outcome)?;
@@ -281,6 +287,22 @@ impl ProtectedConsumptionCommands for PostgresTasks {
         request: &CaptureSelectionRequest<'_>,
     ) -> Result<CaptureSelection, Error> {
         validate(request.exact_inputs.is_some())?;
+        if request.target == LOCAL_ORDERS_INBOX {
+            validate(request.is_valid())?;
+            return self.inspect(|tx| {
+                let page = Self::read_capture_batches_for(
+                    tx,
+                    &self.deployment.namespace,
+                    request.source,
+                    request.cut,
+                    request.after,
+                    request.limit,
+                    true,
+                )?;
+                CaptureSelection::from_page(&self.deployment.namespace, request, page)
+                    .map_err(Error::Selection)
+            });
+        }
         self.plan_capture_inputs(request)
     }
 
