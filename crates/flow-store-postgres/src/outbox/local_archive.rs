@@ -1,6 +1,7 @@
 //! One owner-enrolled archive for a dedicated local preview database.
 use super::*;
 use crate::{Rejection, local_preview};
+use flow_store::native_history::{PackedHistoryReferences, ordered_pack_acks};
 use flow_store::native_task::{CommandError, history_scope::LocalHistoryArchive};
 use std::path::Path;
 
@@ -88,6 +89,50 @@ impl PostgresTasks {
             acknowledge_at(tx, &self.deployment, &durable)
         })?;
         Ok(durable.batch().manifest.clone())
+    }
+
+    /// Pack only exact ACKed batches of the enrolled incarnation. Reuse
+    /// the writer's archive lock and short native fence at each file link.
+    pub fn pack_local_history(
+        &self,
+        root: &Path,
+        acks: &[ObjectPin],
+    ) -> Result<PackedHistoryReferences, Error> {
+        let ordered = ordered_pack_acks(acks).map_err(|_| Rejection::Invalid)?;
+        let archive = LocalHistoryArchive::acquire(root, false).map_err(|_| Error::Invariant)?;
+        let load = |tx: &mut Transaction<'_>| {
+            require_bound_archive(tx, &self.deployment, &archive)?;
+            ordered
+                .iter()
+                .map(|(id, pin)| {
+                    let batch = load_batch(tx, &self.deployment.namespace, id)?
+                        .ok_or(Rejection::Conflict)?;
+                    validate(
+                        batch.source == self.deployment && batch.manifest.as_ref() == Some(*pin),
+                    )?;
+                    Ok(batch)
+                })
+                .collect::<Result<Vec<_>, Error>>()
+        };
+        let batches = self.inspect(|tx| {
+            super::require_active_snapshot(tx)?;
+            load(tx)
+        })?;
+        let guard = |tx: &mut Transaction<'_>| {
+            lock_history(tx)?;
+            validate(load(tx)? == batches)
+        };
+        let packed = archive
+            .pack(&batches, |link| {
+                self.command(|tx| {
+                    guard(tx)?;
+                    link().map_err(|_| Error::Invariant)
+                })
+                .map_err(|_| CommandError::Format)
+            })
+            .map_err(|_| Error::Invariant)?;
+        self.command(guard)?;
+        Ok(packed)
     }
 
     /// Resolve only a positive, fully verified ACK for this exact batch.

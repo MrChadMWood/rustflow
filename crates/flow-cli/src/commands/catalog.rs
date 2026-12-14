@@ -181,6 +181,76 @@ pub(crate) fn publish_postgres_installed(
 
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
+pub(crate) fn publish_postgres_packed(
+    destination: &Path,
+    run: &str,
+    read: CatalogAcceptedRun,
+    archive: &flow_store::native_task::history_scope::LocalHistoryArchive,
+    binding: &str,
+    layout: &flow_model::native_history::ObjectPin,
+) -> Result<Value, Error> {
+    use flow_store::native_task::history_scope::packed_run_detail;
+    let verify = |batch: &OutcomeBatch| {
+        archive
+            .read_acknowledged_manifest(batch)
+            .map_err(|_| ARCHIVE_UNAVAILABLE)
+    };
+    let (rows, _) = archive
+        .read_acknowledged_pack(layout, &read.archives)
+        .map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    let detail = packed_run_detail(run, &read.archives, rows).map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    let generation = new_generation()?;
+    let mut pages = Vec::new();
+    let run_ranges = seal_run(&mut pages, &generation, run, detail.clone())?;
+    let mut manifests = Vec::new();
+    let mut acks = Vec::new();
+    for batch in &read.archives {
+        let bytes = verify(batch)?;
+        let reference =
+            catalog::member_reference(&generation, MemberKind::ArchiveManifest, &bytes)?;
+        manifests.push((bytes, reference));
+        acks.push((
+            &batch.batch_id,
+            batch.manifest.as_ref().ok_or(ARCHIVE_UNAVAILABLE)?,
+        ));
+    }
+    let selection = json!([
+        "rustflow.postgres-packed-static-selection/1",
+        read.deployment,
+        binding,
+        layout,
+        detail,
+        acks,
+    ]);
+    let bytes = serde_json::to_vec(&selection).map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    let cut = identity::blob_digest(&bytes);
+    let root = json!({"format":FORMAT,"mode":"export","generation":generation,
+        "native":{"workspace":read.deployment.namespace,"incarnation":read.deployment.incarnation,
+            "read_cut":&cut[7..],"cut_kind":"selected-native-sha256"},
+        "freshness":{"captured_at":read.captured_at,"stale_after_seconds":null},
+        "coverage":{"native":"partial","archive":"partial","observed":"unknown",
+            "archive_watermark":null,"observed_watermark":null,
+            "note":"Selected packed PostgreSQL outcomes only; original ACK copies remain retained."},
+        "observation":null,"archives":manifests.iter().map(|(_, pin)| pin).collect::<Vec<_>>(),
+        "indexes":{"asset":[],"run":run_ranges,"observed":[]},
+        "packed_layout":layout,"postgres_archive_retention":{"binding":binding,"run":run,"previous":null},
+    });
+    let prepared = prepare_root(destination, &generation, &pages, &manifests, &root)?;
+    archive
+        .read_acknowledged_pack(layout, &read.archives)
+        .map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    if archive.binding().map_err(|_| ARCHIVE_UNAVAILABLE)? != binding {
+        return Err(ARCHIVE_UNAVAILABLE);
+    }
+    switch_root(&prepared, Some((&verify, &read.archives)), sync_dir)?;
+    Ok(
+        json!({"generation":generation,"native":root["native"],"observation":null,
+        "coverage":root["coverage"]}),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "installed flow-local entry point")]
 pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error> {
     let [db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));

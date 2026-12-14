@@ -176,10 +176,11 @@ def main():
 def check_archive(host, fixture_log):
     expected = json.loads(fixture_log.read_text().split("CATALOG_PG_ARCHIVE ", 1)[1].splitlines()[0])
     retention = json.loads(fixture_log.read_text().split("CATALOG_PG_RETENTION ", 1)[1].splitlines()[0])
+    compact = json.loads(fixture_log.read_text().split("CATALOG_PG_COMPACT ", 1)[1].splitlines()[0])
     docroot = host / "catalog"
     pointer = docroot / "catalog-v1.json"
     head_bytes = pointer.read_bytes()
-    assert json.loads(head_bytes) == expected["head"]
+    assert json.loads(head_bytes) == compact["root"]
     assert not list(docroot.rglob("*.parquet")) and not list(docroot.rglob("archive-reader.json"))
     assert {path.name for path in host.iterdir()} == {"catalog"}
     batches = {batch["pin"]["sha256"].removeprefix("sha256:"): batch for batch in expected["batches"]}
@@ -201,7 +202,11 @@ def check_archive(host, fixture_log):
                 record["required_by"].insert(0, pin)
     assert retention["required_archive_objects"] == [required[path] for path in sorted(required)]
     assert retention["removal_authority"] is False
-    assert sealed[-1] == head_bytes
+    compact_pin = compact["retention"]["head"]["root"]
+    assert (docroot / compact_pin["path"]).read_bytes() == head_bytes
+    assert len(head_bytes) == compact_pin["size"] and "sha256:" + sha256(head_bytes).hexdigest() == compact_pin["sha256"]
+    roots.append(compact["root"])
+    sealed.append(head_bytes)
 
     def install_pointer(body):
         with NamedTemporaryFile(dir=host.parent, delete=False) as temp:
@@ -228,7 +233,7 @@ def check_archive(host, fixture_log):
             views.append(open_view(roots[-1]))
             first, second, third = batches.keys()
             for (page, requests), root, selected in zip(
-                    views, roots, ({first, second}, {second}, {third}), strict=True):
+                    views, roots, ({first, second}, {second}, {third}, {first, second}), strict=True):
                 # No run or manifest was loaded before the pointer moved.
                 assert all("/pages/" not in target and "/manifests/" not in target for _, target in requests)
                 refs = root["archives"]
@@ -246,17 +251,35 @@ def check_archive(host, fixture_log):
                 page.get_by_role("button", name="Find").click()
                 page.get_by_role("button", name=f"{run} — {run}", exact=True).click()
                 expect(page.locator("#status")).to_contain_text(root["generation"])
-                for task in ("first", "second", "third", "fourth"):
-                    expect(page.locator("#detail")).to_contain_text(f"accepted success (task {task})")
-                point = expected["invocation"]
-                invocation = page.locator("#detail details").filter(
-                    has_text=f'{point["revision"]} / {point["task"]} — Receipt: accepted succeeded'
-                )
-                invocation.locator("summary").click()
-                expect(invocation).to_contain_text(expected["commit"])
+                if root.get("packed_layout"):
+                    expect(page.get_by_role("heading", name="Verified packed outcomes")).to_be_visible()
+                    groups = page.locator("#detail > ul > li")
+                    expect(groups).to_have_count(len(compact["groups"]))
+                    for i, group in enumerate(compact["groups"]):
+                        expect(groups.nth(i).locator("strong")).to_have_text(group["batch_id"])
+                        rows = groups.nth(i).locator("li")
+                        expect(rows).to_have_count(len(group["events"]))
+                        for j, event in enumerate(group["events"]):
+                            expect(rows.nth(j).locator("dd")).to_have_text([
+                                event["event_id"], event["invocation"]["revision"], event["invocation"]["task"],
+                                str(event["epoch"]), "Succeeded" if event["succeeded"] else "Failed",
+                                event["outcome_digest"],
+                            ])
+                else:
+                    for task in ("first", "second", "third", "fourth"):
+                        expect(page.locator("#detail")).to_contain_text(f"accepted success (task {task})")
+                    point = expected["invocation"]
+                    invocation = page.locator("#detail details").filter(
+                        has_text=f'{point["revision"]} / {point["task"]} — Receipt: accepted succeeded'
+                    )
+                    invocation.locator("summary").click()
+                    expect(invocation).to_contain_text(expected["commit"])
                 for ref in refs:
                     batch = batches[ref["sha256"]]
                     assert ref["size"] == batch["pin"]["size"]
+                    if root.get("packed_layout"):
+                        assert requests.count(("GET", url + ref["path"])) == 1
+                        continue
                     data = page.evaluate("""async path => {
                         const response = await fetch(path);
                         if (!response.ok) throw new Error("manifest unavailable");
@@ -273,7 +296,7 @@ def check_archive(host, fixture_log):
                 prefix = url + f'generations/{root["generation"]}/pages/'
                 assert requests.count(("GET", url + "catalog-v1.json")) == 1
                 assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
-    print("Installed PostgreSQL static catalog: all three sealed generations retained their exact manifest bytes over GET-only replay")
+    print("Installed PostgreSQL static catalog: original and compact generations reopened over GET-only replay")
 
 
 if __name__ == "__main__":

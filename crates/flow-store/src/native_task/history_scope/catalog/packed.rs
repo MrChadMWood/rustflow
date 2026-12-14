@@ -94,23 +94,10 @@ pub(super) fn project(
     require(
         req.assets.is_empty() && rows.len() == read.archives.len() && rows.len() == manifests.len(),
     )?;
-    let groups = rows
-        .into_iter()
-        .zip(&read.archives)
-        .map(|(events, batch)| {
-            require(events.iter().all(|event| event.invocation.run == *run))?;
-            Ok(Group {
-                batch_id: batch.batch_id.clone(),
-                outcomes: events.into_iter().map(ProjectedOutcome::from).collect(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
     let (detail_path, detail, detail_ref) = encode_page(
         generation,
         "detail",
-        json!({"id":run,"label":run,"source_url":null,"attempts":null,
-            "status":"Selected packed outcomes only; unlisted outcomes unknown",
-            "lineage":null,"packed_history":groups}),
+        packed_run_detail(run, &read.archives, rows)?,
     )?;
     let (index_path, index, index_ref) = encode_page(
         generation,
@@ -152,26 +139,39 @@ pub(super) fn project(
     })
 }
 
+/// Project only outcomes verified from the compact layout. Original ACKs
+/// are attached independently and are never substituted for those rows.
+#[doc(hidden)]
+pub fn packed_run_detail(
+    run: &str,
+    batches: &[OutcomeBatch],
+    rows: Vec<Vec<OutcomeEvent>>,
+) -> Result<Value> {
+    require(rows.len() == batches.len())?;
+    let groups = rows
+        .into_iter()
+        .zip(batches)
+        .map(|(events, batch)| {
+            require(events.iter().all(|event| event.invocation.run == run))?;
+            Ok(Group {
+                batch_id: batch.batch_id.clone(),
+                outcomes: events.into_iter().map(ProjectedOutcome::from).collect(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(
+        json!({"id":run,"label":run,"source_url":null,"attempts":null,
+        "status":"Selected packed outcomes only; unlisted outcomes unknown",
+        "lineage":null,"packed_history":groups}),
+    )
+}
+
 pub(super) fn read_stock_layout(
     archive: &HistoryArchive,
     pin: &ObjectPin,
     batches: &[OutcomeBatch],
 ) -> Result<(Vec<Vec<OutcomeEvent>>, PackedFileProof)> {
-    let acks = batches
-        .iter()
-        .map(|batch| batch.manifest.clone().ok_or(CommandError::Format))
-        .collect::<Result<Vec<_>>>()?;
-    let (groups, proof) = archive.read_pinned_pack_with_proof(pin, &acks)?;
-    require(groups.len() == batches.len())?;
-    let rows = groups
-        .into_iter()
-        .zip(batches)
-        .map(|(group, batch)| {
-            require(group.manifest.matches(batch) && group.events == batch.events)?;
-            Ok(group.events)
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok((rows, proof))
+    Ok(archive.read_acknowledged_pack(pin, batches)?)
 }
 
 pub(super) fn verify_layout(

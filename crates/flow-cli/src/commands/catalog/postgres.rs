@@ -2,7 +2,7 @@
 use super::catalog::{
     Details,
     postgres_archive_retention::{RequiredArchiveObjects, UNAVAILABLE, read_chain, verify_head},
-    publish_postgres_installed,
+    publish_postgres_installed, publish_postgres_packed,
 };
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
 use flow_model::{
@@ -12,7 +12,7 @@ use flow_model::{
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::{
-    native_history::PinnedBatchReadError,
+    native_history::{MAX_PACK_BATCHES, PinnedBatchReadError},
     native_task::{
         CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputSelection,
         MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
@@ -114,6 +114,7 @@ fn select_ancestry<'de, D: serde::Deserializer<'de>>(
 struct ArchiveSelection {
     root: PathBuf,
     batches: Vec<ArchiveBatch>,
+    packed_layout: Option<ObjectPin>,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +183,9 @@ impl Profile {
                     || !profile.assets.is_empty()
                     || profile.supplied_inputs.is_some()
                     || !(1..=MAX_CATALOG_BATCHES).contains(&archive.batches.len())
+                    || archive.packed_layout.is_some()
+                        && (!profile.invocations.is_empty()
+                            || !(2..=MAX_PACK_BATCHES).contains(&archive.batches.len()))
                     || archive
                         .batches
                         .windows(2)
@@ -348,6 +352,9 @@ fn export_archive(
     )
     .map_err(|_| SELECTION)?;
     drop(client);
+    if let Some(layout) = selection.packed_layout {
+        return publish_postgres_packed(destination, run, read, &archive, &binding, &layout);
+    }
     // The SQL reader is closed; this lock and descriptor stay pinned through
     // staging and the final check before renaming the head.
     let verify = |batch: &OutcomeBatch| {
@@ -390,6 +397,7 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
     let chain = read_chain(destination, &deployment, &binding, include_older)?;
     let head = &chain[0];
     if head.run != profile.run
+        || head.packed_layout != selection.packed_layout
         || !head.pins.iter().map(|(id, pin)| (id, pin)).eq(selection
             .batches
             .iter()
@@ -432,6 +440,12 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
             })
     };
     let mut reports = chain.iter().zip(&batches);
+    let verify_pack = |layout: &ObjectPin, batches: &[OutcomeBatch]| {
+        archive
+            .read_acknowledged_pack(layout, batches)
+            .map(|(_, parquet)| parquet)
+            .map_err(|_| UNAVAILABLE)
+    };
     let mut required = RequiredArchiveObjects::new();
     let mut report = json!({
         "format":"rustflow.postgres-catalog-archive-retention/1",
@@ -441,7 +455,7 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
     });
     for side in ["head", "previous", "older"] {
         if let Some((generation, batches)) = reports.next() {
-            report[side] = generation.report(batches, verify, &mut required)?;
+            report[side] = generation.report(batches, verify, verify_pack, &mut required)?;
         }
     }
     guard.verify().map_err(|_| UNAVAILABLE)?;

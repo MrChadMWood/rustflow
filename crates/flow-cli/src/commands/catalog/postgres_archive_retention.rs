@@ -131,6 +131,7 @@ pub(crate) struct Generation {
     root: ObjectPin,
     pub(crate) run: String,
     pub(crate) pins: Vec<(String, ObjectPin)>,
+    pub(crate) packed_layout: Option<ObjectPin>,
     copies: Vec<ObjectPin>,
 }
 
@@ -184,6 +185,11 @@ impl Generation {
             return Err(UNAVAILABLE);
         }
         let refs = root.value["archives"].as_array().ok_or(UNAVAILABLE)?;
+        let packed_layout = root
+            .value
+            .get("packed_layout")
+            .map(|pin| serde_json::from_value(pin.clone()).map_err(|_| UNAVAILABLE))
+            .transpose()?;
         if !(1..=MAX_CATALOG_BATCHES).contains(&refs.len()) {
             return Err(UNAVAILABLE);
         }
@@ -224,6 +230,7 @@ impl Generation {
             run: root.link.run,
             pins,
             copies,
+            packed_layout,
         })
     }
 
@@ -231,6 +238,7 @@ impl Generation {
         &self,
         batches: &[OutcomeBatch],
         verify: impl Fn(&OutcomeBatch) -> Result<Vec<u8>, Error>,
+        verify_pack: impl Fn(&ObjectPin, &[OutcomeBatch]) -> Result<ObjectPin, Error>,
         required: &mut RequiredArchiveObjects,
     ) -> Result<Value, Error> {
         if batches.len() != self.copies.len() {
@@ -252,7 +260,14 @@ impl Generation {
                 }))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        Ok(json!({"root":self.root,"run":self.run,"archives":archives}))
+        let mut report = json!({"root":self.root,"run":self.run,"archives":archives});
+        if let Some(layout) = &self.packed_layout {
+            let parquet = verify_pack(layout, batches)?;
+            record_required_object(required, "packed_layout", layout, &self.root)?;
+            record_required_object(required, "packed_parquet", &parquet, &self.root)?;
+            report["pack"] = json!({"layout":layout,"parquet":parquet});
+        }
+        Ok(report)
     }
 }
 
