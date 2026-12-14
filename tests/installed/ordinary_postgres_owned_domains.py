@@ -62,6 +62,8 @@ if op == "inspect":
     result = local.inspect_placement_domain(domain)
 elif op == "drain":
     result = local.drain_placement_domain(domain, token=args[0])
+elif op == "handoff-fresh":
+    result = local.handoff_placement_domain(domain, token=args[0], worker_slot=args[1])
 else:
     result = local.handoff_placement_domain(domain, args[1], token=args[0])
 print(json.dumps(result))
@@ -96,10 +98,11 @@ def journey(pg):
     case.set_policy(configuration())
     flow = pg.flow
 
-    def operator(op, domain, token=None, worker=None):
+    def operator(op, domain, token=None, worker=None, *, slot=None):
         return [flow, "placement-domain", op, domain, "--postgres",
                 *(["--token", token] if token is not None else []),
-                *(["--worker-incarnation", worker] if worker is not None else [])]
+                *(["--worker-incarnation", worker] if worker is not None else []),
+                *(["--worker-slot", slot] if slot is not None else [])]
 
     def inspect(domain):
         return json.loads(case.run("inspect owned domain", operator("inspect", domain)))
@@ -174,6 +177,8 @@ def journey(pg):
                 "drain changed the original grant")
         case.run("handoff with a live attempt",
                  operator("handoff", "pipeline", drained["token"], replacement), codes=(2,))
+        case.run("replace incumbent with a live attempt",
+                 operator("handoff", "pipeline", drained["token"], slot="original"), codes=(2,))
         until = monotonic() + 16
         while lease() <= initial_deadline:
             require(monotonic() < until and original.poll() is None,
@@ -192,7 +197,7 @@ def journey(pg):
     # Both actual operator processes race with the same inspected grant.
     def race():
         attempt = subprocess.run(
-            operator("handoff", "pipeline", drained["token"], replacement),
+            operator("handoff", "pipeline", drained["token"], slot="original"),
             cwd=case.cwd, env=case.env, capture_output=True, timeout=10,
         )
         return attempt.returncode, attempt.stdout
@@ -202,11 +207,15 @@ def journey(pg):
     require([code for code, _ in outcomes] == [0, 2] and not outcomes[1][1],
             "competing handoffs did not settle one generation")
     applied = json.loads(outcomes[0][1])
-    require(applied == inspect("pipeline") and applied["owner"] == replacement
-            and applied["generation"] == 2 and applied["placement_revision"] == 1
+    fresh = applied["owner"]
+    require(applied == inspect("pipeline") and fresh not in (owner, replacement)
+            and applied["eligible_registered_workers"]["original"] == fresh
+            and applied["eligible_slots"] == pipeline["eligible_slots"]
+            and applied["generation"] == 2 and applied["placement_revision"] == 2
             and not applied["draining"], "wrong applied replacement")
-    case.run("refuse stale pipeline token", operator("drain", "pipeline", pipeline["token"]), codes=(2,))
-    revision_token = applied["token"].replace("/1/pipeline/", "/2/pipeline/")
+    case.run("refuse stale pipeline token",
+             operator("handoff", "pipeline", pipeline["token"], slot="original"), codes=(2,))
+    revision_token = applied["token"].replace("/2/pipeline/", "/1/pipeline/")
     case.run("refuse crossed policy revision", operator("drain", "pipeline", revision_token), codes=(2,))
     incarnation, rest = applied["token"].split("/", 1)
     other_incarnation = ("a" if incarnation[0] != "a" else "b") + incarnation[1:]
@@ -214,13 +223,32 @@ def journey(pg):
              operator("drain", "pipeline", f"{other_incarnation}/{rest}"), codes=(2,))
     require(inspect("pipeline") == applied and case.rows(acceptance) == [receipt],
             "stale operator changed ownership or receipt")
-    require(inspect("archive") == archive, "offline domain did not remain queued")
+    queued = inspect("archive")
+    require(queued["owner"] is None and queued["generation"] == archive["generation"]
+            and queued["eligible_slots"] == archive["eligible_slots"] and queued["draining"],
+            "offline domain did not remain queued across roster publication")
+    case.run("refuse old roster token for the unchanged domain generation",
+             operator("handoff", "archive", archive["token"], slot="offline"), codes=(2,))
     case.run("refuse an incompatible accepted worker",
-             operator("handoff", "archive", archive["token"], owner), codes=(2,))
-    awakened = sdk("handoff", "archive", archive["token"], replacement)
-    require(awakened["owner"] == replacement and awakened["generation"] == 2,
-            "fresh operator could not hand off the compatible offline domain")
+             operator("handoff", "archive", queued["token"], owner), codes=(2,))
+    case.run("refuse replacing an accepted slot that is not the incumbent",
+             operator("handoff", "archive", queued["token"], slot="replacement"), codes=(2,))
+    awakened = sdk("handoff-fresh", "archive", queued["token"], "offline")
+    enrolled = awakened["owner"]
+    require(enrolled not in (owner, replacement, fresh)
+            and awakened["eligible_registered_workers"]["offline"] == enrolled
+            and awakened["eligible_slots"] == archive["eligible_slots"]
+            and awakened["generation"] == 2 and awakened["placement_revision"] == 3,
+            "fresh operator could not register the retained offline slot")
 
+    case.run("refuse resume at the old roster revision", case.cli("resume"), codes=(2,))
+    newest = reopened | {"expected_revision": 3}
+    edited = newest | {"profiles": {
+        **newest["profiles"], "offline": {"online": True, "capabilities": ["archive"]},
+    }}
+    case.set_policy(edited)
+    case.run("refuse editing the authored online declaration", case.cli("resume"), codes=(2,))
+    case.set_policy(newest)
     final = json.loads(case.run("resume the applied domains", case.sdk("resume"), codes=(1,)))
     require(final["tasks"]["a_hold"] == {"status": "held"}
             and final["tasks"]["c_consumer"]["value"] == 42
@@ -229,8 +257,8 @@ def journey(pg):
     expected_facts = {
         "a_hold": (owner, 1, 1, "held"),
         "b_producer": (owner, 1, 1, "complete"),
-        "c_consumer": (replacement, 1, 1, "complete"),
-        "archive": (replacement, 1, 1, "complete"),
+        "c_consumer": (fresh, 1, 3, "complete"),
+        "archive": (enrolled, 1, 3, "complete"),
     }
     require({row[0]: (row[2], *row[4:]) for row in case.attempts()} == expected_facts
             and receipt in case.rows(acceptance), "replacement changed original native authority")
@@ -251,7 +279,7 @@ def main():
         pg.install(args.wheel.resolve(strict=True))
         with pg.server(args.image, expected_major=16):
             journey(pg)
-    print("PASS installed PostgreSQL owned domains: stop/reopen, drain, handoff, offline and held work")
+    print("PASS installed PostgreSQL owned domains: drain, fresh incumbent and offline slot, exact resume and held work")
 
 
 if __name__ == "__main__":

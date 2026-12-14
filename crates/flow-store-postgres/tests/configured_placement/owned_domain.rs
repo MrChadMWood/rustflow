@@ -193,6 +193,10 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
         store.handoff_owned_domain(initial, replacement),
         Err(Error::Rejected(Rejection::Conflict))
     ));
+    assert!(matches!(
+        store.handoff_owned_domain_fresh(initial, "old"),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
 
     let lost_claim = call(store.claim_owned_ordinary(&lost.id, old, 20, initial)).unwrap();
     // Make a real claim wait at an invocation row it cannot yet change. Its
@@ -299,7 +303,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     assert!(!moved.draining);
     assert_eq!(
         call(readback.lookup_preview_inline(&completion, Some(&bundle), deadline())),
-        Some(receipt)
+        Some(receipt.clone())
     );
     assert!(matches!(
         store.drain_owned_domain(initial),
@@ -339,9 +343,98 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
             .unwrap(),
         (lost_claim.fence.attempt, "held".into()),
     );
-    assert_eq!(counts(&mut admin).3, 3);
+    let before_enrollment = counts(&mut admin);
+    assert_eq!(before_enrollment.3, 3);
     assert!(matches!(
         PostgresTasks::stage_restore(&mut admin, &deployment),
         Err(Error::UnsupportedFormat)
     ));
+
+    let start = Barrier::new(2);
+    let enroll = |store: &mut PostgresTasks| {
+        start.wait();
+        store.handoff_owned_domain_fresh(grant("archive", 1), "offline")
+    };
+    let (enrolled_revision, enrolled) = thread::scope(|scope| {
+        let other = scope.spawn(|| enroll(&mut drainer));
+        match (enroll(&mut store), other.join().unwrap()) {
+            (Ok(result), Err(Error::Rejected(Rejection::Stale)))
+            | (Err(Error::Rejected(Rejection::Stale)), Ok(result)) => result,
+            result => panic!("competing enrollment did not elect one incarnation: {result:?}"),
+        }
+    });
+    assert_eq!((enrolled_revision, enrolled.generation), (revision + 1, 2));
+    assert_eq!(
+        counts(&mut admin),
+        (
+            before_enrollment.0,
+            before_enrollment.1 + 1,
+            before_enrollment.2 + 1,
+            before_enrollment.3,
+        ),
+        "competing enrollment must publish one worker and one policy without changing work"
+    );
+    assert_eq!(enrolled.eligible_slots, offline.eligible_slots);
+    let enrolled_worker = enrolled.owner.as_deref().unwrap();
+    let applied = call(store.reopen_owned_local_preview(
+        &plan,
+        &bindings,
+        &policy,
+        &domains(),
+        enrolled_revision,
+    ));
+    assert_eq!(applied.workers["offline"], enrolled_worker);
+    let enrolled_grant = DomainGrant {
+        placement_revision: enrolled_revision,
+        ..grant("archive", 2)
+    };
+    assert!(
+        call(worker.claim_owned_ordinary(
+            &archive.id,
+            enrolled_worker,
+            60_000,
+            enrolled_grant,
+            deadline()
+        ))
+        .is_some()
+    );
+    let refreshed = DomainGrant {
+        placement_revision: enrolled_revision,
+        ..next
+    };
+    assert!(call(store.claim_owned_ordinary(&queued.id, replacement, 60_000, next)).is_none());
+    call(store.drain_owned_domain(refreshed));
+    assert!(matches!(
+        store.handoff_owned_domain_fresh(refreshed, "replacement"),
+        Err(Error::Rejected(Rejection::Conflict))
+    ));
+    let dependent_completion = Completion {
+        commit: format!("local:{}", dependent.fence.attempt),
+        fence: dependent.fence,
+        status: OutcomeStatus::Succeeded,
+        outcome: bundle.outcome_digest(),
+    };
+    call(accept.complete_installed_inline(&dependent_completion, Some(&bundle), deadline));
+    let (fresh_revision, fresh) = call(store.handoff_owned_domain_fresh(refreshed, "replacement"));
+    let fresh_worker = fresh.owner.as_deref().unwrap();
+    assert_eq!((fresh_revision, fresh.generation), (revision + 2, 3));
+    assert_ne!(fresh_worker, replacement);
+    let fresh_grant = DomainGrant {
+        placement_revision: fresh_revision,
+        generation: fresh.generation,
+        ..next
+    };
+    assert!(
+        call(store.claim_owned_ordinary(&queued.id, replacement, 60_000, fresh_grant)).is_none()
+    );
+    assert!(
+        call(store.claim_owned_ordinary(&lost.id, fresh_worker, 60_000, fresh_grant)).is_none()
+    );
+    assert!(
+        call(store.claim_owned_ordinary(&queued.id, fresh_worker, 60_000, fresh_grant)).is_some()
+    );
+    assert_eq!(
+        call(readback.lookup_preview_inline(&completion, Some(&bundle), deadline())),
+        Some(receipt)
+    );
 }

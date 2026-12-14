@@ -114,11 +114,16 @@ drained or replaced cohort cannot acquire the new grant by refreshing its
 ready list. Source-free operator commands bind edits to an inspected deployment
 incarnation, placement revision, domain and generation.
 
-The graph membership and accepted profile roster remain fixed. Handoff
-selects an already accepted incarnation; enrolling a previously offline slot,
-changing capabilities or membership, and inactive copy activation need
-domain-aware policy replacement and restore. Shared policy replacement and
-preview restore refuse owned graphs.
+`handoff_owned_domain_fresh` uses the same settlement check with an exclusive
+placement-head lock. It appends a policy revision and advances the target domain
+generation in one transaction. It registers from retained facts for an eligible
+offline slot, or replaces the target domain's incumbent slot when no other domain
+uses that incarnation. Old registrations and policy revisions remain readable
+for admitted attempts. The initial policy revision pins the authored profiles
+and their original online/offline declarations; exact reopen checks that pin
+before using the current applied roster. Capabilities, routes, membership, and
+domain eligibility are fixed. Shared policy replacement and preview restore
+refuse owned graphs.
 
 ## Prebound SQLite and PostgreSQL commands
 

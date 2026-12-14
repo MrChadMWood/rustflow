@@ -617,7 +617,9 @@ def main(argv=None):
     placement_domain.add_argument("domain", metavar="DOMAIN")
     placement_domain.add_argument("--postgres", action="store_true", required=True)
     placement_domain.add_argument("--token", help="exact token from placement-domain inspect")
-    placement_domain.add_argument("--worker-incarnation", help="eligible accepted incarnation for handoff")
+    domain_worker = placement_domain.add_mutually_exclusive_group()
+    domain_worker.add_argument("--worker-incarnation", help="eligible accepted incarnation for handoff")
+    domain_worker.add_argument("--worker-slot", help="register a fresh incarnation for an eligible offline or incumbent slot")
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task", allow_abbrev=False
     )
@@ -1132,6 +1134,7 @@ def main(argv=None):
         elif options.command == "placement-domain":
             request = local._placement_domain_request(
                 options.operation, options.domain, options.token, options.worker_incarnation,
+                worker_slot=options.worker_slot,
             )
         elif options.command == "observation":
             request = [
