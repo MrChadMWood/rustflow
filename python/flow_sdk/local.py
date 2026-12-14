@@ -266,6 +266,7 @@ def task(
     function=None,
     *,
     inputs=None,
+    infer_inputs=None,
     retry=None,
     loss_policy=None,
     deadline_at_ms=_DEADLINE_OMITTED,
@@ -279,6 +280,11 @@ def task(
     semantic_yield=None,
 ):
     """Mark an ordinary task with optional inputs, retry, control and asset declarations.
+
+    Use task names or bare names of declared functions in ``inputs`` and
+    ``after``. ``infer_inputs`` overrides the module's literal
+    ``infer_inputs = True`` setting (default off). Only unbound required
+    keyword parameters can infer a producer with exactly the same name.
 
     To opt in to retrying an exact ``RetryTask`` failure, use a literal ``retry``
     dict with integer ``delay_ms`` (1–60000). Optional integer ``max_retries``
@@ -339,6 +345,8 @@ def task(
     two scalar consumers binds its one keyword as
     ``inputs={"value": {"task": "producer", "output": "slot"}}``.
     """
+    if infer_inputs is not None and type(infer_inputs) is not bool:
+        raise ValueError("infer_inputs must be Boolean")
     if loss_policy is not None and (type(loss_policy) is not str or loss_policy != "retry_safe"):
         raise ValueError('loss_policy must be "retry_safe"')
     if loss_policy is not None and retry is not None:
@@ -377,7 +385,7 @@ def _declaration_error(node, message):
     return ValueError(f"line {node.lineno}: {message}")
 
 
-def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
+def _task_options(node, direct_references, *, allow_deferral=False, allow_semantic_yield=False):
     options = {"inputs": {}}
     if isinstance(node, ast.Name) and node.id == "task":
         return options
@@ -417,16 +425,19 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
         if (
             option not in (
                 "inputs", "retry", "loss_policy", "deadline_at_ms", "after", "trigger_rule",
-                "assets", "subsettable", "output_codec", "outputs",
+                "assets", "subsettable", "output_codec", "outputs", "infer_inputs",
             )
             or option in seen
         ):
             raise _declaration_error(
                 node,
                 "@task accepts only inputs, retry, loss_policy, deadline_at_ms, after, "
-                "trigger_rule, assets, subsettable, output_codec and outputs, each at most once",
+                "trigger_rule, assets, subsettable, output_codec, outputs and infer_inputs, each at most once",
             )
         seen.add(option)
+        if option == "infer_inputs":
+            options[option] = _literal_inference(value)
+            continue
         if option == "loss_policy":
             if not isinstance(value, ast.Constant) or value.value != "retry_safe":
                 raise _declaration_error(value, 'loss_policy must be literal "retry_safe"')
@@ -443,7 +454,7 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
             options[option] = "all_done"
             continue
         if option == "after":
-            after = _task_after(value)
+            after = _task_after(value, direct_references)
             if after:
                 options["after"] = after
             continue
@@ -461,7 +472,7 @@ def _task_options(node, *, allow_deferral=False, allow_semantic_yield=False):
         if not isinstance(value, ast.Dict):
             raise _declaration_error(value, f"{option} must be a literal dictionary")
         if option == "inputs":
-            options["inputs"], slots = _task_inputs(value)
+            options["inputs"], slots = _task_inputs(value, direct_references)
             if slots:
                 options["input_slots"] = slots
         elif option == "outputs":
@@ -510,16 +521,36 @@ def _task_codec(node):
         raise _declaration_error(node, str(exc)) from None
 
 
-def _task_after(value):
+def _literal_inference(value):
+    if not isinstance(value, ast.Constant) or type(value.value) is not bool:
+        raise _declaration_error(value, "infer_inputs must be a literal Boolean")
+    return value.value
+
+
+def _task_reference(items, index, direct_references, message):
+    value = items[index]
+    if isinstance(value, ast.Constant) and _identifier(value.value):
+        return value.value
+    if isinstance(value, ast.Name) and _identifier(value.id):
+        # The retained source is unchanged. The executable declaration uses
+        # the same canonical name and never reads a module binding (including
+        # forward references) when decorators run in a worker.
+        items[index] = ast.copy_location(ast.Constant(value.id), value)
+        direct_references.append(value)
+        return value.id
+    raise _declaration_error(value, message)
+
+
+def _task_after(value, direct_references):
     if not isinstance(value, ast.List):
         raise _declaration_error(value, "after must be a literal list of task names")
     names = set()
-    for item in value.elts:
-        if not isinstance(item, ast.Constant) or not _identifier(item.value):
-            raise _declaration_error(item, "after entries must be literal task names")
-        if item.value in names:
+    for index, item in enumerate(value.elts):
+        name = _task_reference(value.elts, index, direct_references,
+                               "after entries must be literal task names or direct task references")
+        if name in names:
             raise _declaration_error(item, "duplicate upstream task in after")
-        names.add(item.value)
+        names.add(name)
     return sorted(names)
 
 
@@ -538,10 +569,10 @@ def _task_assets(value):
     return sorted(keys)
 
 
-def _task_inputs(mapping):
+def _task_inputs(mapping, direct_references):
     bindings = {}
     slots = {}
-    for key, value in zip(mapping.keys, mapping.values):
+    for index, (key, value) in enumerate(zip(mapping.keys, mapping.values)):
         if not isinstance(key, ast.Constant) or not _identifier(key.value):
             raise _declaration_error(
                 mapping, "inputs must map parameter names to task names"
@@ -550,20 +581,29 @@ def _task_inputs(mapping):
             raise _declaration_error(mapping, "duplicate input parameter")
         if isinstance(value, ast.Dict):
             fields = {}
-            for field, member in zip(value.keys, value.values):
+            diagnostic = "named input requires a task reference and literal output"
+            for member_index, (field, member) in enumerate(zip(value.keys, value.values)):
                 if (not isinstance(field, ast.Constant) or field.value not in ("task", "output")
-                        or field.value in fields or not isinstance(member, ast.Constant)
-                        or not _identifier(member.value)):
-                    raise _declaration_error(value, "named input requires literal task and output")
-                fields[field.value] = member.value
+                        or field.value in fields):
+                    raise _declaration_error(value, diagnostic)
+                if field.value == "task":
+                    fields["task"] = _task_reference(
+                        value.values, member_index, direct_references, diagnostic,
+                    )
+                elif isinstance(member, ast.Constant) and _identifier(member.value):
+                    fields["output"] = member.value
+                else:
+                    raise _declaration_error(value, diagnostic)
             if fields.keys() != {"task", "output"}:
-                raise _declaration_error(value, "named input requires literal task and output")
+                raise _declaration_error(value, diagnostic)
             bindings[key.value] = fields["task"]
-            slots[key.value] = fields["output"]
-        elif isinstance(value, ast.Constant) and _identifier(value.value):
-            bindings[key.value] = value.value
+            if fields["output"] != "result":
+                slots[key.value] = fields["output"]
         else:
-            raise _declaration_error(mapping, "inputs must map parameter names to task names")
+            bindings[key.value] = _task_reference(
+                mapping.values, index, direct_references,
+                "inputs must map parameter names to task names or direct task references",
+            )
         if len(bindings) > _INPUT_LIMIT:
             raise _declaration_error(
                 mapping, "at most 64 inputs per task are supported"
@@ -634,20 +674,35 @@ def _parameters(node):
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
     if (
-        args.defaults
-        or any(default is not None for default in args.kw_defaults)
-        or node.returns is not None
+        node.returns is not None
         or any(arg.annotation is not None for arg in parameters)
         or getattr(node, "type_params", ())
     ):
         raise _declaration_error(
-            node, "defaults, annotations and type parameters are unsupported"
+            node, "annotations and type parameters are unsupported"
         )
+    for default in (*args.defaults, *args.kw_defaults):
+        if default is None:
+            continue
+        try:
+            if any(isinstance(part, ast.Call) for part in ast.walk(default)):
+                raise ValueError
+            ast.literal_eval(default)
+        except (ValueError, TypeError, RecursionError):
+            raise _declaration_error(default, "parameter defaults must be passive literals") from None
     if any(not _identifier(arg.arg) for arg in parameters):
         raise _declaration_error(
             node, "parameters must be ASCII identifiers up to 64 characters"
         )
     return {arg.arg for arg in parameters}
+
+
+def _required_parameters(node):
+    args = node.args
+    return {argument.arg for argument in args.args[:len(args.args) - len(args.defaults)]} | {
+        argument.arg for argument, default in zip(args.kwonlyargs, args.kw_defaults)
+        if default is None
+    }
 
 
 def _imports(node):
@@ -704,7 +759,7 @@ def _parse_source(source):
 
 def _plan(
     source, *, subset_parameter=None, allow_assets=True, allow_deferral=False,
-    allow_semantic_yield=False,
+    allow_semantic_yield=False, declared_tasks=None,
 ):
     """Validate the entire module and DAG without running any source code."""
     tree, code = _parse_source(source)
@@ -716,6 +771,8 @@ def _plan(
     bindings = {"__builtins__", "__name__", "__doc__"}
     functions = []
     tasks = {}
+    direct_references = []
+    infer_inputs = False
     declared_assets = set()
     has_asset_declaration = False
     for index, node in enumerate(tree.body):
@@ -734,6 +791,12 @@ def _plan(
                 raise _declaration_error(
                     node, "task is reserved for the local decorator"
                 )
+        elif (
+            declared_tasks is None and isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "infer_inputs"
+        ):
+            infer_inputs = _literal_inference(node.value)
+            names = ["infer_inputs"]
         elif isinstance(node, ast.FunctionDef):
             functions.append(node)
             if node.name == "task":
@@ -746,7 +809,7 @@ def _plan(
                 if len(node.decorator_list) != 1:
                     raise _declaration_error(node, "only one decorator is supported")
                 options = _task_options(
-                    node.decorator_list[0], allow_deferral=allow_deferral,
+                    node.decorator_list[0], direct_references, allow_deferral=allow_deferral,
                     allow_semantic_yield=allow_semantic_yield,
                 )
                 if "task" not in bindings:
@@ -762,6 +825,7 @@ def _plan(
                         options["inputs"] or options.get("after")
                         or node.args.args or len(node.args.kwonlyargs) != 1
                         or parameters != {"checkpoint"}
+                        or _required_parameters(node) != parameters
                     ):
                         raise _declaration_error(
                             node, "deferral requires a scalar root with only keyword-only checkpoint"
@@ -772,7 +836,9 @@ def _plan(
                         if subset_parameter is not None
                         else ("requested_asset", "requested_assets")
                     )
-                    if not any(parameters == {name} for name in allowed):
+                    if _required_parameters(node) != parameters or not any(
+                        parameters == {name} for name in allowed
+                    ):
                         raise _declaration_error(
                             node, f"subsettable task must take only {' or '.join(allowed)}"
                         )
@@ -780,7 +846,7 @@ def _plan(
                         raise _declaration_error(
                             node, "requested_assets requires three or four declared assets"
                         )
-                elif parameters != options["inputs"].keys():
+                elif not options["inputs"].keys() <= parameters:
                     raise _declaration_error(
                         node, "every task parameter needs exactly one input binding"
                     )
@@ -821,8 +887,8 @@ def _plan(
 
     if not tasks:
         raise ValueError("local source needs at least one @task function")
-    if _has_named(tasks.values()):
-        _validate_named_graph(tasks)
+    if declared_tasks is not None and tasks != declared_tasks:
+        raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     if any("loss_policy" in options for options in tasks.values()) and (
         has_asset_declaration or any(
             not options.keys().isdisjoint(
@@ -878,7 +944,23 @@ def _plan(
             raise _declaration_error(
                 function, "after refers to an unknown upstream task"
             )
+        infer = options.pop("infer_inputs", infer_inputs)
+        if options.keys().isdisjoint(("deferral", "subsettable")):
+            required = _required_parameters(function)
+            missing = required - options["inputs"].keys()
+            if infer and "trigger_rule" not in options:
+                for name in sorted(missing & tasks.keys()):
+                    if "named_outputs" in tasks[name]:
+                        raise _declaration_error(function, "inferred producer requires an explicit output slot")
+                    options["inputs"][name] = name
+                    data.add(name)
+            if not required <= options["inputs"].keys():
+                raise _declaration_error(
+                    function, "every task parameter needs exactly one input binding unless it has a default"
+                )
         dependencies[function.name] = data | control
+    if _has_named(tasks.values()):
+        _validate_named_graph(tasks)
     ready = {name for name, upstream in dependencies.items() if not upstream}
     while ready:
         dependencies = {
@@ -892,6 +974,10 @@ def _plan(
             function for function in functions if function.name in dependencies
         )
         raise _declaration_error(function, "task graph contains a cycle")
+    if direct_references:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            code = compile(tree, "<local source>", "exec", dont_inherit=True)
     return code, tasks
 
 
@@ -984,7 +1070,7 @@ def _yaml_projection(report, raw, digest):
             type(entry) is not dict
             or not {"name", "inputs"} <= entry.keys() <= {
                 "name", "inputs", "after", "retry", "loss_policy", "deadline_at_ms", "trigger_rule",
-                "output_codec", "deferral", "named_outputs", "input_slots",
+                "output_codec", "deferral", "named_outputs", "input_slots", "infer_inputs",
             }
         ):
             raise invalid
@@ -999,6 +1085,10 @@ def _yaml_projection(report, raw, digest):
         ):
             raise invalid
         tasks[name] = {"inputs": dict(sorted(inputs.items()))}
+        if "infer_inputs" in entry:
+            if type(entry["infer_inputs"]) is not bool:
+                raise invalid
+            tasks[name]["infer_inputs"] = entry["infer_inputs"]
         if "input_slots" in entry:
             slots = entry["input_slots"]
             if (type(slots) is not dict or not slots or not slots.keys() <= inputs.keys()
@@ -1198,6 +1288,8 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
                 arguments.append(f"inputs={inputs!r}")
             if "after" in options:
                 arguments.append(f"after={options['after']!r}")
+            if "infer_inputs" in options:
+                arguments.append(f"infer_inputs={options['infer_inputs']!r}")
             if "trigger_rule" in options:
                 arguments.append('trigger_rule="all_done"')
             if "retry" in options:
@@ -1219,11 +1311,9 @@ def _yaml_execution_plan(source, yaml, *, allow_deferral=False):
         original_lines.append(number)
     lowered = "".join(generated)
     try:
-        _, tasks = _plan(lowered, allow_deferral=allow_deferral)
+        _, tasks = _plan(lowered, allow_deferral=allow_deferral, declared_tasks=projected)
     except ValueError as exc:
         raise _python_location(exc, original_lines) from None
-    if tasks != projected:
-        raise LocalCommandError("lowered Python does not match the local YAML authoring projection")
     return {"version": 1, "source": lowered, "tasks": _task_entries(tasks)}
 
 

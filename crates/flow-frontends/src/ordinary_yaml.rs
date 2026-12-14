@@ -175,6 +175,13 @@ pub(crate) fn deadline_at_ms(node: &Node) -> Result<i64, Error> {
     Err(asset_authoring::fail(node, "YAML_INVALID_DEADLINE"))
 }
 
+pub(crate) fn infer_inputs(node: &Node) -> Result<bool, Error> {
+    match node.kind {
+        Kind::Scalar(Scalar::Bool(value)) => Ok(value),
+        _ => Err(asset_authoring::fail(node, "YAML_INVALID_INFER_INPUTS")),
+    }
+}
+
 pub(crate) fn output_codec(node: &Node) -> Result<Value, Error> {
     let invalid = |node| asset_authoring::fail(node, "YAML_INVALID_OUTPUT_CODEC");
     let fields = match &node.kind {
@@ -299,6 +306,9 @@ pub(crate) fn project(
             incoming.insert(upstream);
         }
         let mut task = json!({"name":name,"inputs":inputs});
+        if let Some(infer) = producer.get("infer_inputs") {
+            task["infer_inputs"] = infer.clone();
+        }
         if !input_slots.is_empty() {
             task["input_slots"] = json!(input_slots);
         }

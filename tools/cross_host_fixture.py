@@ -25,8 +25,8 @@ BLOCKERS = (
     "No single disposable PostgreSQL cluster/run and versioned HTTPS object allocation with reviewed paths from both hosts supplied.",
     "No owner-reviewed per-host publication transport, disjoint serving/recovery bindings, or reserved start allocations supplied.",
     "No private synchronous DB-host importer, retained-plan replacement registration, or service-owner fencing capability supplied.",
-    "The retained executable recovery fixture hard-codes loopback and the existing launcher assumes local mapped namespaces; "
-    "a coordinator-reviewed two-host driver/transport binding is still required.",
+    "The installed receipt caller accepts configured TLS routes; its local witness uses mapped namespaces. "
+    "The independent-host launch, service observation, and transport bindings are still required.",
 )
 
 

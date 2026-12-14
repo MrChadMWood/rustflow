@@ -14,7 +14,7 @@ use flow_model::{
     native_task::{Checkpoint, Deployment, EmptyCapture, TaskCommands},
 };
 use flow_runtime::orders_snapshot::{
-    Completed, LIMIT, READER, Refusal, STREAM, V1, V2, cursor, input_pin, observe, schema, window,
+    Completed, LIMIT, Refusal, STREAM, V1, V2, cursor, observe, schema, window,
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,

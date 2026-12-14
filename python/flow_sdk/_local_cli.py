@@ -251,6 +251,8 @@ def main(argv=None):
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
         ("poll", "observe and accept an exact sealed orders snapshot window"),
+        ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
+        ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
@@ -259,7 +261,11 @@ def main(argv=None):
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
-        if verb != "init":
+        if verb in ("ordinary-poll", "ordinary-receipt"):
+            operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
+            if verb == "ordinary-poll":
+                operation.add_argument("--snapshot", metavar="FILE", required=True)
+        elif verb != "init":
             operation.add_argument("source", metavar="SOURCE", help="stable source name")
         if verb == "record":
             operation.add_argument("--expect-revision", type=int, required=True)
@@ -747,6 +753,19 @@ def main(argv=None):
                 operation.add_argument(operand, metavar=operand.upper(), nargs="?")
             else:
                 operation.add_argument(operand, metavar=operand.upper())
+    backfill = commands.add_parser(
+        "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
+    )
+    backfill_commands = backfill.add_subparsers(dest="operation", required=True)
+    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "cancel"):
+        operation = backfill_commands.add_parser(verb, allow_abbrev=False)
+        operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
+        if verb in ("stage", "apply", "hold", "recover"):
+            operation.add_argument("index", type=int)
+        elif verb == "inspect":
+            operation.add_argument("index", nargs="?", type=int)
+        elif verb == "cancel":
+            operation.add_argument("reason")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -1065,6 +1084,13 @@ def main(argv=None):
                 *(value for name in observation_operands[options.operation]
                   if (value := getattr(options, name)) is not None),
             ], None
+        elif options.command == "backfill":
+            args = ["__daily_backfill_operator", options.operation, options.profile]
+            if options.operation in ("stage", "apply", "hold", "recover", "inspect") and options.index is not None:
+                args.append(str(options.index))
+            elif options.operation == "cancel":
+                args.append(options.reason)
+            request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
             if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
@@ -1192,7 +1218,11 @@ def main(argv=None):
                 args.append(os.path.abspath(options.snapshot))
             elif options.operation == "repair-landing":
                 args.append(os.path.abspath(options.file))
-            if options.operation != "init":
+            if options.operation in ("ordinary-poll", "ordinary-receipt"):
+                args.append(os.path.abspath(options.plan))
+                if options.operation == "ordinary-poll":
+                    args.append(os.path.abspath(options.snapshot))
+            elif options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":
                 args.extend((

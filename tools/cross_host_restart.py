@@ -2,13 +2,14 @@
 
 import argparse
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic_ns
 
 from tools import cross_host_fixture as fixture
-from tools.deployment_assignment import AssignmentPlan, LaunchAssignment, _key
+from tools.deployment_assignment import AssignmentPlan, LaunchAssignment, _encode, _key
 from tools.deployment_maintenance import ServiceRun
 
 
@@ -87,6 +88,45 @@ def restart_handoff(data, inputs, *, expected_source, plan_bytes):
 
 
 RECEIPT_KEYS = ("binding", "invocation", "object", "bundle_sha256", "receipt_sha256")
+
+
+def installed_receipt_snapshot(stdout, *, durable_binding, service_run):
+    """Project stdout from a successful trusted installed receipt caller.
+
+    The operator supplies the observed service run and original durable binding
+    independently. This does not execute a caller, authenticate a report, or
+    replace either scoped SQL start.
+    """
+    fixture.require(type(stdout) is bytes and 0 < len(stdout) <= 8192, "bounded installed receipt output required")
+    fixture.require(type(service_run) is ServiceRun and service_run.valid(), "observed service run required")
+    value = fixture.fields(json.loads(stdout, object_pairs_hook=fixture.no_duplicates),
+                           ("receipt", "artifact", "bundle_sha256"), "installed receipt output")
+    receipt = fixture.fields(value["receipt"], ("completion",), "native receipt")
+    completion = fixture.fields(receipt["completion"], ("fence", "commit", "status", "outcome"), "native completion")
+    fence = fixture.fields(completion["fence"], ("deployment", "invocation", "worker_incarnation", "attempt", "epoch"),
+                           "native fence")
+    deployment = fixture.fields(fence["deployment"], ("namespace", "incarnation"), "native deployment")
+    binding = (deployment["namespace"], deployment["incarnation"], fence["attempt"], completion["commit"])
+    fixture.require(type(durable_binding) is tuple and binding == durable_binding
+                    and all(map(_key, binding)) and completion["status"] == "Succeeded",
+                    "installed receipt differs from the original durable binding")
+    artifact = fixture.fields(value["artifact"], ("format", "backend", "workspace_id", "blob_digest",
+                                                  "byte_count", "bucket", "version_id"), "native artifact")
+    workspace, version, length = artifact["workspace_id"], artifact["version_id"], artifact["byte_count"]
+    fixture.require(artifact["format"] == "artifact-ref-v1" and artifact["backend"] == "s3"
+                    and workspace == binding[0] and re.fullmatch(r"workspace:r128:[0-9a-f]{32}", workspace)
+                    and type(length) is str and re.fullmatch(r"[1-9][0-9]{0,4}", length)
+                    and int(length) <= 96000 and type(version) is str and 0 < len(version) <= 1024
+                    and version != "null", "expected bounded versioned ordinary artifact")
+    digest = fixture.digest(artifact["blob_digest"], "native artifact digest")
+    return {
+        "server_run": service_run.generation, "binding": list(binding), "invocation": fence["invocation"],
+        "object": {"bucket": artifact["bucket"],
+                   "key": f"rustflow/artifacts/{workspace.removeprefix('workspace:r128:')}/blob-{digest.removeprefix('sha256:')}",
+                   "version": version, "bytes": int(length), "sha256": digest},
+        "bundle_sha256": fixture.digest(value["bundle_sha256"], "native bundle digest"),
+        "receipt_sha256": fixture.sha256_id(_encode(receipt)),
+    }
 
 
 def _check_original(handoff, original, durable_binding, fresh_run):

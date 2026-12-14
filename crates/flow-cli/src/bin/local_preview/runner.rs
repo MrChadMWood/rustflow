@@ -54,6 +54,9 @@ mod named;
 #[path = "object_io.rs"]
 mod object_io;
 #[cfg(feature = "operator-shared-worker")]
+#[path = "operator_shared_receipt.rs"]
+pub(crate) mod operator_shared_receipt;
+#[cfg(feature = "operator-shared-worker")]
 #[path = "operator_worker.rs"]
 pub(crate) mod operator_worker;
 #[path = "placement.rs"]

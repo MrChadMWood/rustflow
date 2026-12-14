@@ -5,6 +5,35 @@ use flow_model::identity::blob_digest;
 use serde_json::{Value, json};
 
 const HEADER: &str = "schema_version: 1\ndag_id: sample\nproducers:\n";
+
+#[test]
+fn projects_only_literal_graph_and_task_inference_settings() {
+    let source = concat!(
+        "schema_version: 1\ndag_id: sample\ninfer_inputs: true\nproducers:\n",
+        "  root: {callable: tasks.root}\n",
+        "  step: {callable: tasks.step, infer_inputs: false}\n",
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"],
+        json!([
+            {"name":"root","inputs":{},"infer_inputs":true},
+            {"name":"step","inputs":{},"infer_inputs":false},
+        ]),
+    );
+    assert_rejected(
+        &source.replace("infer_inputs: true", "infer_inputs: 'true'"),
+        "YAML_INVALID_INFER_INPUTS",
+        "/infer_inputs",
+        "'true'",
+    );
+    assert_rejected(
+        &source.replace("infer_inputs: false", "infer_inputs: 0"),
+        "YAML_INVALID_INFER_INPUTS",
+        "/producers/step/infer_inputs",
+        "0",
+    );
+}
 const SEED: &str = "  seed: {callable: tasks.seed}\n";
 
 #[test]

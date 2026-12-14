@@ -229,9 +229,10 @@ def run(detached):
     sensor_race = len(sys.argv) == 6 and sys.argv[3] == "--ordered-sensor-race"
     checked_ordered = len(sys.argv) == 5 and sys.argv[3] == "--checked-ordered-sensor"
     held_static = len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-held-passive-static"
+    ordinary_capture = len(sys.argv) == 6 and sys.argv[3] == "--ordinary-capture-consumers-static"
     independent = held_static or (
         len(sys.argv) == 6 and sys.argv[3] == "--two-ordered-consumers-static"
-    )
+    ) or ordinary_capture
     held_passive = held_static or (
         len(sys.argv) == 5 and sys.argv[3] == "--two-ordered-held-passive"
     )
@@ -265,6 +266,7 @@ def run(detached):
         "| [--two-ordered-pass-correction | --two-ordered-fail-correction] FLOW "
         "| [--two-ordered-pass-correction-static | --two-ordered-fail-correction-static] FLOW FRESH_OUTPUT_DIR "
         "| --two-ordered-consumers-static FLOW FRESH_OUTPUT_DIR "
+        "| --ordinary-capture-consumers-static FLOW FRESH_OUTPUT_DIR "
         "| --two-ordered-held-passive-static FLOW FRESH_OUTPUT_DIR "
         "| [--ordered-daily-policy | --ordered-sensor-race] FLOW_LOCAL PYTHON "
         "| --cross-run-hold FLOW_LOCAL "
@@ -457,6 +459,8 @@ def run(detached):
             env["RUSTFLOW_TEST_ORDERED_PASS_CONSOLE"] = "/installed-flow"
         if public_flow and two_consumers:
             env["RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE"] = "/installed-flow"
+        if ordinary_capture:
+            env["RUSTFLOW_TEST_ORDINARY_CAPTURE"] = "1"
         if held_passive:
             env["RUSTFLOW_TEST_TWO_ORDERED_HELD_PASSIVE"] = "1"
         if two_pass:

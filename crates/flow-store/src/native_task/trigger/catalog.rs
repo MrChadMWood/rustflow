@@ -301,9 +301,12 @@ impl SqliteTaskStore {
         schedule: &DailyCivilSchedule<'_>,
         publish: Option<String>,
     ) -> Result<()> {
-        require(!super::super::ordered_consumption::is_sensor_trigger(
-            schedule.trigger(),
-        ))?;
+        require(
+            !super::super::ordered_consumption::is_sensor_trigger(schedule.trigger())
+                && !schedule
+                    .trigger()
+                    .starts_with(flow_core::partition::backfill_campaign::TRIGGER_PREFIX),
+        )?;
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
@@ -926,6 +929,8 @@ pub(super) fn require_generic_delivery(
         return Err(Rejection::Conflict.into());
     }
     if reserves_schedule_delivery(request)
+        || trigger.starts_with(flow_core::partition::backfill_campaign::TRIGGER_PREFIX)
+        || flow_core::partition::backfill_campaign::reserves_stage_request(request)
         || super::super::ordered_consumption::is_sensor_trigger(trigger)
         || read_registration(tx, trigger)?.is_some()
     {
@@ -1108,7 +1113,7 @@ pub(in crate::native_task) fn validate_schedule_history_with_passive_exception(
     Ok(())
 }
 
-pub(super) fn require_schedule_store(
+pub(in crate::native_task) fn require_schedule_store(
     tx: &Connection,
     deployment: &super::super::Deployment,
 ) -> Result<()> {

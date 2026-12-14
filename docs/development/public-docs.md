@@ -1,7 +1,7 @@
 # Build and search the public documentation site
 
-The current corpus is an explicit allowlist of the adopted r3.2 scope, current
-architecture/status and its detailed design sources. Earlier candidate guides,
+The current corpus is an explicit allowlist of user guides, current
+architecture/status and the adopted r3.2 design sources. Earlier candidate guides,
 decision trees, historical archives and private state are excluded. The review’s
 original proposal labels are interpreted through `docs/architecture/initial-release.md`.
 No generated site or retrieval hit can override that scope or establish product
@@ -13,6 +13,28 @@ Run from the product checkout with `uv` and an installed CPython 3.13. The
 following `out` path is for a checkout under the outer workspace's `worktrees/`;
 use `../.cache/rs-docs-tools` instead from the workspace's main product checkout.
 Environments, dependency cache and generated outputs stay outside the checkout.
+
+## Requirements for user-facing documentation
+
+- **README and site home:** say who RustFlow is for, which problem it solves,
+  what works in the current preview, and how to try it. Keep contributor setup
+  and future release scope behind their own links.
+- **Tutorials:** start from a clean supported environment and deliver one
+  recognizable outcome. Include the input, runnable code, commands, and
+  observable results, including intentional nonzero exits. The
+  [first workflow](../tutorials/first-workflow.md) is the canonical beginner
+  path; link to it rather than maintaining separate quickstarts.
+- **Task guides:** organize around user actions. State what state or credentials
+  the command needs, what result to expect, and which route limits affect that
+  action. Keep recovery and operating details in the relevant runbook.
+- **Reference and design:** distinguish the installed interface and supported
+  boundaries from the adopted target. Label proposed APIs and private
+  fixtures so they cannot be mistaken for runnable product examples.
+
+Run changed runnable examples against a matching built artifact, using a fresh
+installation outside the source checkout. Check the output and exit status
+that the page tells the reader to expect. For documentation-only changes
+without runnable steps, use the relevant link and site checks below.
 
 ## Build and preview
 
@@ -39,7 +61,8 @@ pages receive no such rewrite. The canonical packet, its manifest and the
 retrieval input stay unchanged. Strict link and anchor checks still apply.
 
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
-and includes only explicitly listed current architecture, status, review and ADR pages.
+and includes only the explicitly listed tutorial, guides, reference, architecture,
+review and ADR pages.
 The generated Python package export reference is source-derived, not a claim
 of installation support. A clean site build does not qualify a runtime example.
 

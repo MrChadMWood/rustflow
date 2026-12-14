@@ -55,6 +55,14 @@ immutability, exact version evidence, malformed input, resource bounds, secrets,
 deadlines, reachability and uncertainty. Old reader/migration tests remain optional
 historical diagnostics. Candidate-profile refusals are not r3.2 completion.
 
+Use the intended product path for preview scale tests. A small fixture's
+workload size is not a product limit. When a temporary preview ceiling
+prevents a representative workload, replace it with bounded operation on the
+normal path. Distinguish total workload size from per-operation paging,
+configured concurrency, and in-flight resource limits. Retain hard bounds
+that protect a specific invariant or reflect a measured support limit, and
+document what each bound protects.
+
 Keep source, exact command, result and material limits together. A brief result
 record is sufficient; no new proof format or repeated evidence campaign is required.
 Catalog checks, source scans and test enumeration are not product execution.

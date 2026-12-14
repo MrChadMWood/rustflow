@@ -43,7 +43,7 @@ OBSERVATION_MODULES = (
 DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 PAIRED_RESUME_ARGS = (
-    "--sqlite-format", "88", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+    "--sqlite-format", "89", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
 )
 
 
@@ -325,6 +325,7 @@ JOURNEYS = (
             journey("ordinary_retry", "--extended", name="ordinary_retry_budget"),
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
+            journey("daily_backfill_campaign"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
             journey("ordinary_environment"),
@@ -1054,6 +1055,16 @@ class Gate:
                     self.command(
                         (browser, "-B", catalog / "independent_delivery_browser_test.py",
                          independent / "catalog"),
+                        log,
+                    )
+                    ordinary_capture = lane / "ordinary-capture-consumers"
+                    self.command(
+                        (*ordered, "--ordinary-capture-consumers-static", flow, ordinary_capture),
+                        log,
+                    )
+                    self.command(
+                        (browser, "-B", catalog / "independent_delivery_browser_test.py",
+                         ordinary_capture / "catalog"),
                         log,
                     )
                     restored = lane / "independent-destinations-restored"

@@ -16,13 +16,27 @@ mod named_operator;
 mod private_operator_config;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
+#[path = "../private_postgres_reader.rs"]
+mod private_postgres_reader;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
 #[path = "local_preview/runner.rs"]
 mod runner;
 
 fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
-    if runner::operator_worker::run().is_ok() {
-        return std::process::ExitCode::SUCCESS;
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--receipt-stdio")) {
+            if args.next().is_none() && runner::operator_shared_receipt::run().is_ok() {
+                return std::process::ExitCode::SUCCESS;
+            }
+            eprintln!("shared receipt: original acceptance unconfirmed");
+            return std::process::ExitCode::from(2);
+        }
+        if runner::operator_worker::run().is_ok() {
+            return std::process::ExitCode::SUCCESS;
+        }
     }
     eprintln!("shared worker: no fresh acceptance; do not resend or repeat");
     std::process::ExitCode::from(2)

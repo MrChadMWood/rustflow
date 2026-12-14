@@ -1,64 +1,65 @@
 # RustFlow
 
-RustFlow is a local-first workflow orchestration engine. Workflows can be
-defined in Python and are coordinated by a native Rust engine. You can run
-Python workflows locally with SQLite, retain task results, and inspect runs
-after execution stops.
+**Run Python data workflows locally. Keep the work that already finished.**
 
-The initial beta aims to provide lightweight orchestration for data platforms:
-durable execution, asset materialization, partition-aware scheduling,
-distributed workers, incremental processing, and explainable recovery.
-Local workflows do not require an always-running orchestration service.
+RustFlow is for jobs that have outgrown a single script but don't need an
+always-running orchestration service. If an extract step has already accepted
+its result, you can stop the runner and come back later to finish the downstream
+work without fetching that result again.
 
-## Project principles
+- **Write ordinary Python functions.** Declare which task supplies a function
+  argument. Your code returns values; RustFlow handles the handoff.
+- **Start with SQLite.** The local runner uses a persistent database and, for
+  managed objects, a local artifact directory. You don't need a server to try it.
+- **See what happened after the runner exits.** Inspect successful results and
+  pending, failed, or held tasks without importing the workflow. Resume
+  eligible work using the original inputs. An uncertain attempt may stay held;
+  resume does not mean every task is safe to repeat.
 
-- **Local-first:** Develop, test, and run workflows locally without provisioning infrastructure.
-- **Ephemeral by design:** Compute can come and go while execution state remains durable.
-- **Recoverable:** Resume interrupted workflows and reuse completed work where safe.
-- **Auditable:** Make execution decisions, outcomes, and recovery operations traceable.
-- **Portable:** Avoid unnecessary infrastructure dependencies and vendor-specific execution models.
-- **Scalable:** Support paths from local execution to coordinated, distributed workers.
-- **Interoperable:** Work alongside existing data tools.
+## Try it: summarize a CSV and resume without rereading it
 
-## Development status — Alpha Preview
+The [quickstart](docs/tutorials/first-workflow.md) walks through a small orders
+report. One Python task reads a CSV and returns the rows. A second task takes
+those rows as a Python argument and totals the paid orders. Stop after the first
+task, move the CSV aside, and resume using the result already saved by RustFlow.
 
-RustFlow is under active development and is intended for evaluation only. It is
-not recommended for production use. Features may be incomplete or experimental.
-APIs, configuration, execution semantics, and storage formats may change
-without notice. The [initial-release scope](docs/architecture/initial-release.md)
-describes the initial beta target; [implementation status](STATUS.md) and the
-[current implementation reference](docs/reference/current-implementation.md)
-provide context on what exists today.
-
-## AI disclosure
-
-AI has been used extensively in developing RustFlow's code, architecture, tests,
-and documentation under human direction. AI use does not establish correctness,
-security, reliability, or production readiness.
-
-Issues, independent reviews, reproducible benchmarks, and contributions are welcome.
-
-## Getting started
-
-On x86-64 Linux with glibc and standard CPython 3.13 or 3.14:
-
-1. [Build a preview wheel from source](docs/development/local-preview-package.md#build-and-install).
-2. [Install that wheel and run your first Python DAG with SQLite](docs/runbooks/local-preview.md#install-and-run-outside-the-checkout). The guide also shows how to inspect the retained results after the workers stop.
-
-For a local PostgreSQL setup, see the [Unix-socket preview guide](docs/runbooks/postgres-preview.md).
-
-## Development
-
-Start with the [documentation](docs/index.md) and
-[contribution guide](CONTRIBUTING.md). To build the native CLI from source, use
-the toolchain pinned in `rust-toolchain.toml` and the locked Cargo dependencies:
+Once the preview wheel is installed and the quickstart files are in place:
 
 ```sh
-cargo build --locked -p flow-cli
-target/debug/flow version
+flow run orders.py --db orders.sqlite --artifact-root "$PWD/artifacts" --max-attempts 1
+flow inspect --db orders.sqlite
+mv orders.csv orders.csv.saved
+flow resume orders.py --db orders.sqlite --artifact-root "$PWD/artifacts"
 ```
 
-Use `--offline` when the locked dependencies are already available locally.
+The first command deliberately stops with the report task still pending. The
+resumed report totals **4,000 cents**. No PostgreSQL, containers, or cloud
+credentials are needed for this example.
 
-See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for licensing and vendored
-attribution.
+For a real public data source, [build a small World Bank ETL workflow](docs/tutorials/world-bank-etl.md):
+fetch population estimates, normalize the rows, and write a CSV. You can stop
+after the API request and finish from the saved response.
+
+## What you can use today
+
+RustFlow is an **Alpha Preview for evaluation**. The quickstart builds or
+installs a matching preview wheel on x86-64 Linux with glibc and ordinary
+CPython 3.13 or 3.14. Use the [local workflow guide](docs/runbooks/local-preview.md)
+for supported task and artifact options, the
+[YAML guide](docs/runbooks/ordinary-yaml.md) for declarative authoring, or the
+[local PostgreSQL guide](docs/runbooks/postgres-preview.md) for a dedicated
+database over a Unix socket.
+
+Independently hosted workers, shared versioned storage, and the broader
+data-platform workflows are part of the
+[initial beta scope](docs/architecture/initial-release.md). See
+[development status](STATUS.md) for what has actually been verified.
+
+## Contribute
+
+Start with the [documentation](docs/index.md) and
+[contribution guide](CONTRIBUTING.md). AI has been used extensively in the
+implementation, architecture, tests, and documentation under human direction.
+Independent reviews and reproducible findings are welcome.
+
+See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md) for licensing and attribution.

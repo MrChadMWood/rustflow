@@ -63,6 +63,18 @@ The original Python bytes and the digest of the exact YAML bytes are part of
 the native plan pin. Even a comment-only manifest change is refused; identical
 task declarations alone are not enough. Accepted producers do not run again.
 
+### Infer input bindings by name
+
+Ordinary YAML can add `infer_inputs: true` at the top level. Each producer can
+override it with `infer_inputs: true` or `infer_inputs: false`; the default is
+off. Inference matches only unbound required Python parameters to task names
+in this manifest, regardless of declaration order. YAML uses its existing
+`inputs: {parameter: {task: upstream, output: result}}` form for explicit
+bindings. Explicit bindings win and must be valid. Python defaults and
+injected arguments are not inferred. Select a named output explicitly; the
+planner does not choose one of several slots. `flow plan ... --yaml ... --json`
+shows the resolved bindings.
+
 ### Defer one ordinary scalar root
 
 Declare `deferral: checkpoint_v1` on one producer with no `inputs` or `after`

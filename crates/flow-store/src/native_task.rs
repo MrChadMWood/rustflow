@@ -9,6 +9,8 @@ use flow_model::ordinary_retry::{RetryBackoff, RetryPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
+#[cfg(target_os = "linux")]
+pub mod backfill_campaign;
 mod bundle;
 mod executable_origin;
 pub use executable_origin::ExecutableOriginPin;
@@ -173,7 +175,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 88;
+const ORDINARY_FORMAT_VERSION: i32 = 89;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -267,6 +269,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(include_str!(
             "native_task/capture_event_time/attachment.sql"
         ))?;
+        conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
     }
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
@@ -843,15 +846,7 @@ impl TaskCommands for SqliteTaskStore {
             let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
                 params![id.run, id.revision, id.task, epoch], |r| r.get(0))?;
             if deadline > now(tx)? { return Ok(Recovery::NotExpired); }
-            let (task_state, attempt_state, result) = match invocation.loss_policy {
-                LossPolicy::Hold => ("held", "held", Recovery::Held),
-                LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
-            };
-            tx.execute("UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)",
-                params![id.run, id.revision, id.task, epoch, attempt_state])?;
-            tx.execute("UPDATE invocation SET state = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task, task_state])?;
-            Ok(result)
+            retire_lost_attempt(tx, id, epoch, invocation.loss_policy)
         })
     }
 
@@ -889,6 +884,33 @@ fn register_worker_in_transaction(
         params![deployment.incarnation, worker],
         |r| r.get(0),
     )?)
+}
+
+fn retire_lost_attempt(
+    tx: &Connection,
+    id: &InvocationId,
+    epoch: i64,
+    policy: LossPolicy,
+) -> Result<Recovery> {
+    let (task_state, attempt_state, result) = match policy {
+        LossPolicy::Hold => ("held", "held", Recovery::Held),
+        LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
+    };
+    require(
+        tx.execute(
+            "UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)
+         AND state = 'dispatch'",
+            params![id.run, id.revision, id.task, epoch, attempt_state],
+        )? == 1,
+    )?;
+    require(
+        tx.execute(
+            "UPDATE invocation SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)
+         AND state = 'claimed'",
+            params![id.run, id.revision, id.task, epoch, task_state],
+        )? == 1,
+    )?;
+    Ok(result)
 }
 
 fn cancel_in_transaction(

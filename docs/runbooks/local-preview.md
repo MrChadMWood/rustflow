@@ -49,8 +49,9 @@ use `inspect` to read it, not `run` to reopen it.
 
 A source file declares synchronous tasks with `@task` or
 `@task(inputs={"parameter": "upstream_task"})`. In the mapping, each key is a
-function parameter and each value names the task that supplies its input. Use
-only imports, function definitions, and an optional docstring at module scope.
+function parameter and each value names the task that supplies its input.
+Module scope admits imports, function definitions, an optional docstring, and
+the optional literal `infer_inputs` setting.
 Inputs and successful returns are `None`, `bool`, or signed 64-bit integers.
 Run only trusted Python source and imports; the preview is not a sandbox.
 
@@ -76,6 +77,46 @@ succeed. Failure does not roll back effects already made by user code.
 
 For a flat graph declared separately from its Python implementation,
 see [ordinary YAML authoring](ordinary-yaml.md).
+
+### Bind tasks by reference or parameter name
+
+Use a bare task name in `inputs` or `after` instead of a string. Both forms
+resolve to the same declarations in `flow plan`. An input also establishes
+execution ordering; `after` waits without passing a value.
+
+```python
+from flow_sdk.local import task
+
+infer_inputs = True
+
+@task(inputs={"value": produce}, after=[prepare])
+def consume(value, offset, scaling=1):
+    return (value + offset) * scaling
+
+@task
+def produce():
+    return 41
+
+@task
+def offset():
+    return 1
+
+@task
+def prepare():
+    return None
+```
+
+Planning discovers all registered tasks in the file before resolving names.
+Bare names are references to those tasks; calls, attribute lookups, and
+references to imported functions or helpers are not allowed.
+Inference is off by default. Set `infer_inputs=True` or `infer_inputs=False`
+on a task to override the module setting. Only required unbound data
+parameters are inferred. Python literal defaults, such as `scaling=1`, and
+arguments supplied by existing execution contracts keep their meaning.
+An explicit binding always wins, even if it is invalid; planning rejects it
+without trying inference. Multiple named outputs require an explicit slot,
+for example `inputs={"value": {"task": produce, "output": "right"}}`.
+Neither planning nor inspection runs task bodies.
 
 ### Pass a Python object between tasks
 
@@ -841,6 +882,52 @@ flow capture fetch ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" > retained.batch
 ```
 
+#### Run an owner-issued ordinary orders poll
+
+On local Linux SQLite, an owner can issue a `sample-orders-v1` poll before the
+task reads its source. Use a private capture workspace and an owner-private
+regular JSON plan:
+
+```json
+{
+  "version": 1,
+  "deployment": {"namespace": "<workspace namespace>", "incarnation": "<incarnation>"},
+  "expected_revision": 0,
+  "after": 0,
+  "through": 1,
+  "snapshot_sha256": "sha256:<sealed snapshot digest>",
+  "schema": "sha256:<expected orders schema digest>",
+  "coverage": "batch"
+}
+```
+
+Take `deployment` from `flow capture init`. The stock reader supports the
+declared v1 or v2 orders columns and reads the sealed interval `(after,
+through]`, with the current predecessor revision and cursor. Its schema digest
+is SHA-256 of compact JSON `["fixture-order-columns-v1",columns]`, in the
+snapshot's declared column order. Set coverage to `batch` or `empty` when
+issuing the plan. The installed stock `extract-orders` task must observe that
+coverage and schema; a regular task return is not capture authority.
+
+```sh
+flow capture ordinary-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
+flow capture ordinary-receipt ./orders-capture --plan poll.json
+```
+
+The snapshot must be an owner-private regular file. The native claim binds
+the issued window and acceptance evidence before the task reads the snapshot
+(up to 4 KiB). Exact acceptance advances the source and retains its original
+receipt plus the landing reference or explicit empty evidence. Select the
+accepted inputs at a fixed cut using `capture pending`; a later empty poll
+does not clear backlog or confirm consumption.
+
+Keep the original plan for stopped inspection. `ordinary-receipt` reads
+native evidence without the snapshot or CAS. An exact repeat of an accepted
+poll returns the same receipt. A held or unsettled attempt has no repeat
+authority; absence of an acknowledgement does not establish rollback.
+This route does not enable arbitrary Python capture declarations, schedule
+admission, or restore/activation of an ordinary capture deployment.
+
 #### Assess one exact capture landing's recency
 
 Use the same revision, commit and materialization pins for a stock Linux SQLite
@@ -1241,6 +1328,108 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
+#### Run a fixed UTC daily backfill campaign
+
+`flow backfill` operates one durable SQLite campaign with a compact UTC
+epoch-day range, one stage per day and ordered one-day applies. The local
+adapter reads immutable JSON key/value updates from owner-private files and
+applies them to a separate SQLite destination. `flow capture init WORKSPACE`
+creates the native workspace; `flow backfill init-target TARGET` creates a
+private destination and returns its identity. Keep both databases and the CAS
+in place across restarts.
+
+Create a mode-0600 profile with the absolute `workspace`, `source`, and
+`target_path` paths, `destination_identity` from `init-target`, and an exact
+`target_scope` (`namespace` from the workspace, `consumer`, `target`,
+`target_incarnation`, `generation`). The `campaign` object specifies:
+
+```json
+{
+  "version": 1,
+  "name": "orders-history",
+  "first_day": 20000,
+  "last_day": 20999,
+  "source_snapshot": "sha256:<immutable source root>",
+  "reprocessing": "all_selected",
+  "ordering": "previous_day_from_scope_origin",
+  "admission": {
+    "request_page_days": 17,
+    "max_active_fetches": 2,
+    "max_unsettled_stage_days": 3,
+    "max_stage_bytes_per_day": 1048576,
+    "max_unsettled_stage_bytes": 3145728
+  }
+}
+```
+
+This scope starts at the selected first day of a provisioned destination.
+`all_selected` requests every member of that immutable campaign; it does not
+reauthorize an earlier destination operation. Fetch claims are independently
+bounded and can overlap. The staging window reserves one full per-day byte
+allowance for each position even when later fetches finish first. The byte
+budget bounds unsettled work, not accepted history retained in the CAS.
+The native envelope permits 1–64 requests per evaluation; the selected total
+is independent of that page size.
+
+Number the source slices from zero in UTC day order. The file `N.json` is an
+array of distinct `{"key":"order-1","value":3}` rows (`[]` means completed
+empty). Verify each slice against the campaign's immutable SHA-256 tree.
+The leaf hashes the UTF-8 bytes `rustflow/utc-snapshot-leaf/v1<NUL>DAY<NUL>DIGEST`
+where `DIGEST` is the `sha256:` digest of the exact day file. Each internal
+node hashes `rustflow/utc-snapshot-node/v1<NUL>LEFT<NUL>RIGHT` with child
+digests in left/right order. Pad the leaf list to a power of two; the padding
+is outside selected membership. Each mode-0600 `N.proof.json` stores
+`{"siblings":[...]}` in leaf-to-root order. The cursor and pins do not need
+to scan or regenerate the source tree.
+
+```sh
+flow backfill provision "$profile"
+flow backfill inspect "$profile" 0
+flow backfill queue "$profile"
+flow backfill stage "$profile" 0
+flow backfill apply "$profile" 0
+```
+
+Advance the request frontier with `queue` when it reaches the staging
+window. Read selected membership in bounded pages using `inspect` and its
+`next` index. Distinct `stage` invocations may run concurrently within the
+reported policy. Reopen an interrupted fetch with the same `stage PROFILE
+INDEX` command. A missing or substituted slice, unavailable proof, or
+storage error returns the attempt's fence when the read has stopped and
+acceptance has not started. If the process was lost, its successor waits
+for the original 60-second stage lease to expire. It claims the same
+reserved day under a new epoch; the old epoch cannot accept. After
+acceptance, `stage` reopens the original receipt with the source and CAS
+offline. Authenticated bytes that fail row validation instead record an
+immutable failed stage, release the active fetch slot, and block apply at
+that day.
+
+The active limit counts reserved fetch days, including a day waiting to
+recover, and allows one live fence per reserved day. The staged budget
+continues to reserve one allowance per unsettled window position.
+Lease expiry does not kill an old process. In particular, the budgets are
+not a hard bound on stale-process memory, temporary CAS writes, or
+retained CAS history. A stale process has only the same immutable input
+and content-addressed CAS write; it cannot accept the stage or apply.
+
+Apply can only advance the first unsettled day. A
+nonempty accepted no-change update still requires a durable destination
+receipt; completed empty has separate stage evidence and no apply.
+After an uncertain dispatch use `hold` and `recover` with the original
+index. `recover` uses the original durable destination confirmation and
+does not reapply the input. `cancel PROFILE REASON` closes fresh admissions;
+it does not stop an already authorized process or erase its evidence.
+Stock scheduled catch-up and retained-occurrence selection remain available
+for their original schedule-owned decisions; they are not campaign paging.
+
+For a public-command workload driver, `inspect`, `queue`, `stage`, and `apply`
+are sufficient to drive the complete local campaign. This adapter has no
+public remote source or controlled source-latency option, bulk stage/apply
+command, or import of pre-staged receipts from a separate run. A driver can
+time those commands, but cannot isolate network prefetch or reuse a full
+pre-staged range for the merge-only benchmark without a separately supported
+adapter and workload setup.
+
 #### Run an ordinary daily task
 
 For one owner-approved scalar Python task, use a schedule profile
@@ -1352,6 +1541,15 @@ produced a request in that evaluation. Missed days, civil gaps, duplicates, and
 days with no retained request are refused. Use the owner-private schedule
 profile with `ordinary_root` and the exact `definition`, `inputs`, and
 `output_contract` values returned under `target` by `provision-task`.
+
+These are preview-route limits. The 16-day daily registration fits a scan that
+starts from the first evaluation on each wake so it cannot miss the oldest
+pending request, even if each evaluation covers only one day. The four-member
+selection fixes the scope of inspect, launch, skip, and atomic cancellation.
+Neither limit is a general backfill policy or a measurement of platform
+capacity. The installed route has no campaign-level parallelism option.
+The [adopted campaign contract](../architecture/r3.2/SEMANTIC-DETAILS.md)
+calls for lazy paging and a declared maximum of active work.
 
 Use `flow schedule wake-once "$profile" --evaluate-only` to retain the
 next evaluation without admitting a run. Use a fresh private `commands_dir`
@@ -1485,9 +1683,9 @@ to daily or weekly, requires a separate registration.
 
 The same owner commands apply: `wake-once --evaluate-only`, `resolve`,
 `pending`, `inspect-day`, and `backfill-select`, `backfill-inspect`,
-`backfill-launch` and `backfill-skip`. The inclusive registration range
-still covers at most 16 **civil days**, so it can contain at most one monthly
-occurrence. It does not automatically extend to future months. Evaluations
+`backfill-launch` and `backfill-skip`. A monthly registration covers up to
+64 inclusive **civil days**, so one registration can have multiple
+occurrences. It does not automatically extend to future months. Evaluations
 retain other dates as `not_scheduled` without a request; they count toward
 `page_days`. On the selected date, the pinned TZif gap, earlier-fold and
 inclusive cutoff rules apply. Only a retained request can be selected. Keep
