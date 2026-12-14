@@ -1,0 +1,258 @@
+"""Exercise installed fixed owned domains on dedicated socket-only PostgreSQL."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from time import monotonic, sleep
+
+from ordinary_placement import Case
+from ordinary_resume import wait_for
+from postgres_preview import Journey, require
+
+
+SOURCE = """\
+from pathlib import Path
+from time import monotonic, sleep
+from flow_sdk.local import task
+
+def enter(name):
+    with Path(name + ".effect").open("ab") as effects:
+        effects.write(b"once\\n")
+
+def wait_for_release(name):
+    limit = monotonic() + 45
+    while not Path(name).exists():
+        assert monotonic() < limit
+        sleep(0.02)
+
+@task
+def a_hold():
+    enter("a_hold")
+    wait_for_release("release-held")
+    return None
+
+@task
+def b_producer():
+    enter("b_producer")
+    wait_for_release("release")
+    return -7
+
+@task(inputs={"value": "b_producer"})
+def c_consumer(value):
+    assert value == -7
+    enter("c_consumer")
+    return 42
+
+@task
+def archive():
+    enter("archive")
+    return False
+"""
+
+SDK = """\
+import json
+import sys
+from flow_sdk import local
+op, domain, *args = sys.argv[1:]
+if op == "inspect":
+    result = local.inspect_placement_domain(domain)
+elif op == "drain":
+    result = local.drain_placement_domain(domain, token=args[0])
+else:
+    result = local.handoff_placement_domain(domain, args[1], token=args[0])
+print(json.dumps(result))
+"""
+
+
+def configuration():
+    return {
+        "groups": {
+            "pipeline": {"children": ["roots", "downstream"]},
+            "roots": {"tasks": ["a_hold", "b_producer"]},
+            "downstream": {"tasks": ["c_consumer"]},
+        },
+        "requires": {"a_hold": ["main"], "b_producer": ["main"],
+                     "c_consumer": ["main"], "archive": ["archive"]},
+        "profiles": {
+            "original": {"capabilities": ["main"]},
+            "replacement": {"capabilities": ["main", "archive"]},
+            "offline": {"online": False, "capabilities": ["archive"]},
+        },
+        "domains": {
+            "pipeline": {"members": {"groups": [{"name": "pipeline", "scope": "recursive"}]},
+                         "owner_slot": "original"},
+            "archive": {"members": {"tasks": ["archive"]}, "owner_slot": "offline"},
+        },
+    }
+
+
+def journey(pg):
+    case = Case(pg, "owned_install", True)
+    case.source.write_text(SOURCE, encoding="utf-8")
+    case.set_policy(configuration())
+    flow = pg.flow
+
+    def operator(op, domain, token=None, worker=None):
+        return [flow, "placement-domain", op, domain, "--postgres",
+                *(["--token", token] if token is not None else []),
+                *(["--worker-incarnation", worker] if worker is not None else [])]
+
+    def inspect(domain):
+        return json.loads(case.run("inspect owned domain", operator("inspect", domain)))
+
+    def sdk(op, domain, *args):
+        return json.loads(case.run("SDK placement domain", [
+            flow.with_name("python"), "-I", "-c", SDK, op, domain, *args,
+        ]))
+
+    with case.live(case.cli("run")) as original:
+        try:
+            wait_for(case.cwd / "a_hold.effect", original)
+            pipeline = sdk("inspect", "pipeline")
+            archive = inspect("archive")
+            require(pipeline["placement_revision"] == 1 and pipeline["generation"] == 1
+                    and pipeline["members"] == ["a_hold", "b_producer", "c_consumer"],
+                    "wrong initial domain projection")
+            replacement = pipeline["eligible_registered_workers"]["replacement"]
+            owner = pipeline["eligible_registered_workers"]["original"]
+            require(pipeline["owner"] == owner and archive["owner"] is None and archive["draining"]
+                    and archive["eligible_slots"] == ["offline", "replacement"],
+                    "compatible offline initial owner was not queued")
+            case.run("crossed domain token", operator("drain", "pipeline", archive["token"]), codes=(2,))
+            case.run("cancel original admitted task", [flow, "cancel", "a_hold", "--postgres"])
+        finally:
+            (case.cwd / "release-held").touch()
+        _, stderr = original.communicate(timeout=15)
+        require(original.returncode == 2 and "fence" in stderr,
+                f"cancel did not fence the original runner: {stderr}")
+    case.release.unlink()
+    [held] = case.attempts()
+    require(held[0] == "a_hold" and held[2] == owner and held[-1] == "held", "original hold lost")
+
+    before = case.snapshot()
+    exact = case.source.read_bytes()
+    case.source.unlink()
+    case.config.unlink()
+    require(inspect("pipeline") == pipeline and sdk("inspect", "archive") == archive
+            and case.snapshot() == before, "stopped inspection changed applied ownership")
+    case.source.write_bytes(exact)
+
+    reopened = configuration() | {"expected_revision": 1}
+    for altered in (
+        configuration() | {"expected_revision": 2},
+        {"expected_revision": 1, **{key: value for key, value in configuration().items() if key != "domains"}},
+        reopened | {"domains": {**reopened["domains"], "pipeline": {
+            **reopened["domains"]["pipeline"], "owner_slot": "replacement",
+        }}},
+        reopened | {"domains": {
+            "pipeline": {"members": {"tasks": ["a_hold", "c_consumer"]}, "owner_slot": "original"},
+            "archive": {"members": {"tasks": ["archive", "b_producer"]}, "owner_slot": "replacement"},
+        }},
+    ):
+        case.set_policy(altered)
+        case.run("wrong retained owned plan", case.cli("resume"), codes=(2,))
+        require(case.snapshot() == before, "refused reopen changed ownership or attempts")
+    case.set_policy(reopened)
+    case.source.write_bytes(exact + b"\n# different retained source\n")
+    case.run("refuse a different source revision", case.cli("resume"), codes=(2,))
+    require(case.snapshot() == before, "source mismatch changed the retained plan")
+    case.source.write_bytes(exact)
+
+    def lease():
+        return int(case.rows("SELECT deadline_ms FROM flow_native_v1.attempt WHERE task='b_producer'")[0][0])
+
+    with case.live(case.cli("resume")) as original:
+        wait_for(case.cwd / "b_producer.effect", original)
+        [_, initial] = case.attempts()
+        initial_deadline = lease()
+        drained = sdk("drain", "pipeline", pipeline["token"])
+        require(drained["draining"] and drained["token"] == pipeline["token"],
+                "drain changed the original grant")
+        case.run("handoff with a live attempt",
+                 operator("handoff", "pipeline", drained["token"], replacement), codes=(2,))
+        until = monotonic() + 16
+        while lease() <= initial_deadline:
+            require(monotonic() < until and original.poll() is None,
+                    "drain prevented renewal of the original fence")
+            sleep(0.05)
+        case.release.touch()
+        report = json.loads(case.result("drained owner completes", original, (1,)))
+    require(case.attempts() == [held, (*initial[:-1], "complete")]
+            and report["tasks"]["b_producer"]["value"] == -7
+            and report["tasks"]["c_consumer"] == {"status": "pending"},
+            "drain replaced the original fence or admitted new work")
+    acceptance = "SELECT task, attempt, commit_id, outcome FROM flow_native_v1.acceptance ORDER BY task"
+    [receipt] = case.rows(acceptance)
+    require(receipt[1] == initial[1], "drain changed the original receipt")
+
+    # Both actual operator processes race with the same inspected grant.
+    def race():
+        attempt = subprocess.run(
+            operator("handoff", "pipeline", drained["token"], replacement),
+            cwd=case.cwd, env=case.env, capture_output=True, timeout=10,
+        )
+        return attempt.returncode, attempt.stdout
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = sorted(pool.map(lambda _: race(), range(2)))
+    require([code for code, _ in outcomes] == [0, 2] and not outcomes[1][1],
+            "competing handoffs did not settle one generation")
+    applied = json.loads(outcomes[0][1])
+    require(applied == inspect("pipeline") and applied["owner"] == replacement
+            and applied["generation"] == 2 and applied["placement_revision"] == 1
+            and not applied["draining"], "wrong applied replacement")
+    case.run("refuse stale pipeline token", operator("drain", "pipeline", pipeline["token"]), codes=(2,))
+    revision_token = applied["token"].replace("/1/pipeline/", "/2/pipeline/")
+    case.run("refuse crossed policy revision", operator("drain", "pipeline", revision_token), codes=(2,))
+    incarnation, rest = applied["token"].split("/", 1)
+    other_incarnation = ("a" if incarnation[0] != "a" else "b") + incarnation[1:]
+    case.run("refuse crossed deployment",
+             operator("drain", "pipeline", f"{other_incarnation}/{rest}"), codes=(2,))
+    require(inspect("pipeline") == applied and case.rows(acceptance) == [receipt],
+            "stale operator changed ownership or receipt")
+    require(inspect("archive") == archive, "offline domain did not remain queued")
+    case.run("refuse an incompatible accepted worker",
+             operator("handoff", "archive", archive["token"], owner), codes=(2,))
+    awakened = sdk("handoff", "archive", archive["token"], replacement)
+    require(awakened["owner"] == replacement and awakened["generation"] == 2,
+            "fresh operator could not hand off the compatible offline domain")
+
+    final = json.loads(case.run("resume the applied domains", case.sdk("resume"), codes=(1,)))
+    require(final["tasks"]["a_hold"] == {"status": "held"}
+            and final["tasks"]["c_consumer"]["value"] == 42
+            and final["tasks"]["archive"]["value"] is False,
+            "replacement repeated a hold or failed to consume the original input")
+    expected_facts = {
+        "a_hold": (owner, 1, 1, "held"),
+        "b_producer": (owner, 1, 1, "complete"),
+        "c_consumer": (replacement, 1, 1, "complete"),
+        "archive": (replacement, 1, 1, "complete"),
+    }
+    require({row[0]: (row[2], *row[4:]) for row in case.attempts()} == expected_facts
+            and receipt in case.rows(acceptance), "replacement changed original native authority")
+    case.effects(expected_facts)
+    case.source.unlink()
+    case.config.unlink()
+    require(json.loads(case.inspect()) == final and inspect("archive") == awakened,
+            "source-free inspection lost the final state")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("--image", default="postgres:16.4")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="rf-owned-install-") as directory:
+        pg = Journey(Path(directory), shutil.which("docker"))
+        pg.install(args.wheel.resolve(strict=True))
+        with pg.server(args.image, expected_major=16):
+            journey(pg)
+    print("PASS installed PostgreSQL owned domains: stop/reopen, drain, handoff, offline and held work")
+
+
+if __name__ == "__main__":
+    main()

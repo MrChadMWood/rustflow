@@ -41,7 +41,7 @@ mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
 mod owned_domain;
-pub use owned_domain::{DomainGrant, DomainSpec, DomainState};
+pub use owned_domain::{DomainGrant, DomainSpec, DomainState, OwnedDomain, OwnedPlacement};
 #[cfg(all(
     unix,
     any(test, feature = "unix-control", feature = "remote-pg-startup")
@@ -363,6 +363,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                     AND attname = 'owned_domains' AND NOT attisdropped)
                AND to_regclass('flow_native_v1.scheduling_domain') IS NOT NULL
                AND to_regclass('flow_native_v1.scheduling_domain_member') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+                  WHERE attrelid = to_regclass('flow_native_v1.scheduling_domain')
+                    AND attname = 'initial_slot' AND NOT attisdropped)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
                    AND conname = 'invocation_named_returns_v4' AND contype = 'c' AND convalidated)

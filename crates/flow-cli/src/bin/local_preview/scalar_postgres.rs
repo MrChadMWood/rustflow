@@ -1,7 +1,7 @@
 //! Dedicated Unix-socket owners for ordinary scalar and placed execution.
 
 use super::{
-    Error, Graph, Mode, Preparation, Publication, Result,
+    CohortMember, Error, Graph, Mode, Preparation, Publication, Result, Workers,
     admission::{Limits, LocalAdmission},
     all_succeeded,
     child::LEASE_MS,
@@ -9,7 +9,7 @@ use super::{
         Window,
         postgres::{CONTROL_FDS, EXCHANGE_BUDGET, ReservedControl},
     },
-    report,
+    placement, postgres_cohort, report, run_postgres_workers,
     store::SocketEndpoint,
 };
 use flow_model::{
@@ -23,14 +23,14 @@ use flow_store::{
     native_task::local_preview::{DeferralWork, PreviewRerun, TaskSnapshot},
 };
 use flow_store_postgres::{
-    Error as PgError,
+    DomainGrant, Error as PgError, OwnedPlacement, PostgresTasks,
     owned_control::{Acceptance, Control, PreviewSchedule},
 };
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio_postgres::Config;
@@ -51,6 +51,86 @@ pub(super) enum Route {
     PlacedScalar,
     PlacedCheckpoint,
     Json { placed: bool },
+}
+
+pub(super) fn run_owned(
+    endpoint: &SocketEndpoint,
+    python: &Path,
+    mode: Mode,
+    graph: &Graph<'_>,
+    config: &placement::Prepared,
+) -> Result<u8> {
+    let tasks = graph.submissions();
+    let domains = config.domains.as_ref().ok_or(Error::Contract)?;
+    let (store, revision) = match mode {
+        Mode::Run => {
+            PostgresTasks::validate_owned_local_preview(
+                &tasks,
+                &config.bindings,
+                &config.snapshot,
+                domains,
+            )
+            .map_err(|_| Error::PlacementConfig)?;
+            let mut store = endpoint.initialize()?;
+            let (revision, _) = store
+                .configure_owned_local_preview(&tasks, &config.bindings, &config.snapshot, domains)
+                .map_err(|_| Error::PlacementConflict)?;
+            (store, revision)
+        }
+        Mode::Resume => (
+            endpoint.open_read_only()?,
+            config.expected.ok_or(Error::PlacementConfig)?,
+        ),
+        Mode::LinkedResume => return Err(Error::Contract),
+    };
+    let owned = Arc::new(
+        store
+            .reopen_owned_local_preview(
+                &tasks,
+                &config.bindings,
+                &config.snapshot,
+                domains,
+                revision,
+            )
+            .map_err(|_| Error::PlacementConflict)?,
+    );
+    let mut active = BTreeMap::<&str, BTreeSet<String>>::new();
+    for domain in owned
+        .domains
+        .values()
+        .filter(|domain| !domain.state.draining)
+    {
+        let owner = domain.state.owner.as_deref().ok_or(Error::Native)?;
+        active
+            .entry(owner)
+            .or_default()
+            .extend(domain.members.iter().cloned());
+    }
+    let workers = Workers::Configured(
+        revision,
+        active
+            .into_iter()
+            .map(|(id, eligible)| CohortMember {
+                id: id.into(),
+                eligible,
+            })
+            .collect(),
+        BTreeSet::new(),
+    );
+    let mut cohort = postgres_cohort(endpoint, store, &workers, Route::PlacedScalar)?;
+    if cohort.workers.is_empty() {
+        // A stopped/dormant cohort has no command workers to sweep expired
+        // attempts. Resolve those via the ordinary recovery authority.
+        for expired in cohort.launcher.preview_expired(deadline())? {
+            cohort
+                .launcher
+                .recover_preview_expired(&expired, deadline())?;
+        }
+    }
+    for worker in &mut cohort.workers {
+        worker.owned = Some(Arc::clone(&owned));
+    }
+    run_postgres_workers(cohort, python, workers, graph, None, None)
 }
 
 impl Cohort {
@@ -301,6 +381,7 @@ pub(super) struct Worker {
     readback: RefCell<Acceptance>,
     retired: bool,
     route: Route,
+    owned: Option<Arc<OwnedPlacement>>,
 }
 
 impl Worker {
@@ -341,6 +422,7 @@ impl Worker {
             readback: RefCell::new(attach("readback")?),
             retired: false,
             route,
+            owned: None,
         })
     }
 
@@ -397,6 +479,12 @@ impl Worker {
     }
 
     pub(super) fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
+        if let Some(cohort) = &self.owned {
+            return Ok(self
+                .commands
+                .get_mut()
+                .owned_preview_has_work(cohort, deadline())?);
+        }
         Ok(self
             .commands
             .get_mut()
@@ -412,6 +500,34 @@ impl Worker {
     ) -> Result<Option<Admission>> {
         let until = started + EXCHANGE_BUDGET;
         let control = self.commands.get_mut();
+        if let Some(cohort) = &self.owned {
+            let Some((name, domain)) = cohort
+                .domains
+                .iter()
+                .find(|(_, domain)| domain.members.contains(&id.task))
+            else {
+                return Err(Error::Native);
+            };
+            if revision != Some(cohort.revision)
+                || domain.state.draining
+                || domain.state.owner.as_deref() != Some(worker)
+            {
+                return Ok(None);
+            }
+            return control
+                .claim_owned_ordinary(
+                    id,
+                    worker,
+                    LEASE_MS,
+                    DomainGrant {
+                        domain: name,
+                        placement_revision: cohort.revision,
+                        generation: domain.state.generation,
+                    },
+                    until,
+                )
+                .map_err(|_| Error::LeaseLost);
+        }
         match (self.route, revision) {
             (Route::PlacedScalar, Some(revision)) => {
                 control.claim_placed_scalar(id, worker, LEASE_MS, revision, until)

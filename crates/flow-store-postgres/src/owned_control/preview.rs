@@ -28,6 +28,41 @@ fn require_placed_scalar(
 }
 
 impl Control {
+    /// A reopened cohort may finish old admissions, but it cannot adopt new
+    /// grants. Ignore ready work whose original owner was drained or replaced.
+    pub fn owned_preview_has_work(
+        &mut self,
+        cohort: &OwnedPlacement,
+        until: Instant,
+    ) -> Result<bool, Error> {
+        self.snapshot(until, |tx, deployment| {
+            let current = owned_domain::read_placement(tx)?;
+            if current.revision != cohort.revision {
+                return Ok(false);
+            }
+            let mut uncovered = BTreeSet::new();
+            let mut admitting = false;
+            for (name, domain) in &cohort.domains {
+                if !domain.state.draining
+                    && domain.state.owner.is_some()
+                    && current
+                        .domains
+                        .get(name)
+                        .is_some_and(|now| now.state == domain.state)
+                {
+                    admitting = true;
+                } else {
+                    uncovered.extend(domain.members.iter().cloned());
+                }
+            }
+            if admitting {
+                local_preview::has_work_in(tx, deployment, &uncovered)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+
     /// Claim from an explicitly owned ordinary domain with a bounded exchange.
     /// A stale or draining grant is a miss and does not hand out a task fence.
     pub fn claim_owned_ordinary(

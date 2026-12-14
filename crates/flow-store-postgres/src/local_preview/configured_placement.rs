@@ -22,6 +22,52 @@ enum PlacedGraph<'a, 'plan> {
 }
 
 impl PostgresTasks {
+    /// Validate a proposal before initializing a fresh dedicated database.
+    pub fn validate_owned_local_preview(
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        snapshot: &PolicySnapshot,
+        domains: &BTreeMap<String, DomainSpec>,
+    ) -> Result<(), Error> {
+        validate_scalar_preview_plan(tasks)?;
+        owned_domain::bind(tasks, bindings, snapshot, domains)?;
+        Ok(())
+    }
+
+    /// Verify the same owned graph and fixed roster, then return its current
+    /// applied grants. This comparison does not register workers or move a domain.
+    pub fn reopen_owned_local_preview(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        snapshot: &PolicySnapshot,
+        domains: &BTreeMap<String, DomainSpec>,
+        expected: i64,
+    ) -> Result<OwnedPlacement, Error> {
+        validate_scalar_preview_plan(tasks)?;
+        let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
+        let bindings = encode_bindings(tasks, bindings)?;
+        self.inspect_preview(|tx| {
+            let retained = owned_domain::read_placement(tx)?;
+            if retained.revision != expected || retained.workers.keys().ne(snapshot.workers.keys())
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let mut applied = snapshot.clone();
+            applied.workers = snapshot
+                .workers
+                .iter()
+                .map(|(slot, facts)| (retained.workers[slot].clone(), facts.clone()))
+                .collect();
+            if applied.encode_for_activation()? != placement::read_policy(tx, expected)? {
+                return Err(Rejection::Conflict.into());
+            }
+            verify_replacement(tx, &self.deployment, tasks, &bindings, None)?;
+            owned_domain::verify_domains(&bound, &retained)?;
+            Ok(retained)
+        })
+    }
+
     /// Install a fresh, closed scalar graph in owned mode. Every invocation
     /// must be selected by exactly one domain. Shared policy replacement cannot
     /// convert this graph or replace its accepted profile roster.

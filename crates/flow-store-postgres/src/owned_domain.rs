@@ -23,7 +23,7 @@ pub struct DomainGrant<'a> {
     pub generation: i64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct DomainState {
     pub generation: i64,
     pub owner: Option<String>,
@@ -31,11 +31,23 @@ pub struct DomainState {
     pub eligible_slots: Vec<String>,
 }
 
+pub struct OwnedDomain {
+    pub initial_slot: String,
+    pub members: BTreeSet<String>,
+    pub state: DomainState,
+}
+
+pub struct OwnedPlacement {
+    pub revision: i64,
+    pub domains: BTreeMap<String, OwnedDomain>,
+    pub workers: BTreeMap<String, String>,
+}
+
 pub(super) struct BoundDomain<'a> {
     name: &'a str,
     members: Vec<&'a InvocationId>,
     eligible_slots: Vec<String>,
-    owner_slot: Option<&'a str>,
+    initial_slot: &'a str,
 }
 
 pub(super) fn bind<'a>(
@@ -105,15 +117,12 @@ pub(super) fn bind<'a>(
         let coverage =
             explain_domain_coverage(groups()?, routes.clone(), &spec.members, &pins, &profiles)
                 .map_err(|_| Rejection::Invalid)?;
-        let online = *coverage
-            .common_profiles
-            .get(&spec.owner_slot)
-            .ok_or(Rejection::Invalid)?;
+        validate(coverage.common_profiles.contains_key(&spec.owner_slot))?;
         result.push(BoundDomain {
             name,
             members: ids,
             eligible_slots: coverage.common_profiles.into_keys().collect(),
-            owner_slot: online.then_some(spec.owner_slot.as_str()),
+            initial_slot: &spec.owner_slot,
         });
     }
     validate(assigned.len() == tasks.len())?;
@@ -126,15 +135,13 @@ pub(super) fn install(
     workers: &BTreeMap<String, String>,
 ) -> Result<(), Error> {
     for domain in domains {
-        let owner = domain
-            .owner_slot
-            .map(|slot| workers.get(slot).ok_or(Error::Invariant))
-            .transpose()?;
+        let owner = workers.get(domain.initial_slot);
         tx.execute(
-            "INSERT INTO flow_native_v1.scheduling_domain (domain, eligible_slots, owner, draining)
-             VALUES ($1,$2,$3,$4)",
+            "INSERT INTO flow_native_v1.scheduling_domain (domain, initial_slot, eligible_slots, owner, draining)
+             VALUES ($1,$2,$3,$4,$5)",
             &[
                 &domain.name,
+                &domain.initial_slot,
                 &domain.eligible_slots,
                 &owner,
                 &owner.is_none(),
@@ -196,25 +203,90 @@ fn state(row: Row) -> Result<DomainState, Error> {
     })
 }
 
-fn locked(tx: &mut Transaction<'_>, domain: &str, expected: i64) -> Result<DomainState, Error> {
-    if !placement::lock_head_state(tx, false)?.owned_domains {
-        return Err(Rejection::Conflict.into());
+fn locked(tx: &mut Transaction<'_>, grant: DomainGrant<'_>) -> Result<DomainState, Error> {
+    let head = placement::lock_head_state(tx, false)?;
+    if !head.owned_domains || head.revision != Some(grant.placement_revision) {
+        return Err(Rejection::Stale.into());
     }
     let current = tx
         .query_opt(
             "SELECT generation, owner, draining, eligible_slots
          FROM flow_native_v1.scheduling_domain WHERE domain = $1 FOR UPDATE",
-            &[&domain],
+            &[&grant.domain],
         )?
         .ok_or(Rejection::Stale)?;
     let current = state(current)?;
-    if current.generation != expected {
+    if current.generation != grant.generation {
         return Err(Rejection::Stale.into());
     }
     Ok(current)
 }
 
+pub(super) fn read_placement(tx: &mut impl TransactionSql) -> Result<OwnedPlacement, Error> {
+    let head = placement::read_head_state(tx)?;
+    let revision = head
+        .revision
+        .filter(|_| head.owned_domains)
+        .ok_or(Rejection::Conflict)?;
+    let policy = PolicySnapshot::decode_retained(&placement::read_policy(tx, revision)?)
+        .map_err(|_| Error::Invariant)?;
+    let workers = policy
+        .workers
+        .into_iter()
+        .map(|(id, facts)| (facts.slot, id))
+        .collect();
+    let domains = tx.query(
+        "SELECT d.domain, d.initial_slot, d.generation, d.owner, d.draining, d.eligible_slots,
+                ARRAY(SELECT m.task FROM flow_native_v1.scheduling_domain_member m WHERE m.domain = d.domain)
+         FROM flow_native_v1.scheduling_domain d",
+        &[],
+    )?.into_iter().map(|row| {
+        Ok((row.try_get(0)?, OwnedDomain {
+            initial_slot: row.try_get(1)?,
+            state: DomainState {
+                generation: row.try_get(2)?,
+                owner: row.try_get(3)?,
+                draining: row.try_get(4)?,
+                eligible_slots: row.try_get(5)?,
+            },
+            members: row.try_get::<_, Vec<String>>(6)?.into_iter().collect(),
+        }))
+    }).collect::<Result<_, Error>>()?;
+    Ok(OwnedPlacement {
+        revision,
+        domains,
+        workers,
+    })
+}
+
+pub(super) fn verify_domains(
+    bound: &[BoundDomain<'_>],
+    retained: &OwnedPlacement,
+) -> Result<(), Error> {
+    if bound.len() != retained.domains.len()
+        || bound.iter().any(|domain| {
+            retained.domains.get(domain.name).is_none_or(|retained| {
+                retained.initial_slot != domain.initial_slot
+                    || retained.state.eligible_slots != domain.eligible_slots
+                    || !retained.members.iter().map(String::as_str).eq(domain
+                        .members
+                        .iter()
+                        .map(|id| id.task.as_str())
+                        .collect::<BTreeSet<_>>())
+            })
+        })
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
 impl PostgresTasks {
+    /// Inspect the applied domain grants and accepted incarnations without source.
+    pub fn owned_placement(&self) -> Result<OwnedPlacement, Error> {
+        self.inspect(|tx| read_placement(tx))
+    }
+
     /// Read the applied owner, including an offline or draining domain.
     pub fn owned_domain(&self, domain: &str) -> Result<Option<DomainState>, Error> {
         validate(valid_key(domain))?;
@@ -234,18 +306,14 @@ impl PostgresTasks {
 
     /// Idempotently stop new claims on this generation without changing any
     /// admitted attempt, lease, outcome or hold.
-    pub fn drain_owned_domain(
-        &mut self,
-        domain: &str,
-        generation: i64,
-    ) -> Result<DomainState, Error> {
-        validate(valid_key(domain) && generation > 0)?;
+    pub fn drain_owned_domain(&mut self, grant: DomainGrant<'_>) -> Result<DomainState, Error> {
+        validate_grant(grant)?;
         self.command(|tx| {
-            let mut current = locked(tx, domain, generation)?;
+            let mut current = locked(tx, grant)?;
             if !current.draining {
                 tx.execute(
                     "UPDATE flow_native_v1.scheduling_domain SET draining = true WHERE domain = $1",
-                    &[&domain],
+                    &[&grant.domain],
                 )?;
                 current.draining = true;
             }
@@ -257,35 +325,34 @@ impl PostgresTasks {
     /// of all active admissions. Held tasks remain held.
     pub fn handoff_owned_domain(
         &mut self,
-        domain: &str,
-        generation: i64,
+        grant: DomainGrant<'_>,
         replacement: &str,
     ) -> Result<DomainState, Error> {
-        validate(valid_key(domain) && generation > 0 && valid_key(replacement))?;
+        validate_grant(grant)?;
+        validate(valid_key(replacement))?;
         self.command(|tx| {
-            let current = locked(tx, domain, generation)?;
+            let current = locked(tx, grant)?;
             if !current.draining || tx.query_one(
                 "SELECT EXISTS (SELECT 1 FROM flow_native_v1.scheduling_domain_member m
                    JOIN flow_native_v1.invocation i USING (run, revision, task)
                    WHERE m.domain = $1 AND i.state = 'active')",
-                &[&domain],
+                &[&grant.domain],
             )?.try_get::<_, bool>(0)? {
                 return Err(Rejection::Conflict.into());
             }
             let slot = placement::registered_slot(tx, &self.deployment, replacement)?;
-            let revision = placement::read_head(tx)?.ok_or(Error::Invariant)?;
-            let policy = PolicySnapshot::decode_retained(&placement::read_policy(tx, revision)?)
+            let policy = PolicySnapshot::decode_retained(&placement::read_policy(tx, grant.placement_revision)?)
                 .map_err(|_| Error::Invariant)?;
             if !current.eligible_slots.contains(&slot)
                 || !policy.workers.get(replacement).is_some_and(|facts| facts.slot == slot)
             {
                 return Err(Rejection::Conflict.into());
             }
-            let next = generation.checked_add(1).ok_or(Error::Invariant)?;
+            let next = grant.generation.checked_add(1).ok_or(Error::Invariant)?;
             state(tx.query_one(
                 "UPDATE flow_native_v1.scheduling_domain SET generation = $2, owner = $3, draining = false
                  WHERE domain = $1 RETURNING generation, owner, draining, eligible_slots",
-                &[&domain, &next, &replacement],
+                &[&grant.domain, &next, &replacement],
             )?)
         })
     }
@@ -309,12 +376,8 @@ pub(super) fn claim_request<'a>(
     lease_ms: u32,
     grant: DomainGrant<'a>,
 ) -> Result<protected::ClaimRequest<'a>, Error> {
-    validate(
-        id.run == flow_store::native_task::local_preview::RUN
-            && valid_key(grant.domain)
-            && grant.placement_revision > 0
-            && grant.generation > 0,
-    )?;
+    validate_grant(grant)?;
+    validate(id.run == flow_store::native_task::local_preview::RUN)?;
     protected::ClaimRequest::new(
         id,
         worker,
@@ -322,4 +385,8 @@ pub(super) fn claim_request<'a>(
         protected::ClaimRoute::OwnedOrdinary(grant),
     )?
     .ok_or_else(|| Rejection::Invalid.into())
+}
+
+fn validate_grant(grant: DomainGrant<'_>) -> Result<(), Error> {
+    validate(valid_key(grant.domain) && grant.placement_revision > 0 && grant.generation > 0)
 }

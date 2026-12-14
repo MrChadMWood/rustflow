@@ -107,14 +107,18 @@ attempt can renew and complete during drain using only its existing fence;
 task expiry, cancellation, receipts, predecessor checks and holds retain their
 ordinary meaning. The operator can read the domain after an uncertain reply.
 
-The first native cut keeps the graph membership and accepted profile roster
-fixed. Handoff selects an already accepted incarnation; enrolling a previously
-offline slot, changing capabilities or membership, and inactive copy activation
-need a domain-aware policy replacement/restore command. Shared policy replacement
-and preview restore refuse owned graphs. The installed caller still needs to
-lower explicit selectors and owner slots, reopen the retained owned plan for
-execution, and expose domain status, drain and handoff. It can use the bounded
-claim entry point and the existing renewal and prepared receipt paths.
+The [installed owned scalar route](../runbooks/postgres-preview.md#own-fixed-scalar-scheduling-domains)
+reopens the exact retained plan, domain selections, initial logical slots and
+accepted profiles. It captures the applied grants once for its cohort. A
+drained or replaced cohort cannot acquire the new grant by refreshing its
+ready list. Source-free operator commands bind edits to an inspected deployment
+incarnation, placement revision, domain and generation.
+
+The graph membership and accepted profile roster remain fixed. Handoff
+selects an already accepted incarnation; enrolling a previously offline slot,
+changing capabilities or membership, and inactive copy activation need
+domain-aware policy replacement and restore. Shared policy replacement and
+preview restore refuse owned graphs.
 
 ## Prebound SQLite and PostgreSQL commands
 

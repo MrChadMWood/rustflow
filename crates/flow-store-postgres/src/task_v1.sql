@@ -37,10 +37,12 @@ INSERT INTO flow_native_v1.placement_head (singleton) VALUES (true);
 
 CREATE TABLE flow_native_v1.scheduling_domain (
     domain text COLLATE "C" PRIMARY KEY CHECK (domain ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    initial_slot text COLLATE "C" NOT NULL,
     eligible_slots text[] NOT NULL CHECK (cardinality(eligible_slots) > 0),
     owner text COLLATE "C" REFERENCES flow_native_v1.worker (incarnation),
     generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
-    draining boolean NOT NULL CHECK (draining OR owner IS NOT NULL)
+    draining boolean NOT NULL CHECK (draining OR owner IS NOT NULL),
+    CHECK (initial_slot = ANY(eligible_slots))
 );
 
 CREATE TABLE flow_native_v1.invocation (

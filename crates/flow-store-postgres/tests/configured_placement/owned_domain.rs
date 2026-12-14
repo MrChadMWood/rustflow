@@ -190,7 +190,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     );
     assert_eq!(counts(&mut admin).3, 0);
     assert!(matches!(
-        store.handoff_owned_domain("pipeline", 1, replacement),
+        store.handoff_owned_domain(initial, replacement),
         Err(Error::Rejected(Rejection::Conflict))
     ));
 
@@ -215,16 +215,16 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
         let claim =
             scope.spawn(|| call(claimer.claim_owned_ordinary(&first.id, old, 60_000, initial)));
         wait_blocked(&mut admin, claim_pid, locker_pid);
-        let drain = scope.spawn(|| call(drainer.drain_owned_domain("pipeline", 1)));
+        let drain = scope.spawn(|| call(drainer.drain_owned_domain(initial)));
         wait_blocked(&mut admin, drain_pid, claim_pid);
         lock.commit().unwrap();
         (claim.join().unwrap().unwrap(), drain.join().unwrap())
     });
     assert!(drained.draining && drained.generation == 1 && drained.owner.as_deref() == Some(old));
-    assert_eq!(call(store.drain_owned_domain("pipeline", 1)), drained);
+    assert_eq!(call(store.drain_owned_domain(initial)), drained);
     assert!(call(store.claim_owned_ordinary(&queued.id, old, 60_000, initial)).is_none());
     assert!(matches!(
-        store.handoff_owned_domain("pipeline", 1, replacement),
+        store.handoff_owned_domain(initial, replacement),
         Err(Error::Rejected(Rejection::Conflict))
     ));
     assert_eq!(call(store.recover_expired(&lost.id)), Recovery::Held);
@@ -273,7 +273,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     let unaccepted = call(store.register_worker("replacement"));
     for worker in [restricted, unaccepted.as_str()] {
         assert!(matches!(
-            store.handoff_owned_domain("pipeline", 1, worker),
+            store.handoff_owned_domain(initial, worker),
             Err(Error::Rejected(Rejection::Conflict))
         ));
     }
@@ -284,7 +284,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
     let start = Barrier::new(2);
     let handoff = |store: &mut PostgresTasks| {
         start.wait();
-        store.handoff_owned_domain("pipeline", 1, replacement)
+        store.handoff_owned_domain(initial, replacement)
     };
     let moved = thread::scope(|scope| {
         let other = scope.spawn(|| handoff(&mut drainer));
@@ -302,7 +302,7 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
         Some(receipt)
     );
     assert!(matches!(
-        store.drain_owned_domain("pipeline", 1),
+        store.drain_owned_domain(initial),
         Err(Error::Rejected(Rejection::Stale))
     ));
 
