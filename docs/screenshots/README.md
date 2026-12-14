@@ -1,7 +1,7 @@
 # Static catalog screenshots
 
-These Chromium screenshots show the installed RustFlow catalog browsing a
-fixture snapshot over static HTTP with RustFlow stopped. The example follows
+These Chromium screenshots show the static catalog browsing a native export
+over static HTTP with RustFlow stopped. The example follows
 a scheduled JSON capture and two consumers of the same source.
 
 ## Find a run
@@ -10,6 +10,14 @@ Choose **Runs** and select **Find** to browse the current snapshot. Open a
 result to inspect the retained evidence for that run.
 
 ![Static catalog with the Runs collection selected and one discovery result](catalog-run-discovery.png)
+
+## Inspect a run
+
+The highlighted result stays in view while you inspect the run. Choose an
+evidence section above the run name and select **Go** to jump straight to it.
+**Results** returns focus to discovery without fetching another page.
+
+![Selected run beside its attempts and exact consumption evidence](catalog-run-detail.png)
 
 ## Inspect an empty capture
 

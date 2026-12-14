@@ -16,7 +16,35 @@ const button = (parent, text, handler) => {
     const btn = add(parent, "button", text);
     btn.type = "button";
     btn.addEventListener("click", handler);
+    return btn;
 };
+// Index rendered headings only. Navigation never resolves metadata as a URL.
+function presentDetail(entry) {
+    el("overview").hidden = !!entry;
+    el("tools").hidden = el("detail-title").hidden = !entry;
+    for (const result of el("results").querySelectorAll("button")) {
+        if (entry && result.dataset.kind === entry.kind && result.dataset.id === entry.id)
+            result.setAttribute("aria-current", "true");
+        else result.removeAttribute("aria-current");
+    }
+    const sections = el("sections");
+    sections.replaceChildren();
+    el("jump").onclick = null;
+    if (!entry) return;
+    const headings = [el("detail-title"), ...el("detail").querySelectorAll("h3, h4")];
+    for (const [index, heading] of headings.entries()) {
+        if (heading.closest("details")) continue;
+        heading.tabIndex = -1;
+        const option = add(sections, "option", heading.textContent);
+        option.value = String(index);
+    }
+    el("jump").onclick = () => {
+        const heading = headings[sections.value];
+        heading.focus();
+        heading.scrollIntoView({block: "start"});
+    };
+    el("detail-title").focus();
+}
 const status = text => { el("status").textContent = text; };
 const list = (parent, title, records, render) => {
     add(parent, "h3", title);
@@ -581,11 +609,15 @@ async function start() {
     field(summary, "Generation", root.generation);
     field(summary, "Source", root.mode === "fixture" ? "Synthetic fixture — not an engine export" : "Static export");
     field(summary, "Native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut} (${native.cut_kind})`);
-    field(summary, "Native capture time", new Date(freshness.captured_at * 1000).toISOString());
+    const captured = new Date(freshness.captured_at * 1000).toISOString();
+    field(summary, "Native capture time", captured);
     const age = Math.floor(Date.now() / 1000) - freshness.captured_at;
+    const policy = age < 0 ? "clock mismatch" : freshness.stale_after_seconds === null
+        ? "staleness policy unknown" : age >= freshness.stale_after_seconds ? "stale" : "within age policy";
     field(summary, "Native freshness", age < 0 ? "Unknown (capture time is ahead of browser clock)"
-        : freshness.stale_after_seconds === null ? `${age}s old; staleness policy unknown`
-        : `${age}s old at view open; ${age >= freshness.stale_after_seconds ? "stale" : "within age policy"}`);
+        : `${age}s old at view open; ${policy}`);
+    el("cut").textContent = `${root.mode === "fixture" ? "Synthetic fixture" : "Static export"} · Native: ${coverage.native} · ${captured.slice(0, 16).replace("T", " ")} UTC · ${policy} at open`;
+    el("scope").textContent = coverage.note;
     field(summary, "Coverage", `Native: ${coverage.native}; archive: ${coverage.archive}; observed: ${coverage.observed}`);
     field(summary, "Archive watermark", coverage.archive_watermark);
     field(summary, "Observed watermark", coverage.observed_watermark);
@@ -658,7 +690,7 @@ async function start() {
         el("back").disabled = trail.length < 2;
         const detail = el("detail");
         detail.replaceChildren();
-        add(detail, "p", `${v.label} — ${v.id}`);
+        add(detail, "p", v.label === v.id ? v.id : `${v.label} — ${v.id}`);
         const dl = add(detail, "dl", "");
         field(dl, "Status", v.status);
         // URL-shaped metadata is inert by design; only verified page refs can issue GETs.
@@ -747,7 +779,7 @@ async function start() {
             }));
         });
         status(`Showing ${kind} ${id} in generation ${root.generation}.`);
-        el("detail-title").focus();
+        presentDetail(trail.at(-1));
     };
     async function discover(selection, position = 0, focus = true) {
         const {kind, mode, query, pages} = selection;
@@ -759,8 +791,17 @@ async function start() {
         el("back").disabled = true;
         const results = el("results");
         results.replaceChildren();
-        for (const r of matches) button(add(results, "li", ""), `${r.label} — ${r.id}`,
-            () => action(() => show(kind, r.id, r.detail, [])));
+        for (const r of matches) {
+            const result = button(add(results, "li", ""), `${r.label} — ${r.id}`,
+                () => action(() => show(kind, r.id, r.detail, [])));
+            if (r.label === r.id) {
+                result.setAttribute("aria-label", result.textContent);
+                result.textContent = r.id;
+            }
+            result.dataset.kind = kind;
+            result.dataset.id = r.id;
+        }
+        presentDetail(null);
         el("previous").disabled = position <= 0;
         el("next").disabled = position + 1 >= pages.length;
         if (mode === "prefix" && pages.length) {
@@ -779,6 +820,23 @@ async function start() {
             ? "ID prefix (case-sensitive)" : "Exact ID (leave empty to browse)";
     }
     el("kind").addEventListener("change", syncMatchMode);
+    el("return").addEventListener("click", () => {
+        (el("results").querySelector("[aria-current]") ?? el("results-title")).focus();
+    });
+    for (const option of el("kind").options) {
+        if (option.disabled) continue;
+        const kind = option.value;
+        const count = root.indexes[kind].length;
+        const browse = button(el("collections"), option.textContent, () => action(() => {
+            el("kind").value = kind;
+            el("match").value = "exact";
+            el("lookup").value = "";
+            syncMatchMode();
+            return discover(discoveryQuery(kind, "browse"));
+        }));
+        browse.disabled = !count;
+        add(browse, "span", count ? `Browse ${count} index ${count === 1 ? "page" : "pages"} →` : "Not indexed here");
+    }
     el("match").addEventListener("change", syncMatchMode);
     syncMatchMode();
     el("discovery").addEventListener("submit", event => {

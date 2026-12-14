@@ -51,6 +51,7 @@ PUBLIC_PAGES = {
 }
 PUBLIC_ASSETS = (
     "screenshots/catalog-run-discovery.png",
+    "screenshots/catalog-run-detail.png",
     "screenshots/catalog-scheduled-empty.png",
     "screenshots/catalog-ordered-backlog.png",
     "screenshots/catalog-native-confirmation.png",

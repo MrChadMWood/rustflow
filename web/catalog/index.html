@@ -8,33 +8,58 @@
 <link rel="stylesheet" href="catalog.css">
 <script type="module" src="catalog.js"></script>
 </head>
-<body><main>
-<h1>RustFlow static catalog</h1>
-<p>Read-only snapshot. Reload this page to check for a newer generation.</p>
+<body>
+<header>
+<h1><svg aria-hidden="true" viewBox="0 0 32 32" width="32" height="32"><path d="M6 7h5c8 0 3 18 12 18h3M6 25h5c8 0 3-18 12-18h3" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="6" cy="7" r="4"/><circle cx="6" cy="25" r="4"/><circle cx="26" cy="7" r="4"/><circle cx="26" cy="25" r="4"/></svg>RustFlow <span>Static catalog</span></h1>
+<span class="badge">Read-only snapshot</span>
+</header>
+<main>
+<div class="snapshot">
+<details>
+<summary>Snapshot details <span id="cut"></span></summary>
+<p>Reload this page to check for a newer generation.</p>
 <dl id="snapshot"></dl>
+</details>
 <details><summary>Accepted archive manifest references</summary><ul id="manifests"></ul></details>
-<p id="status" role="status">Opening catalog…</p>
+</div>
+<div class="workspace">
+<aside>
 <form id="discovery">
 <fieldset disabled>
-<legend>Find entities</legend>
+<legend>Explorer</legend>
 <label for="kind">Collection</label>
 <select id="kind"><option value="asset">Assets</option><option value="run">Runs</option><option id="observed-option" value="observed" hidden disabled>Observed endpoints</option></select>
 <label for="match">Match by</label>
 <select id="match"><option value="exact">Exact ID or browse</option><option id="prefix-option" value="prefix">ID prefix</option></select>
 <label id="lookup-label" for="lookup">Exact ID (leave empty to browse)</label>
-<input id="lookup" maxlength="160" spellcheck="false" autocapitalize="none">
+<input id="lookup" maxlength="160" spellcheck="false" autocapitalize="none" autocomplete="off">
 <button>Find</button>
 </fieldset>
 </form>
 <section aria-labelledby="results-title">
 <h2 id="results-title" tabindex="-1">Discovery</h2>
+<p id="status" role="status">Opening catalog…</p>
 <ul id="results"></ul>
 <nav aria-label="Discovery pages"><button id="previous" disabled>Previous page</button> <button id="next" disabled>Next page</button></nav>
 </section>
-<section aria-labelledby="detail-title">
-<h2 id="detail-title" tabindex="-1">Entity detail</h2>
-<button id="back" disabled>Back to previous entity</button>
-<div id="detail"></div>
+</aside>
+<article>
+<section id="overview" hidden>
+<h2>Explore this snapshot</h2>
+<p>Browse a collection, then select a result to inspect its evidence.</p>
+<div id="collections"></div>
+<h3>Scope and limitations</h3>
+<p id="scope"></p>
 </section>
+<div id="tools" hidden>
+<button id="return" type="button">Results</button>
+<button id="back" disabled>Back to previous entity</button>
+<select id="sections" aria-label="Evidence section"></select>
+<button id="jump" type="button">Go</button>
+</div>
+<h2 id="detail-title" tabindex="-1" hidden>Entity detail</h2>
+<div id="detail"></div>
+</article>
+</div>
 </main></body>
 </html>

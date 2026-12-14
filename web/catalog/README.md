@@ -2,6 +2,14 @@
 
 [See screenshots of run discovery and retained capture evidence](../../docs/screenshots/README.md).
 
+Open **Snapshot details** for the pinned generation, native cut, coverage and
+independent observation progress. Collection shortcuts show index page counts.
+Select a result to inspect it, then choose an evidence section and press **Go**.
+**Results** returns to discovery; **Back to previous entity** retraces lineage.
+On narrow screens the inspector follows the explorer in reading order.
+
+Contributors: [design rationale and extension points](DESIGN.md).
+
 ## Find assets and runs
 
 Choose **Assets** or **Runs**. The default **Exact ID or browse** mode looks
