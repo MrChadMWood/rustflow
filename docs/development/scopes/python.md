@@ -65,6 +65,32 @@ The test checks the exact bindings and receipts, one attempt per task, and
 passive replay without a worker. This is development S18 evidence, not installed
 or default public authority to seal, dispatch, or recover mapped work.
 
+### Dependency authoring
+
+`flow_sdk.local` discovers a flat source graph without executing it. Strings
+and bare task references in `inputs` and `after` resolve to the same task or
+explicit output names. A module's literal `infer_inputs = True` setting can
+be overridden by each `@task(infer_inputs=...)`. Ordinary YAML can set the same
+Boolean on the manifest or a task; it lowers into the same static Python
+planner. Only the resolved bindings are emitted in the plan. The isolated
+verifier and worker derive them from the retained source again.
+
+In the graph SDK, `DAG("name", infer_inputs=True)` enables the same opt-in
+for required unbound keyword parameters; `@task(infer_inputs=False)` opts
+out. Inference matches canonical invocation names in the current task group
+(or at the graph root when ungrouped). Decorator `inputs` and `after` accept
+canonical task path strings and registered `Task` declarations. A
+declaration with multiple invocations needs a concrete reference such as
+`call.output("rows")` for data or `call` for ordering. Existing invocation
+arguments can still supply explicit values and concrete output, configuration
+or context references. A decorator input and an invocation argument for the
+same parameter are a duplicate declaration.
+
+Discovery happens before finalizing dependency requests. Defaults and
+injected parameters retain their existing behavior; no annotation is used
+for inference. Output types and ordinary successful values, including false,
+null and empty collections, keep the existing handoff and codec semantics.
+
 ### Ordinary object handoff: first implementation cut
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`

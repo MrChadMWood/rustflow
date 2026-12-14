@@ -75,6 +75,68 @@ PYTHON = ("from flow_sdk.local import task\n" + SOURCE).replace(
     "def z_consumer(", '@task(inputs={"data":"a_producer"})\ndef z_consumer(',
 ).replace("def zz_independent(", "@task\ndef zz_independent(")
 
+DEPENDENCY_SOURCE = """\
+from pathlib import Path
+
+def record(task):
+    with Path(task + ".effect").open("ab") as effect:
+        effect.write(b"once\\n")
+
+def consume(a_object, flag, nothing, defaulted=17):
+    record("consume")
+    assert Path("gate.effect").read_bytes() == b"once\\n"
+    assert a_object == {"empty": [], "payload": "x"}
+    assert flag is False and nothing is None and defaulted == 17
+    return 42
+
+def a_object():
+    record("a_object")
+    return {"empty": [], "payload": Path("payload").read_text()}
+
+def alternate():
+    record("alternate")
+    return False
+
+def flag():
+    record("flag")
+    return True
+
+def nothing():
+    record("nothing")
+    return None
+
+def defaulted():
+    record("defaulted")
+    return 99
+
+def gate():
+    record("gate")
+    return None
+"""
+
+DEPENDENCY_OPTIONS = {
+    "consume": 'inputs={"flag": alternate}, after=[gate]',
+    "a_object": 'output_codec="json"',
+    "gate": "infer_inputs=False",
+}
+
+DEPENDENCY_YAML = """\
+schema_version: 1
+dag_id: dependencies
+infer_inputs: true
+producers:
+  consume:
+    callable: tasks.consume
+    after: [gate]
+    inputs: {flag: {task: alternate, output: result}}
+  a_object: {callable: tasks.a_object, output_codec: json}
+  alternate: {callable: tasks.alternate}
+  flag: {callable: tasks.flag}
+  nothing: {callable: tasks.nothing}
+  defaulted: {callable: tasks.defaulted}
+  gate: {callable: tasks.gate, infer_inputs: false}
+"""
+
 
 class ObjectCase(Case):
     def __init__(self, journey, name, postgres):
@@ -309,6 +371,71 @@ def check_placed_parent(case):
         case.effects("a_producer", "b_held", "late_return", "z_consumer", "zz_independent")
 
 
+def check_dependency_authoring(case, *, yaml):
+    case.source.write_text(DEPENDENCY_SOURCE, encoding="utf-8")
+    case.manifest.write_text(DEPENDENCY_YAML, encoding="utf-8")
+    decorated = case.cwd / "decorated.py"
+    functions = ("consume", "a_object", "alternate", "flag", "nothing", "defaulted", "gate")
+    python_source = "from flow_sdk.local import task\ninfer_inputs = True\n" + DEPENDENCY_SOURCE
+    for name in functions:
+        options = DEPENDENCY_OPTIONS.get(name)
+        decorator = "@task" if options is None else f"@task({options})"
+        python_source = python_source.replace(f"\ndef {name}(", f"\n{decorator}\ndef {name}(")
+    decorated.write_text(python_source, encoding="utf-8")
+    report = case.report("plan", decorated)
+    assert case.report("plan", *case.authoring, "--json") == report == json.loads(case.sdk("plan"))
+    consume = next(task for task in report["tasks"] if task["name"] == "consume")
+    assert consume == {"name": "consume", "inputs": {"a_object": "a_object", "flag": "alternate",
+                                                     "nothing": "nothing"}, "after": ["gate"]}
+    case.effects()
+    execution = case.execution if yaml else [decorated, *case.storage, "--artifact-root", case.cas]
+    before = case.snapshot()
+    edited = case.manifest if yaml else decorated
+    original = edited.read_text(encoding="utf-8")
+    for old, replacement in (
+        (("task: alternate", "task: missing") if yaml else ('"flag": alternate', '"flag": missing')),
+        (("infer_inputs: true", "infer_inputs: false") if yaml else ("infer_inputs = True", "infer_inputs = False")),
+    ):
+        edited.write_text(original.replace(old, replacement), encoding="utf-8")
+        assert not case.cli("invalid dependency", "run", *execution, code=2).strip()
+        assert case.snapshot() == before and not list(case.cas.iterdir())
+        case.effects()
+    edited.write_text(original, encoding="utf-8")
+    stopped = case.report("run", *execution, "--max-attempts", "1", code=1)
+    assert stopped["tasks"]["a_object"]["status"] == "succeeded"
+    check_nonresult(stopped["tasks"]["consume"], "pending")
+    case.effects("a_object")
+    identity, run, revision, receipts = case.facts()
+    assert set(receipts) == {"a_object"}
+    before = case.snapshot()
+    edited.write_text(original + "\n# different retained source\n", encoding="utf-8")
+    assert not case.cli("refuse changed dependency source", "resume", *execution, code=2).strip()
+    assert case.snapshot() == before
+    edited.write_text(original, encoding="utf-8")
+    case.payload.write_text("wrong if recomputed", encoding="utf-8")
+    sdk = """
+import json, sys
+from flow_sdk.local import resume
+source, manifest, cas, *storage = sys.argv[1:]
+backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
+print(json.dumps(resume(source, yaml=manifest or None, artifact_root=cas, **backend)))
+"""
+    finished = json.loads(case.journey.command(
+        "SDK exact dependency resume",
+        [case.journey.flow.with_name("python"), "-I", "-c", sdk,
+         case.source if yaml else decorated, case.manifest if yaml else "", case.cas, *case.storage],
+        cwd=case.cwd, env=case.env,
+    ))
+    assert finished["tasks"]["consume"]["value"] == 42
+    assert finished["tasks"]["a_object"] == stopped["tasks"]["a_object"]
+    new_identity, new_run, new_revision, final_receipts = case.facts()
+    assert (new_identity, new_run, new_revision) == (identity, run, revision)
+    assert final_receipts["a_object"] == receipts["a_object"] and set(final_receipts) == set(functions)
+    case.effects(*functions)
+    decorated.unlink()
+    case.check_offline(finished)
+
+
 def check_journey(journey, *, postgres):
     case = ObjectCase(journey, "json_replace", postgres)
     check_scope(case)
@@ -319,6 +446,8 @@ def check_journey(journey, *, postgres):
         check_failure_before_body(ObjectCase(journey, f"json_{fault}", postgres), fault)
     if not postgres:
         check_placed_parent(ObjectCase(journey, "json_placed", postgres))
+    check_dependency_authoring(ObjectCase(journey, "deps_python", postgres), yaml=False)
+    check_dependency_authoring(ObjectCase(journey, "deps_yaml", postgres), yaml=True)
 
 
 def main():

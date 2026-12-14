@@ -425,7 +425,7 @@ class LocalPlanSDK(unittest.TestCase):
                 ))
             for operation, args, kwargs in cases:
                 with self.subTest(command=operation.__name__, kwargs=kwargs):
-                    with self.assertRaisesRegex(ValueError, "unconfigured scalar SQLite"):
+                    with self.assertRaisesRegex(ValueError, "all_done execution requires unconfigured scalar"):
                         operation(*args, **kwargs)
             native.assert_not_called()
             self.assertFalse(db.exists())
@@ -437,7 +437,7 @@ class LocalPlanSDK(unittest.TestCase):
             "none": ("after=None", "literal list"),
             "unpacking": ('after=[*["root"]]', "literal task names"),
             "comprehension": ('after=[n for n in ["root"]]', "literal list"),
-            "name expression": ("after=[root]", "literal task names"),
+            "call expression": ("after=[root()]", "direct task references"),
             "nonstring": ("after=[1]", "literal task names"),
             "unicode": ('after=["røot"]', "literal task names"),
             "duplicate": ('after=["root", "root"]', "duplicate upstream"),
@@ -446,7 +446,7 @@ class LocalPlanSDK(unittest.TestCase):
             "trigger": (
                 'after=["root"], trigger="all_done"',
                 "only inputs, retry, loss_policy, deadline_at_ms, after, trigger_rule, assets, "
-                "subsettable, output_codec and outputs",
+                "subsettable, output_codec, outputs and infer_inputs",
             ),
         }
         for spelling in ('"all_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
@@ -526,7 +526,7 @@ class LocalPlanSDK(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "does not match local plan"):
             request(inputs={"root": None})
-        with self.assertRaisesRegex(ValueError, "unconfigured scalar SQLite"):
+        with self.assertRaisesRegex(ValueError, "all_done execution requires unconfigured scalar"):
             request(task="other", artifacts=True)
         with self.assertRaisesRegex(ValueError, "unknown upstream"):
             request(task="other", source=_ALL_DONE.replace('"root", "other"', '"missing"'))

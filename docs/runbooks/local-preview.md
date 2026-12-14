@@ -49,8 +49,9 @@ use `inspect` to read it, not `run` to reopen it.
 
 A source file declares synchronous tasks with `@task` or
 `@task(inputs={"parameter": "upstream_task"})`. In the mapping, each key is a
-function parameter and each value names the task that supplies its input. Use
-only imports, function definitions, and an optional docstring at module scope.
+function parameter and each value names the task that supplies its input.
+Module scope admits imports, function definitions, an optional docstring, and
+the optional literal `infer_inputs` setting.
 Inputs and successful returns are `None`, `bool`, or signed 64-bit integers.
 Run only trusted Python source and imports; the preview is not a sandbox.
 
@@ -76,6 +77,46 @@ succeed. Failure does not roll back effects already made by user code.
 
 For a flat graph declared separately from its Python implementation,
 see [ordinary YAML authoring](ordinary-yaml.md).
+
+### Bind tasks by reference or parameter name
+
+Use a bare task name in `inputs` or `after` instead of a string. Both forms
+resolve to the same declarations in `flow plan`. An input also establishes
+execution ordering; `after` waits without passing a value.
+
+```python
+from flow_sdk.local import task
+
+infer_inputs = True
+
+@task(inputs={"value": produce}, after=[prepare])
+def consume(value, offset, scaling=1):
+    return (value + offset) * scaling
+
+@task
+def produce():
+    return 41
+
+@task
+def offset():
+    return 1
+
+@task
+def prepare():
+    return None
+```
+
+Planning discovers all registered tasks in the file before resolving names.
+Bare names are references to those tasks; calls, attribute lookups, and
+references to imported functions or helpers are not allowed.
+Inference is off by default. Set `infer_inputs=True` or `infer_inputs=False`
+on a task to override the module setting. Only required unbound data
+parameters are inferred. Python literal defaults, such as `scaling=1`, and
+arguments supplied by existing execution contracts keep their meaning.
+An explicit binding always wins, even if it is invalid; planning rejects it
+without trying inference. Multiple named outputs require an explicit slot,
+for example `inputs={"value": {"task": produce, "output": "right"}}`.
+Neither planning nor inspection runs task bodies.
 
 ### Pass a Python object between tasks
 
