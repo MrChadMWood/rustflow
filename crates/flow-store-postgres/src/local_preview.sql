@@ -18,7 +18,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
             $8::boolean AND i.output_contract = $1 AND i.deadline_at_ms IS NULL
-            AND i.ordinary_retry_delay_ms IS NULL AND NOT i.named_only AND i.named_returns IS NULL
+            AND i.ordinary_retry_delay_ms IS NULL AND NOT i.checkpoint_v1
+            AND NOT i.named_only AND i.named_returns IS NULL
             AND (SELECT count(*) FROM flow_native_v1.attempt p
                  WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
                    AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0)))
@@ -27,7 +28,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
         AND (i.deadline_at_ms IS NULL OR (i.deadline_at_ms > 0 AND (
-            $6::text IS NOT NULL OR ($8::boolean AND i.output_contract = $1
+            $6::text IS NOT NULL OR ($8::boolean AND $4::bigint IS NULL AND i.output_contract = $1
                 AND (i.epoch <= 1 OR i.checkpoint_v1) AND NOT i.retry_safe AND i.ordinary_retry_delay_ms IS NULL
                 AND NOT i.named_only AND i.named_returns IS NULL))))
         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d

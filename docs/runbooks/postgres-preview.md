@@ -170,7 +170,7 @@ off the launch path, with no total throughput gain demonstrated.
 
 ## Renewal and lost replies
 
-Unconfigured scalar and byte returns, unconfigured and placed built-in JSON,
+Unconfigured and placed scalar returns, legacy byte returns, unconfigured and placed built-in JSON,
 linked execution, stock named returns, configured checkpoints and one-shot
 materialization use a renewable 35-second lease, refreshed about every 10
 seconds while the same attempt prepares and executes. The child exchange,
@@ -197,8 +197,10 @@ the runner does not send final acceptance.
 If acceptance's reply is lost, the worker may confirm the exact original
 receipt and result from its readback connection. It retires after that attempt.
 Other workers may continue; if queued work remains after the cohort exits, use
-`flow resume dag.py --postgres` with the original source. For configured JSON,
-also supply the same artifact root and the replacement placement file. If exact readback
+`flow resume dag.py --postgres` with the original source. For configured runs,
+supply the replacement placement file, and keep the same artifact root for JSON.
+Replacement changes future claims; the old worker can finish only its original
+admission while that fence remains live. If exact readback
 cannot confirm the reply, the runner exits with an error. Use `flow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
@@ -212,8 +214,8 @@ After an abrupt child exit, `inspect` can show the task and its dependents as
 pending while the original lease is still live. Inspection leaves that state
 unchanged. `flow resume dag.py --postgres` with the exact original source can
 settle the expired attempt into a hold. Its dependents remain blocked, and
-independent work that was still queued can run. An unconfigured scalar Python
-task can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss),
+independent work that was still queued can run. A scalar task can explicitly
+opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss),
 which admits a fresh attempt of the same invocation after expiry. A selected
 `rerun` cannot bypass a hold.
 
@@ -589,6 +591,7 @@ python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel" --lifetime
+python3 -B tests/installed/ordinary_placement.py "$wheel" --postgres --prepared
 python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres

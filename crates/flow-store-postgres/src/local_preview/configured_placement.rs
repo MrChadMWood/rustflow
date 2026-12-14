@@ -3,6 +3,7 @@
 use super::*;
 use crate::ordinary_object::ObjectPlanPins;
 use flow_model::ordinary_object::ObjectPlan;
+use flow_model::preview_submission::validate_scalar_preview_plan;
 #[cfg(target_os = "linux")]
 use flow_store::native_task::NamedSubmission;
 
@@ -147,12 +148,9 @@ impl PostgresTasks {
         #[cfg(not(target_os = "linux"))]
         let named = false;
         if matches!(graph, PlacedGraph::Scalar(_)) {
-            validate_preview_plan(tasks)?;
+            validate_scalar_preview_plan(tasks)?;
             let first = tasks[0].invocation;
-            validate(
-                ordinary_retry::preview_invocation(first)
-                    && first.output_contract == output_contract(),
-            )?;
+            validate(first.id.run == RUN && first.output_contract == output_contract())?;
         }
         validate(
             expected.is_none_or(|revision| revision > 0)

@@ -30,9 +30,9 @@ tasks keep their original results. By default an interrupted dispatch becomes
 held after its lease expires; a fresh runner can still run eligible independent
 tasks.
 
-For an unconfigured scalar Python DAG on SQLite or dedicated Unix-socket
-PostgreSQL, an author can explicitly permit a task to run again after losing a
-dispatched attempt:
+For an unconfigured scalar DAG on SQLite or a scalar DAG on dedicated Unix-socket
+PostgreSQL (with or without placement), an author can explicitly permit a task
+to run again after losing a dispatched attempt:
 
 ```python
 from flow_sdk.local import task
@@ -58,7 +58,10 @@ be combined with `retry` or `deadline_at_ms` on the same task. It does not
 authorize selected reexecution, replay of a prepared acceptance, or recovery
 of an uncertain protected destination apply. Plans using assets, managed
 output codecs, artifacts, configured placement, `all_done`, or deferral are
-outside this option. For an [ordinary YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),
+outside this option, except configured scalar placement on dedicated PostgreSQL.
+Supply the replacement placement file to resume a configured run. A prepared
+completion with no confirmed receipt remains held even under `retry_safe`.
+For an [ordinary YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),
 declare `loss_policy: retry_safe` and resume with both original files.
 The opt-in covers resuming the original database after runner loss; copy and
 restore with the opt-in are outside this journey. PostgreSQL recovery

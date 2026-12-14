@@ -2293,18 +2293,20 @@ fn run_postgres_bound(
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
     let placed = matches!(workers, Workers::Configured(..));
-    let route = if graph.named.is_some() || (graph.objects.is_none() && placed) {
+    let route = if graph.named.is_some() {
         return run_workers(
             &store,
             python,
             workers,
             graph,
             link,
-            (cas, graph.named.is_some().then_some(endpoint)),
+            (cas, Some(endpoint)),
             |deployment| endpoint.open_worker(deployment),
         );
     } else if graph.objects.is_some() {
         scalar_postgres::Route::Json { placed }
+    } else if placed {
+        scalar_postgres::Route::PlacedScalar
     } else if graph.artifacts {
         scalar_postgres::Route::Bytes
     } else {

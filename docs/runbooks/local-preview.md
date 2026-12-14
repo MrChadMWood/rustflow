@@ -2972,19 +2972,20 @@ The SQLite runner does not durably retain a prepared envelope for later
 resolution. The supported PostgreSQL routes below retain their original
 prepared completion before sending final acceptance.
 Explicit `RetryTask` classification remains a separate durable retry decision.
-An unconfigured scalar Python task on SQLite or dedicated PostgreSQL can explicitly opt into
-[retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
-This permits a new attempt after lease expiry on the original invocation.
+An unconfigured scalar task on SQLite or a scalar task on dedicated PostgreSQL
+can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
+This can permit a new attempt on the original invocation after lease expiry.
+A durable prepared PostgreSQL completion without a receipt still holds the
+original attempt.
 
 SQLite `materialize` reuses this supervisor for its bounded one-shot graph.
 The native materialization claim and atomic required-output acceptance still
 govern publication; an accepted ordinary prerequisite is resolved from its
 exact receipt. This route does not expose materialization retry or resume.
 The [dedicated local PostgreSQL routes](postgres-preview.md#renewal-and-lost-replies)
-use the same supervisor for unconfigured scalar and byte returns, local JSON,
+use the same supervisor for unconfigured and placed scalar returns, legacy byte returns, local JSON,
 linked execution, configured checkpoints, stock named returns and the
-one-shot materialization graph. Configured scalar execution without a
-checkpoint retains its older exchange.
+one-shot materialization graph.
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;
