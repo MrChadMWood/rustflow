@@ -15,6 +15,7 @@ import types
 import unicodedata
 from contextlib import contextmanager
 from collections.abc import Callable
+from graphlib import CycleError, TopologicalSorter
 from itertools import islice
 from typing import Any, NamedTuple
 
@@ -62,9 +63,9 @@ _active: contextvars.ContextVar["DAG | None"] = contextvars.ContextVar(
 
 
 class AuthoringError(ValueError):
-    def __init__(self, code):
+    def __init__(self, code, detail=None):
         self.code = code if code in ERROR_CODES else _INVALID
-        super().__init__(self.code)
+        super().__init__(self.code if detail is None else f"{self.code}: {detail}")
 
 
 class _DuplicateTaskPath(AuthoringError):
@@ -83,9 +84,9 @@ class _DuplicateAssetProducer(AuthoringError):
         self.key, self.path, self.first_path = key, path, first_path
 
 
-def _require(condition, code=_INVALID):
+def _require(condition, code=_INVALID, *, detail=None):
     if not condition:
-        raise AuthoringError(code)
+        raise AuthoringError(code, detail)
 
 
 class _GraphBudget(NamedTuple):
@@ -313,7 +314,7 @@ class TaskRef:
         graph = active if hasattr(active, "_blueprint_reference") else self._dag
         # Keep the ordinary cardinality gate before endpoint/type processing and
         # before any transaction-owned adaptation list or reference copies.
-        _require(len(refs) + len(graph._edges) <= graph._budget.edges, _LIMIT)
+        _require(len(refs) + graph._edge_count() <= graph._budget.edges, _LIMIT)
         if hasattr(active, "_blueprint_reference"):
             _require(all(isinstance(ref, (TaskRef, TaskGroupRef)) for ref in refs))
             if self._dag is not active or any(ref._dag is not active for ref in refs):
@@ -329,7 +330,7 @@ class TaskRef:
         for ref in refs:
             ref._validate()
         endpoints = []
-        count = len(self._dag._edges)
+        count = self._dag._edge_count()
         for ref in refs:
             source, target = (ref, self) if reverse else (self, ref)
             if isinstance(source, TaskGroupRef) or isinstance(target, TaskGroupRef):
@@ -393,7 +394,8 @@ class TaskGroupRef:
         members = self.member_paths
         paths = set(members)
         excluded = set()
-        for edge in self._dag._edges:
+        _, authored = self._dag._resolved_dependencies(paths)
+        for edge in (*self._dag._edges, *authored):
             if edge["from_task"] in paths and edge["to_task"] in paths:
                 excluded.add(edge["to_task"] if roots else edge["from_task"])
         boundary = tuple(path for path in members if path not in excluded)
@@ -1097,6 +1099,9 @@ class Task:
         input_windows=ABSENT,
         trigger_rule: str = "all_success",
         branch: bool = False,
+        inputs=None,
+        after=None,
+        infer_inputs=None,
     ):
         _require(type(branch) is bool)
         self.branch = branch
@@ -1189,16 +1194,41 @@ class Task:
                 ]
             )
         _require(not file_names or self.context_parameter is not None, _CALLABLE)
+        _require(infer_inputs is None or type(infer_inputs) is bool)
+        _require(inputs is None or type(inputs) is dict)
+        _require(after is None or type(after) in (list, tuple))
+        self.infer_inputs = infer_inputs
+        self.input_references = types.MappingProxyType(dict(inputs or {}))
+        self.after_references = tuple(after or ())
+        _require(self.input_references.keys() <= self.signature.parameters.keys())
+        for reference in (*self.input_references.values(), *self.after_references):
+            if type(reference) is str:
+                _identifier(reference, True)
+            else:
+                _require(isinstance(reference, (Task, TaskRef)))
+        self._declaration_identity = object()
 
     def __call__(self, *args, **kwargs):
         graph = _active.get()
         if not isinstance(graph, DAG):
             raise AuthoringError(_INVALID)
         try:
-            arguments = self.signature.bind(*args, **kwargs)
+            arguments = self.signature.bind_partial(*args, **kwargs)
         except TypeError:
             raise AuthoringError(_INVALID) from None
+        _require(self.input_references.keys().isdisjoint(arguments.arguments),
+                 detail="duplicate explicit input")
         arguments.apply_defaults()
+        for parameter in self.input_references:
+            arguments.arguments.pop(parameter, None)
+        if not graph._infers(self):
+            _require(
+                all(
+                    name in arguments.arguments or name in self.input_references
+                    for name in self.signature.parameters
+                ),
+                detail="required parameter needs an input binding",
+            )
         return graph._call(self, arguments.arguments)
 
 
@@ -1217,8 +1247,11 @@ def task(
     input_windows: dict[str, RequiredInputWindow] | types.EllipsisType = ABSENT,
     trigger_rule: str = "all_success",
     branch: bool = False,
+    inputs: dict[str, str | Task | TaskRef] | None = None,
+    after: list[str | Task | TaskRef] | tuple[str | Task | TaskRef, ...] | None = None,
+    infer_inputs: bool | None = None,
 ) -> Task | Callable[[Callable[..., Any]], Task]:
-    """Declare a native-owned task with an explicit output and configuration contract."""
+    """Declare a task; bind data or control using paths, tasks or concrete refs."""
 
     def decorate(function):
         return Task(
@@ -1235,6 +1268,9 @@ def task(
             input_windows=input_windows,
             trigger_rule=trigger_rule,
             branch=branch,
+            inputs=inputs,
+            after=after,
+            infer_inputs=infer_inputs,
         )
 
     return decorate(function) if function is not None else decorate
@@ -1993,6 +2029,7 @@ def _keyed_expansion_specs(value):
 class DAG:
     _group: tuple[str, ...]
     _token: contextvars.Token["DAG | None"] | None
+    infer_inputs = False
 
     def __init__(
         self,
@@ -2002,12 +2039,16 @@ class DAG:
         declarations=(),
         partition_predecessors=ABSENT,
         keyed_expansions_version=1,
+        infer_inputs=False,
     ):
         _require(
             type(keyed_expansions_version) is int
             and keyed_expansions_version in (1, 2)
         )
         self._keyed_expansions_version = keyed_expansions_version
+        _require(type(infer_inputs) is bool)
+        if infer_inputs:
+            self.infer_inputs = True
         predecessor_groups = None
         if partition_predecessors is not ABSENT:
             _predecessor_groups(partition_predecessors)
@@ -2053,8 +2094,11 @@ class DAG:
         _active.reset(token)
         self._token = None
 
+    def _edge_count(self):
+        return len(self._edges) + getattr(self, "_pending_edges", 0)
+
     def _edge(self, source, target, kind, output, input_name):
-        _require(len(self._edges) < self._budget.edges, _LIMIT)
+        _require(self._edge_count() < self._budget.edges, _LIMIT)
         self._edges.append(
             dict(
                 from_task=source,
@@ -2127,7 +2171,7 @@ class DAG:
             )
             if edge not in edges:
                 edges.append(edge)
-        _require(len(edges) <= self._budget.edges, _LIMIT)
+        _require(len(edges) + getattr(self, "_pending_edges", 0) <= self._budget.edges, _LIMIT)
         return declaration, edges
 
     def keyed_map(self, template_call, producer_output, *, input_names: list[str]):
@@ -2195,6 +2239,53 @@ class DAG:
         path = _identifier("/".join((*self._group, short)), True)
         return key, occurrence, path
 
+    def _infers(self, declaration):
+        return self.infer_inputs if declaration.infer_inputs is None else declaration.infer_inputs
+
+    def _resolved_dependencies(self, members=None):
+        requests = getattr(self, "_dependency_requests", None)
+        if requests is None:
+            return {}, []
+        by_declaration = {}
+        for path, task, _ in self._calls:
+            if members is None or path in members:
+                by_declaration.setdefault(task._declaration_identity, []).append(path)
+
+        def resolve(reference):
+            if isinstance(reference, Task):
+                candidates = by_declaration.get(reference._declaration_identity, ())
+                _require(len(candidates) <= 1, detail="ambiguous task reference; select an invocation")
+                path = candidates[0] if candidates else None
+            else:
+                path = reference
+            if members is not None and path not in members:
+                return None
+            _require(path in self._paths, detail="unknown upstream task")
+            return path
+
+        bindings, edges = {}, []
+        for target, (inputs, after) in requests.items():
+            if members is not None and target not in members:
+                continue
+            for name, reference in inputs.items():
+                source = resolve(reference)
+                if source is None:
+                    continue
+                ports = self._output_names[source]
+                _require(len(ports) == 1, detail="upstream task requires an explicit output")
+                port = ports[0]
+                bindings.setdefault(target, {})[name] = dict(
+                    kind="output", task_path=source, output_name=port,
+                )
+                edges.append(dict(from_task=source, to_task=target, kind="DATA",
+                                  output_name=port, input_name=name))
+            for reference in after:
+                source = resolve(reference)
+                if source is not None:
+                    edges.append(dict(from_task=source, to_task=target, kind="CONTROL",
+                                      output_name=None, input_name=None))
+        return bindings, edges
+
     def _call(self, declaration, arguments):
         _trigger_rule(declaration.trigger_rule)
         _branch_contract(declaration)
@@ -2205,6 +2296,23 @@ class DAG:
         _require(path not in self._asset_exports)
         bindings = {}
         edges = []
+        pending_inputs = {}
+        after = []
+        for reference in declaration.after_references:
+            if isinstance(reference, TaskRef):
+                if hasattr(self, "_blueprint_reference"):
+                    reference = self._blueprint_reference(reference)
+                _require(reference._dag is self, detail="task reference belongs to another graph")
+                reference._validate()
+                reference = reference.task_path
+            after.append(reference)
+        _require(declaration.input_references.keys().isdisjoint(arguments),
+                 detail="duplicate explicit input")
+        supplied = {**arguments, **declaration.input_references}
+        if self._infers(declaration):
+            for name, parameter in declaration.signature.parameters.items():
+                if name not in supplied and parameter.default is inspect.Parameter.empty:
+                    pending_inputs[name] = "/".join((*self._group, name))
         declarations = (
             dict(self._declarations)
             if any(type(value) is _DeclaredAsset for value in arguments.values())
@@ -2212,7 +2320,12 @@ class DAG:
         )
         reads = []
         prerequisites: set[str] = set()
-        for name, value in arguments.items():
+        for name, value in supplied.items():
+            if isinstance(value, Task) or (name in declaration.input_references and type(value) is str):
+                pending_inputs[name] = value
+                continue
+            if name in declaration.input_references and hasattr(self, "_blueprint_reference"):
+                value = self._blueprint_reference(value)
             if type(value) is _DeclaredAsset:
                 _collect_asset(value, declarations, self._budget.nodes)
                 requested = value.key
@@ -2227,6 +2340,9 @@ class DAG:
             elif isinstance(value, (OutputRef, CollectionRef)):
                 _require(value._dag is self)
                 value._validate()
+                if not value._symbolic:
+                    _require(value.output_name in self._output_names[value.task_path],
+                             detail="unknown output reference")
                 bindings[name] = dict(
                     kind="collection" if isinstance(value, CollectionRef) else "output",
                     task_path=value.task_path,
@@ -2248,7 +2364,7 @@ class DAG:
                     )
                 )
             elif isinstance(value, TaskRef):
-                raise AuthoringError(_INVALID)
+                raise AuthoringError(_INVALID, "select an explicit output from the invocation")
             else:
                 bindings[name] = dict(kind="literal", value=_value(value))
         if prerequisites:
@@ -2272,7 +2388,8 @@ class DAG:
                         )
                     )
                     pairs.add((parent, path))
-        _require(len(self._edges) + len(edges) <= self._budget.edges, _LIMIT)
+        pending_count = len(pending_inputs) + len(after)
+        _require(self._edge_count() + len(edges) + pending_count <= self._budget.edges, _LIMIT)
         _require(len(self._declared_reads) + len(reads) <= self._budget.edges, _LIMIT)
         if declaration.input_windows is not None:
             _input_windows(declaration.input_windows, bindings)
@@ -2283,6 +2400,9 @@ class DAG:
         self._edges.extend(edges)
         self._paths.add(path)
         self._calls.append((path, declaration, bindings))
+        if pending_count:
+            self.__dict__.setdefault("_dependency_requests", {})[path] = pending_inputs, tuple(after)
+            self._pending_edges = getattr(self, "_pending_edges", 0) + pending_count
         self._output_names[path] = names
         self._call_tokens[path] = object()
         if declarations is not None:
@@ -2388,11 +2508,30 @@ class DAG:
         keyed_expansions = None
         if self._keyed_expansions:
             keyed_expansions, _ = self._prepare_keyed_expansions(self._keyed_expansions)
+        inferred, authored_edges = self._resolved_dependencies()
+        edges = [*self._edges, *authored_edges] if authored_edges else self._edges
+        if self._asset_exports:
+            edges = [self._resolved_edge(edge) for edge in edges]
+        if authored_edges:
+            order = TopologicalSorter()
+            seen = set()
+            for edge in edges:
+                key = (edge["from_task"], edge["to_task"], edge["kind"],
+                       edge["output_name"], edge["input_name"])
+                _require(key not in seen, detail="duplicate dependency edge")
+                seen.add(key)
+                order.add(edge["to_task"], edge["from_task"])
+            try:
+                order.prepare()
+            except CycleError:
+                raise AuthoringError(_INVALID, "task graph contains a cycle") from None
         tasks = []
         assets = []
         asset_producers = {}
         for path, declaration, bindings in self._calls:
             trigger_rule = _trigger_rule(declaration.trigger_rule)
+            if path in inferred:
+                bindings = dict(bindings, **inferred[path])
             bindings = (
                 {
                     name: dict(binding, **self._resolved_binding(binding))
@@ -2501,9 +2640,7 @@ class DAG:
         result = dict(
             dag_id=self.dag_id,
             tasks=tasks,
-            edges=[self._resolved_edge(edge) for edge in self._edges]
-            if self._asset_exports
-            else self._edges,
+            edges=edges,
             component_lock_ids=[],
             construction_observation_ids=[],
             parameters=self.parameters,
@@ -2634,6 +2771,7 @@ class DAG:
                 for asset_key in getattr(task, "asset_keys", {}).values()
             )
         )
+        requests = getattr(self, "_dependency_requests", None)
         snapshot = (
             list(self._calls),
             list(self._edges),
@@ -2647,6 +2785,8 @@ class DAG:
             dict(self._declarations),
             list(self._declared_reads),
             copy.deepcopy(self._keyed_expansions),
+            dict(requests) if requests is not None else None,
+            getattr(self, "_pending_edges", 0),
         )
         active = _active.get()
         _require(active is None or active is self)
@@ -2683,7 +2823,8 @@ class DAG:
             ports = {name: exported.output_name for name, exported in exports.items()}
             _require(len(set(ports.values())) == len(ports))
             incoming: dict[str, list[str]] = {}
-            for edge in self._edges:
+            _, authored = self._resolved_dependencies(paths)
+            for edge in (*self._edges, *authored):
                 incoming.setdefault(edge["to_task"], []).append(edge["from_task"])
             ancestors, pending = set(), [reference.task_path]
             while pending:
@@ -2730,7 +2871,15 @@ class DAG:
                 self._declarations,
                 self._declared_reads,
                 self._keyed_expansions,
+                requests,
+                pending_edges,
             ) = snapshot
+            if requests is None:
+                self.__dict__.pop("_dependency_requests", None)
+                self.__dict__.pop("_pending_edges", None)
+            else:
+                self._dependency_requests = requests
+                self._pending_edges = pending_edges
             raise
         finally:
             self._group = snapshot[5]

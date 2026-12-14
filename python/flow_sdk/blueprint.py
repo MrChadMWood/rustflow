@@ -162,7 +162,11 @@ class _ExpansionGraph(a.DAG):
         return [self._blueprint_reference(reference) for reference in references]
 
     def _call(self, declaration, arguments):
-        _charge(1 + len(arguments))
+        _charge(
+            1 + len(arguments) + len(declaration.input_references)
+            + len(declaration.after_references)
+            + (len(declaration.signature.parameters) if self._infers(declaration) else 0)
+        )
         return super()._call(
             declaration,
             {
