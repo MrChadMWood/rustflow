@@ -977,6 +977,77 @@ original attempt is unsettled, and no fresh claim is granted. This declaration
 supports the one stock reader and its existing coverage contracts; arbitrary
 Python extraction functions and graph declarations are outside this route.
 
+#### Capture a sealed JSON rows file under an owner plan
+
+For a non-orders source on local SQLite, declare a native file reader:
+
+```python
+from flow_sdk.capture import sealed_json_rows
+from flow_sdk.local import task
+
+@task
+def capture_rows():
+    return sealed_json_rows()
+```
+
+Use the existing `capture ordinary-poll` and `capture ordinary-receipt`
+commands with a private version-3 plan:
+
+```json
+{
+  "version": 3,
+  "mode": "sealed-json-rows-v1",
+  "deployment": {"namespace": "<workspace namespace>", "incarnation": "<incarnation>"},
+  "source": "sealed-json:inventory",
+  "expected_revision": 0,
+  "expected_cursor": null,
+  "next_cursor": "sha256:<next source cursor>",
+  "window": "sha256:<owner window identity>",
+  "schema": "sha256:<declared schema identity>",
+  "columns": [["available", "integer"], ["sku", "string"]],
+  "coverage": "batch",
+  "declaration_sha256": "sha256:<exact declaration bytes>",
+  "snapshot": "/private/exports/inventory.json",
+  "snapshot_sha256": "sha256:<exact file bytes>",
+  "snapshot_bytes": 30
+}
+```
+
+Take `deployment` from `capture init`; use the exact retained predecessor
+cursor and revision after the first poll. The `sealed-json:` source namespace
+is reserved for this plan. Use sorted, unique column names and the supported
+types `string`, `boolean`, and `integer` (the exact structural JSON integer
+range). The schema digest is SHA-256 of compact JSON
+`["rustflow/sealed-json-rows-schema/v1",columns]`, with the columns in the
+declared order. This identifies the declaration; the reader separately
+checks each row has exactly those fields and types. The file is a JSON
+array of flat records. Set `snapshot_bytes` to the actual byte count.
+
+Use a private workspace and plan, trusted path ancestors, and an owner-private
+regular snapshot in an owner-controlled directory. The `--snapshot` path
+must match the absolute path in the plan. The native reader opens it without
+following a final symlink after the one-shot claim and reads at most the
+existing 4 KiB snapshot budget. It verifies the byte count and digest before
+validating JSON. The hash proves integrity; the private plan and workspace
+establish local owner authority. Neither the declaration nor an extraction
+callback runs inside this claim.
+
+Use `--declaration` for a fresh poll. For `coverage: "batch"`, the array
+must contain rows. The artifact retains the original file bytes, including
+whitespace. For `coverage: "empty"`, the file must independently verify as
+an empty array. Empty records coverage and declared schema, not observed
+row types or a landing. Missing, inaccessible, malformed or mismatched
+inputs never count as empty. A failed claimed read leaves a hold.
+
+Keep the original plan. `ordinary-receipt` reopens the exact accepted
+receipt without the declaration, snapshot or CAS. An exact repeat returns
+the same receipt; an unresolved or crossed plan grants no repeat. The
+native window pin commits to the plan and file policy. `capture pending`
+and `capture fetch` use the existing exact landing identities; a later
+empty capture does not clear the previous backlog. An existing exact inbox
+can confirm a selected landing in its own scope. `run-linked` continues
+to accept only the stock orders capture contract.
+
 #### Supply an accepted landing to an ordinary DAG
 
 On SQLite, identify a nonempty stock orders landing by its original owner plan

@@ -1,4 +1,4 @@
-//! Owner-issued stock source work executed under an ordinary native task claim.
+//! Owner-issued source work executed under an ordinary native task claim.
 use super::super::{read_private_json, validate_file};
 use super::{Error, Result, SqliteTaskStore, orders_snapshot, store, write_response};
 use crate::capture_batch::CaptureBatch;
@@ -9,10 +9,10 @@ use flow_model::{
         Invocation, InvocationId, LossPolicy, OutcomeStatus, Receipt, STOCK_ORDINARY_ORDERS_POLL,
         TaskCommands, valid_digest,
     },
-    result_bundle::NativeMaterialization,
+    result_bundle::{MaterializedOutputContract, NativeMaterialization, ResultBundle},
 };
 use flow_store::native_artifacts::LocalArtifacts;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     path::Path,
@@ -21,6 +21,20 @@ use std::{
 
 #[path = "ordinary_capture/postgres.rs"]
 pub(super) mod postgres;
+#[path = "ordinary_capture/sealed_json.rs"]
+mod sealed_json;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SqlitePlan {
+    Orders(Plan),
+    SealedJson(sealed_json::Plan),
+}
+
+pub(super) enum Declaration {
+    Orders(Vec<u8>),
+    SealedJson(Vec<u8>),
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +51,7 @@ struct Plan {
     scheduled_day: Option<i64>,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Coverage {
     Batch,
@@ -54,11 +68,14 @@ struct Issued {
 
 impl Issued {
     fn load(reader: &SqliteTaskStore, path: &Path, uid: u32) -> Result<Self> {
-        let plan: Plan = read_private_json(path, uid)?;
+        Self::from_sqlite_plan(read_private_json(path, uid)?, reader.deployment())
+    }
+
+    fn from_sqlite_plan(plan: Plan, deployment: &Deployment) -> Result<Self> {
         if plan.scheduled_day.is_some() {
             return Err(Error::CaptureConfig);
         }
-        Self::from_plan(plan, reader.deployment())
+        Self::from_plan(plan, deployment)
     }
 
     fn from_plan(plan: Plan, deployment: &Deployment) -> Result<Self> {
@@ -131,23 +148,11 @@ impl Issued {
     }
 
     fn report(&self, receipt: &Receipt, records: &[NativeMaterialization]) -> Result<u8> {
-        write_response(&json!({
-            "version": 1, "status": "accepted", "commit": self.commit,
-            "source": self.capture.source, "revision": self.capture.revision(),
-            "window": self.capture.window, "schema": self.capture.schema,
-            "materializations": records.iter().map(|record| &record.id).collect::<Vec<_>>(),
-            "receipt": receipt,
-        }))?;
-        Ok(0)
+        report_receipt(&self.capture, receipt, records)
     }
 
     fn report_status(&self, status: &str) -> Result<u8> {
-        write_response(&json!({
-            "version": 1, "status": status, "invocation": self.invocation.id,
-            "source": self.capture.source, "expected_revision": self.capture.expected_revision,
-            "window": self.capture.window, "schema": self.capture.schema,
-        }))?;
-        Ok(0)
+        report_status(&self.capture, &self.invocation.id, status)
     }
 
     fn check_declaration(&self, declaration: Option<&[u8]>) -> Result<()> {
@@ -167,14 +172,7 @@ impl Issued {
     }
 
     fn check_admission(&self, admitted: &Admission, deployment: &Deployment) -> Result<()> {
-        if admitted.invocation != self.invocation
-            || admitted.fence.invocation != self.invocation.id
-            || &admitted.fence.deployment != deployment
-            || !admitted.predecessors.is_empty()
-        {
-            return Err(Error::CompletionUnknown);
-        }
-        Ok(())
+        check_admission(&self.invocation, admitted, deployment)
     }
 
     fn prepare(
@@ -198,19 +196,12 @@ impl Issued {
     }
 
     fn completion(&self, fence: Fence, batch: Option<&CaptureBatch>) -> Result<Completion> {
-        let outcome = match batch {
-            Some(batch) => self
-                .capture
-                .batch_outcome_digest(&batch.bundle.outcome_digest()),
-            None => self.capture.outcome_digest(),
-        }
-        .ok_or(Error::CaptureConfig)?;
-        Ok(Completion {
+        completion(
+            &self.capture,
+            &self.commit,
             fence,
-            commit: self.commit.clone(),
-            status: OutcomeStatus::Succeeded,
-            outcome,
-        })
+            batch.map(|batch| &batch.bundle),
+        )
     }
 
     fn observe(&self, path: &Path, uid: u32) -> Result<Option<String>> {
@@ -233,7 +224,12 @@ impl Issued {
 }
 
 pub(super) fn inspect(reader: &SqliteTaskStore, plan: &Path, uid: u32) -> Result<u8> {
-    let issued = Issued::load(reader, plan, uid)?;
+    let issued = match read_private_json(plan, uid)? {
+        SqlitePlan::Orders(plan) => Issued::from_sqlite_plan(plan, reader.deployment())?,
+        SqlitePlan::SealedJson(plan) => {
+            return sealed_json::Issued::new(plan, reader.deployment())?.inspect(reader);
+        }
+    };
     if let Some((receipt, records)) = issued.receipt(reader)? {
         return issued.report(&receipt, &records);
     }
@@ -269,9 +265,26 @@ pub(super) fn poll(
     plan: &Path,
     snapshot: &Path,
     uid: u32,
-    declaration: Option<&[u8]>,
+    declaration: Option<Declaration>,
 ) -> Result<u8> {
-    let issued = Issued::load(&reader, plan, uid)?;
+    let issued = match read_private_json(plan, uid)? {
+        SqlitePlan::Orders(plan) => Issued::from_sqlite_plan(plan, reader.deployment())?,
+        SqlitePlan::SealedJson(plan) => {
+            return sealed_json::Issued::new(plan, reader.deployment())?.poll(
+                reader,
+                db,
+                root,
+                snapshot,
+                uid,
+                declaration,
+            );
+        }
+    };
+    let declaration = match &declaration {
+        None => None,
+        Some(Declaration::Orders(bytes)) => Some(bytes.as_slice()),
+        Some(Declaration::SealedJson(_)) => return Err(Error::CaptureConfig),
+    };
     issued.check_declaration(declaration)?;
     if let Some((receipt, records)) = issued.receipt(&reader)? {
         return issued.report(&receipt, &records);
@@ -286,57 +299,30 @@ pub(super) fn poll(
     let deployment = reader.deployment().clone();
     drop(reader);
     let mut writer = store::open_sqlite_worker(db, &deployment)?;
-    if writer.checkpoint(&issued.capture.source)? != issued.predecessor {
-        return Err(Error::CompletionStale);
-    }
-    match issued.plan.coverage {
-        Coverage::Empty => writer.submit(&issued.invocation)?,
-        Coverage::Batch => writer.submit_capture_batch(
-            &issued.invocation,
-            &CaptureBatch::output_contract(&issued.capture.source)
+    let outputs = if issued.plan.coverage == Coverage::Batch {
+        Some(
+            CaptureBatch::output_contract(&issued.capture.source)
                 .map_err(|_| Error::CaptureConfig)?,
-            &issued.capture.source,
-            issued.predecessor.revision,
-        )?,
-    }
-    let worker = writer.register_worker("ordinary-orders-reader")?;
-    let admitted = writer
-        .claim(&issued.invocation.id, &worker, 60_000)?
-        .ok_or(Error::CompletionUnknown)?;
-    issued.check_admission(&admitted, &deployment)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let prepare = || {
-        if writer.checkpoint(&issued.capture.source)? != issued.predecessor {
-            return Err(Error::CompletionStale);
-        }
-        issued.prepare(snapshot, root, uid, deadline)
+        )
+    } else {
+        None
     };
-    let prepared = match prepare() {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            // No completion was sent; retain the claimed attempt, without
-            // releasing its exclusion or authorizing another source read.
-            if writer.cancel(&issued.invocation.id)? != Cancellation::HeldForRecovery {
-                return Err(Error::CompletionUnknown);
-            }
-            return Err(error);
-        }
-    };
-    let completion =
-        issued.completion(admitted.fence, prepared.as_ref().map(|(_, batch)| batch))?;
-    // Once completion has been sent, only the original native receipt can
-    // resolve its outcome. No cancellation or source read on an unknown reply.
-    let receipt = match prepared {
-        Some((cas, batch)) => writer.complete_local_capture_batch(
-            &completion,
-            &batch.bundle,
-            &issued.capture,
-            &cas,
-            orders_snapshot::LIMIT,
-            deadline,
-        )?,
-        None => writer.complete_empty_capture(&completion, &issued.capture)?,
-    };
+    let receipt = execute_sqlite(
+        &mut writer,
+        Claim {
+            invocation: &issued.invocation,
+            predecessor: &issued.predecessor,
+            capture: &issued.capture,
+            commit: &issued.commit,
+            outputs: outputs.as_ref(),
+            worker: "ordinary-orders-reader",
+        },
+        |deadline| {
+            Ok(issued
+                .prepare(snapshot, root, uid, deadline)?
+                .map(|(cas, batch)| (cas, batch.bundle)))
+        },
+    )?;
     let Some((resolved, records)) = issued.receipt(&writer)? else {
         return Err(Error::CompletionUnknown);
     };
@@ -344,4 +330,140 @@ pub(super) fn poll(
         return Err(Error::CompletionUnknown);
     }
     issued.report(&resolved, &records)
+}
+
+struct Claim<'a> {
+    invocation: &'a Invocation,
+    predecessor: &'a Checkpoint,
+    capture: &'a EmptyCapture,
+    commit: &'a str,
+    outputs: Option<&'a MaterializedOutputContract>,
+    worker: &'a str,
+}
+
+fn execute_sqlite(
+    writer: &mut SqliteTaskStore,
+    claim: Claim<'_>,
+    prepare: impl FnOnce(Instant) -> Result<Option<(LocalArtifacts, ResultBundle)>>,
+) -> Result<Receipt> {
+    let Claim {
+        invocation,
+        predecessor,
+        capture,
+        commit,
+        outputs,
+        worker,
+    } = claim;
+    if writer.checkpoint(&capture.source)? != *predecessor {
+        return Err(Error::CompletionStale);
+    }
+    match outputs {
+        None => writer.submit(invocation)?,
+        Some(outputs) => writer.submit_capture_batch(
+            invocation,
+            outputs,
+            &capture.source,
+            predecessor.revision,
+        )?,
+    }
+    let worker = writer.register_worker(worker)?;
+    let admitted = writer
+        .claim(&invocation.id, &worker, 60_000)?
+        .ok_or(Error::CompletionUnknown)?;
+    check_admission(invocation, &admitted, writer.deployment())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let prepare = || {
+        if writer.checkpoint(&capture.source)? != *predecessor {
+            return Err(Error::CompletionStale);
+        }
+        prepare(deadline)
+    };
+    let prepared = match prepare() {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            // No completion was sent; retain the claimed attempt, without
+            // releasing its exclusion or authorizing another source read.
+            if writer.cancel(&invocation.id)? != Cancellation::HeldForRecovery {
+                return Err(Error::CompletionUnknown);
+            }
+            return Err(error);
+        }
+    };
+    let completion = completion(
+        capture,
+        commit,
+        admitted.fence,
+        prepared.as_ref().map(|(_, bundle)| bundle),
+    )?;
+    // Once completion has been sent, only the original native receipt can
+    // resolve its outcome. No cancellation or source read on an unknown reply.
+    Ok(match prepared {
+        Some((cas, bundle)) => writer.complete_local_capture_batch(
+            &completion,
+            &bundle,
+            capture,
+            &cas,
+            orders_snapshot::LIMIT,
+            deadline,
+        ),
+        None => writer.complete_empty_capture(&completion, capture),
+    }?)
+}
+
+fn check_admission(
+    invocation: &Invocation,
+    admitted: &Admission,
+    deployment: &Deployment,
+) -> Result<()> {
+    if &admitted.invocation != invocation
+        || admitted.fence.invocation != invocation.id
+        || &admitted.fence.deployment != deployment
+        || !admitted.predecessors.is_empty()
+    {
+        return Err(Error::CompletionUnknown);
+    }
+    Ok(())
+}
+
+fn completion(
+    capture: &EmptyCapture,
+    commit: &str,
+    fence: Fence,
+    bundle: Option<&ResultBundle>,
+) -> Result<Completion> {
+    let outcome = match bundle {
+        Some(bundle) => capture.batch_outcome_digest(&bundle.outcome_digest()),
+        None => capture.outcome_digest(),
+    }
+    .ok_or(Error::CaptureConfig)?;
+    Ok(Completion {
+        fence,
+        commit: commit.into(),
+        status: OutcomeStatus::Succeeded,
+        outcome,
+    })
+}
+
+fn report_receipt(
+    capture: &EmptyCapture,
+    receipt: &Receipt,
+    records: &[NativeMaterialization],
+) -> Result<u8> {
+    write_response(&json!({
+        "version": 1, "status": "accepted", "commit": receipt.completion.commit,
+        "source": capture.source, "revision": capture.revision(),
+        "window": capture.window, "schema": capture.schema,
+        "materializations": records.iter().map(|record| &record.id).collect::<Vec<_>>(),
+        "receipt": receipt,
+    }))?;
+    Ok(0)
+}
+
+fn report_status(capture: &EmptyCapture, id: &InvocationId, status: &str) -> Result<u8> {
+    write_response(&json!({
+        "version": 1, "status": status, "invocation": id,
+        "source": capture.source, "expected_revision": capture.expected_revision,
+        "window": capture.window, "schema": capture.schema,
+    }))?;
+    Ok(0)
 }

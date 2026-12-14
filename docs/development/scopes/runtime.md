@@ -717,6 +717,17 @@ installed `tests/installed/ordinary_capture_link.py` checks stopped inspection,
 missing exact bytes, and empty or crossed source evidence. Reading a DATA
 input here does not confirm a protected destination.
 
+The [sealed JSON rows declaration](../../runbooks/local-preview.md#capture-a-sealed-json-rows-file-under-an-owner-plan)
+uses the same native one-shot capture lifecycle for a separate owner-issued
+SQLite source. The reader verifies the file and checks the declared row types
+before publishing the original bytes or explicit empty coverage. The
+`sealed_json_capture_reopens_and_feeds_exact_inbox` fixture discards the source
+acknowledgement, reopens without the source and CAS, and hands the older
+landing to the existing exact inbox. Ordered and independent scopes confirm
+separately across an empty poll. The wheel-installed variant is
+`sealed_json::wheel_installed_sealed_json_capture_feeds_exact_inbox` in
+`flow-cli`'s `local_capture_inbox` integration test.
+
 General Python extraction bodies, shared workers, restore/activation of this
 deployment, and independent target-schema observations remain outside this
 installed route.

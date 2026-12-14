@@ -2,6 +2,8 @@
 
 #[path = "local_capture_inbox/poll_observation.rs"]
 mod poll_observation;
+#[path = "local_capture_inbox/sealed_json.rs"]
+mod sealed_json;
 
 use flow_inspect::catalog::{self, MemberKind, PageKind};
 use flow_model::{

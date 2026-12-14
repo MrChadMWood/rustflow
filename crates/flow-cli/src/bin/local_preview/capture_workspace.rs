@@ -114,7 +114,12 @@ pub(in crate::runner) fn execute(
             )
         }
         (Some("ordinary-poll"), [plan, snapshot, declaration_mode @ ..]) => {
-            let declaration = read_declaration(declaration_mode, input)?;
+            let declaration = match declaration_mode {
+                [mode] if mode == "sealed-json-declaration" => Some(
+                    ordinary::Declaration::SealedJson(read_declaration_bytes(input)?),
+                ),
+                _ => read_declaration(declaration_mode, input)?.map(ordinary::Declaration::Orders),
+            };
             ordinary::poll(
                 reader,
                 &db,
@@ -122,7 +127,7 @@ pub(in crate::runner) fn execute(
                 plan.as_ref(),
                 snapshot.as_ref(),
                 uid,
-                declaration.as_deref(),
+                declaration,
             )
         }
         (Some("ordinary-receipt"), [plan]) => ordinary::inspect(&reader, plan.as_ref(), uid),
@@ -388,18 +393,20 @@ pub(in crate::runner) fn execute(
 fn read_declaration(mode: &[String], input: impl Read) -> Result<Option<Vec<u8>>> {
     match mode {
         [] => Ok(None),
-        [mode] if mode == "python-declaration" => {
-            let limit = crate::runner::wire::MAX_SOURCE_BYTES;
-            let mut source = Vec::new();
-            input
-                .take(limit as u64 + 1)
-                .read_to_end(&mut source)
-                .map_err(|_| Error::CaptureConfig)?;
-            if source.is_empty() || source.len() > limit {
-                return Err(Error::CaptureConfig);
-            }
-            Ok(Some(source))
-        }
+        [mode] if mode == "python-declaration" => Ok(Some(read_declaration_bytes(input)?)),
         _ => Err(Error::Usage),
     }
+}
+
+fn read_declaration_bytes(input: impl Read) -> Result<Vec<u8>> {
+    let limit = crate::runner::wire::MAX_SOURCE_BYTES;
+    let mut source = Vec::new();
+    input
+        .take(limit as u64 + 1)
+        .read_to_end(&mut source)
+        .map_err(|_| Error::CaptureConfig)?;
+    if source.is_empty() || source.len() > limit {
+        return Err(Error::CaptureConfig);
+    }
+    Ok(source)
 }

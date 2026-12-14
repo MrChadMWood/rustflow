@@ -1395,8 +1395,8 @@ def main(argv=None):
                     if options.declaration is not None:
                         from .capture import _read_declaration
 
-                        frame = _read_declaration(options.declaration)
-                        args.append("python-declaration")
+                        marker, frame = _read_declaration(options.declaration)
+                        args.append(marker)
             elif options.operation == "ordered-sensor-wake":
                 args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
                              options.target_incarnation, str(options.cut), str(options.expected_revision)))

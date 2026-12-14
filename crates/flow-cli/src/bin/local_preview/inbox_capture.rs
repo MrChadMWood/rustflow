@@ -82,6 +82,12 @@ pub(super) fn record(
     batch: Option<(PathBuf, Vec<u8>)>,
     uid: u32,
 ) -> Result<u8> {
+    if capture
+        .source
+        .starts_with(flow_store::native_task::capture_order::SEALED_JSON_SOURCE_PREFIX)
+    {
+        return Err(Error::InboxConfig);
+    }
     record_completed(
         store,
         capture,
