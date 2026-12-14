@@ -1203,7 +1203,7 @@ class Gate:
                         for label in ("asset-edge-first", "asset-edge-second"):
                             detached_path = lane / label
                             self.command(
-                                (*ordered, "--cross-run-sensor-static", flow, detached_path),
+                                (*ordered, "--cross-run-sensor-static", engine, detached_path),
                                 log,
                             )
                             asset_catalogs.append(detached_path / "catalog")
