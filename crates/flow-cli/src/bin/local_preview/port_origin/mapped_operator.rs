@@ -65,13 +65,18 @@ struct MonthlyExplanation {
 }
 
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
-    let [verb, name] = args else {
-        return Err(Error("INVALID_ARGUMENTS"));
-    };
     let uid = rustix::process::getuid().as_raw();
     if uid != rustix::process::geteuid().as_raw() {
         return Err(REFUSED);
     }
+    if let [verb, operands @ ..] = args
+        && let Some(verb @ ("bind-window" | "run-window" | "inspect-window")) = verb.to_str()
+    {
+        return super::ordinary_window::execute(verb, operands, uid);
+    }
+    let [verb, name] = args else {
+        return Err(Error("INVALID_ARGUMENTS"));
+    };
     let action = match verb.to_str() {
         Some("project") => true,
         Some("inspect") => false,

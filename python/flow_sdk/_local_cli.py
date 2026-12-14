@@ -683,6 +683,27 @@ def main(argv=None):
         "explain", help="read one retained monthly input window", allow_abbrev=False
     )
     mapped_explain.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
+    bind_window = mapped_commands.add_parser(
+        "bind-window", help="check ordinary DAG inputs against a pinned monthly window",
+        allow_abbrev=False,
+    )
+    bind_window.add_argument("profile", metavar="PROFILE")
+    bind_window.add_argument("graph", metavar="GRAPH")
+    run_window = mapped_commands.add_parser(
+        "run-window", help="run an ordinary SQLite DAG after checking its pinned window",
+        allow_abbrev=False,
+    )
+    run_window.add_argument("profile", metavar="PROFILE")
+    run_window.add_argument("graph", metavar="GRAPH")
+    for flag in ("db", "window-pin", "plan-revision"):
+        run_window.add_argument(f"--{flag}", required=True)
+    inspect_window = mapped_commands.add_parser(
+        "inspect-window", help="read exact ordinary SQLite input receipts for a checked window",
+        allow_abbrev=False,
+    )
+    inspect_window.add_argument("profile", metavar="PROFILE")
+    for flag in ("db", "window-pin", "plan-revision", "incarnation"):
+        inspect_window.add_argument(f"--{flag}", required=True)
     check = commands.add_parser(
         "check", help="run one owner-approved SQLite text check", allow_abbrev=False
     )
@@ -1006,6 +1027,23 @@ def main(argv=None):
             return 0
         if options.command == "mapped" and options.operation == "explain":
             request = ["mapped", "explain", options.profile], None
+        elif options.command == "mapped" and options.operation == "bind-window":
+            graph = local._execution_plan(options.graph, allow_assets=False)
+            request = ["mapped", "bind-window", options.profile], local._encode(graph)
+        elif options.command == "mapped" and options.operation == "run-window":
+            request = local._run_request(options.graph, options.db, 1)
+            checked = local._native((
+                ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision],
+                request[1],
+            ), capture=True, diagnostic=True)
+            if checked.returncode != 0:
+                sys.stderr.write(checked.stderr.decode("utf-8", errors="replace"))
+                return checked.returncode if checked.returncode > 0 else 128 - checked.returncode
+        elif options.command == "mapped" and options.operation == "inspect-window":
+            request = [
+                "mapped", "inspect-window", options.profile, os.path.abspath(options.db),
+                options.window_pin, options.plan_revision, options.incarnation,
+            ], None
         elif options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
         elif options.command == "history" and options.operation == "inspect-batch":

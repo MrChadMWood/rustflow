@@ -1,0 +1,177 @@
+"""Check and run a monthly window with stock SQLite, then read its exact inputs."""
+
+import argparse
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+
+from local_preview import ROOT, require
+from ordinary_retry import install_sqlite_venv
+
+
+SOURCE = """\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task
+def first_day():
+    return False
+
+@task
+def second_day():
+    if Path("fail-second").exists():
+        raise RuntimeError("fixture missing output")
+    return None
+
+@task(inputs={"first": "first_day", "second": "second_day"})
+def total(first, second):
+    assert first is False and second is None
+    Path("ran-total").touch()
+    return 7
+"""
+
+
+def exercise(root, flow, environment):
+    profile = root / "window.json"
+    source = root / "ordinary.py"
+    source.write_text(SOURCE, encoding="utf-8")
+    calendar = (ROOT / "tests/fixtures/calendar/monthly/America_New_York.tzif").read_bytes()
+    declaration = {
+        "version": 1, "consumer": "total", "tzif_hex": calendar.hex(),
+        "horizon_start_utc": 1672531200, "horizon_end_utc": 1735689600,
+        "anchor_local_seconds": 1709251200, "preceding_months": 1,
+        "members": [
+            {"utc_seconds": 1709182800, "producer": "first_day", "input": "first"},
+            {"utc_seconds": 1710046800, "producer": "second_day", "input": "second"},
+            {"utc_seconds": 1711944000, "producer": "next_month", "input": "outside"},
+        ],
+    }
+
+    def write(value):
+        profile.write_text(json.dumps(value), encoding="utf-8")
+        profile.chmod(0o600)
+
+    def call(*args, status=0):
+        result = subprocess.run(
+            [str(flow), *map(str, args)], cwd=root, env=environment,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
+        )
+        if status is None:
+            require(result.returncode != 0, f"unexpected success for {args}")
+        else:
+            require(result.returncode == status, f"{args}: {result.stdout}{result.stderr}")
+        return result
+
+    def bind():
+        return json.loads(call("mapped", "bind-window", profile, source).stdout)
+
+    write(declaration | {
+        "anchor_local_seconds": 1730419200, "preceding_months": 0,
+        "members": [
+            {"utc_seconds": 1730611800, "producer": "first_day", "input": "first"},
+            {"utc_seconds": 1730615400, "producer": "second_day", "input": "second"},
+        ],
+    })
+    fold = bind()
+    require(len(fold["utc_intervals"]) == 2, fold)
+    require([row["utc_seconds"] for row in fold["required_inputs"]] == [1730611800, 1730615400], fold)
+
+    write(declaration)
+    binding = bind()
+    require(not binding["execution_authorized"], binding)
+    require(binding["window_start_local"] == 1706745600, binding)
+    require(binding["window_end_local"] == 1711929600, binding)
+    require(binding["utc_intervals"] == [
+        {"start_utc": 1706763600, "end_utc": 1710054000, "offset_seconds": -18000},
+        {"start_utc": 1710054000, "end_utc": 1711944000, "offset_seconds": -14400},
+    ], binding)
+    require([row["input"] for row in binding["required_inputs"]] == ["first", "second"], binding)
+    pin = binding["window_pin"]
+    revision = binding["plan_revision"]
+    pins = ["--window-pin", pin, "--plan-revision", revision]
+
+    def run(db, status=0):
+        return call("mapped", "run-window", profile, source, "--db", db, *pins, status=status)
+
+    invalid = root / "must-not-create.sqlite"
+    source.write_text(SOURCE.replace(
+        '@task(inputs={"first": "first_day", "second": "second_day"})\ndef total(first, second):',
+        '@task(inputs={"first": "first_day"})\ndef total(first):',
+    ), encoding="utf-8")
+    result = run(invalid, status=None)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in result.stderr, result.stderr)
+    require(not invalid.exists(), "incomplete graph reached native submission")
+    source.write_text(SOURCE, encoding="utf-8")
+    success = root / "success.sqlite"
+    failure = root / "failure.sqlite"
+    run(success)
+    (root / "ran-total").unlink()
+    (root / "fail-second").touch()
+    run(failure, status=None)
+    require(not (root / "ran-total").exists(), "missing member reached the consumer")
+    source.rename(root / "offline")
+
+    def state(db):
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            incarnation, = conn.execute("SELECT incarnation FROM deployment").fetchone()
+            accepted = conn.execute("SELECT task, commit_id, succeeded FROM accepted ORDER BY task").fetchall()
+            return incarnation, accepted
+
+    def inspect(db, incarnation, status=0, expected_revision=revision):
+        return call("mapped", "inspect-window", profile, "--db", db,
+                    "--window-pin", pin, "--plan-revision", expected_revision,
+                    "--incarnation", incarnation, status=status)
+
+    for db in (success, failure):
+        before = state(db)
+        incarnation, receipts = before
+        report = inspect(db, incarnation).stdout
+        mapped = json.loads(report)
+        require(mapped["mapping_relation_revision"] == binding["mapping_relation_revision"], mapped)
+        require(mapped["required_inputs"] == binding["required_inputs"], mapped)
+        require(not mapped["execution_authorized"], mapped)
+        evidence = mapped["output_evidence"]
+        commits = {task: commit for task, commit, succeeded in receipts if succeeded}
+        for input_name, task in (("first", "first_day"), ("second", "second_day")):
+            actual = evidence[input_name]
+            if task in commits:
+                require(actual["commit"] == commits[task], mapped)
+                require(actual["fence"]["invocation"]["revision"] == revision, mapped)
+            else:
+                require(db == failure and input_name == "second" and actual is None, mapped)
+        require(("total" in commits) == (db == success), receipts)
+        require(inspect(db, incarnation).stdout == report and state(db) == before, "read changed native state")
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(db, "other", status=None).stderr,
+                "wrong incarnation was accepted")
+        wrong = inspect(db, incarnation, status=None, expected_revision="sha256:" + "0" * 64)
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, "wrong graph revision was accepted")
+        changed = [declaration["members"][0] | {"utc_seconds": 1709096400}, *declaration["members"][1:]]
+        write(declaration | {"members": changed})
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(db, incarnation, status=None).stderr,
+                "changed membership reused the old pin")
+        write(declaration)
+
+    source.write_text("from flow_sdk.local import task\n@task\ndef total():\n    return False\n", encoding="utf-8")
+    write(declaration | {"members": []})
+    empty_binding = bind()
+    require(empty_binding["required_inputs"] == [], empty_binding)
+    db = root / "empty.sqlite"
+    empty_pins = ["--window-pin", empty_binding["window_pin"], "--plan-revision", empty_binding["plan_revision"]]
+    call("mapped", "run-window", profile, source, "--db", db, *empty_pins)
+    source.rename(root / "offline-empty")
+    result = call("mapped", "inspect-window", profile, "--db", db,
+                  "--incarnation", state(db)[0], *empty_pins)
+    require(json.loads(result.stdout)["output_evidence"] == {}, result.stdout)
+    print("stock SQLite monthly DATA window passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="rf-ordinary-window-") as temp:
+        root = Path(temp)
+        flow, env = install_sqlite_venv(root, args.wheel.resolve(strict=True))
+        exercise(root, flow, env)

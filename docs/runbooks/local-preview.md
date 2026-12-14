@@ -1408,6 +1408,61 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
+#### Bind a sparse monthly input window to an ordinary SQLite DAG
+
+Use `flow mapped bind-window` to check the named inputs of one ordinary
+downstream task against a pinned civil-month window. The producer slots are
+explicit UTC instants, so two instants at a fall fold remain distinct. Use
+an owner-private profile with the exact calendar bytes. For example:
+
+```json
+{
+  "version": 1,
+  "consumer": "total",
+  "tzif_hex": "<lowercase hex of the approved TZif file>",
+  "horizon_start_utc": 1672531200,
+  "horizon_end_utc": 1735689600,
+  "anchor_local_seconds": 1709251200,
+  "preceding_months": 1,
+  "members": [
+    {"utc_seconds": 1709182800, "producer": "leap_day", "input": "first"},
+    {"utc_seconds": 1710046800, "producer": "spring_day", "input": "second"}
+  ]
+}
+```
+
+The anchor is local epoch seconds at the first midnight of the target month.
+The example covers February and March 2024 in `America/New_York`; use its
+TZif bytes with those coordinates. Start with at most 16 members in strictly
+increasing UTC order, one producer task per slot, and include zero or one
+preceding month. The downstream task declares the selected `input` → `producer`
+edges as ordinary `@task(inputs={...})` bindings. A member outside the proven
+window is excluded. A date not declared in `members` never creates an input.
+
+```sh
+flow mapped bind-window "$profile" "$graph"
+# Retain the returned window_pin and plan_revision independently.
+flow mapped run-window "$profile" "$graph" --db "$db" \
+  --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
+flow recovery-status --db "$db"
+flow mapped inspect-window "$profile" --db "$db" --incarnation "$INCARNATION" \
+  --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
+```
+
+`run-window` rechecks both pins and the exact named inputs before passing the
+same graph to the ordinary runner. This route supports one fresh, unconfigured
+SQLite DAG of inline scalar tasks. A required producer without an accepted
+successful output blocks the downstream task through the ordinary DATA edge.
+
+Use the incarnation from `recovery-status`. `inspect-window` can run with the
+graph file and workers offline. It checks the owner-retained window profile
+and the native graph revision, input bindings, and accepted producer receipts
+in one read snapshot. An input listed in `required_inputs` with `null` in
+`output_evidence` is missing an accepted successful output. The owner-retained
+window pin identifies the calendar, sparse membership and relation; the native
+database retains the ordinary graph and receipt identities. Neither report
+authorizes execution or establishes asset materialization.
+
 #### Run a fixed UTC daily backfill campaign
 
 `flow backfill` operates one durable SQLite campaign with a compact UTC
