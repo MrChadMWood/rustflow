@@ -1,4 +1,4 @@
-//! Two owner-provisioned targets with independent progress on one scheduled source.
+//! Two owner-provisioned targets with independent progress on the same accepted source.
 use super::*;
 use flow_model::native_task::Rejection;
 use flow_store::native_task::{
@@ -205,9 +205,13 @@ pub(crate) fn check(engine: &Path) {
     let native = workspace.join("native.sqlite");
     let cas = workspace.join("cas");
     let console = std::env::var_os("RUSTFLOW_TEST_CAPTURE_BACKFILL_CONSOLE").map(PathBuf::from);
-    let mode = console
-        .as_deref()
-        .map_or(CaptureMode::Direct, CaptureMode::Backfill);
+    let ordinary = std::env::var_os("RUSTFLOW_TEST_ORDINARY_CAPTURE").is_some();
+    let mode = match (ordinary, console.as_deref()) {
+        (true, Some(console)) => CaptureMode::Ordinary(console),
+        (false, Some(console)) => CaptureMode::Backfill(console),
+        (false, None) => CaptureMode::Direct,
+        (true, None) => panic!("ordinary capture requires the installed console"),
+    };
     let ([first, empty, third], commits, empty_receipt) =
         installed_captures(engine, &workspace, &native, mode);
     for day in 1..=3 {
@@ -567,13 +571,40 @@ pub(crate) fn check(engine: &Path) {
     assert_eq!(a.pending(&store, 3), captures);
     assert_eq!(b.pending(&store, 3), std::slice::from_ref(p3));
     assert_eq!(resolve(&a_first), a_admission);
-    let [(later, later_empty_receipt)] = scheduled_captures(
+    let [(later, later_empty_receipt)] = capture_sequence(
         engine,
         &workspace,
         &native,
-        CaptureMode::Direct,
+        if ordinary { mode } else { CaptureMode::Direct },
         [(4, LATER_EMPTY, 2, schema(&V2), None)],
     );
+    if let CaptureMode::Ordinary(console) = mode {
+        let plan = private.join("ordinary-orders-refused.json");
+        let snapshot = private.join("ordinary-orders-refused-input.json");
+        let expected = store.checkpoint(STREAM).unwrap();
+        write_config(
+            &plan,
+            &json!({
+                "version": 1, "deployment": deployment, "expected_revision": expected.revision,
+                "after": 4, "through": 5, "schema": schema(&V2), "coverage": "batch",
+                "snapshot_sha256": blob_digest(b"owner-pinned expected snapshot"),
+            }),
+        );
+        fs::write(&snapshot, b"substituted source bytes").unwrap();
+        for path in [&plan, &snapshot] {
+            assign_role(path, OPERATOR);
+        }
+        let invoke = |source| ordinary_capture_command(console, &workspace, &plan, source);
+        refused(
+            invoke(Some(&snapshot)),
+            "invalid or mismatched orders snapshot",
+        );
+        assert_eq!(json_reply(invoke(None))["status"], "held");
+        let held_state = ordered_restore::native_bytes(&native);
+        refused(invoke(Some(&snapshot)), "completion not confirmed");
+        assert!(ordered_restore::native_bytes(&native) == held_state);
+        assert_eq!(store.checkpoint(STREAM).unwrap(), expected);
+    }
     assert_eq!(a.pending(&store, 4), captures);
     assert_eq!(b.pending(&store, 4), std::slice::from_ref(p3));
     let b_receipt3 = if let Some(pass) = &required_pass {
@@ -1736,10 +1767,10 @@ pub(crate) fn check(engine: &Path) {
             );
         }
     }
-    let source_route = if console.is_some() {
-        "public backfill"
-    } else {
-        "direct daily"
+    let source_route = match mode {
+        CaptureMode::Ordinary(_) => "ordinary task",
+        CaptureMode::Backfill(_) => "public backfill",
+        CaptureMode::Direct => "direct daily",
     };
     if let Some(verdict) = correction {
         eprintln!(

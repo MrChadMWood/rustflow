@@ -301,7 +301,7 @@ fn installed_captures(
         assert_eq!(initialized["incarnation"], deployment.incarnation);
         assert_ne!(deployment.namespace, NAMESPACE);
     }
-    let [(first, p1), (empty, gap), (third, p3)] = scheduled_captures(
+    let [(first, p1), (empty, gap), (third, p3)] = capture_sequence(
         engine,
         workspace,
         native,
@@ -325,6 +325,7 @@ type SnapshotPoll<'a> = (u64, &'a [u8], u8, String, Option<&'a str>);
 enum CaptureMode<'a> {
     Direct,
     Backfill(&'a Path),
+    Ordinary(&'a Path),
 }
 
 enum CaptureReadback {
@@ -334,6 +335,98 @@ enum CaptureReadback {
         selection: PathBuf,
         pin: String,
     },
+}
+
+fn ordinary_capture_command(
+    console: &Path,
+    workspace: &Path,
+    plan: &Path,
+    snapshot: Option<&Path>,
+) -> Output {
+    let mut command = command_as(
+        Path::new("/daily-venv/bin/python"),
+        workspace.parent().unwrap(),
+        Some(OPERATOR),
+    );
+    let operation = if snapshot.is_some() {
+        "ordinary-poll"
+    } else {
+        "ordinary-receipt"
+    };
+    command
+        .args(["-I", "-B"])
+        .arg(console)
+        .args(["capture", operation])
+        .arg(workspace)
+        .arg("--plan")
+        .arg(plan)
+        .stdin(Stdio::null());
+    if let Some(snapshot) = snapshot {
+        command.arg("--snapshot").arg(snapshot);
+    }
+    command.output().unwrap()
+}
+
+fn ordinary_captures<const N: usize>(
+    console: &Path,
+    workspace: &Path,
+    native: &Path,
+    deployment: &Deployment,
+    polls: [SnapshotPoll<'_>; N],
+) -> [(EmptyCapture, Receipt); N] {
+    let private = workspace.parent().unwrap();
+    polls.map(|(through, source, _, schema, rows)| {
+        let after = through - 1;
+        let revision = i64::try_from(through).unwrap();
+        let snapshot = private.join(format!("orders-{through}.json"));
+        let plan = private.join(format!("ordinary-orders-{through}.json"));
+        fs::write(&snapshot, source).unwrap();
+        assign_role(&snapshot, OPERATOR);
+        let pin = blob_digest(source);
+        let capture = EmptyCapture {
+            source: STREAM.into(),
+            expected_revision: revision - 1,
+            next_cursor: cursor(through),
+            window: window(after, through, &pin),
+            schema: schema.clone(),
+        };
+        let profile = json!({
+            "version": 1, "deployment": deployment, "expected_revision": revision - 1,
+            "after": after, "through": through, "snapshot_sha256": pin, "schema": schema,
+            "coverage": if rows.is_some() { "batch" } else { "empty" },
+        });
+        write_config(&plan, &profile);
+        assign_role(&plan, OPERATOR);
+        let invoke = |source| ordinary_capture_command(console, workspace, &plan, source);
+        assert_eq!(json_reply(invoke(None))["status"], "unissued");
+        let accepted = json_reply(invoke(Some(&snapshot)));
+        let receipt: Receipt = serde_json::from_value(accepted["receipt"].clone()).unwrap();
+        assert_eq!(receipt.completion.fence.invocation.task, "extract-orders");
+        assert_eq!(receipt.completion.fence.epoch, 1);
+        assert_eq!(&receipt.completion.fence.deployment, deployment);
+        assert_eq!(accepted["revision"], revision);
+        assert_eq!(accepted["window"], capture.window);
+        assert_eq!(accepted["schema"], capture.schema);
+        assert_eq!(
+            accepted["materializations"].as_array().unwrap().len(),
+            usize::from(rows.is_some())
+        );
+        fs::remove_file(&snapshot).unwrap();
+
+        let retained_bytes = ordered_restore::native_bytes(native);
+        assert_eq!(json_reply(invoke(None)), accepted);
+        assert_eq!(json_reply(invoke(Some(&snapshot))), accepted);
+        let mut crossed = profile.clone();
+        crossed["snapshot_sha256"] = json!(blob_digest(b"another sealed snapshot"));
+        write_config(&plan, &crossed);
+        refused(
+            invoke(None),
+            "native task coordination or inspection failed",
+        );
+        assert!(ordered_restore::native_bytes(native) == retained_bytes);
+        write_config(&plan, &profile);
+        (capture, receipt)
+    })
 }
 
 fn utc_calendar() -> Vec<u8> {
@@ -350,7 +443,7 @@ fn utc_calendar() -> Vec<u8> {
     tzif
 }
 
-fn scheduled_captures<const N: usize>(
+fn capture_sequence<const N: usize>(
     engine: &Path,
     workspace: &Path,
     native: &Path,
@@ -362,16 +455,23 @@ fn scheduled_captures<const N: usize>(
         .unwrap()
         .deployment()
         .clone();
+    let console = match mode {
+        CaptureMode::Direct => None,
+        CaptureMode::Backfill(console) => Some(console),
+        CaptureMode::Ordinary(console) => {
+            return ordinary_captures(console, workspace, native, &deployment, polls);
+        }
+    };
     const DAY: i64 = 86_400;
     let tzif = utc_calendar();
     let schedule = |action: &str, profile: &Path, args: &[&str]| {
-        let mut command = match mode {
-            CaptureMode::Direct => {
+        let mut command = match console {
+            None => {
                 let mut command = command_as(engine, private, Some(OPERATOR));
                 command.arg("__daily_schedule_operator");
                 command
             }
-            CaptureMode::Backfill(console) => {
+            Some(console) => {
                 let mut command =
                     command_as(Path::new("/daily-venv/bin/python"), private, Some(OPERATOR));
                 command.args(["-I", "-B"]).arg(console).arg("schedule");
@@ -456,8 +556,8 @@ fn scheduled_captures<const N: usize>(
         assert_eq!(provisioned["status"], "provisioned");
         assert_eq!(provisioned["request_key"], request_key);
         assert_eq!(fs::read_dir(&handoff).unwrap().count(), 0);
-        let (receipt, readback): (Receipt, _) = match mode {
-            CaptureMode::Direct => {
+        let (receipt, readback): (Receipt, _) = match console {
+            None => {
                 let wake = schedule("wake-once", &profile, &[]);
                 assert_eq!(wake["status"], "admitted");
                 assert_eq!(wake["evaluation"]["observed_utc"], observed_utc);
@@ -471,7 +571,7 @@ fn scheduled_captures<const N: usize>(
                 );
                 (receipt, CaptureReadback::Direct(wake))
             }
-            CaptureMode::Backfill(_) => {
+            Some(_) => {
                 let store = SqliteTaskStore::open_read_only(native).unwrap();
                 let checkpoint = store.checkpoint(STREAM).unwrap();
                 assert_eq!(checkpoint.revision, capture.expected_revision);
@@ -986,7 +1086,7 @@ fn check_pair_with_policy(
     // The stopped journey adds P4 only after the held P3 launch. The
     // standalone wake control already has a later empty when it wakes.
     let sensor_cut = if sensor && !cross_run {
-        let [(capture, receipt)] = scheduled_captures(
+        let [(capture, receipt)] = capture_sequence(
             capture_engine.unwrap(),
             &workspace,
             &native,
@@ -2276,7 +2376,7 @@ fn check_pair_with_policy(
             drop(db);
             drop(store);
 
-            let [(later, later_receipt)] = scheduled_captures(
+            let [(later, later_receipt)] = capture_sequence(
                 capture_engine.unwrap(),
                 &workspace,
                 &native,

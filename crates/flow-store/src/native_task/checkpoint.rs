@@ -1,7 +1,10 @@
 //! Atomic source progress for completed-empty and materialized captures.
 
 use super::*;
-use flow_model::native_task::{AcceptedCaptureBatch, CaptureBatchPage, Checkpoint, EmptyCapture};
+use flow_model::native_task::{
+    AcceptedCaptureBatch, CaptureBatchPage, Checkpoint, EmptyCapture, STOCK_ORDERS_STREAM,
+    STOCK_ORDINARY_ORDERS_POLL,
+};
 use flow_model::result_bundle::NativeMaterialization;
 
 #[cfg(target_os = "linux")]
@@ -51,6 +54,75 @@ impl SqliteTaskStore {
         )?;
         self.complete_prepared(completion, None, Some(capture))
     }
+
+    /// Resolve an exact issued poll at its original acceptance cut, without
+    /// consulting the source or CAS. A missing receipt does not settle the task.
+    #[cfg(target_os = "linux")]
+    pub fn read_ordinary_orders_capture(
+        &self,
+        invocation: &Invocation,
+        capture: &EmptyCapture,
+        commit: &str,
+    ) -> Result<Option<(Receipt, Vec<NativeMaterialization>)>> {
+        require(
+            invocation.is_valid()
+                && invocation.definition == ordinary_orders_definition()
+                && ordinary_orders_inputs(&invocation.inputs, capture)
+                && valid_key(commit),
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(stored) = read_invocation(&tx, &invocation.id)? else {
+            require(lookup(&tx, &self.deployment.namespace, commit)?.is_none())?;
+            return Ok(None);
+        };
+        require(&stored.invocation == invocation)?;
+        let Some(receipt) = lookup(&tx, &self.deployment.namespace, commit)? else {
+            return Ok(None);
+        };
+        let completion = &receipt.completion;
+        require(
+            completion.fence.deployment == self.deployment
+                && completion.fence.invocation == invocation.id
+                && completion.fence.epoch == 1
+                && completion.status == OutcomeStatus::Succeeded
+                && stored.state == "accepted"
+                && stored.epoch == completion.fence.epoch
+                && lookup_capture(&tx, commit)?.as_ref() == Some(capture),
+        )?;
+        let revision = capture.revision().ok_or(Rejection::Invalid)?;
+        let records = if capture.contract_digest().as_deref() == Some(&invocation.output_contract) {
+            let empty = super::capture_order::completed_empty(
+                &tx,
+                &self.deployment.namespace,
+                &capture.source,
+                flow_core::capture_order::InitialBoundary { revision, commit },
+                &capture.window,
+            )?;
+            require(empty.as_ref() == Some(&receipt))?;
+            Vec::new()
+        } else {
+            let (batch, retained) = Self::select_capture_landing_at(
+                &tx,
+                &self.deployment,
+                &capture.source,
+                revision,
+                commit,
+            )?;
+            require(batch.capture == *capture && retained == receipt)?;
+            batch.materializations
+        };
+        tx.commit()?;
+        Ok(Some((receipt, records)))
+    }
+}
+
+fn ordinary_orders_definition() -> &'static str {
+    static PIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| flow_model::identity::blob_digest(STOCK_ORDINARY_ORDERS_POLL))
+}
+
+fn ordinary_orders_inputs(inputs: &str, capture: &EmptyCapture) -> bool {
+    capture.source == STOCK_ORDERS_STREAM && capture.outcome_digest().as_deref() == Some(inputs)
 }
 
 pub(super) fn plan_capture_inputs(
@@ -184,17 +256,19 @@ pub(super) fn validate_advance(
     batch: Option<&str>,
 ) -> Result<()> {
     let id = &completion.fence.invocation;
-    let (output, pinned, definition): (String, Option<String>, String) = tx.query_row(
-        "SELECT output_contract, capture_contract, definition FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
+    let (output, pinned, definition, inputs): (String, Option<String>, String, String) = tx.query_row(
+        "SELECT output_contract, capture_contract, definition, inputs FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
         params![id.run, id.revision, id.task],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
     let scheduled_empty = scheduled_empty_contract(&output);
     let scheduled_batch = definition == scheduled_batch_definition();
+    let ordinary_orders = definition == ordinary_orders_definition();
     let Some(capture) = capture else {
         if scheduled_empty
             || scheduled_batch
-            || (pinned.is_some() && completion.status == OutcomeStatus::Succeeded)
+            || ((ordinary_orders || pinned.is_some())
+                && completion.status == OutcomeStatus::Succeeded)
         {
             return Err(Rejection::Conflict.into());
         }
@@ -216,6 +290,9 @@ pub(super) fn validate_advance(
     };
     if !matches_route {
         return Err(Rejection::Conflict.into());
+    }
+    if ordinary_orders {
+        require(ordinary_orders_inputs(&inputs, capture))?;
     }
     let head = read_checkpoint(tx, &capture.source)?;
     if head.revision != capture.expected_revision {
