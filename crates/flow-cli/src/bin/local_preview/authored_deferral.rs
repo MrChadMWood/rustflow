@@ -2,11 +2,13 @@
 use super::{
     super::{
         AttemptResult, Entry, PredecessorReader, Preparation, check_claim,
-        wire::{AttemptReply, Object, Plan, Scalar, WireValue, parse_reply},
+        wire::{
+            AttemptReply, Object, Plan, Scalar, WireValue, parse_checkpoint_reply, parse_reply,
+        },
     },
     Deadline, Error, LEASE_MS, Launch, PIPE_LIMIT, Result, exchange,
 };
-use flow_model::{identity::hex, native_task::Admission, release::decode_hex};
+use flow_model::{identity::hex, native_task::Admission};
 use flow_store::native_task::local_preview::MAX_AUTHORED_CHECKPOINT_BYTES as CHECKPOINT_LIMIT;
 use serde::Deserialize;
 use serde_json::json;
@@ -138,21 +140,6 @@ enum Transition {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DeferredReply<'a> {
-    version: u8,
-    status: DeferredStatus,
-    delay_ms: u32,
-    checkpoint_hex: &'a str,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum DeferredStatus {
-    Deferred,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ValidatedReply {
     version: u8,
     status: ValidatedStatus,
@@ -248,24 +235,15 @@ pub(in super::super) fn execute(
         }
         Preparation::Renewing(watch) => send(python, &frame, || watch.check().is_ok()),
     }?;
-    if let Ok(Object(DeferredReply {
-        version: 1,
-        status: DeferredStatus::Deferred,
-        delay_ms,
-        checkpoint_hex,
-    })) = serde_json::from_slice(&raw)
-    {
-        if !matches!(phase, Phase::First)
-            || !(2..=2 * CHECKPOINT_LIMIT).contains(&checkpoint_hex.len())
-        {
-            return Err(Error::Child);
+    let reply = if matches!(phase, Phase::First) {
+        parse_checkpoint_reply(&raw)
+    } else {
+        parse_reply(&raw)
+    }?;
+    Ok(match reply {
+        AttemptReply::Deferred { delay_ms, bytes } if matches!(phase, Phase::First) => {
+            AttemptResult::Deferred { delay_ms, bytes }
         }
-        let bytes = decode_hex(checkpoint_hex).map_err(|_| Error::Child)?;
-        // EOF plus successful child exit is required by exchange. Native storage owns
-        // the canonical bytes check, wake time, absolute cutoff and fence.
-        return Ok(AttemptResult::Deferred { delay_ms, bytes });
-    }
-    Ok(match parse_reply(&raw)? {
         AttemptReply::Succeeded(WireValue::Scalar(scalar)) => {
             AttemptResult::Finished(scalar.into_return(), None)
         }

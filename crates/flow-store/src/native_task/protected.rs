@@ -336,7 +336,7 @@ impl SqliteTaskStore {
             let objects = super::ordinary_object::read(tx)?;
             #[cfg(target_os = "linux")]
             if let Some(plan) = &objects {
-                if !matches!(route, ClaimRoute::Regular)
+                if !ordinary
                     || protected.is_some()
                     || expected_consumption.is_some()
                 {
@@ -465,7 +465,13 @@ impl SqliteTaskStore {
                     _ => return Ok(None),
                 }
             };
-            let evidence = if all_done {
+            #[cfg(target_os = "linux")]
+            let retained_inputs = deferred.as_ref().and_then(|record| record.inputs.as_ref());
+            #[cfg(not(target_os = "linux"))]
+            let retained_inputs: Option<&Vec<PredecessorEvidence>> = None;
+            let evidence = if let Some(inputs) = retained_inputs {
+                Some(inputs.clone())
+            } else if all_done {
                 if !matches!(route, ClaimRoute::Regular)
                     || protected.is_some()
                     || expected_consumption.is_some()
@@ -499,6 +505,10 @@ impl SqliteTaskStore {
                 worker_incarnation,
                 &slot,
             )?;
+            #[cfg(target_os = "linux")]
+            if deferred.is_some() && !super::ordinary_deferral::replacement_ready(tx, id)? {
+                return Ok(None);
+            }
             let Some(scoped) = write_scope::check_claim(tx, id)? else {
                 return Ok(None);
             };
@@ -571,6 +581,12 @@ impl SqliteTaskStore {
                 private_admitted,
                 origin,
             )?;
+            #[cfg(target_os = "linux")]
+            if objects.is_some() && epoch == 1
+                && super::ordinary_deferral::placed_root(tx)?.as_ref() == Some(id)
+            {
+                super::ordinary_deferral::retain_inputs(tx, &fence, &predecessors)?;
+            }
             #[cfg(target_os = "linux")]
             if let ClaimRoute::NamedOriginConsumer { origin, producer, resolved } = &mut route {
                 **resolved = Some(super::local_named_input::retain_origin_admission_link(

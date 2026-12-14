@@ -39,6 +39,38 @@ CREATE TABLE ordinary_deferral (
 
 CREATE INDEX attempt_deferred ON attempt (run, revision, task, epoch) WHERE state = 'deferred';
 
+CREATE TABLE ordinary_deferral_input (
+    attempt TEXT PRIMARY KEY NOT NULL REFERENCES attempt (id),
+    pins BLOB NOT NULL CHECK (length(pins) BETWEEN 2 AND 65536)
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER ordinary_deferral_input_first_claim BEFORE INSERT ON ordinary_deferral_input
+WHEN NOT EXISTS (
+    SELECT 1 FROM attempt a JOIN placed_deferral_root r USING (run, revision, task)
+    JOIN preview_object_plan p ON p.revision = a.revision
+    WHERE a.id = NEW.attempt AND a.epoch = 1 AND a.state = 'dispatch'
+      AND a.placement_revision IS NOT NULL AND a.dispatch_gate IS NULL
+)
+BEGIN
+    SELECT RAISE(ABORT, 'checkpoint input requires the first placed object claim');
+END;
+
+CREATE TRIGGER ordinary_deferral_input_no_update BEFORE UPDATE ON ordinary_deferral_input
+BEGIN
+    SELECT RAISE(ABORT, 'checkpoint admission input is immutable');
+END;
+
+CREATE TRIGGER ordinary_deferral_input_no_delete BEFORE DELETE ON ordinary_deferral_input
+BEGIN
+    SELECT RAISE(ABORT, 'checkpoint admission input is immutable');
+END;
+
+CREATE TRIGGER ordinary_deferral_input_no_replace BEFORE INSERT ON ordinary_deferral_input
+WHEN EXISTS (SELECT 1 FROM ordinary_deferral_input WHERE attempt = NEW.attempt)
+BEGIN
+    SELECT RAISE(ABORT, 'checkpoint admission input is immutable');
+END;
+
 CREATE TRIGGER ordinary_deferral_no_update BEFORE UPDATE ON ordinary_deferral
 BEGIN
     SELECT RAISE(ABORT, 'ordinary deferral is immutable');

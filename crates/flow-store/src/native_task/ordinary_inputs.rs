@@ -316,7 +316,9 @@ fn validate(tx: &Connection, revision: &str, bindings: &OrdinaryInputBindings) -
     require(
         !bindings.is_empty() && bindings.len() <= MAX_TASKS as usize && valid_digest(revision),
     )?;
-    ordinary_deferral::refuse_present(tx)?;
+    if ordinary_deferral::placed_root(tx)?.is_none() || !predecessors::object_graph(tx)? {
+        ordinary_deferral::refuse_present(tx)?;
+    }
     let namespace: String =
         tx.query_row("SELECT namespace FROM deployment", [], |row| row.get(0))?;
     let eligible = match preview_placement::mode(tx)? {

@@ -29,7 +29,11 @@ pub(super) fn stock_schema(schema: String) -> Result<String> {
 
 enum PlacedGraph<'a> {
     Scalar(Option<&'a InvocationId>),
-    Objects(&'a ObjectPins<'a>, Option<&'a [TaskSnapshot]>),
+    Objects(
+        &'a ObjectPins<'a>,
+        Option<&'a [TaskSnapshot]>,
+        Option<&'a InvocationId>,
+    ),
     Named(NamedSubmission<'a>, StockNamed),
 }
 
@@ -89,11 +93,42 @@ impl SqliteTaskStore {
         expected: i64,
         objects: &ObjectPlan,
     ) -> Result<Vec<TaskSnapshot>> {
+        self.verify_placed_objects(tasks, bindings, expected, objects, None)
+    }
+
+    #[doc(hidden)]
+    pub fn verify_local_object_checkpoint_placement(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+        consumer: &InvocationId,
+    ) -> Result<Vec<TaskSnapshot>> {
+        self.verify_placed_objects(tasks, bindings, expected, objects, Some(consumer))
+    }
+
+    fn verify_placed_objects(
+        &self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: i64,
+        objects: &ObjectPlan,
+        consumer: Option<&InvocationId>,
+    ) -> Result<Vec<TaskSnapshot>> {
         let pins = object_pins(&self.deployment, tasks, objects, None)?;
         let placements = encode_bindings(tasks, bindings)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let cut = verify_replacement(&tx, tasks, &placements, expected, Some(&pins), None, None)?;
+        let cut = verify_replacement(
+            &tx,
+            tasks,
+            &placements,
+            expected,
+            Some(&pins),
+            consumer.map(|id| (&self.deployment, id)),
+            None,
+        )?;
         tx.commit()?;
         Ok(cut)
     }
@@ -115,7 +150,42 @@ impl SqliteTaskStore {
             bindings,
             expected.map(|(revision, _)| revision),
             snapshot,
-            PlacedGraph::Objects(&pins, expected.map(|(_, cut)| cut)),
+            PlacedGraph::Objects(&pins, expected.map(|(_, cut)| cut), None),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn configure_local_object_checkpoint_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<(i64, &[TaskSnapshot])>,
+        snapshot: &PolicySnapshot,
+        inputs: (&ObjectPlan, &OrdinaryInputBindings, &InvocationId),
+    ) -> Result<(i64, BTreeMap<String, String>)> {
+        let (objects, bindings_by_task, consumer) = inputs;
+        let args = bindings_by_task
+            .get(&consumer.task)
+            .ok_or(Rejection::Invalid)?;
+        require(
+            !args.contains_key("checkpoint")
+                && args.values().any(|key| {
+                    objects.outputs.get(key).is_some_and(|codec| {
+                        codec.id == flow_model::ordinary_object::CodecId::Custom
+                    })
+                })
+                && !objects.outputs.contains_key(&consumer.task)
+                && tasks
+                    .iter()
+                    .any(|task| &task.invocation.id == consumer && task.retry.is_none()),
+        )?;
+        let pins = object_pins(&self.deployment, tasks, objects, Some(bindings_by_task))?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected.map(|(revision, _)| revision),
+            snapshot,
+            PlacedGraph::Objects(&pins, expected.map(|(_, cut)| cut), Some(consumer)),
         )
     }
 
@@ -174,7 +244,7 @@ impl SqliteTaskStore {
     ) -> Result<(i64, BTreeMap<String, String>)> {
         let (objects, root, named) = match graph {
             PlacedGraph::Scalar(root) => (None, root, None),
-            PlacedGraph::Objects(pins, cut) => (Some((pins, cut)), None, None),
+            PlacedGraph::Objects(pins, cut, root) => (Some((pins, cut)), root, None),
             PlacedGraph::Named(submission, plan) => (None, None, Some((submission, plan))),
         };
         if let Some(((producer, _, _), _)) = &named {
@@ -341,7 +411,12 @@ fn verify_replacement(
     let retained = ordinary_object::read(tx)?;
     let object_match = match (retained, objects) {
         (None, None) => true,
-        (Some(retained), Some(pins)) => retained.matches_pins(revision, &pins.digest, &pins.bytes),
+        (Some(retained), Some(pins)) => {
+            retained.matches_pins(revision, &pins.digest, &pins.bytes)
+                && (deferral.is_none()
+                    || pins.inputs.is_none()
+                    || ordinary_inputs::read(tx)?.as_ref() == pins.inputs)
+        }
         _ => false,
     };
     if head != expected

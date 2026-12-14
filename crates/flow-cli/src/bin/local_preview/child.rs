@@ -62,6 +62,10 @@ pub(super) use deployment_exchange_fixture::TaskLaunchBinding;
 #[derive(Clone, Copy)]
 pub(super) enum Launch<'a> {
     Direct(&'a Path),
+    ObjectCheckpoint {
+        python: &'a Path,
+        checkpoint: Option<&'a [u8]>,
+    },
     #[cfg(test)]
     TypedConfig(&'a ConfigLauncher<'a>),
     AuthoredCheckpoint {
@@ -275,7 +279,7 @@ pub(super) fn run_provider(
     stages: Vec<OwnedFd>,
     live: impl Fn() -> bool,
 ) -> Result<AttemptReply> {
-    if matches!(launch, Launch::Direct(_)) {
+    if matches!(launch, Launch::Direct(_) | Launch::ObjectCheckpoint { .. }) {
         return Err(Error::Child);
     }
     #[cfg(test)]
@@ -319,18 +323,49 @@ fn run_with(
     if !dense {
         return Err(Error::Child);
     }
-    let frame = serde_json::to_vec(request).map_err(|_| Error::Child)?;
+    let frame = match launch {
+        Launch::ObjectCheckpoint { checkpoint, .. } => {
+            #[derive(serde::Serialize)]
+            struct CheckpointRequest<'a> {
+                #[serde(flatten)]
+                request: &'a Request<'a>,
+                object_checkpoint: String,
+            }
+            if request.object_io.is_none() {
+                return Err(Error::Child);
+            }
+            serde_json::to_vec(&CheckpointRequest {
+                request,
+                object_checkpoint: checkpoint
+                    .map_or_else(|| "first".into(), flow_model::identity::hex),
+            })
+        }
+        _ => serde_json::to_vec(request),
+    }
+    .map_err(|_| Error::Child)?;
     let batch = request
         .requested_assets
         .unwrap_or(request.materialization_assets);
-    match parse_reply(&exchange(
+    let reply = exchange(
         launch,
         "flow_sdk._local_worker",
         &frame,
         stages,
         live,
         pipe_limit,
-    )?)? {
+    )?;
+    let reply = if matches!(
+        launch,
+        Launch::ObjectCheckpoint {
+            checkpoint: None,
+            ..
+        }
+    ) {
+        super::wire::parse_checkpoint_reply(&reply)
+    } else {
+        parse_reply(&reply)
+    }?;
+    match reply {
         AttemptReply::NamedObjects(sizes) => {
             let io = request.object_io.as_ref().ok_or(Error::Child)?;
             if !sizes
@@ -567,7 +602,7 @@ fn exchange_inner(
     let write_until = pipe_limit.map(|limit| Instant::now() + limit);
     let socket_mode = !stages.is_empty();
     let (mut command, ownership) = match launch {
-        Launch::Direct(python) => {
+        Launch::Direct(python) | Launch::ObjectCheckpoint { python, .. } => {
             let mut command = Command::new(python);
             command
                 .args(["-I", "-m", module])

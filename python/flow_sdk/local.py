@@ -317,9 +317,11 @@ def task(
     deadline-bound claim stays held.
 
     For explicit cooperative deferral, use literal ``deferral="checkpoint_v1"``
-    on exactly one scalar root with signature ``(*, checkpoint)``. The
-    initial dispatch receives ``None`` and may return ``defer(...)``. A
-    continuation receives the exact checkpoint bytes, not a decoded object.
+    on one scalar root with signature ``(*, checkpoint)``, or one configured
+    SQLite custom-object consumer with a required keyword-only ``checkpoint``
+    alongside its bound inputs. The initial dispatch receives ``None`` and may
+    return ``defer(...)``. The continuation receives the exact checkpoint bytes;
+    object inputs are decoded separately from their original receipts.
 
     By default, all upstream tasks must succeed. In an unconfigured scalar
     SQLite or dedicated-socket PostgreSQL run or resume, use
@@ -829,9 +831,9 @@ def _plan(
                     )
                 if "deferral" in options:
                     if (
-                        options["inputs"] or options.get("after")
-                        or node.args.args or len(node.args.kwonlyargs) != 1
-                        or parameters != {"checkpoint"}
+                        "checkpoint" in options["inputs"] or options.get("after")
+                        or not any(arg.arg == "checkpoint" for arg in node.args.kwonlyargs)
+                        or parameters != options["inputs"].keys() | {"checkpoint"}
                         or _required_parameters(node) != parameters
                     ):
                         raise _declaration_error(
@@ -905,14 +907,22 @@ def _plan(
         )
     ):
         raise ValueError(_LOSS_POLICY_SCOPE_ERROR)
-    deferring = sum("deferral" in options for options in tasks.values())
-    if deferring and (
-        deferring != 1 or has_asset_declaration or any(
-            not options.keys().isdisjoint(("trigger_rule", "output_codec", "subsettable"))
-            for options in tasks.values()
+    deferring = [options for options in tasks.values() if "deferral" in options]
+    if deferring:
+        root = deferring[0]
+        object_input = any(
+            tasks.get(upstream, {}).get("output_codec", {}).get("id") == "custom"
+            for upstream in root["inputs"].values()
         )
-    ):
-        raise ValueError("deferral requires one deferring task in a scalar DAG")
+        if (
+            len(deferring) != 1 or has_asset_declaration
+            or any(not options.keys().isdisjoint(("trigger_rule", "subsettable", "named_outputs"))
+                   for options in tasks.values())
+            or (_has_objects(tasks.values()) and
+                (not object_input or "output_codec" in root or "retry" in root))
+            or (root["inputs"] and not object_input)
+        ):
+            raise ValueError("deferral requires one scalar root or one supported custom object consumer")
     if _has_objects(tasks.values()) and (
         has_asset_declaration
         or any(
@@ -1824,7 +1834,10 @@ def _execution_request(
     plan = _execution_plan(
         source, yaml=yaml, config=config,
         allow_deferral=(unconfigured_scalar_sqlite or placed_scalar
-                        or unconfigured_scalar_postgres)
+                        or unconfigured_scalar_postgres
+                        or (not postgres and yaml is None
+                            and placement is not None and artifact_root is not None
+                            and command in ("run", "resume")))
         and max_attempts is None,
     )
     if (postgres
@@ -2787,6 +2800,9 @@ def run(
     same artifact root.
     In a scalar Python SQLite DAG, with or without placement, one root can
     declare ``deferral="checkpoint_v1"``. A future deferral wake returns incomplete.
+    A configured SQLite Python DAG can instead defer one scalar-returning
+    custom-object consumer without a retry policy. It resumes only on an
+    eligible replacement revision with its original receipts and checkpoint.
     Return the decoded native report, or raise LocalRunIncomplete with .report
     if the run reported any non-succeeded task. It does not wait for retry delays.
     """

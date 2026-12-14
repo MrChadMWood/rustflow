@@ -10,6 +10,290 @@ use std::{collections::BTreeMap, sync::mpsc, thread, time::Instant};
 
 mod process_loss;
 
+#[test]
+fn checkpoint_admission_pins_rollback_and_reentry_keep_exact_object_authority() {
+    use flow_core::worker_policy::{DefinitionRevision, WorkerFacts};
+    use std::time::Duration;
+
+    let scratch = Scratch::new("object-checkpoint-authority");
+    let mut store =
+        SqliteTaskStore::initialize(&scratch.path().join("tasks.db"), local_preview::NAMESPACE)
+            .unwrap();
+    let objects = plan(16);
+    let mut producer = task("producer", &objects);
+    let mut consumer = task("consumer", &objects);
+    let args = BTreeMap::from([("value".into(), producer.id.task.clone())]);
+    producer.inputs = local_preview::input_bindings_digest(&BTreeMap::new()).unwrap();
+    consumer.inputs = local_preview::input_bindings_digest(&args).unwrap();
+    let inputs = BTreeMap::from([
+        (producer.id.task.clone(), BTreeMap::new()),
+        (consumer.id.task.clone(), args),
+    ]);
+    let parents = [producer.id.task.clone()];
+    let tasks = [submission(&producer, &[]), submission(&consumer, &parents)];
+    let bindings = [&producer, &consumer]
+        .into_iter()
+        .map(|task| {
+            (
+                task.id.task.clone(),
+                TaskPlacement {
+                    task: task.id.task.clone(),
+                    capabilities: Default::default(),
+                },
+            )
+        })
+        .collect();
+    let policy = |slot: &str| PolicySnapshot {
+        tasks: [producer.id.task.clone(), consumer.id.task.clone()].into(),
+        workers: BTreeMap::from([(
+            slot.into(),
+            WorkerFacts {
+                slot: slot.into(),
+                supported: [&producer, &consumer]
+                    .into_iter()
+                    .map(|task| DefinitionRevision {
+                        task: task.id.task.clone(),
+                        revision: task.definition.clone(),
+                    })
+                    .collect(),
+                ..WorkerFacts::default()
+            },
+        )]),
+        ..PolicySnapshot::default()
+    };
+    let pinned_graph = (&objects, &inputs, &consumer.id);
+    let (revision, initial) = store
+        .configure_local_object_checkpoint_placement(
+            &tasks,
+            &bindings,
+            None,
+            &policy("initial"),
+            pinned_graph,
+        )
+        .unwrap();
+    let worker = &initial["initial"];
+    let admitted = store
+        .claim(&producer.id, worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    let bytes = b"object bytes";
+    let cas = LocalArtifacts::initialize(scratch.path(), local_preview::NAMESPACE).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let reference = cas.install(bytes.as_slice(), 16, deadline).unwrap();
+    let (original, bundle) = success(&admitted.fence, ReturnValue::Artifact(reference));
+    store
+        .complete_local_bundle(&original, &bundle, &cas, 16, deadline)
+        .unwrap();
+
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_input AFTER INSERT ON ordinary_deferral_input
+         BEGIN SELECT RAISE(ABORT, 'pin write fault'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.claim(&consumer.id, worker, MAX_LEASE_MS),
+        Err(CommandError::Sqlite(_))
+    ));
+    assert!(
+        store
+            .conn
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM ordinary_deferral_input)
+            AND NOT EXISTS (SELECT 1 FROM attempt WHERE task = 'consumer')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    );
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_input")
+        .unwrap();
+    let first = store
+        .claim(&consumer.id, worker, MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.fence.epoch, 1);
+    assert_eq!(first.predecessors[0].commit, original.commit);
+    let pins: Vec<u8> = store
+        .conn
+        .query_row(
+            "SELECT pins FROM ordinary_deferral_input WHERE attempt = ?1",
+            [&first.fence.attempt],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    const CHECKPOINT: &[u8] = br#"{"done":false}"#;
+    let mut wrong_owner = first.fence.clone();
+    wrong_owner.worker_incarnation = store.register_worker("unenrolled").unwrap();
+    assert!(
+        store
+            .defer_ordinary_preview(&wrong_owner, 1200, CHECKPOINT)
+            .is_err()
+    );
+    assert!(
+        store
+            .conn
+            .execute("UPDATE ordinary_deferral_input SET pins = pins", [])
+            .is_err()
+    );
+    let mut crossed: serde_json::Value = serde_json::from_slice(&pins).unwrap();
+    crossed[0]["artifact"]["blob_digest"] = blob_digest(b"different bytes").into();
+    store
+        .conn
+        .execute_batch("DROP TRIGGER ordinary_deferral_input_no_update")
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE ordinary_deferral_input SET pins = ?1",
+            [serde_json::to_vec(&crossed).unwrap()],
+        )
+        .unwrap();
+    assert!(
+        store
+            .defer_ordinary_preview(&first.fence, 1200, CHECKPOINT)
+            .is_err()
+    );
+    assert!(
+        store
+            .lookup_ordinary_deferral(&consumer.id)
+            .unwrap()
+            .is_none()
+    );
+    store
+        .conn
+        .execute("UPDATE ordinary_deferral_input SET pins = ?1", [&pins])
+        .unwrap();
+
+    let ack = store
+        .defer_ordinary_preview(&first.fence, 1200, CHECKPOINT)
+        .unwrap();
+    assert_eq!(ack.writer, first.fence);
+    assert!(
+        store
+            .claim_deferred_ordinary_preview(&consumer.id, worker, MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let cut = store
+        .verify_local_object_checkpoint_placement(
+            &tasks,
+            &bindings,
+            revision,
+            &objects,
+            &consumer.id,
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DROP TRIGGER ordinary_deferral_input_no_delete;
+             DROP TRIGGER ordinary_deferral_input_first_claim;
+             DELETE FROM ordinary_deferral_input;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .verify_local_object_checkpoint_placement(
+                &tasks,
+                &bindings,
+                revision,
+                &objects,
+                &consumer.id,
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .configure_local_object_checkpoint_placement(
+                &tasks,
+                &bindings,
+                Some((revision, &cut)),
+                &policy("replacement"),
+                pinned_graph,
+            )
+            .is_err()
+    );
+    assert_eq!(store.local_preview_placement_revision().unwrap(), Some(1));
+    assert_eq!(
+        store.lookup(&original.commit).unwrap().unwrap().completion,
+        original
+    );
+    store
+        .conn
+        .execute(
+            "INSERT INTO ordinary_deferral_input VALUES (?1, ?2)",
+            params![first.fence.attempt, &pins],
+        )
+        .unwrap();
+
+    let (replacement, workers) = store
+        .configure_local_object_checkpoint_placement(
+            &tasks,
+            &bindings,
+            Some((revision, &cut)),
+            &policy("replacement"),
+            pinned_graph,
+        )
+        .unwrap();
+    assert_eq!((revision, replacement), (1, 2));
+    assert!(
+        store
+            .claim_deferred_ordinary_preview(&consumer.id, &workers["replacement"], MAX_LEASE_MS)
+            .unwrap()
+            .is_none()
+    );
+    let stop = Instant::now() + Duration::from_secs(4);
+    while now(&store.conn).unwrap() < ack.eligible_at_ms {
+        assert!(Instant::now() < stop);
+        thread::sleep(Duration::from_millis(2));
+    }
+    store
+        .conn
+        .execute("DELETE FROM ordinary_deferral_input", [])
+        .unwrap();
+    assert!(
+        store
+            .claim_deferred_ordinary_preview(&consumer.id, &workers["replacement"], MAX_LEASE_MS)
+            .is_err()
+    );
+    assert_eq!(
+        read_invocation(&store.conn, &consumer.id)
+            .unwrap()
+            .unwrap()
+            .epoch,
+        1
+    );
+    store
+        .conn
+        .execute(
+            "INSERT INTO ordinary_deferral_input VALUES (?1, ?2)",
+            params![first.fence.attempt, &pins],
+        )
+        .unwrap();
+    assert!(
+        store
+            .claim_deferred_ordinary_preview(&consumer.id, worker, MAX_LEASE_MS)
+            .is_err()
+    );
+    let (next, bytes) = store
+        .claim_deferred_ordinary_preview(&consumer.id, &workers["replacement"], MAX_LEASE_MS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.fence.epoch, 2);
+    assert_ne!(next.fence.attempt, first.fence.attempt);
+    assert_eq!(next.predecessors, first.predecessors);
+    assert_eq!(bytes, CHECKPOINT);
+    assert_eq!(
+        store.lookup(&original.commit).unwrap().unwrap().completion,
+        original
+    );
+}
+
 fn plan(max_bytes: u64) -> ObjectPlan {
     ObjectPlan {
         outputs: BTreeMap::from([(

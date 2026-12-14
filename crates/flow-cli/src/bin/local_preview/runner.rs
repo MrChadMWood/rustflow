@@ -1424,7 +1424,7 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::PlacementUnsupported);
             }
-            if plan.has_deferral() {
+            if plan.has_deferral() && !plan.has_objects() {
                 authored_deferral::verify(&python, &plan)?;
             } else {
                 child::verify_declarations(&python, &plan)?;
@@ -2044,28 +2044,58 @@ where
             let (revision, incarnations) = if let Some(named) = &graph.named {
                 named.configure(&mut store, graph, &tasks, &placement)?
             } else if let Some(objects) = &graph.objects {
+                let checkpoint = graph.deferral_root();
                 let cut = placement
                     .expected
                     .map(|expected| -> Result<_> {
-                        let cut = store.verify_local_object_placement(
-                            &tasks,
-                            &placement.bindings,
-                            expected,
-                            objects,
-                        )?;
+                        let cut = if let Some(consumer) = checkpoint {
+                            store
+                                .sqlite()?
+                                .verify_local_object_checkpoint_placement(
+                                    &tasks,
+                                    &placement.bindings,
+                                    expected,
+                                    objects,
+                                    consumer,
+                                )
+                                .map_err(|_| Error::PlacementConflict)?
+                        } else {
+                            store.verify_local_object_placement(
+                                &tasks,
+                                &placement.bindings,
+                                expected,
+                                objects,
+                            )?
+                        };
                         preflight_objects(graph, &cut, cas, ObjectPreflight::PlacedReplacement)?;
                         Ok((expected, cut))
                     })
                     .transpose()?;
-                store.configure_local_object_placement(
-                    &tasks,
-                    &placement.bindings,
-                    cut.as_ref()
-                        .map(|(revision, rows)| (*revision, rows.as_slice())),
-                    &placement.snapshot,
-                    objects,
-                    &graph.input_bindings(),
-                )?
+                let exact = cut
+                    .as_ref()
+                    .map(|(revision, rows)| (*revision, rows.as_slice()));
+                let inputs = graph.input_bindings();
+                if let Some(consumer) = checkpoint {
+                    store
+                        .sqlite_mut()?
+                        .configure_local_object_checkpoint_placement(
+                            &tasks,
+                            &placement.bindings,
+                            exact,
+                            &placement.snapshot,
+                            (objects, &inputs, consumer),
+                        )
+                        .map_err(|_| Error::PlacementConflict)?
+                } else {
+                    store.configure_local_object_placement(
+                        &tasks,
+                        &placement.bindings,
+                        exact,
+                        &placement.snapshot,
+                        objects,
+                        &inputs,
+                    )?
+                }
             } else if let Some(root) = graph.deferral_root() {
                 store.configure_local_preview_deferral(
                     &tasks,
@@ -2242,9 +2272,8 @@ where
     let renewable = named_endpoint.is_none()
         && (graph.named.is_some()
             || S::ORDINARY_RENEWAL
-                && deferral.is_none()
                 && (graph.objects.is_some()
-                    || (!configured && link.is_none() && !graph.artifacts)));
+                    || (deferral.is_none() && !configured && link.is_none() && !graph.artifacts)));
     let worker_error = run_worker_cohort(
         workers.members(),
         |worker, stop| {
@@ -2794,7 +2823,9 @@ fn preflight_objects(
         }
         let required = match states.get(entry.task.name.as_str()) {
             Some(TaskState::Queued) => true,
-            Some(TaskState::RetryWaiting { .. }) => scope == ObjectPreflight::PlacedReplacement,
+            Some(TaskState::Deferred { .. } | TaskState::RetryWaiting { .. }) => {
+                scope == ObjectPreflight::PlacedReplacement
+            }
             Some(TaskState::InFlight) => scope == ObjectPreflight::Linked,
             _ => snapshot.is_empty() && scope == ObjectPreflight::Linked,
         };
@@ -3156,14 +3187,29 @@ where
                     .transpose()?;
                 ran = true;
                 let prepare = |timing: Preparation<'_>| {
-                    if let Some(phase) = &phase {
-                        return authored_deferral::execute(
-                            &store, python, entry, &claim, phase, timing,
-                        );
-                    }
+                    let launch = match (&phase, &graph.objects) {
+                        (Some(phase), None) => {
+                            return authored_deferral::execute(
+                                &store, python, entry, &claim, phase, timing,
+                            );
+                        }
+                        (Some(authored_deferral::Phase::First), Some(_)) => {
+                            child::Launch::ObjectCheckpoint {
+                                python,
+                                checkpoint: None,
+                            }
+                        }
+                        (Some(authored_deferral::Phase::Continuation(bytes)), Some(_)) => {
+                            child::Launch::ObjectCheckpoint {
+                                python,
+                                checkpoint: Some(bytes),
+                            }
+                        }
+                        _ => child::Launch::Direct(python),
+                    };
                     execute(
                         &store,
-                        child::Launch::Direct(python),
+                        launch,
                         entry,
                         &claim,
                         timing,
@@ -3395,6 +3441,17 @@ fn execute(
         )),
         StagedReply::Other(AttemptReply::Failed) => Ok(AttemptResult::Failed(None)),
         StagedReply::Other(AttemptReply::Retryable) => Ok(AttemptResult::Retryable),
+        StagedReply::Other(AttemptReply::Deferred { delay_ms, bytes })
+            if matches!(
+                launch,
+                child::Launch::ObjectCheckpoint {
+                    checkpoint: None,
+                    ..
+                }
+            ) =>
+        {
+            Ok(AttemptResult::Deferred { delay_ms, bytes })
+        }
         _ => Err(Error::Child),
     }
 }

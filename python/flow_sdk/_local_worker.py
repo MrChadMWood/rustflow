@@ -19,6 +19,7 @@ from .local import (
     _SOURCE_LIMIT,
     _WIRE_LIMIT,
     _completed_empty_producer,
+    _Defer,
     _decode,
     _encode,
     _has_objects,
@@ -48,6 +49,8 @@ _ADMITTED_FIXTURE_ARG = "--admitted-scalar-fixture"
 _DEFERRAL_FIXTURE_ARG = "--ordinary-deferral-fixture"
 # Hex plus the envelope must fit the existing 5120-byte reply bound.
 _DEFERRAL_FIXTURE_BYTES = 2048
+CHECKPOINT_LIMIT = 2048  # Hex and the envelope fit the worker reply limit.
+_NO_CHECKPOINT = object()
 _MAX_STAGE_FDS = _INPUT_LIMIT + 1
 _INT_BYTES = array.array("i").itemsize
 
@@ -388,6 +391,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         return code, producer["name"], {}, False, False, None, None, True
     artifacts = message.pop("artifacts", False)
     object_io = message.pop("object_io", _NO_OBJECT_IO)
+    checkpoint = message.pop("object_checkpoint", _NO_CHECKPOINT)
     singular = "requested_asset" in message
     pair = "requested_assets" in message
     if singular and pair:
@@ -425,6 +429,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
     parameter = "requested_assets" if pair else "requested_asset" if singular else None
     code, tasks = _plan(
         message["source"], subset_parameter=parameter,
+        allow_deferral=object_io is not _NO_OBJECT_IO,
         allow_semantic_yield=parameter is None and object_io is _NO_OBJECT_IO,
     )
     collect_yields = False
@@ -440,9 +445,13 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         if artifacts or parameter is not None or materialization_assets is not None:
             raise ValueError("invalid route for object worker request")
         staging = _object_staging(object_io, inputs, name, tasks, stages)
+        if ("deferral" in tasks[name]) != (checkpoint is not _NO_CHECKPOINT):
+            raise ValueError("object checkpoint phase does not match local plan")
+        if checkpoint is not _NO_CHECKPOINT:
+            staging["checkpoint"] = None if checkpoint == "first" else checkpoint_bytes(checkpoint)
         retry_enabled = "retry" in tasks[name]
         return code, name, inputs, retry_enabled, False, None, None, False, None, staging, stages
-    if object_io is not _NO_OBJECT_IO:
+    if object_io is not _NO_OBJECT_IO or checkpoint is not _NO_CHECKPOINT:
         raise ValueError("object worker request needs an object plan")
     if artifacts:
         _reject_deadlines(tasks.values())
@@ -565,6 +574,34 @@ def _deferral_request(raw, stages):
     return args, (checkpoint,)
 
 
+def checkpoint_bytes(text):
+    if (
+        type(text) is not str
+        or not 2 <= len(text) <= 2 * CHECKPOINT_LIMIT
+        or any(char not in _HEX_DIGITS for char in text)
+    ):
+        raise ValueError("invalid continuation checkpoint")
+    return bytes.fromhex(text)
+
+
+def cooperative_reply(value, *, first):
+    if type(value) is not _Defer:
+        return None
+    if (
+        not first
+        or type(value.delay_ms) is not int
+        or not 1 <= value.delay_ms <= 60_000
+        or type(value.checkpoint) is not bytes
+        or not 1 <= len(value.checkpoint) <= CHECKPOINT_LIMIT
+    ):
+        # Invalid cooperative ends are not known failures or retries.
+        raise SystemExit(2)
+    return {
+        "version": 1, "status": "deferred", "delay_ms": value.delay_ms,
+        "checkpoint_hex": value.checkpoint.hex(),
+    }
+
+
 def _execute(
     code,
     name,
@@ -601,6 +638,8 @@ def _execute(
         except Exception:
             return {"version": 1, "status": "object_failed", "stage": "decode"}
         inputs = inputs | decoded
+        if "checkpoint" in object_io:
+            inputs["checkpoint"] = object_io["checkpoint"]
     namespace = {"__name__": admitted_module or "_flow_local_source"}
     if admitted_module is not None:
         namespace["__builtins__"] = {}
@@ -642,6 +681,10 @@ def _execute(
         return value.reply()
     if cooperative_return is not None:
         reply = cooperative_return(value)
+        if reply is not None:
+            return reply
+    if object_io is not None and "checkpoint" in object_io:
+        reply = cooperative_reply(value, first=object_io["checkpoint"] is None)
         if reply is not None:
             return reply
     named_outputs = admitted_outputs if admitted_outputs is not None else (object_io or {}).get("outputs")

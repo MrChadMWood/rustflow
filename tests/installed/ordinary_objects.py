@@ -659,7 +659,7 @@ def placed_native_facts(case, postgres):
         workers = conn.execute("SELECT incarnation, logical_id FROM worker ORDER BY incarnation").fetchall()
         claims = conn.execute(
             "SELECT a.task, a.id, a.epoch, a.placement_revision, w.logical_id, a.worker"
-            " FROM attempt a JOIN worker w ON w.incarnation = a.worker ORDER BY a.task"
+            " FROM attempt a JOIN worker w ON w.incarnation = a.worker ORDER BY a.task, a.epoch"
         ).fetchall()
         accepted = conn.execute("SELECT * FROM accepted ORDER BY task").fetchall()
     return history, workers, claims, accepted
@@ -1139,6 +1139,126 @@ raise SystemExit(result.returncode)
         hidden.rename(package)
 
 
+def check_placed_custom_checkpoint(root, flow, python, env):
+    case = Case(root / "custom-checkpoint", flow, python, env, CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    source = case.source.read_text(encoding="utf-8").replace(
+        "from flow_sdk.local import task", "from flow_sdk.local import defer, task"
+    ).replace(
+        '@task(inputs={"value": "producer"})\ndef consumer(value):\n    record("consumer")',
+        '@task(inputs={"value": "producer"}, deferral="checkpoint_v1")\n'
+        "def consumer(value, *, checkpoint):",
+    ).replace(
+        "    return 42\n",
+        '    if checkpoint is None:\n'
+        '        record("first")\n'
+        '        return defer(delay_ms=8000, checkpoint=b\'{"point":"checked"}\')\n'
+        '    assert checkpoint == b\'{"point":"checked"}\'\n'
+        '    record("consumer")\n'
+        '    return 42\n',
+    )
+    case.source.write_text(source, encoding="utf-8")
+    initial, replacement = (case.cwd / f"{name}.json" for name in ("initial", "replacement"))
+    initial.write_text('{"profiles":{"initial":{}}}', encoding="utf-8")
+    replacement.write_text(
+        '{"expected_revision":1,"profiles":{"replacement":{}}}', encoding="utf-8",
+    )
+    first = case.invoke("commit and stop at the checkpoint", [
+        flow, "run", case.source, *case.storage, "--placement", initial,
+    ], code=1)
+    blob = check_object(first["tasks"]["producer"], CUSTOM, case.cas)
+
+    def checkpoint_history():
+        with closing(sqlite3.connect(case.db.as_uri() + "?mode=ro", uri=True)) as conn:
+            return (
+                conn.execute("SELECT * FROM ordinary_deferral").fetchall(),
+                conn.execute("SELECT task, epoch, state FROM attempt ORDER BY task, epoch").fetchall(),
+                conn.execute("SELECT * FROM preview_retry_failure").fetchall(),
+            )
+
+    waiting = first["tasks"]["consumer"]
+    wake = waiting["eligible_at_ms"]
+    require(waiting == {"status": "deferred", "eligible_at_ms": wake} and now_ms() < wake,
+            "first process did not stop at a future checkpoint")
+    before = placed_native_facts(case, None)
+    journal, attempts, retries = checkpoint_history()
+    require(len(journal) == 1 and not retries
+            and attempts == [("consumer", 1, "deferred"), ("producer", 1, "accepted")],
+            "cooperative end was not retained separately from retry")
+    require(len(before[3]) == 1, "checkpoint was accepted as an ordinary return")
+    check_effects(case.cwd, {"producer": 1, "first": 1})
+    probes = case.probes()
+    case.input.write_text("changed if recomputed", encoding="utf-8")
+    resume = [flow, "resume", case.source, *case.storage, "--placement", replacement]
+
+    backup = case.cwd / "original-object"
+    blob.rename(backup)
+    try:
+        require_placed_refusal(case, "checkpoint replacement without exact input bytes", resume,
+                               b"verified bytes in a trusted root")
+        require(placed_native_facts(case, None) == before, "missing bytes changed placement authority")
+        blob.write_bytes(b"poinT:-7:original")
+        blob.chmod(0o400)
+        try:
+            require_placed_refusal(case, "checkpoint replacement with crossed input bytes", resume,
+                                   b"verified bytes in a trusted root")
+            require(placed_native_facts(case, None) == before, "crossed bytes changed placement authority")
+        finally:
+            blob.unlink()
+    finally:
+        backup.rename(blob)
+
+    alternate = root / "changed-checkpoint-codec"
+    alternate.mkdir()
+    wrong = fixture_wheel(alternate, model_source=MODEL.replace("self.x = x", "self.x = x + 1"))
+    original = fixture_wheel(root)
+    install_codec = [python, *PIP, "install", "--no-index", "--force-reinstall"]
+    command("install different same-version codec", [*install_codec, wrong], case.cwd, env)
+    try:
+        require_placed_refusal(case, "checkpoint replacement with crossed codec", resume,
+                               b"could not confirm placement activation")
+        require(placed_native_facts(case, None) == before, "wrong decoder changed placement authority")
+    finally:
+        command("restore original codec", [*install_codec, original], case.cwd, env)
+    require(case.probes() == probes, "replacement refusal ran the decoder or imported the package")
+    require(checkpoint_history() == (journal, attempts, retries), "replacement refusal changed the checkpoint")
+
+    wait_until_eligible(wake, max_delay_ms=8000)
+    final = case.invoke("continue from the original checkpoint", resume)
+    check_consumer(final["tasks"]["consumer"])
+    require(final["tasks"]["producer"] == first["tasks"]["producer"],
+            "continuation changed the producer object")
+    after = placed_native_facts(case, None)
+    require(len(after[0]) == 2 and before[3][0] in after[3],
+            "continuation did not retain the producer receipt across one placement CAS")
+    first_claim, new_claim, producer_claim = after[2]
+    require([first_claim, producer_claim] == before[2] and new_claim[1] != first_claim[1]
+            and new_claim[2:5] == (2, 2, "replacement"),
+            "continuation did not use a new fence in the replacement cohort")
+    require(checkpoint_history() == (
+        journal, [("consumer", 1, "deferred"), ("consumer", 2, "accepted"),
+                  ("producer", 1, "accepted")], [],
+    ), "continuation rewrote the original checkpoint or consumed a retry")
+    check_effects(case.cwd, {"producer": 1, "first": 1, "consumer": 1})
+    require(case.probes().get("encode") == b"hit\n" and case.probes().get("decode") == b"hit\nhit\n",
+            "each segment must decode the retained object; the producer encodes once")
+    require_placed_refusal(case, "object checkpoint passive-copy status", [
+        flow, "recovery-status", "--db", case.db,
+    ], b"no usable recovery-status report")
+    purelib = Path(command("locate fixture package", [
+        python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+    ], root, env).strip())
+    package = purelib / PROJECT
+    offline = package.with_name(PROJECT + ".offline")
+    for path in (case.source, case.cas, initial, replacement):
+        path.rename(path.with_name(path.name + ".offline"))
+    package.rename(offline)
+    try:
+        case.inspect(final)
+        require(placed_native_facts(case, None) == after, "offline inspection changed receipts")
+    finally:
+        offline.rename(package)
+
+
 def check_passive_placed_pickle_copy(case, report, blob, policy, package):
     identity, run, revision, receipts = facts(case.db)
     attempts = {task: attempt for task, attempt, *_ in placed_native_facts(case, None)[2]}
@@ -1512,8 +1632,11 @@ def check_journey(root, flow, python, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    parser.add_argument("--placed-custom", action="store_true",
-                        help="only run configured SQLite custom-codec replacement")
+    selectors = parser.add_mutually_exclusive_group()
+    selectors.add_argument("--placed-custom", action="store_true",
+                           help="only run configured SQLite custom-codec replacement")
+    selectors.add_argument("--placed-custom-checkpoint", action="store_true",
+                           help="only run configured SQLite custom-codec checkpoint replacement")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -1531,7 +1654,9 @@ def main():
                 "LANG": "C.UTF-8",
             }
             flow, python = install(root, wheel, env)
-            if args.placed_custom:
+            if args.placed_custom_checkpoint:
+                check_placed_custom_checkpoint(root, flow, python, env)
+            elif args.placed_custom:
                 check_placed_custom(root, flow, python, env)
             else:
                 check_journey(root, flow, python, env)
@@ -1545,7 +1670,10 @@ def main():
     ) as error:
         print(f"FAIL installed ordinary objects (SQLite): {error}", file=sys.stderr)
         return 1
-    scope = "configured custom-codec objects" if args.placed_custom else "ordinary objects"
+    if args.placed_custom_checkpoint:
+        scope = "configured custom-codec checkpoint"
+    else:
+        scope = "configured custom-codec objects" if args.placed_custom else "ordinary objects"
     print(f"PASS installed {scope} (SQLite): {wheel}")
     return 0
 
