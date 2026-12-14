@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 from contextlib import ExitStack
 from dataclasses import asdict
@@ -18,6 +19,7 @@ from tools.deployment_maintenance import (
 )
 from tools.db_host_owner import DbHostTarget, RetainedDbHostRegistrationOwner
 from tools.deployment_assignment import AssignmentPlan, AssignmentStore, DbHostRegistration
+from tools.publication_ssh import SshEndpoint
 from tools.tests.publication_tls_fixture import ROLES, SERVER_NAME
 
 
@@ -390,3 +392,23 @@ def replace_provider(root):
         json.dump(replacement, record)
     os.chown(new, owner.st_uid, owner.st_gid)
     new.replace(path)
+
+
+def retire_publisher(root, label):
+    key = (root / f"{label}.pub").read_text().strip()
+    authorized = root / "authorized"
+    old = authorized.read_text().splitlines(keepends=True)
+    retained = [line for line in old if not line.strip().endswith(" " + key)]
+    assert len(retained) + 1 == len(old)
+    path = root / "authorized-next"
+    with path.open("x") as output:
+        output.writelines(retained)
+        output.flush()
+        os.fsync(output.fileno())
+    path.replace(authorized)
+    service = json.loads((root / "service").read_text())
+    endpoint = SshEndpoint(Path(shutil.which("ssh")), "127.0.0.1", service["port"], "root",
+                           root / label, root / "known")
+    result = subprocess.run(endpoint.argv(), stdin=subprocess.DEVNULL, cwd="/", env={"LC_ALL": "C"},
+                            capture_output=True, timeout=3)
+    assert result.returncode == 255 and b"Permission denied (publickey)" in result.stderr and not result.stdout

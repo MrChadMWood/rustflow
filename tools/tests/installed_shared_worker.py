@@ -36,7 +36,7 @@ def check_before_spawn(stdin, selection_path, grant, transferred):
 
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
     from tools.tests import native_recovery_reserve as reserve
-    from tools.tests.installed_shared_restart import FRESH_ROLES, OperatorTransition, replace_provider
+    from tools.tests.installed_shared_restart import FRESH_ROLES, OperatorTransition, replace_provider, retire_publisher
     from tools.tests.native_task_launch_fixture import approved_json_identity, stage_task
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
@@ -255,7 +255,8 @@ def refuse_missing(value):
         if reserve_case is not None:
             reserve.assert_result(result, wrong_version=reserve_case)
 
-    def installed_replay(slot, worker_slot, task, version, payload, *, wrong_attempt=False, original_binding=None):
+    def installed_replay(slot, worker_slot, task, version, payload, *,
+                         wrong_attempt=False, missing=False, original_binding=None):
         namespace, incarnation, attempt, commit = original_binding or assignments.read_binding(worker_slot)
         assert {"namespace": namespace, "incarnation": incarnation} == identity
         debit = recovery.debit(slot, cutoff_ns=monotonic_ns() + 5_000_000_000)
@@ -263,7 +264,8 @@ def refuse_missing(value):
         config = recovery_cfg / f"assignment-{slot}"
         installed_scope(config, {
             "deployment": identity, "invocation": bound[task]["invocation"],
-            "attempt": "wrong-attempt" if wrong_attempt else attempt, "commit": commit,
+            "attempt": "wrong-attempt" if wrong_attempt else attempt,
+            "commit": debit.commit if missing else commit,
             "cutoff_ns": debit.cutoff_ns, "address": f"127.0.0.1:{tls[1]}",
             "server_name": "db.fixture.invalid", "database": pg[1],
             "ca_der": list((recovery_cfg / "ca.der").read_bytes()),
@@ -277,7 +279,7 @@ def refuse_missing(value):
                 [binary, "--receipt-stdio"], user=32, group=32, extra_groups=(),
                 stdin=private, cwd="/", env={}, capture_output=True, timeout=6,
             ))
-        if wrong_attempt:
+        if wrong_attempt or missing:
             assert result.returncode == 2 and not result.stdout
             return
         assert result.returncode == 0, result.stderr
@@ -319,6 +321,7 @@ def refuse_missing(value):
 
         def confirm_channels():
             probe_spent_publisher(ssh, "rf_publisher")
+            retire_publisher(ssh, "rf_publisher")
             replace_provider(root)
 
         transition.confirm_channels = confirm_channels
@@ -335,7 +338,7 @@ def refuse_missing(value):
         original_request = json.loads((ssh / "request-rf_publisher").read_text())
         assert bytes.fromhex(transition.report["prepared"]) == original_request["record"].encode()
         assignments = barrier.current_assignments()
-        recovery = transition.assignments(barrier, local_run, root / "fresh-recovery", 3, 2)
+        recovery = transition.assignments(barrier, local_run, root / "fresh-recovery", 4, 2)
         recovery_passwords = transition.report["passwords"]
         recovery_roles = FRESH_ROLES[-2:]
         logins = {lane: {"role": name, "password": recovery_passwords[name]} for lane, name in
@@ -351,6 +354,7 @@ def refuse_missing(value):
                                                  "object_requests": []},
             durable_binding=transition.binding, fresh_run=local_run)
         installed_replay(1, 0, "produce", pinned, PRODUCED, wrong_attempt=True, original_binding=transition.binding)
+        installed_replay(3, 0, "produce", pinned, PRODUCED, missing=True, original_binding=transition.binding)
     newest = admin.put_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), Body=PRODUCED)["VersionId"]
     assert versions(admin, workspace, PRODUCED) == {newest: True, pinned: False}
     runtimes[1].mkdir()
@@ -373,7 +377,8 @@ def refuse_missing(value):
     installed_replay(2, 1, "consume", returned, CONSUMED)
     if transition is not None:
         print(f"PASS installed restart: postmaster {transition.old.generation} -> {local_run.generation}; "
-              "exact original receipt, fresh registration, old TLS/peer/provider/publisher refused, pinned HTTPS GET",
+              "exact original receipt, miss stayed unresolved, fresh registration, "
+              "old TLS/peer/provider/publisher refused, pinned HTTPS GET",
               flush=True)
         return
     # Negative vector is last and disposable: remove exactly the pinned

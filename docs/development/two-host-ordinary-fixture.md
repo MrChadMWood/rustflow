@@ -88,6 +88,43 @@ publication-reply cases (43.94 s). The withheld reply left a prepared record
 with no native receipt and no permission to repeat. That fault run used the
 fixture native caller, not the new installed receipt command.
 
+### Same-host installed restart witness
+
+Select `RF_M201_INSTALLED_RESTART=1` with the installed witness command from
+the [operator build instructions](provider-deadline.md#internal-worker-installation-boundary).
+This variant stops PostgreSQL with `pg_ctl -w` under a fixed disposable
+supervisor, observes original PostgreSQL pidfds exit and no PostgreSQL
+processes left in the container, then starts the **same durable cluster**.
+MinIO and the isolated network stay alive so the exact original object
+version remains available. This is a PostgreSQL service restart, not a
+restart of all fixture services and not evidence from independent hosts.
+
+The original launcher reaps the producer and retains the durable binding and
+installed receipt before closing its SQL epoch. The host supervisor verifies
+same cluster, database and deployment under a newer postmaster start, old
+TLS and peer denial, live fresh TLS access and exact publisher retirement.
+The launcher checks the spent publisher and old provider against their still
+live services before opening the fresh epoch. Fresh serving and recovery
+roles are separate. A missing original receipt or an unconfirmed transition
+prevents replacement launch.
+
+The fixture compares the original and fresh installed receipt snapshots,
+passes the original prepared envelope and a one-start debit to the existing
+DB-host retained-registration fixture, and uses the acknowledged new
+worker for the consumer. The consumer must GET the originally accepted
+version, not the equal-byte latest version. The launcher and supervisor own
+their respective processes, endpoints and credentials until teardown;
+discarding fixture resources is not a reclamation procedure for a serving
+deployment.
+
+When reusing already built artifacts, invoke the restart driver from a clean
+checkout with `RF_M201_RESTART_DRIVER_SOURCE` pinned to that driver and
+`RF_M201_COMPOSED_BUILD_SOURCE` pointing to the clean, independently pinned
+artifact source. Use new fixture scratch. The preflight accepts only the known
+driver/documentation differences and checks the staged binary and wheel
+hashes against the artifact source's inputs. Report this as composed evidence;
+the normal same-source preflight remains the default.
+
 Run from the fixture checkout:
 
 ```sh
