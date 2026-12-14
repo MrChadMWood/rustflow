@@ -421,6 +421,9 @@ pub fn verify_declarations(python: &Path, plan: &Plan) -> Result<()> {
     let mut request = serde_json::json!({
         "version": 1, "original": plan.source, "tasks": plan.tasks,
     });
+    if !plan.codec_origins.is_empty() {
+        request["codec_origins"] = serde_json::json!(plan.codec_origins);
+    }
     if let Some(asset) = &plan.requested_asset {
         request["requested_asset"] = serde_json::Value::String(asset.clone());
     }
