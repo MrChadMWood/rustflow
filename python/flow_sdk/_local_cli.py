@@ -707,14 +707,16 @@ def main(argv=None):
     )
     bind_window.add_argument("profile", metavar="PROFILE")
     bind_window.add_argument("graph", metavar="GRAPH")
-    run_window = mapped_commands.add_parser(
-        "run-window", help="run an ordinary SQLite DAG after checking its pinned window",
-        allow_abbrev=False,
-    )
-    run_window.add_argument("profile", metavar="PROFILE")
-    run_window.add_argument("graph", metavar="GRAPH")
-    for flag in ("db", "window-pin", "plan-revision"):
-        run_window.add_argument(f"--{flag}", required=True)
+    for verb, help_text in (
+        ("run-window", "start an ordinary SQLite DAG with a pinned window"),
+        ("resume-window", "resume an ordinary SQLite DAG with its original pinned window"),
+    ):
+        command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        command.add_argument("profile", metavar="PROFILE")
+        command.add_argument("graph", metavar="GRAPH")
+        for flag in ("db", "window-pin", "plan-revision"):
+            command.add_argument(f"--{flag}", required=True)
+        command.add_argument("--max-attempts", type=int, choices=(1,))
     inspect_window = mapped_commands.add_parser(
         "inspect-window", help="read exact ordinary SQLite input receipts for a checked window",
         allow_abbrev=False,
@@ -1052,18 +1054,21 @@ def main(argv=None):
         elif options.command == "mapped" and options.operation == "bind-window":
             graph = local._execution_plan(options.graph, allow_assets=False)
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
-        elif options.command == "mapped" and options.operation == "run-window":
-            request = local._run_request(options.graph, options.db, 1)
+        elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
+            mode = "run" if options.operation == "run-window" else "resume"
+            args, frame = local._run_request(options.graph, options.db, 1, command=mode)
             checked = local._native((
                 ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision],
-                request[1],
+                frame,
             ), capture=True, diagnostic=True)
             if checked.returncode != 0:
                 sys.stderr.write(checked.stderr.decode("utf-8", errors="replace"))
                 return checked.returncode if checked.returncode > 0 else 128 - checked.returncode
-            graph = json.loads(request[1])
+            graph = json.loads(frame)
             graph["monthly_window"] = json.loads(checked.stdout)
-            request = request[0], local._encode(graph)
+            if options.max_attempts is not None:
+                args.extend(("--max-attempts", str(options.max_attempts)))
+            request = args, local._encode(graph)
         elif options.command == "mapped" and options.operation == "inspect-window":
             request = [
                 "mapped", "inspect-window", options.profile, os.path.abspath(options.db),

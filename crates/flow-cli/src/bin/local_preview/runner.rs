@@ -1362,7 +1362,7 @@ fn command() -> Result<u8> {
                 Plan::read(input)?
             };
             if let Some(window) = &plan.monthly_window {
-                if !matches!(mode, Mode::Run) || artifact_root.is_some() {
+                if artifact_root.is_some() {
                     return Err(Error::Contract);
                 }
                 window.validate(&plan).map_err(|_| Error::Contract)?;
@@ -1375,7 +1375,7 @@ fn command() -> Result<u8> {
             }
             if ((plan.has_objects() || plan.has_named()) && artifact_root.is_none())
                 || (stop_after_attempt
-                    && (!(plan.has_objects() || plan.has_named())
+                    && (!(plan.has_objects() || plan.has_named() || plan.monthly_window.is_some())
                         || workers != 1
                         || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json

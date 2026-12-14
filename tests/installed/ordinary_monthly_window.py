@@ -106,14 +106,6 @@ def exercise(root, flow, environment):
     source.write_text(SOURCE, encoding="utf-8")
     success = root / "success.sqlite"
     failure = root / "failure.sqlite"
-    run(success)
-    (root / "ran-total").unlink()
-    plain = root / "plain.sqlite"
-    call("run", source, "--db", plain)
-    (root / "ran-total").unlink()
-    (root / "fail-second").touch()
-    run(failure, status=None)
-    require(not (root / "ran-total").exists(), "missing member reached the consumer")
     changed = [declaration["members"][0] | {"utc_seconds": 1709096400}, *declaration["members"][1:]]
     alternate = declaration | {"members": changed}
     write(alternate)
@@ -127,7 +119,6 @@ def exercise(root, flow, environment):
         alternate_binding,
     )
     write(declaration)
-    source.rename(root / "offline")
 
     def state(db):
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
@@ -135,11 +126,66 @@ def exercise(root, flow, environment):
             accepted = conn.execute("SELECT task, commit_id, succeeded FROM accepted ORDER BY task").fetchall()
             return incarnation, accepted
 
+    def attempts(db):
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+            return conn.execute(
+                "SELECT task, id, revision, epoch, state FROM attempt ORDER BY task, epoch"
+            ).fetchall()
+
     def inspect(db, incarnation, status=0, expected=binding):
         return call("mapped", "inspect-window", profile, "--db", db,
                     "--window-pin", expected["window_pin"],
                     "--graph-revision", expected["graph_revision"],
                     "--incarnation", incarnation, status=status)
+
+    def resume(db, *args, status=0, expected=binding):
+        return call("mapped", "resume-window", profile, source, "--db", db,
+                    "--window-pin", expected["window_pin"],
+                    "--plan-revision", expected["plan_revision"], *args, status=status)
+
+    call("mapped", "run-window", profile, source, "--db", success, *pins, "--max-attempts", 1, status=1)
+    incarnation, receipts = state(success)
+    initial_attempts = attempts(success)
+    require([row[0] for row in initial_attempts] == ["first_day"], initial_attempts)
+    stopped = json.loads(inspect(success, incarnation).stdout)
+    original = stopped["output_evidence"]["first"]
+    require(receipts == [("first_day", original["commit"], 1)], receipts)
+    require(stopped["required_inputs"] == binding["required_inputs"], stopped)
+    require(stopped["output_evidence"] == {"first": original, "second": None}, stopped)
+    require(not (root / "ran-total").exists(), "consumer ran with a missing input")
+    run(success, status=None)
+    write(alternate)
+    wrong = resume(success, status=None, expected=alternate_binding)
+    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require(state(success) == (incarnation, receipts) and attempts(success) == initial_attempts,
+            "refused resume changed the original run or claimed a task")
+    write(declaration)
+    resume(success, "--max-attempts", 1, status=1)
+    partial = json.loads(inspect(success, incarnation).stdout)
+    require(partial["output_evidence"]["first"] == original, partial)
+    require(partial["output_evidence"]["second"]["fence"]["invocation"]["revision"] == revision, partial)
+    require([row[0] for row in attempts(success)] == ["first_day", "second_day"], attempts(success))
+    require(not (root / "ran-total").exists(), "bounded resume ran more than one attempt")
+    resume(success)
+    finished = attempts(success)
+    require([row[0] for row in finished] == ["first_day", "second_day", "total"], finished)
+    require(finished[:1] == initial_attempts, finished)
+    require(state(success)[0] == incarnation, "resume replaced the original deployment")
+    require(json.loads(inspect(success, incarnation).stdout)["output_evidence"] == partial["output_evidence"],
+            "resume replaced accepted producer receipts")
+    resume(success)
+    require(attempts(success) == finished, "resume reran accepted work")
+    (root / "ran-total").unlink()
+    plain = root / "plain.sqlite"
+    call("run", source, "--db", plain)
+    (root / "ran-total").unlink()
+    (root / "fail-second").touch()
+    run(failure, status=1)
+    failed_attempts = attempts(failure)
+    resume(failure, status=1)
+    require(attempts(failure) == failed_attempts, "resume retried a terminal producer failure")
+    require(not (root / "ran-total").exists(), "missing member reached the consumer")
+    source.rename(root / "offline")
 
     require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(
         plain, state(plain)[0], status=None,

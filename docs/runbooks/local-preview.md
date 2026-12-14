@@ -1458,6 +1458,20 @@ route supports one fresh, unconfigured SQLite DAG of inline scalar tasks.
 A required producer without an accepted successful output blocks the
 downstream task through the ordinary DATA edge.
 
+To stop after one attempt, add `--max-attempts 1` to `run-window`. Exit status
+`1` with the ordinary run report means the DAG is incomplete. Resume the same
+database with the original graph, profile, and pins:
+
+```sh
+flow mapped resume-window "$profile" "$graph" --db "$db" \
+  --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
+```
+
+Add `--max-attempts 1` to `resume-window` to stop after one more attempt.
+Resume verifies the retained plan and DATA bindings before claiming work, and
+reuses accepted producer outputs. A terminal producer failure still blocks
+its consumer. A different valid window with the same named edges is refused.
+
 Use the incarnation from `recovery-status`. `inspect-window` can run with the
 graph file and workers offline. It recomputes the plan revision from the
 owner-retained profile and graph revision, then checks that revision, the
