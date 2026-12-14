@@ -2,6 +2,7 @@
 //! API grants authority. The fixture's provisioner and sink are trusted code.
 
 use super::super::{Graph, NAMESPACE, Plan};
+use super::custody::{OPEN_READ, Result, Stop, directory, encode, exact, lock, write_once};
 use super::{MAX_LAUNCH, RegistrationPins, RegistrationSelection, StartupAllowance};
 use flow_model::{
     identity::{blob_digest, hex, sha256_bytes},
@@ -14,43 +15,25 @@ use flow_store_postgres::{
 };
 use rustix::{
     fd::OwnedFd,
-    fs::{self, FlockOperation, Mode, OFlags},
+    fs::{self, Mode, OFlags},
     io::Errno,
     net::{self, AddressFamily, SocketFlags, SocketType},
-    process::geteuid,
     time::{ClockId, clock_gettime},
 };
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Write},
-    os::unix::fs::MetadataExt,
+    io::Write,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-const MAX_RECORD: usize = 4096;
 const ASSIGNMENTS: &str = "assignments-0";
 const FORMAT: &str = "rustflow-launch-assignments-v1";
 const OWNER: &str = "native-db-host-fixture-v1";
 // Disjoint starts: registration + worker readiness + 3 issuer + 3 worker.
 // The remaining six are charged but not used by this fixture.
 const JOINED_STARTS: u16 = 1 + 1 + 3 + 3;
-const OPEN_READ: OFlags = OFlags::RDONLY
-    .union(OFlags::CLOEXEC)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::NONBLOCK);
-
-#[derive(Debug, PartialEq, Eq)]
-enum Stop {
-    Refused,
-    Busy,
-    Spent,
-    Expired,
-    Unconfirmed,
-    LocalIo,
-}
-type Result<T> = std::result::Result<T, Stop>;
 
 // Independently provisioned, not obtained from the supplied launch intent or
 // any on-disk debit. Exact values are used to generate the expected v1 bytes.
@@ -165,13 +148,7 @@ impl Owner {
             OPEN_READ | OFlags::DIRECTORY,
             Mode::empty(),
         ))?;
-        fs::flock(&root, FlockOperation::NonBlockingLockExclusive).map_err(|e| {
-            if e == Errno::WOULDBLOCK {
-                Stop::Busy
-            } else {
-                Stop::LocalIo
-            }
-        })?;
+        lock(&root)?;
         self.check_epoch(&root)?;
         Ok(root)
     }
@@ -474,76 +451,6 @@ fn deadline(cutoff_ns: u64) -> Result<Instant> {
         .filter(|&n| n != 0)
         .and_then(|n| start.checked_add(Duration::from_nanos(n)))
         .ok_or(Stop::Expired)
-}
-
-fn directory(fd: rustix::io::Result<OwnedFd>) -> Result<File> {
-    let dir = File::from(fd.map_err(|_| Stop::Refused)?);
-    let info = dir.metadata().map_err(|_| Stop::LocalIo)?;
-    if info.uid() != geteuid().as_raw() || info.mode() & 0o7777 != 0o700 {
-        return Err(Stop::Refused);
-    }
-    Ok(dir)
-}
-
-fn encode(value: &Value) -> Result<Vec<u8>> {
-    let mut value = value.clone();
-    value.sort_all_objects(); // canonical even under serde_json preserve_order
-    let bytes = serde_json::to_vec(&value).map_err(|_| Stop::Refused)?;
-    if bytes.len() > MAX_RECORD || !bytes.is_ascii() {
-        return Err(Stop::Refused);
-    }
-    Ok(bytes)
-}
-
-fn exact(dir: &File, name: &str, expected: &[u8], durable: bool) -> Result<()> {
-    let f = File::from(fs::openat(dir, name, OPEN_READ, Mode::empty()).map_err(|_| Stop::Refused)?);
-    let meta = f.metadata().map_err(|_| Stop::LocalIo)?;
-    if !meta.is_file()
-        || meta.nlink() != 1
-        || meta.uid() != geteuid().as_raw()
-        || meta.mode() & 0o7777 != 0o400
-        || meta.len() != expected.len() as u64
-    {
-        return Err(Stop::Refused);
-    }
-    let mut bytes = Vec::new();
-    (&f).take(MAX_RECORD as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Stop::LocalIo)?;
-    if bytes != expected {
-        return Err(Stop::Refused);
-    }
-    if durable {
-        f.sync_all()
-            .and_then(|()| dir.sync_all())
-            .map_err(|_| Stop::LocalIo)?;
-    }
-    Ok(())
-}
-
-fn write_once(dir: &File, name: &str, bytes: &[u8]) -> Result<()> {
-    let mut f = File::from(
-        fs::openat(
-            dir,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR,
-        )
-        .map_err(|e| {
-            if e == Errno::EXIST {
-                Stop::Spent
-            } else {
-                Stop::LocalIo
-            }
-        })?,
-    );
-    // No unlink or reopen on short write, interrupted fsync or owner loss.
-    if f.write(bytes).map_err(|_| Stop::LocalIo)? != bytes.len() {
-        return Err(Stop::LocalIo);
-    }
-    f.sync_all().map_err(|_| Stop::LocalIo)?;
-    drop(f);
-    dir.sync_all().map_err(|_| Stop::LocalIo)
 }
 
 #[path = "db_host_native_owner_fixture.rs"]

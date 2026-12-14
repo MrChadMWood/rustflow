@@ -38,9 +38,9 @@ use std::{
 mod admission;
 #[path = "child.rs"]
 mod child;
-#[cfg(test)]
+#[cfg(any(test, feature = "operator-db-host-registration"))]
 #[path = "db_host_registration.rs"]
-mod db_host_registration;
+pub(crate) mod db_host_registration;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "lease.rs"]

@@ -1,25 +1,34 @@
-//! Test-only importer for the live DB-host assignment callback. No installed
-//! entry, persisted grant, or general registration command.
+//! DB-host lowering and guarded native registration shared by the private owners.
 
 use super::*;
+#[cfg(test)]
+use flow_store_postgres::owned_control::register_db_host_once;
 use flow_store_postgres::{
     Error as PostgresError,
     owned_control::{
         RegistrationPins, RegistrationSelection, RetainedRegistration, StartupAllowance,
-        register_db_host_once, register_retained_db_host_once,
+        register_retained_db_host_once,
     },
 };
 use rustix::time::{ClockId, clock_gettime};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+#[path = "db_host_custody.rs"]
+mod custody;
+#[cfg(test)]
 #[path = "db_host_native_owner.rs"]
 mod native_owner;
+#[cfg(feature = "operator-db-host-registration")]
+#[path = "db_host_retained_owner.rs"]
+pub(crate) mod retained_owner;
 
 const MAX_LAUNCH: usize = 128 * 1024;
 const MAX_SCOPE: usize = 4096;
+#[cfg(test)]
 const FIXTURE_REQUEST_BYTES: u64 = (6 * (MAX_LAUNCH + MAX_SCOPE) + 128) as u64;
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FixtureRequest {
@@ -78,6 +87,7 @@ struct RetainedImportPins {
     binding: [String; 4],
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetainedFixtureRequest {
@@ -89,6 +99,7 @@ struct RetainedFixtureRequest {
 
 /// Safe application-side entry of the proposed synchronous ABI. The caller
 /// owns the live debit/epoch guard; none of these data can authorize an import.
+#[cfg(test)]
 fn import(
     scope: &[u8],
     exact_plan: &[u8],
@@ -132,6 +143,7 @@ fn local_cutoff(cutoff_ns: u64) -> std::result::Result<Instant, &'static str> {
         .ok_or("refused")
 }
 
+#[cfg(test)]
 fn import_retained(
     scope: &[u8],
     exact_plan: &[u8],
@@ -143,6 +155,15 @@ fn import_retained(
         return Err("refused");
     }
     let pins: RetainedImportPins = serde_json::from_slice(scope).map_err(|_| "refused")?;
+    register_retained(&pins, exact_plan, original, until)
+}
+
+fn register_retained(
+    pins: &RetainedImportPins,
+    exact_plan: &[u8],
+    original: &[u8],
+    until: Instant,
+) -> std::result::Result<RegistrationSelection, &'static str> {
     let plan = pins.registration.plan(exact_plan)?;
     let graph = Graph::new(&plan).map_err(|_| "refused")?;
     let objects = graph.objects.as_ref().ok_or("refused")?;

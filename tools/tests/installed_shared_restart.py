@@ -17,7 +17,7 @@ from tools.deployment_maintenance import (
     PostgresFenceScope, PostgresIngressFence, PostgresMaintenanceControl,
     PostgresProcessStop, PostgresRestart, PostgresRole, PublisherRetirement, ServiceRun,
 )
-from tools.db_host_owner import DbHostTarget, RetainedDbHostRegistrationOwner
+from tools.db_host_owner import DbHostTarget, stage_native_retained_registration
 from tools.deployment_assignment import AssignmentPlan, AssignmentStore, DbHostRegistration
 from tools.publication_ssh import SshEndpoint
 from tools.tests.publication_tls_fixture import ROLES, SERVER_NAME
@@ -328,7 +328,7 @@ class OperatorTransition:
         store.initialize()
         return store
 
-    def register(self, barrier, binary, plan_bytes, plan_sha256, invocation, decoder, registration_cutoff_ms):
+    def register(self, barrier, plan_bytes, plan_sha256, invocation, decoder, registration_cutoff_ms):
         db = self.database
         role = PostgresRole(**self.report["role"])
         target = DbHostTarget(self.fresh.generation, db.namespace, db.incarnation, db.system_identifier,
@@ -340,29 +340,34 @@ class OperatorTransition:
             plan_sha256, invocation["run"], invocation["revision"], invocation["task"], 1,
             registration_cutoff_ms,
         )
-        store = self.assignments(barrier, self.fresh, Path.cwd() / "retained-registration", 1, 1)
-        debit = store.debit(0, cutoff_ns=monotonic_ns() + 6_000_000_000, registration=pins)
-
-        def import_once(scope, plan, prepared, cutoff):
-            # This is only the existing ignored Unix fixture adapter. The
-            # guarded call is synchronous, deadline-bounded and has no retry.
-            result = subprocess.run([
-                binary, "--ignored", "--exact", "runner::db_host_registration::import_retained_fixture_start",
-                "--nocapture",
-            ], input=json.dumps({"scope": scope.decode(), "plan": plan.decode(), "prepared": prepared.decode(),
-                                 "cutoff_ns": cutoff}), text=True, capture_output=True, env={},
-                timeout=max(.01, (cutoff - monotonic_ns()) / 1e9))
-            assert result.returncode == 0
-            marker = "DB_HOST_REGISTRATION "
-            [reply] = [line.split(marker, 1)[1].encode() for line in result.stdout.splitlines() if marker in line]
-            return reply
-
-        prepared = bytes.fromhex(self.report["prepared"])
-        retained = RetainedDbHostRegistrationOwner(
-            target, self.old, self.fresh, pins, int(self.old.generation), int(self.fresh.generation),
-            role.oid, "restart-replacement-worker", decoder, (), self.binding, prepared, import_once,
+        cutoff = monotonic_ns() + 6_000_000_000
+        stage_native_retained_registration(
+            barrier, previous=self.old, current=self.fresh, original_slot=0, target=target, registration=pins,
+            previous_postmaster_us=int(self.old.generation), postmaster_us=int(self.fresh.generation),
+            role_oid=role.oid, logical_worker="restart-replacement-worker", decoder_sha256=decoder,
+            deadlines={}, plan_bytes=plan_bytes, prepared=bytes.fromhex(self.report["prepared"]), cutoff_ns=cutoff,
         )
-        return retained.register(debit, plan_bytes=plan_bytes)
+        command = [os.environ["RF_M201_INSTALLED_REGISTRAR"], "--retained-stdio"]
+
+        def call(fd):
+            return subprocess.run(command, stdin=fd, env={}, capture_output=True, timeout=7)
+
+        spent = barrier._path / "retained-registration-spent"
+        with barrier._lock() as locked:
+            busy = call(locked)  # No inherited lock grants access to the owner.
+            assert busy.returncode == 2 and not busy.stdout and not spent.exists()
+        with barrier._root._open() as root:
+            result = call(root)
+            assert result.returncode == 0, result.stderr
+            assert monotonic_ns() < cutoff
+            selected = json.loads(result.stdout)
+            assert selected == {"plan_sha256": plan_sha256, "invocation": invocation,
+                                "predecessors": 1, "decoder_sha256": decoder, "worker": selected["worker"]}
+            assert spent.stat().st_mode & 0o777 == 0o400
+            debit = spent.read_bytes()
+            repeated = call(root)
+            assert repeated.returncode == 2 and not repeated.stdout and spent.read_bytes() == debit
+        return selected
 
 
 def replace_provider(root):

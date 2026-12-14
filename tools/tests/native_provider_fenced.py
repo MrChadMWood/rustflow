@@ -55,7 +55,7 @@ def main(binary, workspace, mode="fenced"):
     if restart_case is not None:
         assert restart_case == "1" and os.environ.get("RF_M201_INSTALLED_WORKER") and not native_reserve
     if os.environ.get("RF_M201_INSTALLED_WORKER"):
-        from tools.tests.installed_shared_preflight import preflight
+        from tools.tests.installed_shared_preflight import check_artifact, preflight
         import json
 
         assert mode == "replacement-ssh-tls-https"
@@ -72,12 +72,28 @@ def main(binary, workspace, mode="fenced"):
             fixture_drivers = {
                 "tools/tests/installed_shared_restart.py", "tools/tests/installed_shared_worker.py",
                 "tools/tests/native_provider_fenced.py", "tools/tests/native_provider_supervised.py",
-                "tools/tests/versioned_https_fixture.py",
+                "tools/tests/versioned_https_fixture.py", "tools/db_host_owner.py",
             }
-            assert all(path in fixture_drivers | {"README.md", "tools/public_docs.py"}
+            registrar = {
+                "crates/flow-cli/Cargo.toml", "crates/flow-cli/src/bin/flow-db-host-registration.rs",
+                "crates/flow-cli/src/bin/local_preview/runner.rs",
+                *("crates/flow-cli/src/bin/local_preview/" + name for name in (
+                    "db_host_registration.rs", "db_host_native_owner.rs", "db_host_custody.rs",
+                    "db_host_retained_owner.rs",
+                )),
+            }
+            assert all(path in fixture_drivers | registrar | {"README.md", "tools/public_docs.py"}
                        or path.startswith("docs/") for path in changes)
             print(f"Composed installed restart driver: {commit}", flush=True)
-        print("Successor fixture inputs: " + json.dumps(preflight(build_source, binary), sort_keys=True), flush=True)
+        observed = preflight(build_source, binary)
+        if restart_case:
+            run_root = Path(os.environ["RF_M201_RUN_ROOT"])
+            registrar, digest = check_artifact(os.environ, "RF_M201_INSTALLED_REGISTRAR", run_root, executable=True)
+            assert registrar == run_root / "install/bin/flow-db-host-registration"
+            source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            assert source == os.environ["RF_M201_REGISTRAR_SOURCE"]
+            observed["flow-db-host-registration"] = {"sha256": digest, "source": source}
+        print("Successor fixture inputs: " + json.dumps(observed, sort_keys=True), flush=True)
     if native_reserve:
         reserve.psql_path()
         if not shutil.which("stdbuf"):
