@@ -678,7 +678,10 @@ and before/after business versions. PostgreSQL advances that exact consumed
 input without publishing a target materialization.
 
 The merge has its own consumer, target incarnation and write resource.
-The append-only inbox can continue independently while a merge is held.
+An initialized file stays bound to one destination scope; a different
+incarnation cannot adopt it. Merge attempts in the same deployment also
+share the fixed native merge write resource. The append-only inbox uses a
+different resource and can continue independently while a merge is held.
 After a lost acknowledgment, reconcile with the original attempt and hold
 generation as above. Readback checks the exact retained reader, scope and
 historical effect against the receipt without running the merge again or

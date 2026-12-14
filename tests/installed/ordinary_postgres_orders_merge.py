@@ -27,6 +27,7 @@ def journey(root, wheel, pg):
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
     destination = root / "merge.sqlite"
+    second_merge = root / "second-merge.sqlite"
     other = root / "audit.sqlite"
     env = pg.flow_env(DATABASE)
 
@@ -76,11 +77,12 @@ def journey(root, wheel, pg):
         FROM flow_native_v1.source_capture ORDER BY revision
     """)
     merge = run("ordered-init", "--plan", first, "--destination", destination, "--merge-orders")
+    run("ordered-init", "--plan", first, "--destination", destination, "--merge-orders", code=2)
+    second = run("ordered-init", "--plan", first, "--destination", second_merge, "--merge-orders")
     audit = run("ordered-init", "--plan", first, "--destination", other, "--normalize-orders")
 
-    def pins(plan, cut, prior=None, *, merge_target=True):
-        target = merge if merge_target else audit
-        mode = "--merge-orders" if merge_target else "--normalize-orders"
+    def pins(plan, cut, prior=None, *, target=merge):
+        mode = "--normalize-orders" if target == audit else "--merge-orders"
         reader = "orders-v1" if plan == first else "orders-v2"
         return ("--plan", plan, "--cut", str(cut), "--target-incarnation", target["target_incarnation"],
                 *(("--prior-plan", prior) if prior else ()), mode, "--reader", reader)
@@ -98,7 +100,7 @@ def journey(root, wheel, pg):
     same_pins = pins(same, 3, first)
     changed_pins = pins(changed, 4, same)
     run("ordered-deliver", *first_pins, "--destination", other, code=2)
-    run("ordered-deliver", *pins(first, 2, merge_target=False), "--destination", destination, code=2)
+    run("ordered-deliver", *pins(first, 2, target=audit), "--destination", destination, code=2)
     require(native("SELECT count(*) FROM flow_native_v1.attempt WHERE task = 'orders-1'") == "0",
             "a crossed audit/merge destination reserved an attempt")
     first_result = deliver(first_pins)
@@ -109,7 +111,7 @@ def journey(root, wheel, pg):
     require(len(before) == len(first_terminal) == 1
             and next(iter(first_terminal.values()))["changed_rows"] == 1,
             "initial merge did not write one business row")
-    require(deliver(pins(first, 2, merge_target=False), other)["status"] == "accepted",
+    require(deliver(pins(first, 2, target=audit), other)["status"] == "accepted",
             "independent audit consumer could not confirm the same input")
 
     new_attempt = interrupt_confirmation(pg, env, args("ordered-deliver", *same_pins, "--destination", destination),
@@ -141,7 +143,11 @@ def journey(root, wheel, pg):
     require(held["fence"]["attempt"] == new_attempt, "the original dispatch fence changed")
     require(deliver(changed_pins)["status"] == "not_admitted",
             "a destination receipt alone released the ordered successor")
-    require(deliver(pins(same, 3, first, merge_target=False), other)["status"] == "accepted",
+    alias_pins = pins(first, 2, target=second)
+    run("ordered-deliver", *alias_pins, "--destination", destination, code=2)
+    require(run("ordered-status", *alias_pins)["status"] == "unissued",
+            "a second target declared delivery into the held target's physical database")
+    require(deliver(pins(same, 3, first, target=audit), other)["status"] == "accepted",
             "the merged target hold blocked an independent consumer")
     require(merge_snapshot() == (after, terminal), "another attempt modified the no-op effect")
 
@@ -177,8 +183,12 @@ def journey(root, wheel, pg):
     require(successor["status"] == "accepted" and successor["capture_receipt"] == changed_capture["receipt"],
             "the original confirmation did not release the successor")
     successor_rows, successor_terminal = merge_snapshot()
-    require(successor_rows != before and len(successor_terminal) == 3,
+    require(successor_rows != before and len(successor_terminal) == 3
+            and all(successor_terminal[operation] == receipt for operation, receipt in terminal.items()),
             "the changed successor did not update business state exactly once")
+    require(run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
+            and merge_snapshot() == (successor_rows, successor_terminal),
+            "original no-op replay depended on the changed current row")
     require(native("""
         SELECT revision, next_cursor, commit_id, batch_digest
         FROM flow_native_v1.source_capture ORDER BY revision
