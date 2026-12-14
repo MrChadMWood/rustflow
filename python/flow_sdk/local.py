@@ -88,7 +88,7 @@ _STATUSES = frozenset(
 _DEADLINE_OMITTED = object()
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
 _DEADLINE_SCOPE_ERROR = "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume"
-_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or PostgreSQL run or resume"
+_LOSS_POLICY_SCOPE_ERROR = "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume"
 _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/resume with --artifact-root"
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
 _PLACED_OBJECT_SCOPE_ERROR = (
@@ -1785,7 +1785,7 @@ def _execution_request(
         if type(max_attempts) is not int or max_attempts != 1 or workers != 1 or not objects:
             raise ValueError("max_attempts must be 1 and requires output_codec with one worker")
         attempt_args = ["--max-attempts", "1"]
-    if not (unconfigured_scalar_sqlite or unconfigured_scalar_postgres):
+    if not (unconfigured_scalar_sqlite or unconfigured_scalar_postgres or (postgres and placed_scalar)):
         _reject_loss_policy(plan["tasks"])
     if not (unconfigured_scalar_sqlite or (objects and unconfigured_object_sqlite)):
         _check_restricted_execution_tasks(

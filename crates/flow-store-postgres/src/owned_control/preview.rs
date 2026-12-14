@@ -13,6 +13,20 @@ pub struct PreviewSchedule<'a> {
     pub all_done: &'a [String],
 }
 
+fn require_placed_scalar(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<(), Error> {
+    local_preview::require_unlinked_preview(tx, deployment)?;
+    if ordinary_deferral::root(tx)?.is_some()
+        || ordinary_object::exists(tx)?
+        || local_preview::stock_named::present(tx)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
 impl Control {
     /// Bind a launcher owner before any worker can claim. Fresh schema and
     /// plan commit together; resume verifies the supplied exact graph and the
@@ -225,6 +239,41 @@ impl Control {
                 .ok_or(Error::Invariant)?;
             validate(ordinary_deferral::root(tx)?.is_some())?;
             Ok((head, local_preview::snapshot_in(tx, deployment)?))
+        })
+    }
+
+    pub fn placed_scalar_snapshot(
+        &mut self,
+        until: Instant,
+    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
+        self.snapshot(until, |tx, deployment| {
+            let revision = placement::read_head_state(tx)?
+                .preview_revision()?
+                .ok_or(Rejection::Conflict)?;
+            require_placed_scalar(tx, deployment)?;
+            Ok((revision, local_preview::snapshot_in(tx, deployment)?))
+        })
+    }
+
+    pub fn claim_placed_scalar(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        revision: i64,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        validate(id.run == RUN && revision > 0)?;
+        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
+            return Ok(None);
+        };
+        self.command(until, |tx, deployment| {
+            let head = placement::lock_head_state(tx, false)?;
+            if head.preview_revision()? != Some(revision) {
+                return Ok(None);
+            }
+            require_placed_scalar(tx, deployment)?;
+            request.decide(tx, deployment)
         })
     }
 

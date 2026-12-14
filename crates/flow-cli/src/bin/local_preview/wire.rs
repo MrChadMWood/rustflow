@@ -476,7 +476,8 @@ impl Plan {
             || (plan.tasks.iter().any(|task| task.loss_policy.is_some())
                 && (ordinary_execution.is_none()
                     || plan.artifacts
-                    || plan.placement.is_some()
+                    || (plan.placement.is_some()
+                        && !matches!(ordinary_execution, Some(OrdinaryExecution::Postgres)))
                     || plan.repair_source.is_some()
                     || plan.has_all_done()
                     || plan.has_objects()

@@ -48,6 +48,7 @@ pub(super) struct Cohort {
 pub(super) enum Route {
     Scalar,
     Bytes,
+    PlacedScalar,
     PlacedCheckpoint,
     Json { placed: bool },
 }
@@ -168,27 +169,27 @@ impl Cohort {
         if let Some(snapshot) = self.completed.take() {
             return Ok(u8::from(!report(snapshot, link, None)?));
         }
-        let (revision, tasks) = if matches!(
-            self.route,
-            Route::Scalar | Route::Bytes | Route::Json { placed: false }
-        ) {
-            (None, self.launcher.preview_snapshot(deadline())?)
-        } else {
-            let (revision, tasks) = if matches!(self.route, Route::Json { placed: true }) {
-                self.launcher.placed_json_snapshot(deadline())?
-            } else {
-                self.launcher.placed_checkpoint_snapshot(deadline())?
-            };
-            (Some(revision), tasks)
+        let (revision, tasks) = match self.route {
+            Route::Scalar | Route::Bytes | Route::Json { placed: false } => {
+                return Ok(u8::from(!report(
+                    self.launcher.preview_snapshot(deadline())?,
+                    link,
+                    None,
+                )?));
+            }
+            Route::PlacedScalar => self.launcher.placed_scalar_snapshot(deadline())?,
+            Route::PlacedCheckpoint => self.launcher.placed_checkpoint_snapshot(deadline())?,
+            Route::Json { placed: true } => self.launcher.placed_json_snapshot(deadline())?,
         };
-        Ok(u8::from(!report(tasks, link, revision)?))
+        Ok(u8::from(!report(tasks, link, Some(revision))?))
     }
 }
 
 pub(super) fn capacity(workers: usize) -> Result<LocalAdmission> {
     let owners = 1 + 4 * workers as u64;
     LocalAdmission::new(Limits {
-        tasks: workers as u64,
+        // An all-offline cohort still needs its one status connection.
+        tasks: workers.max(1) as u64,
         stage_bytes: 0,
         fds: owners * CONTROL_FDS + 1,
         providers: 0,
@@ -412,6 +413,9 @@ impl Worker {
         let until = started + EXCHANGE_BUDGET;
         let control = self.commands.get_mut();
         match (self.route, revision) {
+            (Route::PlacedScalar, Some(revision)) => {
+                control.claim_placed_scalar(id, worker, LEASE_MS, revision, until)
+            }
             (Route::Json { placed: true }, Some(revision)) => {
                 control.claim_placed_json(id, worker, LEASE_MS, revision, until)
             }

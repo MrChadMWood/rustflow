@@ -695,12 +695,12 @@ fn read_tasks_at(
     let contract = output_contract();
     let artifact_contract = artifact_output_contract();
     let failure = failed_outcome();
-    let unconfigured_scalar = head.is_none() && objects.is_none() && named.is_none() && !linked;
+    let scalar = objects.is_none() && named.is_none() && !linked;
     let control_graph = predecessors::has_controls(tx)?;
     let empty_control_inputs = if control_graph {
         require_preview_socket(tx)?;
         require_active_snapshot(tx)?;
-        if !unconfigured_scalar {
+        if head.is_some() || !scalar {
             return Err(Error::UnsupportedFormat);
         }
         Some(empty_control_input_pin()?)
@@ -717,7 +717,7 @@ fn read_tasks_at(
             &artifact_contract,
             &objects.map(|plan| plan.digest.as_str()),
             &ordinary_object::MAX_BUNDLE_BYTES,
-            &unconfigured_scalar,
+            &scalar,
             &now,
             &named.as_ref().map(stock_named::Retained::producer_name),
         ],

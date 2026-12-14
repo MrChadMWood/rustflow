@@ -448,6 +448,9 @@ JOURNEYS = (
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),
             journey("ordinary_postgres_named_json", "--acceptance-ack", name="postgres-named-acceptance-ack"),
+            journey(
+                "ordinary_placement", "--postgres", "--prepared", name="postgres-placed-scalar-prepared",
+            ),
             journey("ordinary_postgres_deferral", "--placed", name="postgres-placed-checkpoint"),
             journey("ordinary_postgres_deferral", "--yaml", name="yaml-postgres-checkpoint"),
             journey(
