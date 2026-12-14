@@ -28,13 +28,23 @@ fn scheduled_sealed_json_capture_reopens_and_feeds_exact_inbox() {
 #[test]
 #[ignore = "requires the console and native engine from the same verified wheel"]
 fn wheel_installed_sealed_json_capture_feeds_exact_inbox() {
+    installed_journey(false);
+}
+
+#[test]
+#[ignore = "requires the console and native engine from the same verified wheel"]
+fn wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox() {
+    installed_journey(true);
+}
+
+fn installed_journey(scheduled: bool) {
     let engine = installed_engine();
     let console = PathBuf::from(
         std::env::var_os("RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW").expect("verified flow console"),
     );
     assert!(console.is_absolute() && console.ends_with("bin/flow"));
     assert_eq!(console.ancestors().nth(2), engine.ancestors().nth(6));
-    journey(&engine, Some(&console), false);
+    journey(&engine, Some(&console), scheduled);
 }
 
 fn private(path: &Path, bytes: &[u8]) {

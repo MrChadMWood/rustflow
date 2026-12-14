@@ -83,10 +83,12 @@ INSTALLED_TIMER = tuple(
         "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
     )
 )
-INSTALLED_CAPTURE = cargo_test(
-    "wheel_installed_sealed_json_capture_feeds_exact_inbox",
-    "-j 2 -p flow-cli --test local_capture_inbox "
-    "sealed_json::wheel_installed_sealed_json_capture_feeds_exact_inbox -- --ignored --exact",
+INSTALLED_CAPTURE = tuple(
+    cargo_test(case, f"-j 2 -p flow-cli --test local_capture_inbox sealed_json::{case} -- --ignored --exact")
+    for case in (
+        "wheel_installed_sealed_json_capture_feeds_exact_inbox",
+        "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
+    )
 )
 
 
@@ -929,8 +931,8 @@ class Gate:
                 "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": flow,
                 "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
             }
-            spec = INSTALLED_CAPTURE
-            self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
+            for spec in INSTALLED_CAPTURE:
+                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
 
     def install_wheel(self, interpreter, venv, wheel, log):
         python = venv / "bin/python"
@@ -1396,7 +1398,7 @@ def workspace_summary(reports):
 
 def inventory(installed_supplements=False):
     for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
-                          ("installed-capture", (INSTALLED_CAPTURE,)),
+                          ("installed-capture", INSTALLED_CAPTURE),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:
             bindings = " ".join(

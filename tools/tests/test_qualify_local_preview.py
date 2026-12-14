@@ -190,11 +190,11 @@ class QualificationTests(unittest.TestCase):
         ):
             self.gate.installed_native_consumers("/mock/python3.13", lane, wheel)
 
-        self.assertEqual(len(check.call_args_list), 5)
+        self.assertEqual(len(check.call_args_list), 6)
         for call in check.call_args_list:
             _, spec, env = call.args
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
-            if spec.name.endswith(qualify.INSTALLED_CAPTURE.name):
+            if any(spec.name.endswith(case.name) for case in qualify.INSTALLED_CAPTURE):
                 flow = Path(env["RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW"])
                 engine = Path(env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"])
             else:
