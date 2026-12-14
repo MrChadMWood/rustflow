@@ -8,7 +8,7 @@ use flow_model::{
     protected_admission::{StableKey, WriteScope, WriteSet},
 };
 use flow_runtime::{
-    capture_inbox::{InboxBinding, dispatch_ordered_local_inbox},
+    capture_inbox::{InboxBinding, dispatch_ordered_local_inbox, orders_inbox_reader},
     protected_consumption::{Dispatch, DispatchResult},
 };
 use flow_store::{
@@ -175,8 +175,7 @@ pub(super) fn execute(
     };
     let scope = scope(incarnation)?;
     let reader_pin = if normalized {
-        let (expected, digest) =
-            orders_snapshot::inbox_reader(&landing.schema).ok_or(Error::InboxConfig)?;
+        let (expected, digest) = orders_inbox_reader(&landing.schema).ok_or(Error::InboxConfig)?;
         if expected != reader_name {
             return Err(Error::InboxConfig);
         }
@@ -184,6 +183,10 @@ pub(super) fn execute(
     } else {
         blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1")
     };
+    let recovery_pins = normalized.then(|| orders::ReaderPins {
+        source_schema: landing.schema.clone(),
+        reader: reader_pin.clone(),
+    });
     let readers = BTreeMap::from([(landing.schema.clone(), reader_pin)]);
     let inputs = std::slice::from_ref(&landing.materialization);
     let request = CaptureSelectionRequest {
@@ -242,7 +245,8 @@ pub(super) fn execute(
         if !submitted {
             return Err(Error::InboxUnconfirmed);
         }
-        let selector = reconcile::Selector::new(path, attempt, generation, uid, normalized)?;
+        let selector =
+            reconcile::Selector::new(path, attempt, generation, uid, recovery_pins.as_ref())?;
         let settled = status()?.ok_or(Error::InboxUnconfirmed)?;
         return report(
             &landing.receipt,
@@ -290,7 +294,7 @@ pub(super) fn execute(
         },
         &cas,
         Instant::now() + Duration::from_secs(5),
-        normalized,
+        recovery_pins.as_ref(),
         |store, d, admission, intent| {
             store.submit_ordered_gated_consumption(
                 id.clone(),

@@ -657,10 +657,11 @@ identifies those exact rows in this inbox; it is separate from the target
 schema and from a version of the whole SQLite file.
 
 Unsupported or crossed readers and changed target schemas refuse. Reconciliation
-verifies the original normalized rows and target observation against the original
-terminal receipt before confirming PostgreSQL progress, including when the source
-and CAS are offline. There is no policy-driven DDL, inferred target schema or
-general transform runner.
+and delivery replay compare the inbox's schema and reader to the exact native
+selection. Reconciliation also verifies the original normalized rows and target
+observation against the original terminal receipt before confirming PostgreSQL
+progress, including when the source and CAS are offline. There is no
+policy-driven DDL, inferred target schema or general transform runner.
 
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox

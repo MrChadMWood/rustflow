@@ -224,6 +224,45 @@ def copy_inbox(destination, path, statement):
     return path
 
 
+def effect_version(operation, source, reader, target, sequence, order, units, currency):
+    row = {"sequence": int(sequence), "order": order, "units": units, "currency": currency}
+    return digest(json.dumps(
+        ["rustflow/inbox-orders-effect/v1", operation, source, reader, target, [row]],
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode())
+
+
+def orders_receipt(scope, writes, intent, version):
+    return digest(canonical(["rustflow/destination-inbox/orders-receipt/v1", scope, writes, intent, version]))
+
+
+def crossed_order_pins(destination, path, original, *, source=None, reader=None):
+    operation, sequence, order, units, currency, original_source, original_reader, target, _, intent, receipt = original
+    source = source or original_source
+    reader = reader or original_reader
+    version = effect_version(operation, source, reader, target, sequence, order, units, currency)
+    with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as inbox:
+        with closing(sqlite3.connect(path)) as copy:
+            inbox.backup(copy)
+            scope, writes = copy.execute("SELECT scope_digest, writes FROM inbox_config").fetchone()
+            # Rebuild both digests while leaving the original intent, scope
+            # and delivery untouched. Only the independently pinned reader
+            # or source schema can distinguish this self-consistent effect.
+            confirmation = json.loads(receipt)
+            confirmation["receipt_digest"] = orders_receipt(scope, writes, intent, version)
+            copy.execute("""
+                UPDATE inbox_order_effect SET source_schema = ?, reader = ?, effect_version = ?
+                WHERE operation = ?
+            """, (source, reader, version, operation))
+            copy.execute("UPDATE inbox_terminal SET confirmation = ? WHERE operation = ?",
+                         (json.dumps(confirmation, separators=(",", ":")), operation))
+            copy.commit()
+            require(copy.execute("PRAGMA journal_mode").fetchone() == ("wal",),
+                    "crossed pin copy did not preserve the inbox format")
+    path.chmod(0o600)
+    return path
+
+
 def verify_normalized(destination, pg):
     with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as inbox:
         columns = inbox.execute("""
@@ -253,18 +292,13 @@ def verify_normalized(destination, pg):
     for row, recipe in zip(retained, recipes, strict=True):
         operation, sequence, order, units, currency, source, reader, target, version, intent, confirmation = row
         [_, exact] = json.loads(json.loads(recipe)[1]["exact"])
-        normalized = {"sequence": int(sequence), "order": order, "units": units, "currency": currency}
-        version_bytes = json.dumps(
-            ["rustflow/inbox-orders-effect/v1", operation, source, reader, observed, [normalized]],
-            separators=(",", ":"), ensure_ascii=False,
-        ).encode()
         require(exact["readers"] == {source: reader} and target == observed != source
-                and version == digest(version_bytes), "the reader, observation or target effect version was fabricated")
+                and version == effect_version(operation, source, reader, observed, sequence, order, units, currency),
+                "the reader, observation or target effect version was fabricated")
         confirmed = json.loads(confirmation)
         require(confirmed["changed_rows"] == 1
-                and confirmed["receipt_digest"] == digest(canonical([
-                    "rustflow/destination-inbox/orders-receipt/v1", scope, writes, intent, version,
-                ])), "the terminal receipt does not bind the original target observation and effect")
+                and confirmed["receipt_digest"] == orders_receipt(scope, writes, intent, version),
+                "the terminal receipt does not bind the original target observation and effect")
     require(retained[0][6] != retained[1][6], "schema evolution reused a reader pin")
     return retained
 
@@ -334,6 +368,15 @@ def reconcile_original(
                              "UPDATE inbox_orders SET currency = 'GBP' WHERE source_sequence = '3'")
         reconcile(damaged, code=2)
         require(run("ordered-status", *pins) == held, "modified normalized rows settled the hold")
+        v1, v2 = normalized
+        crossed_schema = crossed_order_pins(destination, root / "crossed-schema.sqlite", v2, source=v1[5])
+        crossed_reader = crossed_order_pins(destination, root / "crossed-reader.sqlite", v2, reader=v1[6])
+        for crossed in (crossed_schema, crossed_reader):
+            reconcile(crossed, code=2)
+            require(run("ordered-status", *pins) == held,
+                    "a self-consistent effect settled a hold with crossed native pins")
+        require(pg.sql(DATABASE, "SELECT count(*) FROM flow_native_v1.consumption_reconciliation").strip() == "0",
+                "a crossed effect created a native reconciliation")
 
     result = reconcile(destination)
     require(result["status"] == "accepted" and result["capture_receipt"] == capture["receipt"]

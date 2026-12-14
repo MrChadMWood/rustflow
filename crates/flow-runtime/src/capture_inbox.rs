@@ -2,6 +2,10 @@
 //! No scheduling, eligibility discovery, or automatic replacement.
 
 pub mod ordered_s3;
+#[cfg(target_os = "linux")]
+mod orders_landing;
+#[cfg(target_os = "linux")]
+pub use orders_landing::orders_inbox_reader;
 
 use crate::{
     destination_inbox::{InboxRecovery, InboxWriter},
@@ -59,7 +63,7 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
     dispatch: Dispatch<'_, '_>,
     artifacts: &LocalArtifacts,
     deadline: Instant,
-    normalized_orders: bool,
+    reader_pins: Option<&orders::ReaderPins>,
     reserve: impl FnOnce(
         &mut S,
         &Dispatch<'_, '_>,
@@ -73,10 +77,10 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
         )));
     }
     let scope = binding.scope.digest();
-    let (writer, recovery) = if normalized_orders {
+    let (writer, recovery) = if let Some(pins) = reader_pins {
         (
-            InboxWriter::open_orders(binding.path, &scope, binding.writes.clone()),
-            InboxRecovery::open_orders(binding.path, &scope, binding.writes.clone()),
+            InboxWriter::open_orders(binding.path, &scope, binding.writes.clone(), pins),
+            InboxRecovery::open_orders(binding.path, &scope, binding.writes.clone(), pins),
         )
     } else {
         (
@@ -105,10 +109,13 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
                 return false;
             }
             let limit = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
-            if !normalized_orders {
+            let Some(pins) = reader_pins else {
                 return artifacts
                     .copy_verified(&input.artifact, io::sink(), limit, deadline)
                     .is_ok();
+            };
+            if batch.batch.capture.schema != pins.source_schema || batch.reader != pins.reader {
+                return false;
             }
             let mut bytes = Vec::new();
             if artifacts
@@ -117,11 +124,7 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
             {
                 return false;
             }
-            destination.orders = crate::orders_snapshot::normalize_inbox_landing(
-                &bytes,
-                &batch.batch.capture.schema,
-                &batch.reader,
-            );
+            destination.orders = orders_landing::normalize(&bytes, pins);
             destination.orders.is_some()
         },
         reserve,

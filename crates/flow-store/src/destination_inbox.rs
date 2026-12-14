@@ -340,7 +340,8 @@ impl Inbox {
                 .as_ref()
                 .map(|(batch, _, version)| (version.as_str(), batch.rows.len() as u64)),
         )?;
-        if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw)? {
+        let reader_pins = batch.map(|batch| &batch.pins);
+        if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw, reader_pins)? {
             tx.commit()?;
             return match original {
                 InboxTerminal::Delivered(original) if original == confirmation => Ok(original),
@@ -367,7 +368,7 @@ impl Inbox {
                 }
             }
         }
-        if lookup_terminal(&tx, &self.binding, intent, &raw)?
+        if lookup_terminal(&tx, &self.binding, intent, &raw, reader_pins)?
             != Some(InboxTerminal::Delivered(confirmation.clone()))
         {
             return Err(InboxError::InconsistentTerminal);
@@ -396,7 +397,7 @@ impl Inbox {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.binding.check(&tx)?;
-        if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw)? {
+        if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw, None)? {
             tx.commit()?;
             return Ok(original);
         }
@@ -406,7 +407,7 @@ impl Inbox {
             params![intent.operation(), raw, assessment_digest],
         )?;
         let stopped = InboxTerminal::Stopped { assessment_digest };
-        if lookup_terminal(&tx, &self.binding, intent, &raw)?.as_ref() != Some(&stopped) {
+        if lookup_terminal(&tx, &self.binding, intent, &raw, None)?.as_ref() != Some(&stopped) {
             return Err(InboxError::InconsistentTerminal);
         }
         tx.commit()?;
@@ -425,13 +426,34 @@ impl Inbox {
         })
     }
 
+    /// Reopen an orders receipt using the reader pins from the exact native
+    /// selection, independently of the destination's stored effect.
+    pub fn lookup_orders(
+        &self,
+        intent: &ProtectedConsumptionIntent,
+        pins: &orders::ReaderPins,
+    ) -> Result<Option<ConsumptionConfirmation>> {
+        Ok(match self.terminal_bound(intent, Some(pins))? {
+            Some(InboxTerminal::Delivered(confirmation)) => Some(confirmation),
+            _ => None,
+        })
+    }
+
     /// Verify which terminal record won, in one read snapshot. Neither absence
     /// nor a digest in isolation is proof of stop.
     pub fn terminal(&self, intent: &ProtectedConsumptionIntent) -> Result<Option<InboxTerminal>> {
+        self.terminal_bound(intent, None)
+    }
+
+    fn terminal_bound(
+        &self,
+        intent: &ProtectedConsumptionIntent,
+        pins: Option<&orders::ReaderPins>,
+    ) -> Result<Option<InboxTerminal>> {
         let raw = self.binding.intent_json(intent)?;
         let tx = self.conn.unchecked_transaction()?;
         self.binding.check(&tx)?;
-        let found = lookup_terminal(&tx, &self.binding, intent, &raw)?;
+        let found = lookup_terminal(&tx, &self.binding, intent, &raw, pins)?;
         tx.commit()?;
         Ok(found)
     }
@@ -476,7 +498,11 @@ fn lookup_terminal(
     binding: &Binding,
     intent: &ProtectedConsumptionIntent,
     raw_intent: &str,
+    pins: Option<&orders::ReaderPins>,
 ) -> Result<Option<InboxTerminal>> {
+    if binding.orders != pins.is_some() {
+        return Err(InboxError::BindingMismatch);
+    }
     let stored: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT intent, confirmation, stop_digest FROM inbox_terminal WHERE operation = ?1",
@@ -507,9 +533,8 @@ fn lookup_terminal(
         }
         _ => return Err(InboxError::InconsistentTerminal),
     };
-    let effect = binding
-        .orders
-        .then(|| orders::verified_version(conn, intent.operation()))
+    let effect = pins
+        .map(|pins| orders::verified_version(conn, intent.operation(), pins))
         .transpose()?;
     let expected = binding.confirmation(
         intent,

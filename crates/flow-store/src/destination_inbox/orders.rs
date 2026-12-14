@@ -41,9 +41,14 @@ pub struct Order {
     pub currency: Option<String>,
 }
 
-pub struct Batch {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReaderPins {
     pub source_schema: String,
     pub reader: String,
+}
+
+pub struct Batch {
+    pub pins: ReaderPins,
     pub rows: Vec<Order>,
 }
 
@@ -87,8 +92,8 @@ pub(super) fn observe_schema(conn: &Connection) -> Result<String> {
 
 impl Batch {
     pub(super) fn version(&self, operation: &str, target_schema: &str) -> Result<String> {
-        if !valid_digest(&self.source_schema)
-            || !valid_digest(&self.reader)
+        if !valid_digest(&self.pins.source_schema)
+            || !valid_digest(&self.pins.reader)
             || !(1..=MAX_ROWS).contains(&self.rows.len())
             || self.rows[0].sequence == 0
             || self
@@ -102,8 +107,8 @@ impl Batch {
             &serde_json::to_vec(&(
                 "rustflow/inbox-orders-effect/v1",
                 operation,
-                &self.source_schema,
-                &self.reader,
+                &self.pins.source_schema,
+                &self.pins.reader,
                 target_schema,
                 &self.rows,
             ))
@@ -122,8 +127,8 @@ impl Batch {
             "INSERT INTO inbox_order_effect VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 operation,
-                self.source_schema,
-                self.reader,
+                self.pins.source_schema,
+                self.pins.reader,
                 target_schema,
                 version
             ],
@@ -143,7 +148,11 @@ impl Batch {
     }
 }
 
-pub(super) fn verified_version(conn: &Connection, operation: &str) -> Result<(String, u64)> {
+pub(super) fn verified_version(
+    conn: &Connection,
+    operation: &str,
+    expected: &ReaderPins,
+) -> Result<(String, u64)> {
     let observed = observe_schema(conn)?;
     let (source_schema, reader, retained_schema, version): (String, String, String, String) = conn
         .query_row(
@@ -152,6 +161,9 @@ pub(super) fn verified_version(conn: &Connection, operation: &str) -> Result<(St
             [operation],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
+    if source_schema != expected.source_schema || reader != expected.reader {
+        return Err(InboxError::BindingMismatch);
+    }
     let mut statement = conn.prepare(
         "SELECT ordinal, source_sequence, order_id, units, currency
          FROM inbox_orders WHERE operation = ?1 ORDER BY ordinal LIMIT ?2",
@@ -175,8 +187,10 @@ pub(super) fn verified_version(conn: &Connection, operation: &str) -> Result<(St
         });
     }
     let batch = Batch {
-        source_schema,
-        reader,
+        pins: ReaderPins {
+            source_schema,
+            reader,
+        },
         rows,
     };
     if retained_schema != observed || batch.version(operation, &observed)? != version {
