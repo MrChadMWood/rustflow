@@ -262,6 +262,8 @@ def main(argv=None):
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
+        if verb in ("init", "ordinary-poll", "ordinary-receipt"):
+            operation.add_argument("--postgres", action="store_true", help="dedicated local PostgreSQL Unix socket")
         if verb == "run-linked":
             operation.add_argument("graph", metavar="DAG.py")
             operation.add_argument("--plan", metavar="FILE", required=True)
@@ -1235,7 +1237,10 @@ def main(argv=None):
                 os.path.abspath(options.pins),
             ], None
         elif options.command == "capture":
-            args = ["capture", options.operation, os.path.abspath(options.directory)]
+            operation = options.operation
+            if getattr(options, "postgres", False):
+                operation = f"pg-{operation}"
+            args = ["capture", operation, os.path.abspath(options.directory)]
             frame = None
             if options.operation == "poll":
                 args.append(os.path.abspath(options.snapshot))

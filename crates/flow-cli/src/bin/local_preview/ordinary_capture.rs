@@ -1,12 +1,13 @@
-//! Owner-issued stock source work executed under an ordinary SQLite task claim.
+//! Owner-issued stock source work executed under an ordinary native task claim.
 use super::super::{read_private_json, validate_file};
 use super::{Error, Result, SqliteTaskStore, orders_snapshot, store, write_response};
 use crate::capture_batch::CaptureBatch;
 use flow_model::{
     identity::blob_digest,
     native_task::{
-        Cancellation, Checkpoint, Completion, Deployment, EmptyCapture, Invocation, InvocationId,
-        LossPolicy, OutcomeStatus, Receipt, STOCK_ORDINARY_ORDERS_POLL, TaskCommands, valid_digest,
+        Admission, Cancellation, Checkpoint, Completion, Deployment, EmptyCapture, Fence,
+        Invocation, InvocationId, LossPolicy, OutcomeStatus, Receipt, STOCK_ORDINARY_ORDERS_POLL,
+        TaskCommands, valid_digest,
     },
     result_bundle::NativeMaterialization,
 };
@@ -17,6 +18,9 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+#[path = "ordinary_capture/postgres.rs"]
+pub(super) mod postgres;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,15 +53,18 @@ struct Issued {
 
 impl Issued {
     fn load(reader: &SqliteTaskStore, path: &Path, uid: u32) -> Result<Self> {
+        Self::from_plan(read_private_json(path, uid)?, reader.deployment())
+    }
+
+    fn from_plan(plan: Plan, deployment: &Deployment) -> Result<Self> {
         use orders_snapshot::{STREAM, V1, V2, cursor, schema, window};
-        let plan: Plan = read_private_json(path, uid)?;
         let has_valid_declaration = match (plan.version, plan.declaration_sha256.as_deref()) {
             (1, None) => true,
             (2, Some(pin)) => valid_digest(pin),
             _ => false,
         };
         if !has_valid_declaration
-            || &plan.deployment != reader.deployment()
+            || &plan.deployment != deployment
             || plan.through <= plan.after
             || (plan.expected_revision == 0) != (plan.after == 0)
             || !valid_digest(&plan.snapshot_sha256)
@@ -129,6 +136,78 @@ impl Issued {
         Ok(0)
     }
 
+    fn report_status(&self, status: &str) -> Result<u8> {
+        write_response(&json!({
+            "version": 1, "status": status, "invocation": self.invocation.id,
+            "source": self.capture.source, "expected_revision": self.capture.expected_revision,
+            "window": self.capture.window, "schema": self.capture.schema,
+        }))?;
+        Ok(0)
+    }
+
+    fn check_declaration(&self, declaration: Option<&[u8]>) -> Result<()> {
+        if let Some(bytes) = declaration
+            && self.plan.declaration_sha256.as_deref() != Some(&blob_digest(bytes))
+        {
+            return Err(Error::CaptureConfig);
+        }
+        Ok(())
+    }
+
+    fn require_declaration(&self, declaration: Option<&[u8]>) -> Result<()> {
+        if self.plan.declaration_sha256.is_some() && declaration.is_none() {
+            return Err(Error::CaptureConfig);
+        }
+        Ok(())
+    }
+
+    fn check_admission(&self, admitted: &Admission, deployment: &Deployment) -> Result<()> {
+        if admitted.invocation != self.invocation
+            || admitted.fence.invocation != self.invocation.id
+            || &admitted.fence.deployment != deployment
+            || !admitted.predecessors.is_empty()
+        {
+            return Err(Error::CompletionUnknown);
+        }
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        snapshot: &Path,
+        root: &Path,
+        uid: u32,
+        deadline: Instant,
+    ) -> Result<Option<(LocalArtifacts, CaptureBatch)>> {
+        let Some(rows) = self.observe(snapshot, uid)? else {
+            return Ok(None);
+        };
+        let namespace = &self.plan.deployment.namespace;
+        let cas = LocalArtifacts::open(root, namespace).map_err(|_| Error::Artifact)?;
+        let artifact = cas
+            .install(rows.as_bytes(), orders_snapshot::LIMIT, deadline)
+            .map_err(|_| Error::Artifact)?;
+        let batch = CaptureBatch::new(namespace, &self.capture.source, artifact)
+            .map_err(|_| Error::CaptureConfig)?;
+        Ok(Some((cas, batch)))
+    }
+
+    fn completion(&self, fence: Fence, batch: Option<&CaptureBatch>) -> Result<Completion> {
+        let outcome = match batch {
+            Some(batch) => self
+                .capture
+                .batch_outcome_digest(&batch.bundle.outcome_digest()),
+            None => self.capture.outcome_digest(),
+        }
+        .ok_or(Error::CaptureConfig)?;
+        Ok(Completion {
+            fence,
+            commit: self.commit.clone(),
+            status: OutcomeStatus::Succeeded,
+            outcome,
+        })
+    }
+
     fn observe(&self, path: &Path, uid: u32) -> Result<Option<String>> {
         validate_file(path, uid).map_err(|_| Error::CaptureSnapshot)?;
         let observation = orders_snapshot::observe(
@@ -160,12 +239,7 @@ pub(super) fn inspect(reader: &SqliteTaskStore, plan: &Path, uid: u32) -> Result
         Some(_) => "unsettled",
         None => "unissued",
     };
-    write_response(&json!({
-        "version": 1, "status": status, "invocation": issued.invocation.id,
-        "source": issued.capture.source, "expected_revision": issued.capture.expected_revision,
-        "window": issued.capture.window, "schema": issued.capture.schema,
-    }))?;
-    Ok(0)
+    issued.report_status(status)
 }
 
 pub(super) fn read_input(
@@ -193,11 +267,7 @@ pub(super) fn poll(
     declaration: Option<&[u8]>,
 ) -> Result<u8> {
     let issued = Issued::load(&reader, plan, uid)?;
-    if let Some(bytes) = declaration
-        && issued.plan.declaration_sha256.as_deref() != Some(&blob_digest(bytes))
-    {
-        return Err(Error::CaptureConfig);
-    }
+    issued.check_declaration(declaration)?;
     if let Some((receipt, records)) = issued.receipt(&reader)? {
         return issued.report(&receipt, &records);
     }
@@ -207,9 +277,7 @@ pub(super) fn poll(
     {
         return Err(Error::CompletionUnknown);
     }
-    if issued.plan.declaration_sha256.is_some() && declaration.is_none() {
-        return Err(Error::CaptureConfig);
-    }
+    issued.require_declaration(declaration)?;
     let deployment = reader.deployment().clone();
     drop(reader);
     let mut writer = store::open_sqlite_worker(db, &deployment)?;
@@ -230,28 +298,13 @@ pub(super) fn poll(
     let admitted = writer
         .claim(&issued.invocation.id, &worker, 60_000)?
         .ok_or(Error::CompletionUnknown)?;
-    if admitted.invocation != issued.invocation
-        || admitted.fence.invocation != issued.invocation.id
-        || admitted.fence.deployment != deployment
-        || !admitted.predecessors.is_empty()
-    {
-        return Err(Error::CompletionUnknown);
-    }
+    issued.check_admission(&admitted, &deployment)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let prepare = || {
         if writer.checkpoint(&issued.capture.source)? != issued.predecessor {
             return Err(Error::CompletionStale);
         }
-        let Some(rows) = issued.observe(snapshot, uid)? else {
-            return Ok(None);
-        };
-        let cas = LocalArtifacts::open(root, &deployment.namespace).map_err(|_| Error::Artifact)?;
-        let artifact = cas
-            .install(rows.as_bytes(), orders_snapshot::LIMIT, deadline)
-            .map_err(|_| Error::Artifact)?;
-        let batch = CaptureBatch::new(&deployment.namespace, &issued.capture.source, artifact)
-            .map_err(|_| Error::CaptureConfig)?;
-        Ok::<_, Error>(Some((cas, batch)))
+        issued.prepare(snapshot, root, uid, deadline)
     };
     let prepared = match prepare() {
         Ok(prepared) => prepared,
@@ -264,19 +317,8 @@ pub(super) fn poll(
             return Err(error);
         }
     };
-    let outcome = match &prepared {
-        Some((_, batch)) => issued
-            .capture
-            .batch_outcome_digest(&batch.bundle.outcome_digest()),
-        None => issued.capture.outcome_digest(),
-    }
-    .ok_or(Error::CaptureConfig)?;
-    let completion = Completion {
-        fence: admitted.fence,
-        commit: issued.commit.clone(),
-        status: OutcomeStatus::Succeeded,
-        outcome,
-    };
+    let completion =
+        issued.completion(admitted.fence, prepared.as_ref().map(|(_, batch)| batch))?;
     // Once completion has been sent, only the original native receipt can
     // resolve its outcome. No cancellation or source read on an unknown reply.
     let receipt = match prepared {

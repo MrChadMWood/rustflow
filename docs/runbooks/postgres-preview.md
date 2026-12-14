@@ -487,6 +487,42 @@ from the ordinary task artifact restore above. For a one-of-two subset or a
 selected pair from three or four declared outputs, it verifies the complete
 selected receipt and repairs only the specified selected output.
 
+## Capture an owner-issued orders window
+
+Use a fresh dedicated PostgreSQL database over the trusted local Unix socket.
+The stock capture command provisions its native store and a private
+same-host artifact directory. Use the returned deployment identity in the
+[owner plan](local-preview.md#run-an-owner-issued-ordinary-orders-poll).
+
+```sh
+flow capture init ./orders-capture --postgres
+flow capture ordinary-poll ./orders-capture --postgres --plan poll.json \
+  --snapshot sealed-orders.json
+flow capture ordinary-receipt ./orders-capture --postgres --plan poll.json
+```
+
+The owner pins the exact sealed snapshot, source predecessor revision and
+cursor, schema, and either `batch` or `empty` coverage. The stock task reads
+the source only after the ordinary native claim. A
+[version-2 plan](local-preview.md#declare-the-owner-issued-poll-in-python)
+also pins the stock Python declaration supplied with `--declaration`. The
+declaration selects the reader and cannot attest a source read.
+
+PostgreSQL checks the issued predecessor under the existing source lock.
+It commits the source advance and original receipt in one transaction. A
+nonempty result also commits the exact managed landing reference; explicit
+empty coverage has no landing. The operator verifies nonempty bytes in its
+private **local CAS**, with the existing 4 KiB stock bound. This reference
+is neither an S3 object nor evidence of a shared versioned object. The
+separate native S3 capture path still verifies the explicit version ID,
+storage identity, byte count, and digest before acceptance.
+
+After an uncertain response, use `ordinary-receipt` with the original plan.
+It reads retained PostgreSQL evidence without the snapshot, declaration,
+or CAS. A held occurrence cannot be replaced by changing its source or
+definition. This route does not enable shared workers, PostgreSQL
+capture-to-DAG links, generic local-CAS capture, or independent-host recovery.
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)

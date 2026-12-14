@@ -8,6 +8,8 @@ use flow_store::native_task::local_preview::{
 use flow_store::native_task::preview_materialization::preview_outputs;
 use named_returns::evidence::Evidence as NamedEvidence;
 
+mod owned_capture;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
     Standard,
@@ -29,6 +31,7 @@ pub(super) struct PreparedAcceptance<'a> {
     named: Option<NamedEvidence<'a>>,
     prepared: Option<(&'a EmptyCapture, i64, String)>,
     batch_digest: Option<String>,
+    owned_predecessor: Option<&'a Checkpoint>,
 }
 
 pub(super) fn read_contract(
@@ -691,6 +694,7 @@ impl<'a> PreparedAcceptance<'a> {
             named,
             prepared,
             batch_digest,
+            owned_predecessor: None,
         })
     }
 
@@ -709,12 +713,28 @@ impl<'a> PreparedAcceptance<'a> {
             named,
             prepared,
             batch_digest,
+            owned_predecessor,
         } = self;
         let bytes = bundle
             .map(ResultBundle::canonical_bytes)
             .or_else(|| named.as_ref().map(|n| n.bundle().canonical_bytes()));
         let consumed = confirmation.map(ConsumptionConfirmation::canonical_json);
         let ordinary = capture.is_none() && confirmation.is_none();
+        let id = &completion.fence.invocation;
+        let owned_position = id.stock_ordinary_orders_predecessor();
+        if let Some(predecessor) = owned_predecessor {
+            validate(
+                owned_position == Some(predecessor.revision)
+                    && capture.is_some()
+                    && completion.status == OutcomeStatus::Succeeded
+                    && route == Evidence::Standard,
+            )?;
+        } else if (owned_position.is_some() && completion.status == OutcomeStatus::Succeeded)
+            || (capture.is_some()
+                && bundle.is_some_and(|bundle| materialization::s3_outputs(bundle).is_none()))
+        {
+            return Err(Rejection::Conflict.into());
+        }
         let replay = |tx: &mut T| {
             let prior = replay_completion(
                 tx,
@@ -732,6 +752,17 @@ impl<'a> PreparedAcceptance<'a> {
                 }),
             )?;
             if prior.is_some() {
+                if let Some(predecessor) = owned_predecessor {
+                    let stored = read_invocation(tx, id, false)?.ok_or(Error::Invariant)?;
+                    owned_capture::validate_issued(
+                        tx,
+                        &deployment.namespace,
+                        &stored,
+                        predecessor,
+                        capture.ok_or(Error::Invariant)?,
+                        bundle,
+                    )?;
+                }
                 local_preview::stock_named::check_completion(
                     tx,
                     deployment,
@@ -749,7 +780,6 @@ impl<'a> PreparedAcceptance<'a> {
             }
             Ok::<_, Error>(prior)
         };
-        let id = &completion.fence.invocation;
         if route == Evidence::VerifiedLocalMixed && id.run != preview_materialization::RUN {
             return Err(Rejection::Conflict.into());
         }
@@ -816,6 +846,16 @@ impl<'a> PreparedAcceptance<'a> {
                 && worker_checkpoint::has_pin(tx, id)?
             {
                 return Err(Rejection::Conflict.into());
+            }
+            if let Some(predecessor) = owned_predecessor {
+                owned_capture::validate_issued(
+                    tx,
+                    &deployment.namespace,
+                    invocation,
+                    predecessor,
+                    capture,
+                    bundle,
+                )?;
             }
             lock_source(tx, &capture.source)?;
         }
@@ -918,17 +958,22 @@ impl<'a> PreparedAcceptance<'a> {
         {
             return Err(Rejection::Conflict.into());
         }
-        coverage::validate_completion(
-            tx,
-            &invocation.invocation,
-            completion,
-            bundle,
-            &deployment.namespace,
-        )?;
-        if let Some((capture, _, _)) = &prepared
-            && read_checkpoint(tx, &capture.source)?.revision != capture.expected_revision
-        {
-            return Err(Rejection::Stale.into());
+        if owned_predecessor.is_none() {
+            coverage::validate_completion(
+                tx,
+                &invocation.invocation,
+                completion,
+                bundle,
+                &deployment.namespace,
+            )?;
+        }
+        if let Some((capture, _, _)) = &prepared {
+            let head = read_checkpoint(tx, &capture.source)?;
+            if head.revision != capture.expected_revision
+                || owned_predecessor.is_some_and(|predecessor| predecessor != &head)
+            {
+                return Err(Rejection::Stale.into());
+            }
         }
         let [run, rev, task] = params(id);
         let inserted = tx.execute(
