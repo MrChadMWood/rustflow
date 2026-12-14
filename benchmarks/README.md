@@ -18,7 +18,7 @@ with synchronous local commit on both.
 
 ## Daily backfill: 1,000 historical partitions
 
-This is a proposed installed workload for the adopted
+This is a preview scale target for the adopted
 [automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
 The current [SQLite daily backfill](../docs/runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
 selects up to four retained occurrences per selection, admits one day per
@@ -26,8 +26,10 @@ launch, and has a 16-day ordinary daily registration limit. Its installed
 fixtures verify ordered admission, original receipt reopen and
 cancellation/launch arbitration. The stock capture backfill supports one
 exact day at a time. Neither route demonstrates one 1,000-day campaign.
-Looping over unrelated preview registrations would measure client scripting,
-not durable campaign planning and continuation.
+Run all 1,000 days as one durable campaign through the normal installed path.
+The campaign must cross page boundaries and resume under the same identity.
+The workload size is a test target, not a maximum. Do not split it into
+unrelated registrations or require a benchmark-only override.
 
 The campaign policy is part of the treatment under test. Pin the selected
 days, producer, and reprocessing rule independently of discovery page size.
