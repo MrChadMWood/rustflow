@@ -164,8 +164,8 @@ def check_native(db, pg, status, batch=None):
         f"{prefix}{'acceptance' if pg else 'accepted'}",
     )
     outbox = rows("commit_id, pending", f"{prefix}outcome_outbox")
-    if status == "held":
-        require(not receipts and not outbox, "lost worker accepted a receipt or event")
+    if status in ("held", "in_flight"):
+        require(not receipts and not outbox, "incomplete write accepted a receipt or event")
         return
     [(commit, task, succeeded, raw_bundle)] = receipts
     require(
@@ -239,6 +239,7 @@ def check_journey(root, flow, env, pg=None):
         "exception",
         "external-exception",
         "loss",
+        "second-install-refused",
     ):
         cwd = root / mode
         cwd.mkdir()
@@ -268,14 +269,18 @@ def check_journey(root, flow, env, pg=None):
             check_effects(cwd, {"producer": 1})
             continue
 
-        status = {"exact": "succeeded", "loss": "held"}.get(mode, "failed")
-        code = {"succeeded": 0, "failed": 1, "held": 2}[status]
+        status = {
+            "exact": "succeeded",
+            "loss": "held",
+            "second-install-refused": "in_flight",
+        }.get(mode, "failed")
+        code = {"succeeded": 0, "failed": 1, "held": 2, "in_flight": 2}[status]
         stdout = invoke(
             mode, ["materialize", source, "--artifact-root", cas], db, cwd, code=code
         )
-        if status == "held":
+        if code == 2:
             require(
-                not stdout, "lost worker returned an authoritative completion report"
+                not stdout, "incomplete write returned an authoritative completion report"
             )
             report = None
         else:
@@ -285,6 +290,25 @@ def check_journey(root, flow, env, pg=None):
         check_effects(cwd, {"producer": 1})
         if batch:
             check_artifacts(batch, cas)
+        elif mode == "second-install-refused":
+            [workspace] = cas.iterdir()
+            first, second = (
+                workspace / f"blob-{hashlib.sha256(payload).hexdigest()}"
+                for payload in PAYLOADS.values()
+            )
+            require(
+                set(workspace.iterdir()) == {first, second}
+                and first.read_bytes() == PAYLOADS[FIRST]
+                and second.is_dir()
+                and not list(second.iterdir()),
+                "expected only the first staged blob and the untouched obstruction",
+            )
+            before = snapshot(db)
+            require(
+                not invoke(mode, ["materialize", source, "--artifact-root", cas], db, cwd, code=2)
+                and snapshot(db) == before,
+                "a second materialize changed the original native attempt",
+            )
         else:
             require(not list(cas.glob("*/blob-*")), f"{mode}: wrote a sibling blob")
         marker = cwd / "external-a"

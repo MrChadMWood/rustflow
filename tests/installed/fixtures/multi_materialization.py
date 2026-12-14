@@ -1,5 +1,6 @@
 """Installed selected-rerun fixture: import probe 86d71120."""
 
+import hashlib
 import os
 import signal
 import sys
@@ -47,5 +48,11 @@ def producer():
         return {"ns:a": a, "ns:b": bytearray(b)}
     if mode == "oversize":
         return {"ns:a": a, "ns:b": b + b"x"}
+    if mode == "second-install-refused":
+        [workspace] = Path("cas").iterdir()
+        # A directory at the second destination makes installation fail
+        # without relying on permissions, timing, or a second writer.
+        (workspace / f"blob-{hashlib.sha256(b).hexdigest()}").mkdir()
+        return {"ns:b": b, "ns:a": a}
     assert mode == "exact"
     return {"ns:b": b, "ns:a": a}

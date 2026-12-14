@@ -922,6 +922,38 @@ def check_sdk(case):
     require(retained == initial, "SDK resume changed accepted claims")
 
 
+def check_eligible_fallback(journey, postgres):
+    requirements = {task: ["write"] if task in ("a_held", "b_routed", "c_capped") else ["read"]
+                    for task in VALUES}
+    for name, single_worker in (("eligible_fallback", False), ("combined_cohort", True)):
+        case = Case(journey, name, postgres)
+        case.release.touch()
+        routes = ["combined"] if single_worker else ["primary", "peer", "combined"]
+        profiles = {"combined": {"capabilities": ["read", "write"]}}
+        if not single_worker:
+            profiles.update(primary={"capabilities": ["write"], "online": False},
+                            peer={"capabilities": ["read"], "exclude": {"tasks": ["e_joined"]}})
+        config = {
+            "groups": {"pipeline": {"tasks": ["a_held", "b_routed"], "children": []}},
+            "group_routes": {"pipeline": routes},
+            "requires": requirements,
+            "profiles": profiles,
+        }
+        case.set_policy(config)
+        stdout = case.run("run with eligible alternative", case.cli("run"))
+        # d_peer is eligible on both slots; its report can name the slot
+        # or the native worker. Read the retained slot before checking all pins.
+        read_slot = next(row[3] for row in case.attempts() if row[0] == "d_peer")
+        require(read_slot in (["combined"] if single_worker else ["combined", "peer"]),
+                "read task escaped the online cohort")
+        slots = dict.fromkeys(VALUES, "combined") | {"d_peer": read_slot}
+        initial = successful(case, stdout, 1, slots, dict.fromkeys(VALUES, 1))
+        case.set_policy(config | {"expected_revision": 1})
+        require(successful(case, case.run("resume eligible alternative", case.cli("resume")),
+                           2, slots, dict.fromkeys(VALUES, 1)) == initial,
+                "resume re-admitted an accepted task")
+
+
 def check_offline_retention(case, *, all_offline=False):
     offline = policy(unavailable="offline")
     offline["profiles"]["replacement"]["exclude"] = {"tasks": ["a_held"]}
@@ -1264,6 +1296,7 @@ def check_cases(journey, postgres):
     check_worker_loss(Case(journey, "placement_loss", postgres))
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
+    check_eligible_fallback(journey, postgres)
 
 
 def main():
