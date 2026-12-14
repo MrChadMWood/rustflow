@@ -1,10 +1,12 @@
 //! Installed owner-operated UTC campaign over content-pinned local day slices.
-use crate::private_operator_config::{
-    read_private_config, read_private_file, validate_private_database,
+use crate::{
+    partition_registry,
+    private_operator_config::{read_private_config, read_private_file, validate_private_database},
 };
 use flow_core::partition::backfill_campaign::{
     AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
-    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
+    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, RegisteredDaySelection, Reprocessing,
+    StageProducer,
 };
 use flow_model::{
     Error,
@@ -14,6 +16,7 @@ use flow_model::{
         ReconcileConsumption,
     },
     native_task::{TaskCommands, valid_digest},
+    partition::{membership::AxisDefinition, time::utc_value},
     protected_admission::StableKey,
 };
 use flow_runtime::backfill_target::{LocalTarget, rows};
@@ -59,6 +62,48 @@ struct Selection {
     reprocessing: Reprocessing,
     ordering: ApplyOrdering,
     admission: AdmissionPolicy,
+    #[serde(default)]
+    registered_source: Option<RegisteredSource>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisteredSource {
+    registry: PathBuf,
+    workspace_id: String,
+    space_revision: String,
+}
+
+impl RegisteredSource {
+    fn admit(&self) -> Result<RegisteredDaySelection, Error> {
+        let space = partition_registry::read_space(
+            &self.registry,
+            &self.workspace_id,
+            &self.space_revision,
+        )?;
+        if space.axes != ["utc_day"] || space.axis_definitions.len() != 1 {
+            return Err(INVALID);
+        }
+        let Some(AxisDefinition::Dynamic {
+            membership_revision_id,
+        }) = space.axis_definitions.get("utc_day")
+        else {
+            return Err(INVALID);
+        };
+        // The native record read already bounded and verified the complete sparse
+        // space and its membership closure. Convert only its explicit tuples.
+        let days = space
+            .members
+            .iter()
+            .map(|tuple| utc_value(tuple.get("utc_day").ok_or(INVALID)?, &mut |_| Ok(())))
+            .collect::<Result<Vec<_>, _>>()?;
+        RegisteredDaySelection::from_days(
+            self.workspace_id.clone(),
+            self.space_revision.clone(),
+            membership_revision_id.clone(),
+            days,
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,7 +137,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         definition: blob_digest(LOCAL_APPLY_DEFINITION),
         destination_identity,
     };
-    let campaign = DailyCampaign::prepare(DailyCampaignSpec {
+    let key = DailyCampaign::trigger_for(&campaign.name)?;
+    let registered_source = campaign.registered_source.as_ref();
+    let mut spec = DailyCampaignSpec {
         version: campaign.version,
         campaign: campaign.name,
         first_day: campaign.first_day,
@@ -107,8 +154,8 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         reprocessing: campaign.reprocessing,
         ordering: campaign.ordering,
         admission: campaign.admission,
-    })?;
-    let key = campaign.trigger();
+        registered_selection: None,
+    };
     let db = workspace.join("native.sqlite");
     validate_private_database(&db, uid)?;
     if operation == "inspect" {
@@ -117,11 +164,8 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             [index] => member_index(index)?,
             _ => return Err(INVALID),
         };
-        if start > campaign.requested_days() {
-            return Err(INVALID);
-        }
         let store = native(SqliteTaskStore::open_read_only(&db))?;
-        return inspect(&store, &campaign, start);
+        return inspect(&store, &key, start, spec, registered_source);
     }
     let mut store = native(SqliteTaskStore::open(&db))?;
     native(store.require_daily_campaign_writer())?;
@@ -130,6 +174,8 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return Err(INVALID);
     }
     if operation == "provision" && operands.is_empty() {
+        spec.registered_selection = registered_source.map(RegisteredSource::admit).transpose()?;
+        let campaign = DailyCampaign::prepare(spec)?;
         let mut destination =
             LocalTarget::open(&target_path, uid, &target.destination_identity, true)?;
         destination.bind_scope(&target.scope.digest())?;
@@ -138,10 +184,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             json!({"status":"provisioned","trigger":key,"requested":campaign.requested_days()}),
         );
     }
-    let (retained, _) = native(store.inspect_daily_campaign(key))?;
-    if retained.pin() != campaign.pin() {
-        return Err(INVALID);
-    }
+    let (campaign, _) = native(store.inspect_daily_campaign(&key))?;
+    verify_retained(spec, registered_source, &campaign)?;
+    let key = campaign.trigger();
     match (operation.to_str(), operands) {
         (Some("queue"), []) => {
             let original = native(store.trigger_cursor(key))?;
@@ -225,13 +270,37 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     }
 }
 
-fn inspect(store: &SqliteTaskStore, campaign: &DailyCampaign, start: i64) -> Result<Value, Error> {
-    let key = campaign.trigger();
-    let (retained, position, members, next) =
-        native(store.inspect_daily_campaign_members(key, start))?;
-    if retained.pin() != campaign.pin() {
+fn verify_retained(
+    mut expected: DailyCampaignSpec,
+    registered_source: Option<&RegisteredSource>,
+    retained: &DailyCampaign,
+) -> Result<(), Error> {
+    match (registered_source, &retained.spec().registered_selection) {
+        (None, None) => {}
+        (Some(source), Some(selection))
+            if source.workspace_id == selection.workspace_id
+                && source.space_revision == selection.space_revision =>
+        {
+            expected.registered_selection = Some(selection.clone());
+        }
+        _ => return Err(INVALID),
+    }
+    if &expected != retained.spec() {
         return Err(INVALID);
     }
+    Ok(())
+}
+
+fn inspect(
+    store: &SqliteTaskStore,
+    key: &str,
+    start: i64,
+    spec: DailyCampaignSpec,
+    registered_source: Option<&RegisteredSource>,
+) -> Result<Value, Error> {
+    let (retained, position, members, next) =
+        native(store.inspect_daily_campaign_members(key, start))?;
+    verify_retained(spec, registered_source, &retained)?;
     Ok(
         json!({"status":"retained","trigger":key,"campaign":retained.spec(),"position":position,
         "members":members,"next":next}),

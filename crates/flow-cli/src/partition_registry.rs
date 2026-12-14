@@ -1,4 +1,4 @@
-//! Owner-local partition declarations. Only the ordinary runner grants claims.
+//! Owner-local partition declarations, separate from native task admission.
 use crate::{observation_local_profile, private_operator_config::read_private_file};
 use flow_model::{
     Error,

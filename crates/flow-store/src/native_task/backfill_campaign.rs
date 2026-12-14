@@ -2,7 +2,8 @@
 use super::{trigger, *};
 use crate::native_artifacts::LocalArtifacts;
 use flow_core::partition::backfill_campaign::{
-    DailyCampaign, DailyCampaignSpec, LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, Member,
+    DailyCampaign, DailyCampaignSpec, LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT,
+    MAX_DECLARATION_BYTES, Member,
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
@@ -124,6 +125,7 @@ impl SqliteTaskStore {
     ) -> Result<()> {
         require(
             matches!(self.schema, NativeSchema::Configured)
+                && (1..=MAX_DECLARATION_BYTES).contains(&campaign.canonical_bytes().len())
                 && target.pin()? == campaign.spec().apply_scope
                 && target.scope.is_in_namespace(&self.deployment.namespace)
                 && retry_safe_source(campaign),
@@ -466,13 +468,26 @@ fn position(tx: &Connection, key: &str) -> Result<(DailyCampaign, CampaignPositi
 }
 
 fn registration(conn: &Connection, key: &str) -> Result<Option<Registration>> {
-    let row = conn.query_row(
-        "SELECT declaration,pin,settled_prefix,cancel_reason,apply_scope,apply_target FROM daily_campaign WHERE trigger_key = ?1",
-        [key],
-        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, i64>(2)?, row.get(3)?,
-            row.get::<_, String>(4)?, row.get::<_, Vec<u8>>(5)?)),
-    ).optional()?;
+    let row = conn
+        .query_row(
+            "SELECT CASE WHEN length(declaration) BETWEEN 1 AND ?2 THEN declaration END,
+                pin,settled_prefix,cancel_reason,apply_scope,apply_target
+         FROM daily_campaign WHERE trigger_key = ?1",
+            params![key, MAX_DECLARATION_BYTES as i64],
+            |row| {
+                Ok((
+                    row.get::<_, Option<Vec<u8>>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Vec<u8>>(5)?,
+                ))
+            },
+        )
+        .optional()?;
     row.map(|(bytes, pin, settled, cancellation, scope, target_bytes)| {
+        let bytes = bytes.ok_or(CommandError::Format)?;
         let spec: DailyCampaignSpec =
             serde_json::from_slice(&bytes).map_err(|_| CommandError::Format)?;
         let campaign = DailyCampaign::prepare(spec).map_err(|_| CommandError::Format)?;

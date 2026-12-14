@@ -41,6 +41,9 @@ mod ordered_status_operator;
 #[path = "../commands/catalog/ordinary_ancestry.rs"]
 mod ordinary_ancestry;
 #[cfg(target_os = "linux")]
+#[path = "../partition_registry.rs"]
+mod partition_registry;
+#[cfg(target_os = "linux")]
 #[path = "../private_operator_config.rs"]
 mod private_operator_config;
 #[cfg(target_os = "linux")]

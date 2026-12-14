@@ -1650,6 +1650,41 @@ it does not stop an already authorized process or erase its evidence.
 Stock scheduled catch-up and retained-occurrence selection remain available
 for their original schedule-owned decisions; they are not campaign paging.
 
+##### Admit a campaign from registered sparse UTC days
+
+Register a dynamic integer axis named `utc_day` using the same
+[partition registry commands](#bind-a-month-to-registered-dynamic-membership).
+Use UTC epoch **days**, rather than the epoch seconds used by a monthly
+window. Register a sparse space with only the explicitly selected tuples.
+In the backfill profile, set `campaign.version` to `2`, set `first_day` and
+`last_day` to the first and last selected day, and add:
+
+```json
+{
+  "ordering": "previous_selected_day_from_scope_origin",
+  "registered_source": {
+    "registry": "/absolute/private/partitions",
+    "workspace_id": "<workspace_id>",
+    "space_revision": "<space record_id>"
+  }
+}
+```
+
+Number source files and Merkle leaves by selected ordinal, starting at zero.
+For example, selected days `20000` and `20002` use `0.json` and `1.json`;
+the second leaf still hashes UTC day `20002`. Day `20002` cannot apply
+until day `20000` settles. Day `20001` has no request, empty coverage, or
+destination progress.
+
+Provision verifies the registered space and retains its membership revision
+and coalesced day spans in a declaration bounded by the registry's 1 MiB
+document budget. An empty selection is refused before creating work or
+binding a destination. Resume and inspection use that
+retained selection and the original profile pins; they do not reopen the
+registry. To consume a later retirement or reintroduction, provision a new
+campaign with an independent destination scope and the new registered space
+and source snapshot.
+
 ##### Restore and inspect a fully settled campaign
 
 Read the original incarnation with `recovery-status`. After all selected days

@@ -1,6 +1,6 @@
 CREATE TABLE daily_campaign (
     trigger_key TEXT PRIMARY KEY,
-    declaration BLOB NOT NULL CHECK(length(declaration) BETWEEN 1 AND 2048),
+    declaration BLOB NOT NULL CHECK(length(declaration) BETWEEN 1 AND 1048576),
     pin BLOB NOT NULL CHECK(length(pin) = 32),
     apply_scope TEXT NOT NULL UNIQUE,
     apply_target BLOB NOT NULL CHECK(length(apply_target) BETWEEN 1 AND 1024),
