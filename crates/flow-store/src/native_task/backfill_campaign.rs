@@ -32,6 +32,18 @@ pub struct CampaignPosition {
     pub cancel_reason: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct CampaignMemberProgress {
+    pub index: i64,
+    pub day: i64,
+    pub queued: bool,
+    pub settled: bool,
+    pub stage_state: Option<String>,
+    pub stage_commit: Option<String>,
+    pub apply_state: Option<String>,
+    pub apply_commit: Option<String>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum StagedDay {
     Artifact { reference: ArtifactRef },
@@ -145,21 +157,70 @@ impl SqliteTaskStore {
     pub fn inspect_daily_campaign(&self, key: &str) -> Result<(DailyCampaign, CampaignPosition)> {
         require(matches!(self.schema, NativeSchema::Configured) && valid_key(key))?;
         let tx = self.conn.unchecked_transaction()?;
-        let registration = registration(&tx, key)?.ok_or(Rejection::Stale)?;
-        let campaign = registration.campaign;
-        let cursor = trigger::read_cursor(&tx, key)?;
-        let position = CampaignPosition {
-            requested: campaign.requested_days(),
-            queued_through: campaign
-                .requested_prefix(&cursor)
-                .map_err(CommandError::Selection)?,
-            settled_through: registration.settled,
-            stage_capacity: campaign.stage_capacity(),
-            active_fetch_reservations: active_fetches(&tx, key)?,
-            cancel_reason: registration.cancellation,
+        let result = position(&tx, key)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Seek one bounded page of the immutable member range, joining just
+    /// that page's actual attempts and receipts from the same read snapshot.
+    pub fn inspect_daily_campaign_members(
+        &self,
+        key: &str,
+        start: i64,
+    ) -> Result<(
+        DailyCampaign,
+        CampaignPosition,
+        Vec<CampaignMemberProgress>,
+        Option<i64>,
+    )> {
+        require(matches!(self.schema, NativeSchema::Configured) && valid_key(key))?;
+        let tx = self.conn.unchecked_transaction()?;
+        let (campaign, position) = position(&tx, key)?;
+        require((0..=position.requested).contains(&start))?;
+        let end = (start + i64::from(campaign.spec().admission.request_page_days))
+            .min(position.requested);
+        let members = {
+            let mut query = tx.prepare(
+                "SELECT s.member_index, si.state, s.stage_commit, ai.state, ca.commit_id
+                 FROM daily_campaign_stage s
+                 JOIN invocation si ON (si.run,si.revision,si.task) = (s.run,s.revision,s.task)
+                 LEFT JOIN daily_campaign_apply a USING(trigger_key,member_index)
+                 LEFT JOIN invocation ai ON (ai.run,ai.revision,ai.task) = (a.run,a.revision,a.task)
+                 LEFT JOIN accepted ca ON (ca.run,ca.revision,ca.task) = (a.run,a.revision,a.task)
+                 WHERE s.trigger_key = ?1 AND s.member_index >= ?2 AND s.member_index < ?3
+                 ORDER BY s.member_index",
+            )?;
+            let mut retained = query.query(params![key, start, end])?;
+            let mut next = retained.next()?;
+            let mut members = Vec::with_capacity((end - start) as usize);
+            for index in start..end {
+                let mut member = CampaignMemberProgress {
+                    index,
+                    day: campaign.member(index).ok_or(CommandError::Format)?.day,
+                    queued: index < position.queued_through,
+                    settled: index < position.settled_through,
+                    stage_state: None,
+                    stage_commit: None,
+                    apply_state: None,
+                    apply_commit: None,
+                };
+                if let Some(row) = next
+                    && row.get::<_, i64>(0)? == index
+                {
+                    member.stage_state = Some(row.get(1)?);
+                    member.stage_commit = row.get(2)?;
+                    member.apply_state = row.get(3)?;
+                    member.apply_commit = row.get(4)?;
+                    next = retained.next()?;
+                }
+                members.push(member);
+            }
+            members
         };
         tx.commit()?;
-        Ok((campaign, position))
+        let next = (end < position.requested).then_some(end);
+        Ok((campaign, position, members, next))
     }
 
     /// Allocate one durable fetch reservation and one native logical run.
@@ -289,6 +350,23 @@ impl SqliteTaskStore {
             Ok(())
         })
     }
+}
+
+fn position(tx: &Connection, key: &str) -> Result<(DailyCampaign, CampaignPosition)> {
+    let registration = registration(tx, key)?.ok_or(Rejection::Stale)?;
+    let campaign = registration.campaign;
+    let cursor = trigger::read_cursor(tx, key)?;
+    let position = CampaignPosition {
+        requested: campaign.requested_days(),
+        queued_through: campaign
+            .requested_prefix(&cursor)
+            .map_err(CommandError::Selection)?,
+        settled_through: registration.settled,
+        stage_capacity: campaign.stage_capacity(),
+        active_fetch_reservations: active_fetches(tx, key)?,
+        cancel_reason: registration.cancellation,
+    };
+    Ok((campaign, position))
 }
 
 fn registration(conn: &Connection, key: &str) -> Result<Option<Registration>> {

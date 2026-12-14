@@ -753,6 +753,19 @@ def main(argv=None):
                 operation.add_argument(operand, metavar=operand.upper(), nargs="?")
             else:
                 operation.add_argument(operand, metavar=operand.upper())
+    backfill = commands.add_parser(
+        "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
+    )
+    backfill_commands = backfill.add_subparsers(dest="operation", required=True)
+    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "cancel"):
+        operation = backfill_commands.add_parser(verb, allow_abbrev=False)
+        operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
+        if verb in ("stage", "apply", "hold", "recover"):
+            operation.add_argument("index", type=int)
+        elif verb == "inspect":
+            operation.add_argument("index", nargs="?", type=int)
+        elif verb == "cancel":
+            operation.add_argument("reason")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -1071,6 +1084,13 @@ def main(argv=None):
                 *(value for name in observation_operands[options.operation]
                   if (value := getattr(options, name)) is not None),
             ], None
+        elif options.command == "backfill":
+            args = ["__daily_backfill_operator", options.operation, options.profile]
+            if options.operation in ("stage", "apply", "hold", "recover", "inspect") and options.index is not None:
+                args.append(str(options.index))
+            elif options.operation == "cancel":
+                args.append(options.reason)
+            request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
             if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
