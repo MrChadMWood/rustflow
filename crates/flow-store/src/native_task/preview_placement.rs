@@ -98,7 +98,7 @@ impl SqliteTaskStore {
         Ok(cut)
     }
 
-    /// Install a fresh placed built-in object plan, or replace it only if the
+    /// Install a fresh placed ordinary object plan, or replace it only if the
     /// exact task cut checked by the caller's byte preflight is still current.
     pub fn configure_local_object_placement(
         &mut self,
@@ -303,7 +303,6 @@ fn object_pins<'a>(
     objects: &ObjectPlan,
     inputs: Option<&'a OrdinaryInputBindings>,
 ) -> Result<ObjectPins<'a>> {
-    require(objects.uses_builtin_codecs())?;
     let (digest, bytes) = ordinary_object::validate_request(deployment, tasks, objects)?;
     Ok(ObjectPins {
         digest,

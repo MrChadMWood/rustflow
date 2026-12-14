@@ -1,10 +1,12 @@
 """Static Python and YAML authoring and commands for the Linux local preview."""
 
 import ast
+from base64 import urlsafe_b64encode
 from bisect import bisect_right
 from collections import Counter
 from hashlib import sha256
 from importlib import metadata
+from importlib.machinery import PathFinder, SourceFileLoader
 from inspect import CO_GENERATOR
 import io
 from itertools import islice
@@ -96,8 +98,10 @@ _OBJECT_SCOPE_ERROR = "output_codec requires a supported ordinary object run/res
 _BUILTIN_OBJECT_CODECS = ("json", "pickle")
 _PLACED_OBJECT_SCOPE_ERROR = (
     "SQLite placement with --artifact-root requires ordinary run/resume with built-in JSON v1 "
-    "or trusted pickle v1, without --max-attempts"
+    "or a trusted pickle or packaged custom codec, without --max-attempts"
 )
+_PLACED_CODEC_ORIGIN_ERROR = "placement requires the compatible installed custom codec package"
+_PLACED_CODEC_SOURCE_FILES = 4096
 _CONFIG_SCOPE_ERROR = "config requires unconfigured Python SQLite run or resume with artifact_root"
 _PG_OBJECT_SCOPE_ERROR = (
     "PostgreSQL output_codec requires built-in JSON v1 run/resume with --artifact-root, "
@@ -1680,6 +1684,103 @@ def _check_linked_object_tasks(tasks, *, json_only):
         raise ValueError(_LINKED_OBJECT_SCOPE_ERROR)
 
 
+def _placed_codec_modules(tasks):
+    return sorted({
+        codec["module"] for task in tasks
+        if (codec := task.get("output_codec", {})).get("id") == "custom"
+    })
+
+
+def _placed_codec_origins(modules):
+    """Resolve modules and pin their wheel-owned Python sources without imports."""
+    if not sys.flags.isolated:
+        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+    result = []
+    for module in modules:
+        sources = []
+        search = None
+        components = module.split(".")
+        for depth in range(1, len(components) + 1):
+            name = ".".join(components[:depth])
+            spec = PathFinder.find_spec(name, search)
+            if spec is None or not isinstance(spec.loader, SourceFileLoader):
+                raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            source = Path(spec.origin).resolve(strict=True)
+            if not source.is_file() or (depth < len(components) and not spec.submodule_search_locations):
+                raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+            sources.append(source)
+            search = spec.submodule_search_locations
+
+        top = sources[0]
+        root = top.parent.parent if top.name == "__init__.py" else top.parent
+        relative = [source.relative_to(root).as_posix() for source in sources]
+        required = set(relative)
+        owners = []
+        for dist in metadata.distributions(path=[str(root)]):
+            records = dist.files or ()
+            if required.issubset(record.as_posix() for record in records):
+                owners.append((dist, records))
+        if len(owners) != 1:
+            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        dist, records = owners[0]
+        result.append([module, _placed_codec_wheel_pin(root, dist, records)])
+    return result
+
+
+def _placed_codec_wheel_pin(root, dist, records):
+    wheel = (dist.read_text("WHEEL") or "").splitlines()
+    tags = [line for line in wheel if line.startswith("Tag: ")]
+    if (
+        "Root-Is-Purelib: true" not in wheel or not tags
+        or any(not tag.endswith("-none-any") for tag in tags)
+        or not dist.metadata["Name"] or not dist.version
+    ):
+        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+    sources = []
+    for record in records:
+        if (not record.parts or record.is_absolute() or ".." in record.parts or "__pycache__" in record.parts
+                or record.parts[0].endswith(".dist-info")):
+            continue
+        if record.suffix in (".pyc", ".pyo", ".pth", ".so", ".pyd"):
+            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        if record.suffix == ".py":
+            sources.append(record)
+    if not 1 <= len(sources) <= _PLACED_CODEC_SOURCE_FILES or len(sources) != len(set(sources)):
+        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+    pin = sha256(b"rustflow/placed-codec-origin/v1\0" + _encode([dist.metadata["Name"], dist.version]))
+    remaining = _OBJECT_BYTES
+    for record in sorted(sources):
+        source = root / record
+        recorded = record.hash
+        if (source.resolve(strict=True) != source or not source.is_file()
+                or recorded is None or recorded.mode != "sha256"):
+            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        digest = sha256()
+        with source.open("rb") as stream:
+            while data := stream.read(min(remaining + 1, 128 * 1024)):
+                remaining -= len(data)
+                if remaining < 0:
+                    raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+                digest.update(data)
+        if recorded.value != urlsafe_b64encode(digest.digest()).rstrip(b"=").decode("ascii"):
+            raise ValueError(_PLACED_CODEC_ORIGIN_ERROR)
+        pin.update(b"\0" + _encode([record.as_posix(), digest.hexdigest()]))
+    return f"sha256:{pin.hexdigest()}"
+
+
+def _probe_placed_codec_origins(modules):
+    try:
+        result = subprocess.run(
+            [_python_args()[1], "-I", "-c",
+             "import json, sys; from flow_sdk.local import _placed_codec_origins; "
+             "print(json.dumps(_placed_codec_origins(sys.argv[1:])))", *modules],
+            stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=5,
+        )
+        return _decode(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError(_PLACED_CODEC_ORIGIN_ERROR) from None
+
+
 def _execution_request(
     command,
     source,
@@ -1767,7 +1868,7 @@ def _execution_request(
     if yaml is not None and objects != (artifact_root is not None):
         raise ValueError("YAML requires --artifact-root exactly when output_codec is declared")
     placed_objects = placement is not None and artifact_root is not None
-    placed_codecs = ("json",) if postgres else _BUILTIN_OBJECT_CODECS
+    placed_codecs = ("json",) if postgres else (*_BUILTIN_OBJECT_CODECS, "custom")
     if placed_objects and (
         not objects or any(
             entry.get("output_codec", {}).get("id", "json") not in placed_codecs
@@ -1811,6 +1912,8 @@ def _execution_request(
     _reject_subsettable(plan["tasks"])
     if placement is not None:
         plan["placement"] = placement
+        if placed_objects and not postgres and (modules := _placed_codec_modules(plan["tasks"])):
+            plan["codec_origins"] = _probe_placed_codec_origins(modules)
     if artifact_args:
         plan["artifacts"] = True
     if repair_source is not None:
@@ -2584,8 +2687,6 @@ def _report(
                 if info.keys() != {"status", "worker", "object"}:
                     raise ValueError
                 codec = _check_object_reference(obj, json_only=json_objects_only)
-                if "placement_revision" in fields and codec["id"] not in _BUILTIN_OBJECT_CODECS:
-                    raise ValueError
                 if linked_codecs and (
                     codec != linked_codecs.get(name)
                     or obj["artifact"]["workspace_id"] != report["rerun"]["parent"]["namespace"]
@@ -2669,8 +2770,8 @@ def run(
     Pass placement as a dict to choose eligible local workers by task group
     and capability. Omit expected_revision and leave workers at its default;
     placement can use artifact_root for ordinary built-in JSON v1 on SQLite
-    or local Unix-socket PostgreSQL, or trusted pickle v1 on SQLite, without
-    max_attempts. Both local placement routes also accept a stock named JSON
+    or local Unix-socket PostgreSQL, or trusted pickle v1 or a trusted packaged
+    custom codec on SQLite, without max_attempts. Both local placement routes also accept a stock named JSON
     producer with one or two scalar consumers selecting distinct slots.
     Configured single-output objects
     permits classified retries: SQLite supports bounded fixed or exponential
@@ -3788,6 +3889,8 @@ def resume(
     under its new claim and records ``input_read`` failure before its body
     if those bytes are missing or corrupt.
     Trusted pickle replacement requires compatible Python and installed packages.
+    Placed custom codec replacement also verifies the original installed codec
+    origin before admitting work.
     Unconfigured SQLite object plans and local PostgreSQL JSON object or
     stock named JSON plans with one worker may use ``max_attempts=1`` to
     bound this resume command.

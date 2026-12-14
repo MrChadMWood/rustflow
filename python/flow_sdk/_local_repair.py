@@ -18,6 +18,8 @@ from .local import (
     _has_objects,
     _identifier,
     _mixed_producer,
+    _placed_codec_modules,
+    _placed_codec_origins,
     _plan,
     _reject_all_done,
     _reject_deadlines,
@@ -126,6 +128,7 @@ def _verify(raw):
         static_fields | {"requested_assets"},
         static_fields | {"completed_empty"},
         static_fields | {"empty_asset"},
+        static_fields | {"codec_origins"},
     ):
         parameter = next(iter(message.keys() - static_fields), None)
         subset_parameter = parameter if parameter in ("requested_asset", "requested_assets") else None
@@ -139,7 +142,7 @@ def _verify(raw):
         )
         if semantic_yield:
             _semantic_yield_producer(_task_entries(tasks))
-        if parameter is not None:
+        if parameter not in (None, "codec_origins"):
             _reject_objects(tasks.values())
             _reject_deadlines(tasks.values())
             _reject_all_done(tasks.values())
@@ -157,6 +160,10 @@ def _verify(raw):
         else:
             _reject_subsettable(tasks.values())
         _check_declarations(message["tasks"], tasks)
+        if parameter == "codec_origins":
+            modules = _placed_codec_modules(_task_entries(tasks))
+            if not modules or _placed_codec_origins(modules) != message[parameter]:
+                raise ValueError("exact installed custom codec origins required")
         return
     if message.keys() != {
         "version",

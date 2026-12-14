@@ -216,7 +216,7 @@ See also the equivalent
 ### Pass a trusted ordinary managed result
 
 For trusted object handoff on **SQLite**, replace the JSON declaration with
-`output_codec: pickle` (Python protocol 5). Unconfigured SQLite also accepts
+`output_codec: pickle` (Python protocol 5). SQLite also accepts
 a descriptor for a custom codec:
 
 ```yaml

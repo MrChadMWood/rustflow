@@ -165,9 +165,9 @@ back to pickle. Set `max_bytes` in the descriptor to change the 16 MiB default
 (up to 64 MiB per object, with up to 128 MiB of distinct inputs per attempt).
 The same descriptors are available in
 [ordinary YAML](ordinary-yaml.md#pass-an-ordinary-json-result-by-name); keep
-both original authoring files for exact resume. Pickle uses local SQLite with
-or without placement; custom codecs require unconfigured SQLite. Use the same
-private artifact root for run and resume.
+both original authoring files for exact resume. Pickle and packaged custom
+codecs use local SQLite with or without placement. Use the same private
+artifact root for run and resume.
 
 On this SQLite route, add [an explicit retry policy](ordinary-retry.md) to
 repeat a task body that raises `RetryTask`. Exact resume preserves the retry
@@ -306,21 +306,33 @@ fixed-delay retry. Unconfigured PostgreSQL JSON still does not accept retries.
 Configured JSON supports required-success graphs, including
 [ordinary YAML declarations](ordinary-yaml.md#replace-the-cohort-of-a-placed-json-dag).
 On local SQLite, the same placement and replacement commands support explicit
-`output_codec="pickle"` for trusted protocol-5 handoff. To let a producer
+`output_codec="pickle"` for trusted protocol-5 handoff and custom codecs from
+trusted installed wheels. To let a producer
 settle while its consumer is offline, use [`retain_offline`](ordinary-placement.md#retain-work-for-offline-profiles)
 on the fresh run. Replacement must use the original files, compatible online
 profiles, and the same private artifact root. Use a compatible Python and the
 same compatible installed classes and packages on both commands. Every worker
 in a command uses its invoking Python environment; placement does not certify
-packages or make a pickle safe to decode. A missing class or failing decoder
-records a `decode` failure before the consumer body runs. PostgreSQL placement
-and artifact restoration remain JSON-only.
-Settled configured SQLite objects, including pickle, support
+packages or make a pickle safe to decode. For a placed custom codec,
+the selected isolated Python must resolve the module to one installed
+pure-Python wheel. The exact run pins that wheel's package-owned Python
+sources, including imported siblings (up to 4,096 source files and 64 MiB
+of source per wheel). Missing or changed origins are refused before placement
+publication or task admission, even when the module name, codec version, and
+codec file itself agree. The check uses no package imports and does not pin
+host paths, separate dependencies, or non-code package data. A missing class
+or a decoder that fails during execution
+records a `decode` failure before the consumer body runs. The accepted
+producer receipt and bytes remain authoritative.
+Settled configured SQLite built-in objects, including pickle, support
 [passive database copy and validation](ordinary-recovery.md#passive-copy-of-configured-sqlite-objects).
 
 Configured managed object runs do not include `--max-attempts`, legacy byte
-artifacts, custom codecs, prospective object `explain`, linked execution, or shared storage.
-PostgreSQL placed JSON byte restoration does not restore the database.
+artifacts, prospective object `explain`, linked execution, or shared storage.
+Configured custom codecs do not support passive database copy or artifact
+restoration. Stopped inspection reads only the stored descriptor and receipt
+metadata, without the package or CAS. PostgreSQL placed JSON byte
+restoration does not restore the database.
 
 ### Pass one slot from two named outputs on SQLite
 
