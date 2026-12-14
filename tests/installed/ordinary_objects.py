@@ -1100,7 +1100,8 @@ raise SystemExit(result.returncode)
         other = root / "other-codec"
         other.mkdir()
         wrong_wheel = fixture_wheel(other, model_source=MODEL.replace("self.x = x", "self.x = x + 1"))
-        original_wheel = root / wrong_wheel.name
+        # The initial installer discards its fixture wheel after installation.
+        original_wheel = fixture_wheel(root)
         install = [python, *PIP, "install", "--no-index", "--force-reinstall"]
         command("install the same codec with a different imported sibling",
                 [*install, wrong_wheel], exact.cwd, env)
