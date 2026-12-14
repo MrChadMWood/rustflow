@@ -6,7 +6,8 @@ pub use flow_model::native_trigger::{
 };
 
 use super::{
-    Error, MAX_DISCOVERY_PAGE, PostgresTasks, Rejection, Transaction, valid_key, validate,
+    Error, MAX_DISCOVERY_PAGE, PostgresTasks, Rejection, Transaction, TransactionSql, valid_key,
+    validate,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +176,7 @@ impl PostgresTasks {
 }
 
 pub(super) fn read_evaluation(
-    tx: &mut Transaction<'_>,
+    tx: &mut impl TransactionSql,
     trigger: &str,
     id: &str,
 ) -> Result<Option<TriggerEvaluation>, Error> {

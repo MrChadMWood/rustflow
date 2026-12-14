@@ -1,11 +1,12 @@
 //! Catalog-authorized submission for one exact, immutable task cut per intent.
 
 use super::*;
+use checkpoint::owned_capture;
 use flow_core::schedule::{
     DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,
     PendingSchedulePage, ScheduleAdmission, admission_evidence, reserves_schedule_delivery,
 };
-use flow_model::native_task::trigger_run_id;
+use flow_model::native_task::{Checkpoint, EmptyCapture, trigger_run_id};
 use flow_store::schedule_wake::{DailyWakeStore, PreparedWake};
 use trigger_delivery::{insert_run, lock_request, mark_delivered, run_id};
 
@@ -106,7 +107,27 @@ impl PostgresTasks {
         request_key: &str,
         charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission, Error> {
-        self.admit_occurrence(schedule, evaluation_id, request_key, None, charge)
+        self.admit_occurrence(schedule, evaluation_id, request_key, None, None, charge)
+    }
+
+    /// Admit one retained owner-approved stock window as the canonical trigger root.
+    pub fn admit_scheduled_local_orders(
+        &self,
+        schedule: &DailyCivilSchedule<'_>,
+        evaluation_id: &str,
+        request_key: &str,
+        predecessor: &Checkpoint,
+        capture: &EmptyCapture,
+        charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
+    ) -> Result<ScheduleAdmission, Error> {
+        self.admit_occurrence(
+            schedule,
+            evaluation_id,
+            request_key,
+            None,
+            Some((predecessor, capture)),
+            charge,
+        )
     }
 
     fn admit_occurrence(
@@ -115,6 +136,7 @@ impl PostgresTasks {
         evaluation_id: &str,
         request_key: &str,
         expected: Option<&TriggerRequest>,
+        capture: Option<(&Checkpoint, &EmptyCapture)>,
         charge: &mut impl FnMut(usize) -> Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission, Error> {
         validate(valid_key(evaluation_id) && valid_key(request_key))?;
@@ -133,6 +155,10 @@ impl PostgresTasks {
             }
             let id = trigger_run_id(&self.deployment.namespace, trigger, request_key).ok_or(Rejection::Invalid)?;
             let task = CatalogInvocation::from_cut(schedule.target(), &id, schedule.target_digest())?;
+            validate(owned_capture::is_scheduled(&task.invocation.id) == capture.is_some())?;
+            if let Some((predecessor, capture)) = capture {
+                owned_capture::check_schedule(&self.deployment.namespace, schedule, predecessor, capture)?;
+            }
             let last = tx.query_opt("SELECT ordinal, request_key, evaluation_id, evidence FROM flow_native_v1.daily_schedule_admission
                 WHERE trigger_key = $1 ORDER BY ordinal DESC LIMIT 1", &[&trigger])?
                 .as_ref().map(RetainedAdmission::from_row).transpose()?;
@@ -144,7 +170,13 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             if let Some(stored_id) = run_id(tx, trigger, request_key)? {
-                if stored_id != id || pending || !task.is_persisted(tx)? {
+                let persisted = if let Some((predecessor, capture)) = capture {
+                    owned_capture::check_scheduled_replay(tx, &self.deployment.namespace, &task.invocation, predecessor, capture)?;
+                    true
+                } else {
+                    task.is_persisted(tx)?
+                };
+                if stored_id != id || pending || !persisted {
                     return Err(Error::Invariant);
                 }
                 read_admission(tx, trigger, request_key)?.ok_or(Error::Invariant)?
@@ -155,6 +187,7 @@ impl PostgresTasks {
                 return Err(Error::Invariant);
             }
             if let Some(retained) = &last {
+                validate(capture.is_none())?;
                 let latest = &retained.key;
                 let prior_id = trigger_run_id(&self.deployment.namespace, trigger, latest).ok_or(Error::Invariant)?;
                 let prior = CatalogInvocation::from_cut(schedule.target(), &prior_id, schedule.target_digest())?;
@@ -168,7 +201,11 @@ impl PostgresTasks {
                 }
             }
             insert_run(tx, &id, trigger, request_key)?;
-            task.insert(tx)?;
+            if let Some((predecessor, capture)) = capture {
+                owned_capture::insert_scheduled(tx, &self.deployment.namespace, &task.invocation, predecessor, capture)?;
+            } else {
+                task.insert(tx)?;
+            }
             let ordinal = last.map_or(0, |row| row.ordinal).checked_add(1).ok_or(Error::Invariant)?;
             let evidence = admission_evidence(&self.deployment.namespace, schedule.pin(), schedule.target_digest(), ordinal, &evaluation, request_key).ok_or(Error::Invariant)?;
             tx.execute("INSERT INTO flow_native_v1.daily_schedule_admission (trigger_key, ordinal, request_key, evaluation_id, evidence) VALUES ($1, $2, $3, $4, $5)",
@@ -314,6 +351,7 @@ impl DailyWakeStore for PostgresTasks {
             &occurrence.evaluation_id,
             &occurrence.request.key,
             Some(&occurrence.request),
+            None,
             charge,
         )
     }
@@ -596,7 +634,51 @@ fn require_schedule_cut(
     if &cut != schedule.target() || materialization::is_late_pin(&cut.output_contract) {
         return Err(Rejection::Conflict.into());
     }
+    owned_capture::check_schedule_kind(schedule)?;
     Ok(())
+}
+
+/// Reopen the occurrence that owns this exact canonical root. The caller
+/// separately checks the stock invocation and coverage pins.
+pub(super) fn verify_stock_schedule_root(
+    tx: &mut impl TransactionSql,
+    namespace: &str,
+    trigger: &str,
+    invocation: &Invocation,
+) -> Result<(), Error> {
+    let row = tx
+        .query_opt(
+            "SELECT r.request_key, s.schedule_pin, s.target_digest, s.latest_request,
+                a.ordinal, a.evaluation_id, a.evidence, i.pending
+         FROM flow_native_v1.trigger_logical_run r
+         JOIN flow_native_v1.daily_schedule_registration s USING (trigger_key)
+         JOIN flow_native_v1.daily_schedule_admission a USING (trigger_key, request_key)
+         JOIN flow_native_v1.trigger_request_intent i USING (trigger_key, request_key)
+         WHERE r.run_id = $1 AND r.trigger_key = $2",
+            &[&invocation.id.run, &trigger],
+        )?
+        .ok_or(Rejection::Conflict)?;
+    let key: &str = row.try_get(0)?;
+    let pin: &[u8] = row.try_get(1)?;
+    let digest: &str = row.try_get(2)?;
+    let ordinal: i64 = row.try_get(4)?;
+    let evaluation_id: &str = row.try_get(5)?;
+    let evaluation =
+        trigger::read_evaluation(tx, trigger, evaluation_id)?.ok_or(Error::Invariant)?;
+    let target = read_cut(tx, digest)?.ok_or(Error::Invariant)?;
+    validate(
+        ordinal == 1
+            && row.try_get::<_, Option<&str>>(3)? == Some(key)
+            && !row.try_get::<_, bool>(7)?
+            && trigger_run_id(namespace, trigger, key).as_deref() == Some(&invocation.id.run)
+            && target.invocation(&invocation.id.run).as_ref() == Some(invocation)
+            && flow_core::schedule::verify_single_day_request(pin, digest, &evaluation, key)
+                .is_some()
+            && admission_evidence(namespace, pin, digest, ordinal, &evaluation, key)
+                .as_ref()
+                .map(|v| v.as_slice())
+                == Some(row.try_get::<_, &[u8]>(6)?),
+    )
 }
 
 pub(super) fn require_registration(
@@ -632,7 +714,7 @@ fn settled(tx: &mut Transaction<'_>, id: &InvocationId) -> Result<bool, Error> {
     }
 }
 
-fn read_cut(tx: &mut Transaction<'_>, digest: &str) -> Result<Option<CatalogTaskCut>, Error> {
+fn read_cut(tx: &mut impl TransactionSql, digest: &str) -> Result<Option<CatalogTaskCut>, Error> {
     tx.query_opt(
         "SELECT task, definition, inputs, output_contract FROM flow_native_v1.catalog_task_cut
          WHERE digest = $1",
@@ -687,6 +769,7 @@ impl CatalogInvocation {
 
     fn insert(&self, tx: &mut Transaction<'_>) -> Result<(), Error> {
         let invocation = &self.invocation;
+        validate(!owned_capture::is_scheduled(&invocation.id))?;
         let [run, rev, key] = params(&invocation.id);
         if tx.execute(
             "INSERT INTO flow_native_v1.invocation

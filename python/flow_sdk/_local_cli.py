@@ -257,6 +257,9 @@ def main(argv=None):
         ("poll", "observe and accept an exact sealed orders snapshot window"),
         ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
         ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
+        ("scheduled-register", "register one owner-issued PostgreSQL stock window"),
+        ("scheduled-wake", "accept one explicit PostgreSQL wake for the registered window"),
+        ("scheduled-poll", "hand off an exact retained occurrence to stock capture"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
@@ -281,11 +284,15 @@ def main(argv=None):
             operation.add_argument("--db", required=True, help="fresh ordinary SQLite target")
             operation.add_argument("--artifact-root", required=True, help="private target artifact directory")
             operation.add_argument("--max-attempts", type=int, choices=(1,))
-        elif verb in ("ordinary-poll", "ordinary-receipt"):
+        elif verb in ("ordinary-poll", "ordinary-receipt") or verb.startswith("scheduled-"):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
-            if verb == "ordinary-poll":
+            if verb in ("ordinary-poll", "scheduled-poll"):
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
+            if verb == "scheduled-wake":
+                operation.add_argument("--observed-utc", type=int, required=True, help="explicit wake time as Unix seconds")
+            if verb == "scheduled-poll":
+                operation.add_argument("--evaluation", required=True, help="exact retained wake evaluation")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
             destination_mode = operation.add_mutually_exclusive_group()
@@ -1338,7 +1345,7 @@ def main(argv=None):
             ], None
         elif options.command == "capture":
             operation = options.operation
-            if getattr(options, "postgres", False) or operation.startswith("ordered-"):
+            if getattr(options, "postgres", False) or operation.startswith(("ordered-", "scheduled-")):
                 operation = f"pg-{operation}"
             args = ["capture", operation, os.path.abspath(options.directory)]
             frame = None
@@ -1355,9 +1362,13 @@ def main(argv=None):
                     os.path.abspath(options.db), os.path.abspath(options.artifact_root),
                     os.path.abspath(sys.executable), "1" if options.max_attempts else "0",
                 ))
-            elif options.operation in ("ordinary-poll", "ordinary-receipt"):
+            elif options.operation in ("ordinary-poll", "ordinary-receipt") or options.operation.startswith("scheduled-"):
                 args.append(os.path.abspath(options.plan))
-                if options.operation == "ordinary-poll":
+                if options.operation == "scheduled-wake":
+                    args.append(str(options.observed_utc))
+                if options.operation == "scheduled-poll":
+                    args.append(options.evaluation)
+                if options.operation in ("ordinary-poll", "scheduled-poll"):
                     args.append(os.path.abspath(options.snapshot))
                     if options.declaration is not None:
                         from .capture import _read_declaration

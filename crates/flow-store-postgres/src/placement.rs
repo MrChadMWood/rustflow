@@ -281,6 +281,9 @@ impl PostgresTasks {
         }
         let preview = matches!(&pin, Some(CompletionPin::PreviewRetry(_)));
         self.command(|tx| {
+            if let Some(revision) = invocation.id.stock_ordinary_orders_predecessor() {
+                checkpoint::owned_capture::guard_manual_submission(tx, &self.deployment, revision)?;
+            }
             if preview {
                 local_preview::require_preview(tx, &self.deployment)?;
                 if lock_head(tx, false)?.is_some() {

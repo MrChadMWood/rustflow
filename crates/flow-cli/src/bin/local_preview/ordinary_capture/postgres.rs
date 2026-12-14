@@ -12,6 +12,8 @@ use std::{
 
 #[path = "ordered.rs"]
 mod ordered;
+#[path = "schedule.rs"]
+mod schedule;
 
 pub(in crate::runner) fn execute(
     operation: &str,
@@ -32,6 +34,9 @@ pub(in crate::runner) fn execute(
     if operation.starts_with("ordered-") {
         return ordered::execute(operation, root, args, &endpoint, uid);
     }
+    if operation.starts_with("scheduled-") {
+        return schedule::execute(operation, root, args, input, &endpoint, uid);
+    }
     let (plan_path, snapshot, declaration) = match (operation, args) {
         ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None),
         ("ordinary-poll", [plan, snapshot, mode @ ..]) => (
@@ -42,6 +47,9 @@ pub(in crate::runner) fn execute(
         _ => return Err(Error::Usage),
     };
     let issued = load(plan_path, uid)?;
+    if snapshot.is_some() && issued.plan.scheduled_day.is_some() {
+        return Err(Error::CaptureConfig);
+    }
     let deployment = issued.plan.deployment.clone();
     issued.check_declaration(declaration.as_deref())?;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
@@ -74,6 +82,9 @@ fn load(path: &Path, uid: u32) -> Result<Issued> {
     let mut issued = Issued::from_plan(plan, &deployment)?;
     issued.invocation.inputs =
         PostgresTasks::owned_orders_inputs(&issued.predecessor, &issued.capture)?;
+    if let Some(day) = issued.plan.scheduled_day {
+        schedule::bind(&mut issued, day)?;
+    }
     Ok(issued)
 }
 
@@ -127,6 +138,16 @@ fn poll(
             issued.predecessor.revision,
         )?,
     }
+    execute_claim(writer, issued, snapshot, root, uid)
+}
+
+fn execute_claim(
+    mut writer: PostgresTasks,
+    issued: &Issued,
+    snapshot: &Path,
+    root: &Path,
+    uid: u32,
+) -> Result<u8> {
     let worker = writer.register_worker("ordinary-orders-reader")?;
     let admitted = writer
         .claim(&issued.invocation.id, &worker, 60_000)?

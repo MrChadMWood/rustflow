@@ -698,6 +698,41 @@ preview does not provision separate OS identities. The fixed SQLite inbox
 effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python
 adapters, shared object versions, and independent-host operation.
 
+#### Hand off one scheduled stock window to the same merge
+
+On a dedicated PostgreSQL capture workspace, add `scheduled_day` to the
+private stock poll plan. It is the inclusive UTC date as days since
+1970-01-01. Each registration covers one window and one date, with a tick at
+00:00 UTC and a 24-hour lateness bound. Use a separate plan for each exact
+source predecessor.
+
+```sh
+flow capture scheduled-register capture --plan window.json
+flow capture scheduled-wake capture --plan window.json --observed-utc "$unix_seconds"
+flow capture scheduled-poll capture --plan window.json --evaluation "$evaluation" \
+  --snapshot sealed-orders.json
+flow capture ordinary-receipt capture --postgres --plan window.json
+```
+
+Pass the wake's `evaluation` to the handoff. Registration binds the plan;
+the wake retains the evaluation and request without reading the source;
+the handoff admits the canonical trigger root with the original coverage
+and predecessor pins. Repeating the exact wake reports `evaluation-replay`.
+Repeating a handoff may claim the retained root if it has never activated.
+Once activated, a replay cannot start a second capture. A settled handoff
+returns the original receipt without opening the snapshot. If using a
+version-2 plan, supply the pinned `--declaration` before claim.
+
+Manual and scheduled submission compete for one durable owner at each
+stock source position. A crossed plan or a second owner is refused. An
+accepted empty window advances only source progress and creates no landing.
+Use the same plan for an accepted nonempty window with `ordered-init` and
+the existing ordered merge commands; the verified landing comes from the
+original schedule-owned capture receipt. A held merge still delays its
+successor until destination confirmation. This is an explicit local
+operator handoff; scheduled capture restore and autonomous wake delivery
+are outside this route.
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)
