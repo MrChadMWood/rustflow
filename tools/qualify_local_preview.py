@@ -1056,6 +1056,16 @@ class Gate:
                          independent / "catalog"),
                         log,
                     )
+                    ordinary_capture = lane / "ordinary-capture-consumers"
+                    self.command(
+                        (*ordered, "--ordinary-capture-consumers-static", flow, ordinary_capture),
+                        log,
+                    )
+                    self.command(
+                        (browser, "-B", catalog / "independent_delivery_browser_test.py",
+                         ordinary_capture / "catalog"),
+                        log,
+                    )
                     restored = lane / "independent-destinations-restored"
                     self.command((*ordered, "--two-ordered-held-passive-static", flow, restored), log)
                     self.command(
