@@ -245,11 +245,13 @@ def check(journey, postgres):
         stdout, stderr = old.communicate(timeout=10)
         require(not any(token.encode() in stdout or token.encode() in stderr for token in journey.sentinels),
                 "original worker leaked a sentinel")
-        # SQLite refreshes authority before publishing a staged object;
-        # configured PostgreSQL sends completion on the original fence.
-        diagnostic = (b"completion refused by the native fence" if postgres else
-                      b"local worker authority could not be confirmed")
-        require(not stdout and old.returncode == 2 and diagnostic in stderr,
+        # PostgreSQL can observe cancellation during renewal or final
+        # acceptance; neither path may publish on the original fence.
+        diagnostics = (
+            (b"local worker renewal refused by the native fence", b"completion refused by the native fence")
+            if postgres else (b"local worker authority could not be confirmed",)
+        )
+        require(not stdout and old.returncode == 2 and any(message in stderr for message in diagnostics),
                 f"expected late publication to stop: {old.returncode}, {stderr!r}")
 
     final = cut()
