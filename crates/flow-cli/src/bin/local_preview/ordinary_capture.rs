@@ -204,6 +204,9 @@ pub(super) fn poll(
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let prepare = || {
+        if writer.checkpoint(&issued.capture.source)? != issued.predecessor {
+            return Err(Error::CompletionStale);
+        }
         let Some(rows) = issued.observe(snapshot, uid)? else {
             return Ok(None);
         };

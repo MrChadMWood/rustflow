@@ -57,6 +57,7 @@ impl SqliteTaskStore {
 
     /// Resolve an exact issued poll at its original acceptance cut, without
     /// consulting the source or CAS. A missing receipt does not settle the task.
+    #[cfg(target_os = "linux")]
     pub fn read_ordinary_orders_capture(
         &self,
         invocation: &Invocation,
@@ -88,21 +89,28 @@ impl SqliteTaskStore {
                 && stored.epoch == completion.fence.epoch
                 && lookup_capture(&tx, commit)?.as_ref() == Some(capture),
         )?;
-        let bundle = self.read_bundle(&tx, commit)?;
-        let expected = match &bundle {
-            Some(bundle) if read_contract(&tx, &invocation.id)? == capture.contract_digest() => {
-                capture.batch_outcome_digest(&bundle.outcome_digest())
-            }
-            None if capture.contract_digest().as_deref() == Some(&invocation.output_contract) => {
-                capture.outcome_digest()
-            }
-            _ => return Err(CommandError::Format),
+        let revision = capture.revision().ok_or(Rejection::Invalid)?;
+        let records = if capture.contract_digest().as_deref() == Some(&invocation.output_contract) {
+            let empty = super::capture_order::completed_empty(
+                &tx,
+                &self.deployment.namespace,
+                &capture.source,
+                flow_core::capture_order::InitialBoundary { revision, commit },
+                &capture.window,
+            )?;
+            require(empty.as_ref() == Some(&receipt))?;
+            Vec::new()
+        } else {
+            let (batch, retained) = Self::select_capture_landing_at(
+                &tx,
+                &self.deployment,
+                &capture.source,
+                revision,
+                commit,
+            )?;
+            require(batch.capture == *capture && retained == receipt)?;
+            batch.materializations
         };
-        require(expected.as_ref() == Some(&completion.outcome))?;
-        let records = bundle
-            .as_ref()
-            .map(|bundle| NativeMaterialization::from_accepted_bundle(commit, bundle))
-            .unwrap_or_default();
         tx.commit()?;
         Ok(Some((receipt, records)))
     }
