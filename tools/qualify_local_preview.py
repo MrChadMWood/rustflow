@@ -1163,6 +1163,10 @@ class Gate:
                             log,
                         )
                         self.command(
+                            (browser, "-B", catalog / "postgres_ordered_browser_test.py", wheel),
+                            log,
+                        )
+                        self.command(
                             (browser, "-B", catalog / "ordinary_capture_ancestry_browser_test.py", wheel),
                             log,
                         )

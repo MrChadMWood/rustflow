@@ -4,10 +4,13 @@ use flow_core::capture_order::{
     AcceptancePolicy, AuthorizedOrder, Decision, InitialBoundary, Requirement, UnsatisfiedAction,
 };
 use flow_model::{
-    native_consumption::{ConsumptionScope, ProtectedConsumptionIntent, protected_admission},
+    native_consumption::{
+        ConsumptionConfirmation, ConsumptionScope, ProtectedConsumptionIntent, protected_admission,
+    },
     native_hold::HoldDetails,
     native_selection::{CaptureSelection, ExactCaptureRequest},
-    protected_admission::{ProtectedAdmission, WriteSet},
+    native_task::AcceptedCaptureBatch,
+    protected_admission::{ProtectedAdmission, StableKey, WriteScope, WriteSet},
 };
 use flow_store::native_task::capture_order::{CaptureOrderSuffix, MAX_ORIGIN_CUT};
 use serde::{Deserialize, Serialize};
@@ -145,6 +148,11 @@ pub struct OrderedConsumptionPins<'a> {
 /// Native status only. A hold says nothing about destination finality.
 pub enum OrderedConsumptionStatus {
     Accepted(Receipt),
+    Held { hold: HoldDetails, fence: Fence },
+}
+
+pub(super) enum OrderedStatusEvidence {
+    Accepted(Receipt, ConsumptionConfirmation),
     Held { hold: HoldDetails, fence: Fence },
 }
 
@@ -438,26 +446,49 @@ impl PostgresTasks {
         inspect_deployment(&mut tx, pins.deployment)?;
         verify_attach_format(&mut tx)?;
         require_active_snapshot(&mut tx)?;
-        let Some(intent) = Self::match_ordered_declaration(&mut tx, pins)? else {
+        let (_, _, status) = Self::resolve_ordered_status_at(&mut tx, pins)?;
+        tx.commit()?;
+        Ok(status.map(|status| match status {
+            OrderedStatusEvidence::Accepted(receipt, _) => {
+                OrderedConsumptionStatus::Accepted(receipt)
+            }
+            OrderedStatusEvidence::Held { hold, fence } => {
+                OrderedConsumptionStatus::Held { hold, fence }
+            }
+        }))
+    }
+
+    fn resolve_ordered_status_at(
+        tx: &mut Transaction<'_>,
+        pins: &OrderedConsumptionPins<'_>,
+    ) -> Result<
+        (
+            ProtectedConsumptionIntent,
+            AcceptedCaptureBatch,
+            Option<OrderedStatusEvidence>,
+        ),
+        Error,
+    > {
+        let Some((intent, capture)) = Self::match_ordered_declaration(tx, pins)? else {
             return Err(Rejection::Conflict.into());
         };
         let [input] = intent.inputs() else {
             return Err(Error::Invariant);
         };
         let namespace = &pins.deployment.namespace;
-        let commit = consumption::consumed_input(&mut tx, pins.scope, input)?;
-        let held = consumption::held_attempt(&mut tx, namespace, pins.id)?;
+        let commit = consumption::consumed_input(tx, pins.scope, input)?;
+        let held = consumption::held_attempt(tx, namespace, pins.id)?;
         let status = match (commit, held) {
             (Some(commit), None) => {
                 let (receipt, confirmation) =
-                    capture_order::confirmed_receipt(&mut tx, namespace, pins.scope, &commit)?;
+                    capture_order::confirmed_receipt(tx, namespace, pins.scope, &commit)?;
                 if &receipt.completion.fence.invocation != pins.id
                     || &receipt.completion.fence.deployment != pins.deployment
                     || !intent.matches_confirmation(&confirmation)
                 {
                     return Err(Rejection::Conflict.into());
                 }
-                Some(OrderedConsumptionStatus::Accepted(receipt))
+                Some(OrderedStatusEvidence::Accepted(receipt, confirmation))
             }
             (None, Some((held, fence))) => {
                 if &fence.deployment != pins.deployment
@@ -466,7 +497,7 @@ impl PostgresTasks {
                 {
                     return Err(Rejection::Conflict.into());
                 }
-                Some(OrderedConsumptionStatus::Held {
+                Some(OrderedStatusEvidence::Held {
                     hold: held.hold,
                     fence,
                 })
@@ -474,14 +505,84 @@ impl PostgresTasks {
             (None, None) => None,
             (Some(_), Some(_)) => return Err(Error::Invariant),
         };
-        tx.commit()?;
-        Ok(status)
+        Ok((intent, capture, status))
+    }
+
+    /// Recover the exact declaration operands from its native record before
+    /// running the same verification used by status. Catalog callers still
+    /// pin the expected deployment, scope, invocation, input and attempt.
+    #[cfg(target_os = "linux")]
+    pub(super) fn read_catalog_local_ordered_at(
+        tx: &mut Transaction<'_>,
+        deployment: &Deployment,
+        id: &InvocationId,
+        scope: &ConsumptionScope,
+        producer_commit: &str,
+        materialization: &str,
+    ) -> Result<
+        (
+            ExactCaptureRequest,
+            ProtectedConsumptionIntent,
+            AcceptedCaptureBatch,
+            OrderedStatusEvidence,
+        ),
+        Error,
+    > {
+        validate(
+            id.is_valid()
+                && valid_key(producer_commit)
+                && local_orders_kind(scope.target(), scope.consumer(), Some(&id.run))?.is_some(),
+        )?;
+        let stored = read_invocation(tx, id, false)?.ok_or(Rejection::Conflict)?;
+        let (stored_scope, raw) = read_recipe(tx, id)?.ok_or(Rejection::Conflict)?;
+        validate(stored_scope == scope.digest() && raw.len() <= ExactCaptureRequest::MAX_BYTES)?;
+        let (format, recipe): (String, Recipe) =
+            serde_json::from_str(&raw).map_err(|_| Error::Invariant)?;
+        validate(format == FORMAT)?;
+        let exact = ExactCaptureRequest::parse_retained(&recipe.exact).map_err(Error::Selection)?;
+        let request = exact.as_request();
+        validate(matches!(request.exact_inputs, Some([input]) if input == materialization))?;
+        let first = InitialBoundary {
+            revision: request.after.checked_add(1).ok_or(Error::Invariant)?,
+            commit: producer_commit,
+        };
+        let boundary =
+            recipe
+                .edge
+                .as_ref()
+                .map_or(OrderedCaptureBoundary::Initial, |(prior, first)| {
+                    OrderedCaptureBoundary::After(CaptureOrderSuffix {
+                        prior: prior.get(),
+                        first: first.get(),
+                    })
+                });
+        let writes = WriteSet::new(
+            StableKey::new(&deployment.namespace).map_err(Error::Selection)?,
+            &[WriteScope::Resource(
+                StableKey::new(scope.target()).map_err(Error::Selection)?,
+            )],
+        )
+        .map_err(Error::Selection)?;
+        let (intent, capture, status) = Self::resolve_ordered_status_at(
+            tx,
+            &OrderedConsumptionPins {
+                deployment,
+                id,
+                definition: &stored.invocation.definition,
+                scope,
+                exact: &exact,
+                boundary,
+                first,
+                writes: &writes,
+            },
+        )?;
+        Ok((exact, intent, capture, status.ok_or(Rejection::Conflict)?))
     }
 
     fn match_ordered_declaration(
         tx: &mut Transaction<'_>,
         pins: &OrderedConsumptionPins<'_>,
-    ) -> Result<Option<ProtectedConsumptionIntent>, Error> {
+    ) -> Result<Option<(ProtectedConsumptionIntent, AcceptedCaptureBatch)>, Error> {
         let OrderedConsumptionPins {
             deployment,
             id,
@@ -575,7 +676,7 @@ impl PostgresTasks {
             exact,
             &recipe,
         )?;
-        Ok(Some(expected_intent))
+        Ok(Some((expected_intent, selected.batch.clone())))
     }
 
     pub fn reserve_ordered_gated_consumption(

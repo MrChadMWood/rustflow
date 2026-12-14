@@ -21,7 +21,7 @@ use flow_store::{
         preview_materialization,
     },
 };
-use flow_store_postgres::PostgresTasks;
+use flow_store_postgres::{CatalogOrderedSelection, LOCAL_ORDERS_MERGE, PostgresTasks};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -142,6 +142,7 @@ struct Profile {
     supplied_inputs: Option<CatalogSuppliedInputSelection>,
     #[serde(default, deserialize_with = "select_ancestry")]
     ordinary_ancestry: Option<AncestrySelection>,
+    ordered_consumption: Option<CatalogOrderedSelection>,
     archive: Option<ArchiveSelection>,
 }
 
@@ -209,6 +210,13 @@ impl Profile {
                     || profile.supplied_inputs.is_some()
                     || profile.archive.is_some()
             })
+            || profile.ordered_consumption.is_some()
+                && (profile.run != LOCAL_ORDERS_MERGE
+                    || !profile.assets.is_empty()
+                    || !profile.invocations.is_empty()
+                    || profile.supplied_inputs.is_some()
+                    || profile.ordinary_ancestry.is_some()
+                    || profile.archive.is_some())
         {
             return Err(SELECTION);
         }
@@ -270,7 +278,12 @@ pub(crate) fn execute(args: &[OsString]) -> Result<serde_json::Value, Error> {
             &invocations,
         );
     }
-    let (read, details) = if let Some(selection) = profile.ordinary_ancestry {
+    let (read, details) = if let Some(selection) = profile.ordered_consumption {
+        let (read, proof) =
+            PostgresTasks::read_catalog_local_ordered(&mut client, &deployment, &selection)
+                .map_err(|_| SELECTION)?;
+        (read, Details::postgres_ordered(proof)?)
+    } else if let Some(selection) = profile.ordinary_ancestry {
         let (read, ancestry) = selection.read(&mut client, &deployment)?;
         (read, Details::postgres(&[], &[], None, Some(ancestry)))
     } else if let Some(selection) = &profile.supplied_inputs {

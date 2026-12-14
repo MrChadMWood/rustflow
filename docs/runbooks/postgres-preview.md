@@ -910,3 +910,36 @@ TLS, general continuation, or protected operations. For bounded scalar/control
 profiles see [local placement](ordinary-placement.md). This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems. It covers only a slice of R32-M2-02.
+
+## Publish exact local ordered merge evidence
+
+Use `flow catalog export-postgres PROFILE DIRECTORY` with the existing
+dedicated Unix-socket reader profile. Set `run` to
+`local-postgres-stock-orders-merge-v1`, keep `assets` empty, and add
+`ordered_consumption`. This selection cannot be combined with other catalog
+selectors. Use a SELECT-only reader on the native schema.
+
+`ordered_consumption` pins an `original` merge and an independent `audit`
+delivery (the audit uses `local-postgres-stock-orders-inbox-v1`) for the same
+supplied capture. Each point contains:
+
+- `scope`: the exact `namespace`, `consumer`, `target`, `target_incarnation`
+  and numeric `generation`.
+- `invocation`: the exact `run`, `revision` and `task` from the retained fence,
+  plus the fence's `attempt` as a separate point field.
+- `producer_commit` and `materialization`: the original capture receipt's
+  commit and exact supplied landing.
+- `expected`: `{"kind":"held","generation":…}` for the original scoped
+  hold, or `{"kind":"accepted","commit":"…"}` for an accepted receipt.
+
+Optionally pin `changed` in the same merge scope as `original` and
+`completed_empty` to an earlier completed-empty capture commit. The publisher
+matches the exact original declarations in one passive PostgreSQL snapshot.
+It refuses missing or crossed evidence before publication.
+
+The stopped run page distinguishes a confirmed zero-row no-op from a changed
+effect and a hold with unknown destination outcome. The confirmation does not
+create an output materialization. Completed-empty evidence explains why an
+empty poll adds no landing and consumes none of the previous backlog. Serve the
+sealed directory over static HTTP; browsing needs neither PostgreSQL nor any
+source, CAS or destination files.

@@ -545,6 +545,7 @@ pub(crate) struct Details {
     exact_check: Option<exact_check::Projection>,
     consumption: Option<Value>,
     ordered_pass: Option<Value>,
+    postgres_ordered: Option<Value>,
     #[cfg(target_os = "linux")]
     capture_window: Option<capture_window::Projection>,
     cross_run_delivery: Option<Value>,
@@ -559,6 +560,53 @@ pub(crate) struct Details {
 
 #[cfg(target_os = "linux")]
 impl Details {
+    pub(crate) fn postgres_ordered(
+        read: flow_store_postgres::CatalogOrderedRead,
+    ) -> Result<Self, Error> {
+        use flow_store::native_task::CatalogConsumptionEvidence;
+        use flow_store_postgres::CatalogOrderedPoint;
+
+        let point = |point: &CatalogOrderedPoint| -> Result<Value, Error> {
+            let input = exact_consumption::project(&point.input)?;
+            let request = point.input.requested.capture.as_request();
+            let effect = match &point.input.evidence {
+                CatalogConsumptionEvidence::Unknown => Value::Null,
+                CatalogConsumptionEvidence::Confirmed(proof) => json!({
+                    "receipt_digest": proof.confirmation.receipt_digest(),
+                    "changed_rows": proof.confirmation.changed_rows(),
+                    "output_materialization": null,
+                }),
+            };
+            Ok(json!({
+                "input": input,
+                "scope": {
+                    "consumer": request.consumer, "target": request.target,
+                    "target_incarnation": request.target_incarnation,
+                    "generation": request.generation.to_string(), "digest": input["scope_digest"],
+                },
+                "attempt": point.fence.attempt, "epoch": point.fence.epoch.to_string(),
+                "hold_generation": point.hold_generation.map(|generation| generation.to_string()),
+                "effect": effect,
+            }))
+        };
+        let completed_empty = read.completed_empty.map(|(commit, empty)| {
+            json!({
+                "commit": commit, "revision": empty.revision().map(|revision| revision.to_string()),
+                "window": empty.window, "schema": empty.schema,
+            })
+        });
+        Ok(Self {
+            postgres_ordered: Some(json!({
+                "format": "rustflow.catalog-postgres-ordered/1",
+                "original": point(&read.original)?,
+                "audit": point(&read.audit)?,
+                "changed": read.changed.as_ref().map(point).transpose()?,
+                "completed_empty": completed_empty,
+            })),
+            ..Self::default()
+        })
+    }
+
     #[allow(dead_code, reason = "installed flow-local entry point")]
     pub(crate) fn postgres(
         invocations: &[flow_model::native_task::InvocationId],
@@ -739,6 +787,12 @@ fn project_with_invocations(
     if let Some(evidence) = details.ordered_pass {
         run_detail["ordered_pass"] = evidence;
     }
+    let postgres_ordered = details.postgres_ordered.is_some();
+    if let Some(evidence) = details.postgres_ordered {
+        run_detail["status"] =
+            json!("Exact local ordered deliveries only; overall run state not evaluated");
+        run_detail["postgres_ordered"] = evidence;
+    }
     #[cfg(target_os = "linux")]
     if let Some(point) = details.capture_window {
         run_detail["capture_window"] =
@@ -873,6 +927,8 @@ fn project_with_invocations(
             "Original attested source prefix at the pinned evaluation second. No actual reads, version checks, consumption or general lineage evaluated."
         } else if independent_delivery {
             "One exact accepted source input and two independently scoped ordered deliveries. Independent destination finality, backlog, checks and general lineage not evaluated."
+        } else if postgres_ordered {
+            "Exact local merge and audit attempts. Only retained native consumption, effect and hold evidence is shown."
         } else if supplied_inputs.is_some() {
             "Two verified supplied execution inputs for one exact materialization. General native lineage, checks and schemas not evaluated."
         } else if exact_ancestry {

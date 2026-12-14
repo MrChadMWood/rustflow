@@ -742,17 +742,58 @@ async function historicalOrdersTarget(target, definition, confirmation, scope, r
         : ["rustflow/orders-target-receipt/v1", ...subject];
     if (observed.receipt_digest !== await jsonDigest(receipt)
         || !await declaredOrdersTransform(target.declared_transform, observed.declaration_digest)) return false;
-    // Match Rust's Confirmation serialization, retaining a u64 generation
-    // as its validated decimal token rather than rounding through a JS number.
+    return confirmation.retained_confirmation.outcome_digest
+        === await confirmationOutcome(root, scope, confirmation, observed.receipt_digest, observed.changed_rows);
+}
+
+// Match Rust's Confirmation serialization, retaining a u64 generation
+// as its validated decimal token rather than rounding through a JS number.
+async function confirmationOutcome(root, scope, point, receiptDigest, changedRows) {
     const scopeFields = JSON.stringify({
         namespace: root.native.workspace, consumer: scope.consumer,
         target: scope.target, target_incarnation: scope.target_incarnation,
     });
     const nativeScope = `${scopeFields.slice(0, -1)},"generation":${scope.generation}}`;
-    const fields = JSON.stringify([confirmation.operation, confirmation.input_selection_digest,
-        observed.receipt_digest, [confirmation.materialization], observed.changed_rows]);
+    const fields = JSON.stringify([point.operation, point.input_selection_digest,
+        receiptDigest, [point.materialization], changedRows]);
     const outcome = `["rustflow/consumption-confirmation/v1",${nativeScope},${fields.slice(1)}`;
-    return confirmation.retained_confirmation.outcome_digest === `sha256:${await sha256(new TextEncoder().encode(outcome))}`;
+    return `sha256:${await sha256(new TextEncoder().encode(outcome))}`;
+}
+
+async function postgresOrdered(v, run, root) {
+    if (!(shape(v, "format", "original", "audit", "changed", "completed_empty")
+        && v.format === "rustflow.catalog-postgres-ordered/1"
+        && run === "local-postgres-stock-orders-merge-v1")) return false;
+    const {original, audit, changed, completed_empty: empty} = v;
+    for (const point of [original, audit, ...(changed === null ? [] : [changed])]) {
+        if (!(shape(point, "scope", "input", "attempt", "epoch", "hold_generation", "effect")
+            && consumptionEvidence(point.input, root) && await consumptionScope(point.scope, root)
+            && point.scope.digest === point.input.scope_digest
+            && point.scope.target === point.scope.consumer
+            && point.scope.target === point.input.consumer_invocation.run
+            && nativeKey(point.attempt) && decimal(point.epoch) && point.epoch !== "0")) return false;
+        const {effect, input} = point;
+        if (effect === null) {
+            if (input.retained_confirmation !== null
+                || !decimal(point.hold_generation) || point.hold_generation === "0") return false;
+        } else if (!(point.hold_generation === null && input.retained_confirmation
+            && shape(effect, "receipt_digest", "changed_rows", "output_materialization")
+            && digest(effect.receipt_digest) && uint(effect.changed_rows)
+            && effect.output_materialization === null
+            && input.retained_confirmation.outcome_digest
+                === await confirmationOutcome(root, point.scope, input, effect.receipt_digest, effect.changed_rows))) return false;
+    }
+    const input = original.input;
+    return original.scope.target === run && (!original.effect || original.effect.changed_rows === 0)
+        && audit.scope.target === "local-postgres-stock-orders-inbox-v1"
+        && audit.scope.digest !== original.scope.digest && audit.effect !== null
+        && ["source", "producer_commit", "materialization", "binding", "coordinate"].every(key => input[key] === audit.input[key])
+        && (changed === null || (original.effect !== null && changed.scope.digest === original.scope.digest
+            && changed.input.source === input.source && changed.input.materialization !== input.materialization
+            && changed.input.producer_commit !== input.producer_commit && changed.effect?.changed_rows === 1))
+        && (empty === null || (shape(empty, "revision", "commit", "window", "schema")
+            && positiveI64(empty.revision) && nativeKey(empty.commit) && empty.commit !== input.producer_commit
+            && digest(empty.window) && digest(empty.schema)));
 }
 
 async function captureLineage(v, confirmation, window, delivery, root) {
@@ -919,6 +960,7 @@ function catalogAt(root, base) {
             const hasCaptureLineage = runField("capture_lineage");
             const hasReconciledSensor = runField("reconciled_sensor");
             const hasOrderedPass = runField("ordered_pass");
+            const hasPostgresOrdered = runField("postgres_ordered");
             const hasPackedHistory = runField("packed_history");
             const hasOrdinaryAncestry = runField("ordinary_ancestry");
             const hasAttestedCapture = runField("attested_capture");
@@ -933,6 +975,7 @@ function catalogAt(root, base) {
             if (hasCaptureLineage) fields.push("capture_lineage");
             if (hasReconciledSensor) fields.push("reconciled_sensor");
             if (hasOrderedPass) fields.push("ordered_pass");
+            if (hasPostgresOrdered) fields.push("postgres_ordered");
             if (hasPackedHistory) fields.push("packed_history");
             if (hasOrdinaryAncestry) fields.push("ordinary_ancestry");
             if (hasAttestedCapture) fields.push("attested_capture");
@@ -979,6 +1022,8 @@ function catalogAt(root, base) {
             if (hasOrderedPass) check(hasConsumptionEvidence && !hasCaptureWindow && !hasCrossRunDelivery
                 && !hasInvocationEvidence && !hasCaptureLineage && !hasReconciledSensor
                 && orderedPass(v.ordered_pass, v.consumption_evidence, id, root), "Invalid ordered PASS detail");
+            if (hasPostgresOrdered) check(fields.length === 7 && !root.indexes.asset.length
+                && await postgresOrdered(v.postgres_ordered, id, root), "Invalid PostgreSQL ordered delivery detail");
             if (hasIndependentDelivery) check(fields.length === 7
                 && await independentDelivery(v.independent_delivery, id, root), "Invalid independent delivery detail");
             if (hasAttestedCapture) check(fields.length === 7 && attestedCapture(v.attested_capture, v, root),
