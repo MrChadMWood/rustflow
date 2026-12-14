@@ -19,7 +19,7 @@ from ordinary_repair import replace_once
 from ordinary_resume import lose_runner
 from ordinary_renewal import wait_for
 from ordinary_rerun import check_plan, install
-from postgres_preview import Journey
+from postgres_preview import Journey, _hold_worker_commit_ready
 
 OLD_TAIL = b'    raise ValueError("original B deliberately fails")\n'
 NEW_TAIL = b"    return 73\n"
@@ -374,6 +374,53 @@ def producer():
     print(f"{route}: retained the original prepared and accepted fence after {monotonic() - started:.2f}s")
 
 
+def check_materialization_ack(journey):
+    db = "materialization_ack"
+    journey.sql("postgres", f"CREATE DATABASE {db}")
+    cwd = journey.root / db
+    cwd.mkdir()
+    source = cwd / "dag.py"
+    source.write_text("""\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task(assets=["example:rows"])
+def producer():
+    with Path("body").open("a", encoding="utf-8") as effect:
+        effect.write("once\\n")
+    return b"exact rows"
+""", encoding="utf-8")
+    cas = cwd / "cas"
+    cas.mkdir(mode=0o700)
+    offline = cwd / "offline"
+    with _hold_worker_commit_ready(
+        journey, "acceptance", route="materialization", commit_number=4,
+        before_reply=lambda: cas.rename(offline),
+    ) as (address, ready, retired):
+        raw = journey.command(
+            "materialize after final acceptance acknowledgment loss",
+            [journey.flow, "materialize", source, "--postgres", "--artifact-root", cas],
+            cwd=cwd, env=journey.flow_env(db, address=f"host='{address}'"), timeout=10,
+        )
+        require(ready.is_set() and retired.wait(1) and offline.is_dir(), "final ACK was not withheld")
+    result = json.loads(raw)
+    pin, receipt = json.loads(journey.sql(db, """
+        SELECT json_build_array(convert_from(t.preview_completion,'UTF8'), a.commit_id)
+        FROM flow_native_v1.attempt t JOIN flow_native_v1.acceptance a ON a.attempt = t.id
+    """))
+    require(json.loads(pin)["completion"]["commit"] == receipt
+            and result["materialization"]["commit"] == receipt, "report replaced the original receipt")
+    source.unlink()
+    reopened = journey.command(
+        "inspect accepted materialization with source and CAS offline",
+        [journey.flow, "inspect-materialization", "example:rows", "--postgres"],
+        cwd=cwd, env=journey.flow_env(db),
+    )
+    require(json.loads(reopened) == result and (cwd / "body").read_text() == "once\n",
+            "offline inspection changed the receipt or repeated execution")
+    print("Materialization resolved a lost final acknowledgment without reopening its CAS.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -406,6 +453,7 @@ def main():
                     with ThreadPoolExecutor(max_workers=3) as pool:
                         list(pool.map(lambda route: check_renewable_route(journey, route),
                                       ("fresh", "linked", "materialization")))
+                    check_materialization_ack(journey)
                 else:
                     check_lifecycle(journey)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
