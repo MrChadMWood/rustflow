@@ -34,7 +34,7 @@ impl PostgresTasks {
         Ok(())
     }
 
-    /// Verify the same owned graph and fixed roster, then return its current
+    /// Verify the same owned graph and authored profiles, then return its current
     /// applied grants. This comparison does not register workers or move a domain.
     pub fn reopen_owned_local_preview(
         &self,
@@ -49,17 +49,28 @@ impl PostgresTasks {
         let bindings = encode_bindings(tasks, bindings)?;
         self.inspect_preview(|tx| {
             let retained = owned_domain::read_placement(tx)?;
-            if retained.revision != expected || retained.workers.keys().ne(snapshot.workers.keys())
-            {
+            if retained.revision != expected {
                 return Err(Rejection::Conflict.into());
             }
-            let mut applied = snapshot.clone();
-            applied.workers = snapshot
+            let initial = placement::read_policy(tx, owned_domain::INITIAL_REVISION)?;
+            let authored =
+                PolicySnapshot::decode_retained(&initial).map_err(|_| Error::Invariant)?;
+            if authored.workers.len() != snapshot.workers.len() {
+                return Err(Rejection::Conflict.into());
+            }
+            let mut proposed = snapshot.clone();
+            proposed.workers = authored
                 .workers
                 .iter()
-                .map(|(slot, facts)| (retained.workers[slot].clone(), facts.clone()))
-                .collect();
-            if applied.encode_for_activation()? != placement::read_policy(tx, expected)? {
+                .map(|(id, facts)| {
+                    let proposed = snapshot
+                        .workers
+                        .get(&facts.slot)
+                        .ok_or(Rejection::Conflict)?;
+                    Ok((id.clone(), proposed.clone()))
+                })
+                .collect::<Result<_, Error>>()?;
+            if proposed.encode_for_activation()? != initial {
                 return Err(Rejection::Conflict.into());
             }
             verify_replacement(tx, &self.deployment, tasks, &bindings, None)?;

@@ -286,14 +286,34 @@ operator reply is uncertain, inspect again. A task held for recovery stays
 held. Run `flow resume` again to use the replacement grant.
 
 A compatible initial profile declared offline queues its domain without
-dispatch. An operator can hand it to a compatible already accepted worker
-using its inspected token. This route keeps the roster fixed; it does not
-enroll an offline profile or activate an inactive copy. Without `domains`,
-placement is shared as before.
+dispatch. You can hand the domain to an already accepted worker as above, or
+register a fresh incarnation for a compatible retained offline slot:
+
+```sh
+flow placement-domain handoff pipeline --postgres --token "$token" \
+  --worker-slot "$slot"
+```
+
+Use the same command with the incumbent's slot to replace a lost worker
+after drain and settlement. If that incarnation also owns another domain,
+hand off the other domain first. An expired attempt must settle through
+ordinary recovery before handoff; `flow resume` can sweep expired attempts
+while the domain is draining. Recovery retains any original receipt or hold.
+
+`--worker-slot` commits the new registration and handoff together. It advances
+the placement revision as well as the selected domain's generation. Reinspect
+before operating on any other domain and use the new `placement_revision` as
+`expected_revision` on resume. Keep the original source and profile declarations,
+including the original `online` values. Existing cohorts retain their task fences;
+refresh their execution authority by reopening. A registered candidate is a
+policy fact, not proof that a process is running. Without `domains`, placement
+is shared as before.
 
 The SDK uses the same placement mapping with `run` and `resume`. The
 source-free equivalents are `inspect_placement_domain`,
-`drain_placement_domain`, and `handoff_placement_domain`.
+`drain_placement_domain`, and `handoff_placement_domain`. Pass `worker_slot=`
+to the last function to request a fresh registration instead of an existing
+incarnation.
 
 ## Place built-in JSON objects on the same host
 

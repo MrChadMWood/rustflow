@@ -2070,12 +2070,13 @@ def _discover_placement_request(task, db, *, postgres=False):
     return ["discover-placement", task, *_backend_args(db, postgres)], None
 
 
-def _placement_domain_request(operation, domain, token=None, worker_incarnation=None):
+def _placement_domain_request(operation, domain, token=None, worker_incarnation=None, *,
+                              worker_slot=None):
     if not _native_key(domain):
         raise ValueError("expected an exact placement domain key")
     arguments = ["placement-domain", operation, domain]
     if (operation == "inspect" and token is not None
-            or operation != "handoff" and worker_incarnation is not None):
+            or operation != "handoff" and (worker_incarnation is not None or worker_slot is not None)):
         raise ValueError("unexpected placement domain selector")
     if operation != "inspect":
         parts = token.split("/") if type(token) is str else ()
@@ -2083,9 +2084,15 @@ def _placement_domain_request(operation, domain, token=None, worker_incarnation=
             raise ValueError("expected a token issued for this placement domain")
         arguments.append(token)
     if operation == "handoff":
-        if not _native_key(worker_incarnation):
-            raise ValueError("expected an exact registered worker incarnation")
-        arguments.append(worker_incarnation)
+        if worker_slot is not None:
+            if worker_incarnation is not None or not _native_key(worker_slot):
+                raise ValueError("expected one eligible worker slot")
+            arguments[1] = "handoff-fresh"
+            arguments.append(worker_slot)
+        else:
+            if not _native_key(worker_incarnation):
+                raise ValueError("expected an exact registered worker incarnation")
+            arguments.append(worker_incarnation)
     return [*arguments, "--postgres"], None
 
 
@@ -2777,8 +2784,10 @@ def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
     )
 
 
-def _placement_domain(operation, domain, token=None, worker_incarnation=None):
-    request = _placement_domain_request(operation, domain, token, worker_incarnation)
+def _placement_domain(operation, domain, token=None, worker_incarnation=None, *, worker_slot=None):
+    request = _placement_domain_request(
+        operation, domain, token, worker_incarnation, worker_slot=worker_slot,
+    )
     result = _native(request, capture=True)
     if result.returncode != 0:
         raise LocalCommandError("placement domain operation not confirmed; inspect the domain")
@@ -2798,11 +2807,17 @@ def _placement_domain(operation, domain, token=None, worker_incarnation=None):
             raise ValueError
         if operation == "drain" and (not report["draining"] or report["token"] != token):
             raise ValueError
-        if operation == "handoff" and (
-            report["draining"] or report["owner"] != worker_incarnation
-            or token != f"{incarnation}/{revision}/{domain}/{generation - 1}"
-        ):
-            raise ValueError
+        if operation == "handoff":
+            owner = report["owner"]
+            if worker_slot is None:
+                expected_owner = worker_incarnation
+                prior_revision = revision
+            else:
+                expected_owner = report["eligible_registered_workers"][worker_slot]
+                prior_revision = revision - 1
+            if (report["draining"] or not _native_key(owner) or owner != expected_owner
+                    or token != f"{incarnation}/{prior_revision}/{domain}/{generation - 1}"):
+                raise ValueError
     except (KeyError, TypeError, ValueError, RecursionError):
         raise LocalCommandError("local engine returned an invalid placement domain report") from None
     return report
@@ -2818,9 +2833,11 @@ def drain_placement_domain(domain, *, token):
     return _placement_domain("drain", domain, token)
 
 
-def handoff_placement_domain(domain, worker_incarnation, *, token):
-    """Assign a settled draining domain to an eligible accepted incarnation."""
-    return _placement_domain("handoff", domain, token, worker_incarnation)
+def handoff_placement_domain(domain, worker_incarnation=None, *, token, worker_slot=None):
+    """Hand off a settled domain to an accepted incarnation or register a fresh one by slot."""
+    return _placement_domain(
+        "handoff", domain, token, worker_incarnation, worker_slot=worker_slot,
+    )
 
 
 def _check_materialization_evidence(evidence):

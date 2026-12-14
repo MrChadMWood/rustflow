@@ -8,6 +8,10 @@ use flow_core::worker_policy::{
 use flow_model::preview_submission::PreviewSubmission;
 use std::collections::{BTreeMap, BTreeSet};
 
+// Owned installation requires an empty placement head. Later roster cuts
+// append revisions; this first cut remains the authored profile pin.
+pub(super) const INITIAL_REVISION: i64 = 1;
+
 /// An explicit domain and initial owner slot. An eligible offline slot queues
 /// the domain without installing a worker incarnation.
 pub struct DomainSpec {
@@ -203,8 +207,12 @@ fn state(row: Row) -> Result<DomainState, Error> {
     })
 }
 
-fn locked(tx: &mut Transaction<'_>, grant: DomainGrant<'_>) -> Result<DomainState, Error> {
-    let head = placement::lock_head_state(tx, false)?;
+fn locked(
+    tx: &mut Transaction<'_>,
+    grant: DomainGrant<'_>,
+    publish_roster: bool,
+) -> Result<DomainState, Error> {
+    let head = placement::lock_head_state(tx, publish_roster)?;
     if !head.owned_domains || head.revision != Some(grant.placement_revision) {
         return Err(Rejection::Stale.into());
     }
@@ -220,6 +228,39 @@ fn locked(tx: &mut Transaction<'_>, grant: DomainGrant<'_>) -> Result<DomainStat
         return Err(Rejection::Stale.into());
     }
     Ok(current)
+}
+
+fn require_settled(
+    tx: &mut Transaction<'_>,
+    domain: &str,
+    current: &DomainState,
+) -> Result<(), Error> {
+    if !current.draining
+        || tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.scheduling_domain_member m
+           JOIN flow_native_v1.invocation i USING (run, revision, task)
+           WHERE m.domain = $1 AND i.state = 'active')",
+                &[&domain],
+            )?
+            .try_get::<_, bool>(0)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
+}
+
+fn assign(
+    tx: &mut Transaction<'_>,
+    grant: DomainGrant<'_>,
+    replacement: &str,
+) -> Result<DomainState, Error> {
+    let next = grant.generation.checked_add(1).ok_or(Error::Invariant)?;
+    state(tx.query_one(
+        "UPDATE flow_native_v1.scheduling_domain SET generation = $2, owner = $3, draining = false
+         WHERE domain = $1 RETURNING generation, owner, draining, eligible_slots",
+        &[&grant.domain, &next, &replacement],
+    )?)
 }
 
 pub(super) fn read_placement(tx: &mut impl TransactionSql) -> Result<OwnedPlacement, Error> {
@@ -309,7 +350,7 @@ impl PostgresTasks {
     pub fn drain_owned_domain(&mut self, grant: DomainGrant<'_>) -> Result<DomainState, Error> {
         validate_grant(grant)?;
         self.command(|tx| {
-            let mut current = locked(tx, grant)?;
+            let mut current = locked(tx, grant, false)?;
             if !current.draining {
                 tx.execute(
                     "UPDATE flow_native_v1.scheduling_domain SET draining = true WHERE domain = $1",
@@ -331,29 +372,88 @@ impl PostgresTasks {
         validate_grant(grant)?;
         validate(valid_key(replacement))?;
         self.command(|tx| {
-            let current = locked(tx, grant)?;
-            if !current.draining || tx.query_one(
-                "SELECT EXISTS (SELECT 1 FROM flow_native_v1.scheduling_domain_member m
-                   JOIN flow_native_v1.invocation i USING (run, revision, task)
-                   WHERE m.domain = $1 AND i.state = 'active')",
-                &[&grant.domain],
-            )?.try_get::<_, bool>(0)? {
-                return Err(Rejection::Conflict.into());
-            }
+            let current = locked(tx, grant, false)?;
+            require_settled(tx, grant.domain, &current)?;
             let slot = placement::registered_slot(tx, &self.deployment, replacement)?;
-            let policy = PolicySnapshot::decode_retained(&placement::read_policy(tx, grant.placement_revision)?)
-                .map_err(|_| Error::Invariant)?;
+            let policy = PolicySnapshot::decode_retained(&placement::read_policy(
+                tx,
+                grant.placement_revision,
+            )?)
+            .map_err(|_| Error::Invariant)?;
             if !current.eligible_slots.contains(&slot)
-                || !policy.workers.get(replacement).is_some_and(|facts| facts.slot == slot)
+                || !policy
+                    .workers
+                    .get(replacement)
+                    .is_some_and(|facts| facts.slot == slot)
             {
                 return Err(Rejection::Conflict.into());
             }
-            let next = grant.generation.checked_add(1).ok_or(Error::Invariant)?;
-            state(tx.query_one(
-                "UPDATE flow_native_v1.scheduling_domain SET generation = $2, owner = $3, draining = false
-                 WHERE domain = $1 RETURNING generation, owner, draining, eligible_slots",
-                &[&grant.domain, &next, &replacement],
+            assign(tx, grant, replacement)
+        })
+    }
+
+    /// Register a fresh incarnation for an eligible retained offline slot or
+    /// this domain's incumbent slot. Publish that one roster change and the
+    /// settled handoff together. The previous registration remains historical.
+    pub fn handoff_owned_domain_fresh(
+        &mut self,
+        grant: DomainGrant<'_>,
+        slot: &str,
+    ) -> Result<(i64, DomainState), Error> {
+        validate_grant(grant)?;
+        validate(valid_key(slot))?;
+        self.command(|tx| {
+            local_preview::require_preview(tx, &self.deployment)?;
+            // Match activation's lock order. No claim or operator can use an
+            // intermediate roster, even for an unrelated domain.
+            let current = locked(tx, grant, true)?;
+            require_settled(tx, grant.domain, &current)?;
+            if !current
+                .eligible_slots
+                .iter()
+                .any(|eligible| eligible == slot)
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            let mut policy = PolicySnapshot::decode_retained(&placement::read_policy(
+                tx,
+                grant.placement_revision,
             )?)
+            .map_err(|_| Error::Invariant)?;
+            let facts = if let Some(facts) = policy.offline_profiles.remove(slot) {
+                facts
+            } else {
+                let incumbent = current.owner.as_ref().ok_or(Rejection::Conflict)?;
+                let facts = policy
+                    .workers
+                    .remove(incumbent)
+                    .filter(|facts| facts.slot == slot)
+                    .ok_or(Rejection::Conflict)?;
+                // Do not retire a registration that still owns another domain.
+                if tx
+                    .query_one(
+                        "SELECT EXISTS (SELECT 1 FROM flow_native_v1.scheduling_domain
+                                     WHERE owner = $1 AND domain <> $2)",
+                        &[incumbent, &grant.domain],
+                    )?
+                    .try_get::<_, bool>(0)?
+                {
+                    return Err(Rejection::Conflict.into());
+                }
+                facts
+            };
+            let replacement = register_worker_in(tx, &self.deployment, slot)?;
+            policy.workers.insert(replacement.clone(), facts);
+            let bytes = policy.encode_for_activation()?;
+            let revision = placement::publish_locked(
+                tx,
+                &self.deployment,
+                Some(grant.placement_revision),
+                &policy,
+                &bytes,
+                true,
+            )?;
+            Ok((revision, assign(tx, grant, &replacement)?))
         })
     }
 

@@ -14,7 +14,12 @@ struct Mutation {
     incarnation: String,
     revision: i64,
     generation: i64,
-    replacement: Option<String>,
+    replacement: Option<Replacement>,
+}
+
+enum Replacement {
+    Registered(String),
+    FreshSlot(String),
 }
 
 impl Command {
@@ -32,7 +37,23 @@ impl Command {
             {
                 (
                     domain,
-                    Some(Mutation::parse(domain, token, Some(worker.clone()))?),
+                    Some(Mutation::parse(
+                        domain,
+                        token,
+                        Some(Replacement::Registered(worker.clone())),
+                    )?),
+                )
+            }
+            [op, domain, token, slot, backend]
+                if op == "handoff-fresh" && backend == "--postgres" && valid_key(slot) =>
+            {
+                (
+                    domain,
+                    Some(Mutation::parse(
+                        domain,
+                        token,
+                        Some(Replacement::FreshSlot(slot.clone())),
+                    )?),
                 )
             }
             _ => return Err(Error::Usage),
@@ -69,11 +90,23 @@ impl Command {
                 generation: mutation.generation,
             };
             let mut writer = endpoint.open_worker(deployment)?;
+            let conflict = |_| Error::DomainConflict;
             domain.state = match mutation.replacement {
-                Some(replacement) => writer.handoff_owned_domain(grant, &replacement),
-                None => writer.drain_owned_domain(grant),
-            }
-            .map_err(|_| Error::DomainConflict)?;
+                Some(Replacement::Registered(replacement)) => writer
+                    .handoff_owned_domain(grant, &replacement)
+                    .map_err(conflict)?,
+                Some(Replacement::FreshSlot(slot)) => {
+                    let (revision, state) = writer
+                        .handoff_owned_domain_fresh(grant, &slot)
+                        .map_err(conflict)?;
+                    placement.revision = revision;
+                    placement
+                        .workers
+                        .insert(slot, state.owner.clone().ok_or(Error::Native)?);
+                    state
+                }
+                None => writer.drain_owned_domain(grant).map_err(conflict)?,
+            };
         }
         let candidates: BTreeMap<_, _> = domain
             .state
@@ -104,7 +137,7 @@ impl Command {
 }
 
 impl Mutation {
-    fn parse(domain: &str, token: &str, replacement: Option<String>) -> Result<Self> {
+    fn parse(domain: &str, token: &str, replacement: Option<Replacement>) -> Result<Self> {
         let fields: Vec<_> = token.split('/').collect();
         let [incarnation, revision, retained_domain, generation] = fields.as_slice() else {
             return Err(Error::PlacementConfig);
