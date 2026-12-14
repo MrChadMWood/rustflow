@@ -861,7 +861,7 @@ def wait_gate():
         require(native_facts() == after, "inspect changed retained PostgreSQL state")
 
 
-def check_offline_placed_object(case, postgres=None, *, codec="json", missing_model=None, repair_package=None):
+def check_offline_placed_object(case, postgres=None, *, codec="json", missing_decoder=None, repair_package=None):
     if codec == "json":
         case.input.write_text(PAYLOAD, encoding="utf-8")
     target = ["--db", case.db] if postgres is None else ["--postgres"]
@@ -937,10 +937,14 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
     place(next_policy | {"retain_offline": True})
     require_placed_refusal(case, "retention flag on resume", resume, b"retain_offline requires a fresh")
     place(next_policy)
-    if codec == "pickle":
+    if codec == "pickle" or codec == CUSTOM:
         authoring = case.manifest if manifests else case.source
         original = authoring.read_text(encoding="utf-8")
-        old, new = ('"pickle"', '"json"') if manifests else ("'pickle'", "'json'")
+        if codec == CUSTOM:
+            render = json.dumps if manifests else repr
+            old, new = render(CUSTOM), render(CUSTOM | {"version": 2})
+        else:
+            old, new = ('"pickle"', '"json"') if manifests else ("'pickle'", "'json'")
         changed = original.replace(old, new)
         require(changed != original, "codec drift fixture did not change the declaration")
         authoring.write_text(changed, encoding="utf-8")
@@ -1013,19 +1017,19 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
 
     case.input.write_text("different if recomputed", encoding="utf-8")
     replacement = resume if postgres is not None else [*sdk, "placed-resume", *sdk_args]
-    if missing_model is None:
+    if missing_decoder is None:
         finished = case.invoke("consume retained object with compatible replacement", replacement)
         check_consumer(finished["tasks"]["consumer"])
     else:
-        # Remove the fixture class from this isolated worker environment;
+        # Remove the decoder or class from this isolated worker environment;
         # the producer's accepted bytes and original source still match.
-        hidden_model = missing_model.with_suffix(".saved")
-        missing_model.rename(hidden_model)
+        hidden_decoder = missing_decoder.with_suffix(".saved")
+        missing_decoder.rename(hidden_decoder)
         try:
-            finished = case.invoke("retained pickle class unavailable", replacement, code=1)
+            finished = case.invoke("retained decoder or class unavailable", replacement, code=1)
             check_failure(finished["tasks"]["consumer"], "decode")
         finally:
-            hidden_model.rename(missing_model)
+            hidden_decoder.rename(missing_decoder)
     require(finished["placement_revision"] == 2, "wrong replacement revision")
     require(finished["tasks"]["producer"] == first["tasks"]["producer"] and blob.read_bytes() == exact,
             "replacement changed the accepted object or its bytes")
@@ -1035,8 +1039,45 @@ def check_offline_placed_object(case, postgres=None, *, codec="json", missing_mo
     require(producer == before[2][0] and consumer[0] == "consumer" and consumer[2:5] == (1, 2, "next_reader"),
             "replacement changed the original attempt or used an unexpected consumer fence")
     require(len(receipts) == 2 and receipts[1] == before[3][0], "producer receipt changed")
-    case.bodies(consumed=missing_model is None)
+    case.bodies(consumed=missing_decoder is None)
     return finished, blob, policy_file
+
+
+def check_placed_custom(root, flow, python, env):
+    purelib = command(
+        "locate the installed custom codec", [
+            python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+        ], root, env,
+    ).strip()
+    package = Path(purelib) / PROJECT
+    exact = Case(root / "placed-custom", flow, python, env, CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    report, _, policy = check_offline_placed_object(exact, codec=CUSTOM)
+    probes = exact.probes()
+    require(probes.get("encode") == probes.get("decode") == b"hit\n",
+            "replacement did not use the exact installed codec once per direction")
+    retained = placed_native_facts(exact, None)
+    for path in (exact.source, policy, exact.cas):
+        path.rename(path.with_name(path.name + ".offline"))
+    hidden = package.with_name(package.name + ".offline")
+    package.rename(hidden)
+    try:
+        command(
+            "verify package absent before stopped inspection", [
+                python, "-I", "-c",
+                f"from importlib.util import find_spec; assert find_spec({PROJECT!r}) is None",
+            ], exact.cwd, env,
+        )
+        exact.inspect(report)
+        require(placed_native_facts(exact, None) == retained and exact.probes() == probes,
+                "stopped custom inspection changed the receipt or ran a codec")
+    finally:
+        hidden.rename(package)
+
+    missing = Case(root / "placed-custom-missing", flow, python, env,
+                   CUSTOM, CUSTOM_PRODUCE, CUSTOM_CONSUME)
+    check_offline_placed_object(missing, codec=CUSTOM, missing_decoder=package / "codec.py")
+    require(missing.probes().get("encode") == b"hit\n" and "decode" not in missing.probes(),
+            "missing custom module fell back to a different decoder")
 
 
 def check_passive_placed_pickle_copy(case, report, blob, policy, package):
@@ -1279,7 +1320,7 @@ def check_journey(root, flow, python, env):
         check_passive_placed_pickle_copy(placed, report, blob, policy, package)
     check_offline_placed_object(
         case("placed-offline-pickle-missing-class", "pickle", PICKLE_PRODUCE, PICKLE_CONSUME),
-        codec="pickle", missing_model=package / "model.py",
+        codec="pickle", missing_decoder=package / "model.py",
     )
 
     cases = [
@@ -1412,7 +1453,10 @@ def check_journey(root, flow, python, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--placed-custom", action="store_true",
+                        help="only run configured SQLite custom-codec replacement")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -1428,7 +1472,10 @@ def main():
                 "LANG": "C.UTF-8",
             }
             flow, python = install(root, wheel, env)
-            check_journey(root, flow, python, env)
+            if args.placed_custom:
+                check_placed_custom(root, flow, python, env)
+            else:
+                check_journey(root, flow, python, env)
     except (
         AssertionError,
         KeyError,
@@ -1439,7 +1486,8 @@ def main():
     ) as error:
         print(f"FAIL installed ordinary objects (SQLite): {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed ordinary objects (SQLite): {wheel}")
+    scope = "configured custom-codec objects" if args.placed_custom else "ordinary objects"
+    print(f"PASS installed {scope} (SQLite): {wheel}")
     return 0
 
 
