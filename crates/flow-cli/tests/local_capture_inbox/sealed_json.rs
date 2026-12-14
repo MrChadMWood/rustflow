@@ -133,12 +133,18 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     let declaration = root.0.join("declaration.py");
     private(&declaration, DECLARATION);
 
-    let capture_command = |verb, operands: &[&Path], declare: bool| {
+    // The public console translates named flags into positional engine operands.
+    let capture_command = |verb, operands: &[(&str, &Path)], declare: bool| {
         let mut cmd = Command::new(console.unwrap_or(engine));
         cmd.current_dir(&root.0)
             .args(["capture", verb])
-            .arg(&workspace)
-            .args(operands);
+            .arg(&workspace);
+        for (flag, value) in operands {
+            if console.is_some() {
+                cmd.arg(flag);
+            }
+            cmd.arg(value);
+        }
         let mut input = None;
         if declare {
             if console.is_some() {
@@ -150,7 +156,7 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
         }
         (cmd, input)
     };
-    let capture = |verb, operands: &[&Path], declare: bool, code| {
+    let capture = |verb, operands: &[(&str, &Path)], declare: bool, code| {
         let (cmd, input) = capture_command(verb, operands, declare);
         run(cmd, input, code)
     };
@@ -180,41 +186,26 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     let poll = |path: &Path, input: &Path, declare, code| {
         capture(
             "ordinary-poll",
-            &[Path::new("--plan"), path, Path::new("--snapshot"), input],
+            &[("--plan", path), ("--snapshot", input)],
             declare,
             code,
         )
     };
-    let receipt = |path: &Path, code| {
-        capture(
-            "ordinary-receipt",
-            &[Path::new("--plan"), path],
-            false,
-            code,
-        )
-    };
+    let receipt = |path: &Path, code| capture("ordinary-receipt", &[("--plan", path)], false, code);
     let configure = |path: &Path, details: &Value, day: i64| {
         let mut scheduled_plan = details.clone();
         scheduled_plan["scheduled_day"] = json!(day);
         put_plan(path, &scheduled_plan);
         scheduled_plan
     };
-    let register = |path: &Path, code| {
-        capture(
-            "scheduled-register",
-            &[Path::new("--plan"), path],
-            false,
-            code,
-        )
-    };
+    let register =
+        |path: &Path, code| capture("scheduled-register", &[("--plan", path)], false, code);
     let wake = |path: &Path, day: i64| {
         capture(
             "scheduled-wake",
             &[
-                Path::new("--plan"),
-                path,
-                Path::new("--observed-utc"),
-                Path::new(&(day * 86400).to_string()),
+                ("--plan", path),
+                ("--observed-utc", Path::new(&(day * 86400).to_string())),
             ],
             false,
             0,
@@ -224,12 +215,9 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
         capture_command(
             "scheduled-poll",
             &[
-                Path::new("--plan"),
-                path,
-                Path::new("--evaluation"),
-                Path::new(evaluation),
-                Path::new("--snapshot"),
-                &snapshot,
+                ("--plan", path),
+                ("--evaluation", Path::new(evaluation)),
+                ("--snapshot", &snapshot),
             ],
             declare,
         )
@@ -315,12 +303,7 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     } else {
         capture_command(
             "ordinary-poll",
-            &[
-                Path::new("--plan"),
-                &passed,
-                Path::new("--snapshot"),
-                &snapshot,
-            ],
+            &[("--plan", &passed), ("--snapshot", &snapshot)],
             true,
         )
     };
@@ -549,12 +532,7 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
             private(&snapshot, rows);
             let (manual_cmd, manual_input) = capture_command(
                 "ordinary-poll",
-                &[
-                    Path::new("--plan"),
-                    &manual,
-                    Path::new("--snapshot"),
-                    &snapshot,
-                ],
+                &[("--plan", &manual), ("--snapshot", &snapshot)],
                 true,
             );
             let (schedule_cmd, schedule_input) = scheduled_command(&plan, &evaluation, true);
