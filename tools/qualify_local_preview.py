@@ -333,6 +333,7 @@ JOURNEYS = (
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
             journey("ordinary_monthly_window"),
+            journey("ordinary_dynamic_membership"),
             journey("daily_backfill_campaign", "--restore"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_capture_link"),
