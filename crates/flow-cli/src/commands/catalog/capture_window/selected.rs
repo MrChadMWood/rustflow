@@ -22,6 +22,8 @@ const UNAVAILABLE: Error = Error("CATALOG_CAPTURE_WINDOW_UNAVAILABLE");
 const MAX_PENDING_MATERIALIZATIONS: usize = 64;
 
 mod lineage;
+#[cfg(test)]
+mod sealed_json_fixture;
 
 fn batch(input: &SelectedCapture) -> Result<Batch, Error> {
     let batch = &input.batch;

@@ -31,6 +31,8 @@ pub use capture_freshness::{
     CaptureFreshness, CaptureFreshnessStatus, CaptureRecency, CaptureRecencyPolicy,
 };
 mod capture_window;
+#[cfg(target_os = "linux")]
+pub use capture_window::CatalogSealedJsonInbox;
 pub use capture_window::{
     CatalogBoundCaptureCheck, CatalogCaptureWindow, CatalogCaptureWindowCheck,
     CatalogCaptureWindowCheckSelection, CatalogCaptureWindowDeliverySelection,

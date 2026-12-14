@@ -422,6 +422,43 @@ sealed root, its referenced generation and the four matching frontend files.
 No RustFlow process, database, CAS, destination or selection file is needed on
 the static host.
 
+### Verify stopped sealed JSON capture and inbox evidence
+
+With the exact format-92 wheel, the installed sealed JSON fixtures can retain
+one native snapshot just after the independent inbox confirms the older batch.
+At that cut the ordered inbox still has that same batch pending after a
+completed-empty capture. The wheel's `catalog export-sqlite --invocations`
+exports the original batch, empty and consumer invocation receipts separately;
+its `capture pending` reads the two destination scopes independently.
+
+```sh
+export RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE="$(mktemp -d /tmp/opencode/sealed-json-stopped.XXXXXX)"
+export RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW=/absolute/private/venv/bin/flow
+export RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=/absolute/private/venv/lib/python3.14/site-packages/flow_sdk/_bin/flow-local
+cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox -- \
+  wheel_installed_sealed_json_capture_feeds_exact_inbox \
+  wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox --ignored
+cargo test --offline --locked -j1 -p flow-cli --bin flow -- \
+  sealed_json_stopped_inbox_projection --ignored
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/sealed_json_inbox_browser_test.py \
+  "$RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE"
+```
+
+The source fixture checks the capture window, pending page and confirmation in
+one read-only native transaction, with source, CAS and both inbox databases
+absent. It proves the original schedule evaluation and request from the
+retained admission for each scheduled receipt. It also checks that the manual
+receipts have their original source-position identity. A supplied input for
+the pending scope still has unknown consumption evidence.
+
+The detached browser fixture serves only the hash-checked static roots, pages
+and frontend. The existing renderer displays exact batch and empty coverage,
+the ordered scope's backlog and the independent scope's native confirmation.
+Schedule-identity proof is retained separately as `native-occurrences.json`;
+the current catalog wire has no field for it, and the installed delivery
+selector does not publish this join. These reads assert neither an independent
+destination observation nor authority to execute or repeat the operation.
+
 ### Export independent ordered deliveries of the same source input
 
 For the Linux SQLite ordered sensor route, an owner can select one unresolved

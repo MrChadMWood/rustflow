@@ -137,6 +137,11 @@ pub struct CatalogIndependentDelivery {
     pub held_reader: String,
 }
 
+#[cfg(target_os = "linux")]
+mod sealed_json;
+#[cfg(target_os = "linux")]
+pub use sealed_json::CatalogSealedJsonInbox;
+
 impl SqliteTaskStore {
     /// Read only the held and confirmed initial deliveries at one native cut.
     /// The two exact recipes bind their own scope, reader, and operation.

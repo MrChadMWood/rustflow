@@ -53,7 +53,7 @@ pub use catalog_read::{
     CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExactCheckSelection, CatalogExportCaptureDelivery, CatalogExportConsumption,
     CatalogExportExactCheck, CatalogIndependentDelivery, CatalogInvocationEvidence,
-    CatalogOrderedPass, CatalogOrderedPassSelection, CatalogRecoveryHold,
+    CatalogOrderedPass, CatalogOrderedPassSelection, CatalogRecoveryHold, CatalogSealedJsonInbox,
     CatalogSuppliedInputSelection, CatalogSuppliedInputs, CatalogVersionCheckEvidence,
     CatalogVersionCheckPoint, MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
 };
@@ -164,6 +164,8 @@ pub use placement::{
 };
 #[cfg(target_os = "linux")]
 pub use trigger::ScheduledEmptyCapture;
+#[cfg(target_os = "linux")]
+pub use trigger::SealedJsonOccurrenceEvidence;
 #[cfg(target_os = "linux")]
 pub use trigger::catalog::scheduled_sealed_json::{
     SealedJsonSchedule, sealed_json_schedule_trigger,

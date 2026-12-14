@@ -252,8 +252,82 @@ pub(in crate::native_task) fn read_stock_batch_asset(
     let completion = &receipt.completion;
     let fence = &completion.fence;
     let id = &fence.invocation;
-    let namespace = &fence.deployment.namespace;
     require(task.id == *id && task.definition == checkpoint::scheduled_batch_definition())?;
+    read_settled_occurrence(tx, receipt, task)?;
+    let asset = tx
+        .query_row(
+            "SELECT d.name FROM accepted a JOIN source_capture c USING (commit_id)
+            JOIN invocation i USING (run, revision, task)
+            JOIN attempt t USING (run, revision, task, epoch)
+            JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
+            JOIN deployment_history h ON h.incarnation = t.deployment
+            LEFT JOIN deployment_history next ON next.sequence = h.sequence + 1
+            JOIN write_reservation r USING (run, revision, task, epoch)
+            JOIN declared_write d USING (run, revision, task)
+            JOIN outcome_outbox o USING (commit_id)
+            WHERE a.commit_id = ?1 AND a.succeeded = 1 AND a.captured = 1 AND a.bundled = 1
+                AND a.consumption IS NULL AND a.reconciled = 0 AND a.named_bundle = 0
+                AND c.batch_digest IS NOT NULL AND t.epoch = 1 AND t.state = 'accepted'
+                AND i.epoch = t.epoch AND i.state = 'accepted' AND r.released = 1
+                AND t.dispatch_gate IS NULL AND i.deadline_at_ms IS NULL
+                AND d.kind = 'asset' AND d.slice = ''
+                AND r.generation > h.generation_floor
+                AND (next.sequence IS NULL OR r.generation <= next.generation_floor)",
+            [&completion.commit],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(CommandError::Format)?;
+    Ok(asset)
+}
+
+/// Exact passive occurrence provenance, with no scheduling or launch authority.
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct SealedJsonOccurrenceEvidence {
+    pub trigger: String,
+    pub evaluation: String,
+    pub request: String,
+    pub target_cut: String,
+    pub schedule_pin: String,
+    pub admission_pin: String,
+}
+
+pub(in crate::native_task) fn read_sealed_json_occurrence_evidence(
+    tx: &Connection,
+    receipt: &Receipt,
+    task: &Invocation,
+) -> Result<SealedJsonOccurrenceEvidence> {
+    require(task.definition == super::scheduled_sealed_json::definition())?;
+    let (trigger, registration, admission) = read_settled_occurrence(tx, receipt, task)?;
+    let evaluation =
+        read_evaluation(tx, &trigger, &admission.evaluation_id)?.ok_or(CommandError::Format)?;
+    flow_core::schedule::verify_single_day_request(
+        &registration.pin,
+        &registration.digest,
+        &evaluation,
+        &admission.key,
+    )
+    .ok_or(CommandError::Format)?;
+    Ok(SealedJsonOccurrenceEvidence {
+        trigger,
+        evaluation: admission.evaluation_id,
+        request: admission.key,
+        target_cut: registration.digest,
+        schedule_pin: format!("sha256:{}", flow_model::identity::hex(&registration.pin)),
+        admission_pin: format!("sha256:{}", flow_model::identity::hex(&admission.evidence)),
+    })
+}
+
+fn read_settled_occurrence(
+    tx: &Connection,
+    receipt: &Receipt,
+    task: &Invocation,
+) -> Result<(String, Registration, RetainedAdmission)> {
+    let fence = &receipt.completion.fence;
+    let id = &fence.invocation;
+    let namespace = &fence.deployment.namespace;
+    require(task.id == *id)?;
     let (trigger, admission) = tx
         .query_row(
             "SELECT r.trigger_key, a.ordinal, a.request_key, a.evaluation_id, a.evidence
@@ -287,31 +361,7 @@ pub(in crate::native_task) fn read_stock_batch_asset(
     if &validate_settled(tx, namespace, &root, &registration, &admission, &trigger)? != receipt {
         return Err(Rejection::Conflict.into());
     }
-    let asset = tx
-        .query_row(
-            "SELECT d.name FROM accepted a JOIN source_capture c USING (commit_id)
-            JOIN invocation i USING (run, revision, task)
-            JOIN attempt t USING (run, revision, task, epoch)
-            JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
-            JOIN deployment_history h ON h.incarnation = t.deployment
-            LEFT JOIN deployment_history next ON next.sequence = h.sequence + 1
-            JOIN write_reservation r USING (run, revision, task, epoch)
-            JOIN declared_write d USING (run, revision, task)
-            JOIN outcome_outbox o USING (commit_id)
-            WHERE a.commit_id = ?1 AND a.succeeded = 1 AND a.captured = 1 AND a.bundled = 1
-                AND a.consumption IS NULL AND a.reconciled = 0 AND a.named_bundle = 0
-                AND c.batch_digest IS NOT NULL AND t.epoch = 1 AND t.state = 'accepted'
-                AND i.epoch = t.epoch AND i.state = 'accepted' AND r.released = 1
-                AND t.dispatch_gate IS NULL AND i.deadline_at_ms IS NULL
-                AND d.kind = 'asset' AND d.slice = ''
-                AND r.generation > h.generation_floor
-                AND (next.sequence IS NULL OR r.generation <= next.generation_floor)",
-            [&completion.commit],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(CommandError::Format)?;
-    Ok(asset)
+    Ok((trigger, registration, admission))
 }
 
 pub(in crate::native_task) fn matches_capture_completion(

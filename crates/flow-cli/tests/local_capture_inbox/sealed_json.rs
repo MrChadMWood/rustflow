@@ -5,6 +5,9 @@ use std::process::Stdio;
 const SOURCE: &str = "sealed-json:inventory";
 const DECLARATION: &[u8] = b"from flow_sdk.capture import sealed_json_rows\nfrom flow_sdk.local import task\n\n@task\ndef capture_rows():\n    return sealed_json_rows()\n";
 
+#[path = "sealed_json_stopped.rs"]
+mod stopped;
+
 #[test]
 fn sealed_json_capture_reopens_and_feeds_exact_inbox() {
     let console = std::env::var_os("RUSTFLOW_TEST_SEALED_JSON_FLOW").map(PathBuf::from);
@@ -353,7 +356,7 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     let empty_plan = issue(SOURCE, 1, "empty", empty);
     put_plan(&plan, &empty_plan);
     private(&snapshot, empty);
-    let empty = if scheduled {
+    let (empty, empty_eval) = if scheduled {
         let evaluation = enroll(&plan, &empty_plan, day + 1);
         let empty = scheduled_poll(&plan, &evaluation, true, 0);
         let offline_empty = root.0.join("offline-empty");
@@ -362,9 +365,9 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
         assert_eq!(scheduled_poll(&plan, &evaluation, false, 0), empty);
         assert_eq!(original(), first);
         fs::rename(&offline, &cas).unwrap();
-        empty
+        (empty, Some(evaluation))
     } else {
-        poll(&plan, &snapshot, true, 0)
+        (poll(&plan, &snapshot, true, 0), None)
     };
     assert_eq!(empty["revision"], 2);
     assert_eq!(empty["materializations"], json!([]));
@@ -464,9 +467,28 @@ fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     assert_eq!(operator("submit", &successor, 0)["status"], "submitted");
     assert_eq!(operator("run", &successor, 1)["status"], "not_admitted");
     assert_eq!(operator("submit", &independent, 0)["status"], "submitted");
-    assert_eq!(operator("run", &independent, 0)["status"], "accepted");
+    let confirmation = operator("run", &independent, 0);
+    assert_eq!(confirmation["status"], "accepted");
     assert_eq!(other_inbox.effect_count().unwrap(), 1);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 0);
+    if let Some(path) = std::env::var_os("RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE") {
+        let stage = PathBuf::from(path).join(if scheduled { "scheduled" } else { "manual" });
+        stopped::stage(
+            &stage,
+            console.expect("use the exact wheel-installed console"),
+            &db,
+            &json!({
+                "deployment": deployment,
+                "batch": first,
+                "empty": empty,
+                "batch_evaluation": first_eval,
+                "empty_evaluation": empty_eval,
+                "confirmed_selection": independent["selection"],
+                "pending_selection": initial["selection"],
+                "confirmation": store.lookup(confirmation["commit"].as_str().unwrap()).unwrap().unwrap(),
+            }),
+        );
+    }
     assert_eq!(operator("submit", &initial, 0)["status"], "submitted");
     let delivery = operator("run", &initial, 0);
     assert_eq!(operator("resolve", &initial, 0), delivery);

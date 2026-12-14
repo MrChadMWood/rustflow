@@ -15,8 +15,11 @@ pub(super) mod catalog;
 #[cfg(target_os = "linux")]
 pub use catalog::scheduled_capture::ScheduledEmptyCapture;
 #[cfg(target_os = "linux")]
+pub use catalog::scheduled_capture::SealedJsonOccurrenceEvidence;
+#[cfg(target_os = "linux")]
 pub(super) use catalog::scheduled_capture::{
-    has_capture_admission, matches_capture_completion, read_stock_batch_asset,
+    has_capture_admission, matches_capture_completion, read_sealed_json_occurrence_evidence,
+    read_stock_batch_asset,
 };
 #[cfg(target_os = "linux")]
 pub(super) use catalog::{
