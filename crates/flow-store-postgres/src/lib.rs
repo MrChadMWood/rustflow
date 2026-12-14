@@ -19,7 +19,9 @@ pub use flow_store::native_task::{CatalogInvocationEvidence, CatalogRecoveryHold
 mod capture_order;
 mod ordered_consumption;
 pub use flow_store::native_task::OrderedCaptureBoundary;
-pub use ordered_consumption::{OrderedConsumptionPins, OrderedConsumptionStatus};
+pub use ordered_consumption::{
+    LOCAL_ORDERS_INBOX, OrderedConsumptionPins, OrderedConsumptionStatus,
+};
 mod catalog_task;
 mod checkpoint;
 mod consumption;

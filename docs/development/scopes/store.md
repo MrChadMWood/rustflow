@@ -678,6 +678,15 @@ separate `PostgresTasks` calls. A consumed input is not a replay unless the
 receipt belongs to the exact original deployment and invocation. A hold
 must still protect the original intent and complete write set.
 
+The [fixed local inbox](../../runbooks/postgres-preview.md#deliver-a-stock-landing-to-the-fixed-local-inbox)
+uses that reservation and confirmation protocol with a reserved destination
+and invocation identity. Its capture reader admits only original stock orders
+receipts and their exact locally verified landing references, or explicit
+empty evidence. The ordinary capture page and shared S3 resolver keep their
+versioned-object contract. The inbox uses a separate local transaction;
+its terminal record cannot satisfy the predecessor until PostgreSQL accepts
+the matching confirmation.
+
 Unqualified ungated/gated consumption refuses the bound scope, including across
 runs; a legacy confirmation-only declaration without a scope cannot claim in an
 ordered database. Ordinary and once-only routes cannot claim ordered rows;

@@ -45,13 +45,14 @@ impl PostgresTasks {
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<CaptureOrderRead, Error> {
         let after = coverage_after(order.cut, suffix).map_err(Error::Selection)?;
-        let page = Self::read_capture_batches(
+        let page = Self::read_capture_batches_for(
             tx,
             order.namespace,
             order.source,
             order.cut,
             after,
             MAX_CAPTURE_BATCH_PAGE,
+            order.scope.target() == ordered_consumption::LOCAL_ORDERS_INBOX,
         )?;
         let coverage = tx.query_one(
             "SELECT count(*), count(c.batch_digest), count(a.commit_id)
@@ -83,7 +84,7 @@ fn check_empty_coverage(
     after: i64,
 ) -> Result<(), Error> {
     let rows = tx.query(
-        "SELECT c.revision,c.next_cursor,c.window_digest,c.schema_digest,a.outcome
+        "SELECT c.revision,c.next_cursor,c.window_digest,c.schema_digest,a.outcome,c.commit_id
         FROM flow_native_v1.source_capture c JOIN flow_native_v1.acceptance a USING (commit_id)
         WHERE c.source = $1 AND c.revision > $2 AND c.revision <= $3 AND c.batch_digest IS NULL",
         &[&order.source, &after, &order.cut],
@@ -98,6 +99,15 @@ fn check_empty_coverage(
         };
         if empty.outcome_digest().as_deref() != Some(row.try_get(4)?) {
             return Err(Error::Invariant);
+        }
+        if order.scope.target() == LOCAL_ORDERS_INBOX {
+            checkpoint::validate_ordered_history(
+                tx,
+                order.namespace,
+                row.try_get(5)?,
+                &empty,
+                None,
+            )?;
         }
     }
     Ok(())

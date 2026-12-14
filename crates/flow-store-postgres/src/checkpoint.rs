@@ -9,6 +9,7 @@ use flow_store::native_task::preview_materialization::preview_outputs;
 use named_returns::evidence::Evidence as NamedEvidence;
 
 mod owned_capture;
+pub(super) use owned_capture::validate_ordered_history;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
@@ -81,7 +82,22 @@ impl PostgresTasks {
         after: i64,
         limit: u32,
     ) -> Result<CaptureBatchPage, Error> {
+        Self::read_capture_batches_for(tx, namespace, source, cut, after, limit, false)
+    }
+
+    pub(super) fn read_capture_batches_for(
+        tx: &mut impl TransactionSql,
+        namespace: &str,
+        source: &str,
+        cut: i64,
+        after: i64,
+        limit: u32,
+        local_orders: bool,
+    ) -> Result<CaptureBatchPage, Error> {
         validate(cut <= read_checkpoint(tx, source)?.revision)?;
+        if local_orders {
+            validate(ordered_consumption::local_orders_source(namespace, source))?;
+        }
         let rows = tx.query("SELECT c.source,c.revision,c.next_cursor,c.window_digest,c.schema_digest,
                     c.commit_id,c.batch_digest,a.bundle,a.outcome,a.succeeded
                 FROM flow_native_v1.source_capture c JOIN flow_native_v1.acceptance a USING (commit_id)
@@ -92,12 +108,23 @@ impl PostgresTasks {
             let capture = evidence(&row)?;
             let commit: String = row.try_get(5)?;
             let digest: &str = row.try_get(6)?;
-            let bundle = bundle::decode_bytes(row.try_get(7)?, digest, namespace)?;
+            let bytes: &[u8] = row.try_get(7)?;
+            let bundle = if local_orders {
+                let bundle = ResultBundle::parse(bytes).map_err(Error::Artifact)?;
+                validate(bundle.canonical_bytes() == bytes && bundle.outcome_digest() == digest)?;
+                bundle
+            } else {
+                bundle::decode_bytes(bytes, digest, namespace)?
+            };
             if !valid_key(&commit)
                 || !row.try_get::<_, bool>(9)?
                 || capture.batch_outcome_digest(digest).as_deref() != Some(row.try_get(8)?)
-                || materialization::s3_outputs(&bundle).is_none()
             {
+                return Err(Error::Invariant);
+            }
+            if local_orders {
+                validate_ordered_history(tx, namespace, &commit, &capture, Some(&bundle))?;
+            } else if materialization::s3_outputs(&bundle).is_none() {
                 return Err(Error::Invariant);
             }
             let materializations = NativeMaterialization::from_accepted_bundle(&commit, &bundle);

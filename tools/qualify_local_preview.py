@@ -431,6 +431,7 @@ JOURNEYS = (
                 (
                     "ordinary_postgres_artifact",
                     "ordinary_postgres_capture",
+                    "ordinary_postgres_ordered_inbox",
                     "ordinary_postgres_json",
                     "ordinary_postgres_named_json",
                     "ordinary_postgres_named_recovery",

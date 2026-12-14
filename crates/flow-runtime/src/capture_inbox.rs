@@ -13,10 +13,15 @@ use crate::{
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
     Error,
-    native_consumption::{ConsumptionConfirmation, ConsumptionScope, ProtectedConsumptionIntent},
+    native_consumption::{
+        ConsumptionConfirmation, ConsumptionScope, GatedConsumptionCommands,
+        ProtectedConsumptionIntent,
+    },
     native_selection::{CaptureSelection, ExactCaptureRequest},
-    native_task::{Deployment, InvocationId, OutcomeStatus, Receipt, Rejection, TaskCommands},
-    protected_admission::WriteSet,
+    native_task::{
+        Deployment, Fence, InvocationId, OutcomeStatus, Receipt, Rejection, TaskCommands,
+    },
+    protected_admission::{ProtectedAdmission, WriteSet},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -41,6 +46,60 @@ pub fn dispatch_ordered_sqlite(
         |store, d, declaration, intent| {
             store.reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, declaration, intent)
         },
+    )
+}
+
+/// Fixed local inbox delivery through a deployment-owned native ordered
+/// reservation. The caller supplies exact pins and a private, bound inbox.
+#[cfg(target_os = "linux")]
+pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
+    store: &mut S,
+    binding: InboxBinding<'_>,
+    dispatch: Dispatch<'_, '_>,
+    artifacts: &LocalArtifacts,
+    deadline: Instant,
+    reserve: impl FnOnce(
+        &mut S,
+        &Dispatch<'_, '_>,
+        &ProtectedAdmission,
+        &ProtectedConsumptionIntent,
+    ) -> Result<Option<Fence>, S::Error>,
+) -> Result<DispatchResult, DispatchError<S::Error>> {
+    if store.deployment() != binding.deployment || dispatch.writes != binding.writes {
+        return Err(DispatchError::InvalidIntent(Error(
+            "LOCAL_INBOX_BINDING_MISMATCH",
+        )));
+    }
+    let scope = binding.scope.digest();
+    let mut destination = VerifiedInbox {
+        writer: InboxWriter::open(binding.path, &scope, binding.writes.clone())
+            .map_err(DispatchError::InvalidIntent)?,
+        recovery: binding.reader().map_err(DispatchError::InvalidIntent)?,
+        observed: None,
+    };
+    protected_consumption::dispatch_with_reservation(
+        store,
+        &mut destination,
+        dispatch,
+        |_, selection| {
+            let [batch] = selection.batches() else {
+                return false;
+            };
+            let [input] = batch.batch.materializations.as_slice() else {
+                return false;
+            };
+            selection.scope() == binding.scope
+                && input.artifact.s3_object().is_none()
+                && artifacts
+                    .copy_verified(
+                        &input.artifact,
+                        io::sink(),
+                        flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT,
+                        deadline,
+                    )
+                    .is_ok()
+        },
+        reserve,
     )
 }
 
