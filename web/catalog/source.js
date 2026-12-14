@@ -227,6 +227,16 @@ async function linkedCaptureAncestry(run, cut) {
                 : e.upstream_scope === "target" && nodes.has(e.upstream))) return false;
         bindings.set(e.input, e.upstream);
     }
+    const retained = v.retained_upstream;
+    if (Object.hasOwn(v, "retained_upstream") && !(shape(retained, "root", "input")
+        && shape(retained.root, "path", "sha256", "size")
+        && typeof retained.root.path === "string"
+        && /^generations\/native-[0-9a-f]{32}\/root\.json$/.test(retained.root.path)
+        && digest(retained.root.sha256) && uint(retained.root.size)
+        && retained.root.size > 0 && retained.root.size <= LIMIT
+        && key(retained.input)
+        && v.edges.some(e => e.consumer === v.root.task && e.input === retained.input
+            && e.upstream_scope === "target"))) return false;
     const visited = new Set();
     const pending = new Set();
     function visit(task) {
@@ -258,10 +268,12 @@ async function ordinaryAncestry(run, root) {
     const linked = v != null && Object.hasOwn(v, "parent");
     const inactiveLinked = v != null && Object.hasOwn(v, "inactive_linked");
     const inactivePlaced = v != null && Object.hasOwn(v, "inactive_placed_named");
+    const retainedUpstream = v != null && Object.hasOwn(v, "retained_upstream");
     if (passive) fields.push("receipt_origin");
     if (linked) fields.push("parent");
     if (inactiveLinked) fields.push("inactive_linked");
     if (inactivePlaced) fields.push("inactive_placed_named");
+    if (retainedUpstream) fields.push("retained_upstream");
     const placed = Array.isArray(v?.nodes)
         && v.nodes.some(n => n != null && Object.hasOwn(n, "placement_revision"));
     const nodeFields = ["task", "attempt", "commit", "outcome", "control_only"];
@@ -282,6 +294,8 @@ async function ordinaryAncestry(run, root) {
         && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
         && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
         && Array.isArray(run.attempts)
+        && (!retainedUpstream || (linked && v.parent?.capture && !inactiveLinked
+            && v.retained_upstream?.root?.path !== `generations/${root.generation}/root.json`))
         && (!inactiveLinked || (linked && v.inactive_linked === true))
         && (!inactivePlaced || (placed && !linked && !passive && v.inactive_placed_named === true)))) return false;
     if (linked) {
@@ -831,7 +845,10 @@ async function reconciledSensor(run, id, root) {
 export async function openCatalog() {
     check(globalThis.isSecureContext && globalThis.crypto?.subtle, "Use HTTPS or localhost for catalog verification");
     const base = new URL("./", location.href);
-    const root = rootSchema(await readJson(new URL("catalog-v1.json", base)));
+    return catalogAt(rootSchema(await readJson(new URL("catalog-v1.json", base))), base);
+}
+
+function catalogAt(root, base) {
     const gen = root.generation;
     const isPage = r => reference(r, gen, "pages", LIMIT);
     const page = async (ref, type, kind) => {
@@ -852,6 +869,27 @@ export async function openCatalog() {
     const attempt = v => shape(v, "id", "status") && entityId(v.id) && text(v.status);
     return Object.freeze({
         root: freeze(root),
+        async retainedUpstream(detail) {
+            const current = detail.ordinary_ancestry;
+            const link = current.retained_upstream;
+            const pin = {...link.root, sha256: link.root.sha256.slice(7)};
+            const priorRoot = rootSchema(await readJson(new URL(pin.path, base), pin));
+            check(pin.path === `generations/${priorRoot.generation}/root.json`
+                && priorRoot.generation !== gen && priorRoot.native.workspace === root.native.workspace
+                && priorRoot.native.incarnation === root.native.incarnation && priorRoot.indexes.run.length === 1);
+            const priorCatalog = catalogAt(priorRoot, base);
+            const [row] = await priorCatalog.discovery("run", 0);
+            check(row?.id === detail.id);
+            const previous = await priorCatalog.detail("run", row.id, row.detail);
+            const prior = previous.ordinary_ancestry;
+            const edge = current.edges.find(e => e.consumer === current.root.task && e.input === link.input
+                && e.upstream_scope === "target");
+            const receipt = current.nodes.find(n => n.task === edge?.upstream);
+            check(prior?.root?.task === edge?.upstream && prior.root.revision === current.root.revision
+                && prior.root.run === current.root.run && canonical(prior.parent) === canonical(current.parent)
+                && receipt && canonical(receipt) === canonical(prior.nodes[0]), "Crossed retained receipt");
+            return {catalog: priorCatalog, detail: previous};
+        },
         async discovery(kind, index) {
             const range = root.indexes[kind]?.[index];
             check(range, "No such catalog range");

@@ -198,6 +198,10 @@ def main(argv=None):
     )
     inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
     inactive_ancestry.add_argument(
+        "--retained-upstream", action="append", nargs=2, metavar=("INPUT", "ROOT_PIN"),
+        help="with --ordinary-ancestry, pin a retained publication for this exact supplied input",
+    )
+    inactive_ancestry.add_argument(
         "--inactive-linked-incarnation", action="append", metavar="INCARNATION",
         help="with --ordinary-ancestry, pin the inactive named-rerun target's original incarnation",
     )
@@ -1259,7 +1263,7 @@ def main(argv=None):
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
             if any(asset in ("--archive", "--invocations", "--observation",
-                             "--supplied-inputs", "--ordinary-ancestry", "--inactive-linked-incarnation",
+                             "--supplied-inputs", "--ordinary-ancestry", "--retained-upstream", "--inactive-linked-incarnation",
                              "--inactive-placed-named-incarnation", "--inactive-attested-capture",
                              "--attested-capture-pins")
                    for asset in options.assets):
@@ -1298,6 +1302,11 @@ def main(argv=None):
                     export_sqlite.error("--ordinary-ancestry requires one exact selection without other selectors")
                 [pins] = options.ordinary_ancestry
                 args.extend(("--ordinary-ancestry", *pins))
+            if options.retained_upstream is not None:
+                if options.ordinary_ancestry is None or len(options.retained_upstream) != 1:
+                    export_sqlite.error("--retained-upstream requires one --ordinary-ancestry selection")
+                [(parameter, pin)] = options.retained_upstream
+                args.extend(("--retained-upstream", parameter, os.path.abspath(pin)))
             for flag, pins in (("--inactive-linked-incarnation", options.inactive_linked_incarnation),
                                ("--inactive-placed-named-incarnation", options.inactive_placed_named_incarnation)):
                 if pins is not None:

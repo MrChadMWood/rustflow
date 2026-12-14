@@ -897,6 +897,15 @@ No source workspace, payload, or live service is needed.
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_capture_ancestry_browser_test.py "$PREVIEW_WHEEL"
 ```
 
+To follow an exact supplied receipt into a retained generation, use
+[`--retained-upstream`](../../docs/runbooks/local-preview.md#follow-a-supplied-input-into-an-exact-retained-publication).
+The link in the ancestry detail pins one root and one input parameter.
+The browser reads that root and its run index and detail only when followed.
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/retained_ancestry_browser_test.py "$PREVIEW_WHEEL"
+```
+
 ### Export exact SQLite named-output ancestry (Linux)
 
 Use the stock Linux wheel with the original SQLite named pair or fanout, or
