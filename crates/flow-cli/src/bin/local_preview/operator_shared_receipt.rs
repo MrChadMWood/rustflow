@@ -107,9 +107,13 @@ pub(crate) fn run(path: &Path) -> Result<(), ()> {
         return Err(());
     }
     let mut replay = StartupAllowance::provisioned_once();
-    let mut owner =
-        Acceptance::attach_tls(&a.endpoint(&a.replay), &mut replay, a.deployment, until)
-            .map_err(|_| ())?;
+    let mut owner = Acceptance::attach_tls(
+        &a.endpoint(&a.replay),
+        &mut replay,
+        a.deployment.clone(),
+        until,
+    )
+    .map_err(|_| ())?;
     let receipt = prepared
         .replay(&mut owner, until)
         .map_err(|_| ())?

@@ -34,16 +34,16 @@ def check_before_spawn(stdin, selection_path, grant, transferred):
 
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
     from tools.tests import native_recovery_reserve as reserve
-    from tools.tests.native_task_launch_fixture import approved_json_identity
+    from tools.tests.native_task_launch_fixture import approved_json_identity, stage_task
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
 
     native_reserve = reserve.enabled()
     root = Path.cwd()
-    task_python = root / "task-env/bin/python"
+    origin = Path(__file__).resolve().parents[2]
+    runtimes = {0: root, 1: root / "replacement-runtime"}
     sdk_wheel = os.environ["RF_M201_INSTALLED_SDK"]
     approved_sdk_sha256 = os.environ["RF_M201_INSTALLED_SDK_SHA256"]
-    decoder = approved_json_identity(task_python, sdk_wheel, approved_sdk_sha256)
     assert len({os.geteuid(), role.CALLER, role.PROVIDER, role.TASK, 31, 32}) == 6
     (root / "shared-versions").mkdir(mode=0o700)  # recovery sees no provider files
     source = '''from flow_sdk.local import task
@@ -113,6 +113,9 @@ def refuse_missing(value):
     assert refused.returncode == 2, "worker admitted a launch without a trusted handoff"
 
     def execute(slot, case, name, publisher_role, *, missing_version=None):
+        runtime = runtimes[0 if slot == 0 else 1]
+        task_python = runtime / "task-env/bin/python"
+        decoder = approved_json_identity(task_python, sdk_wheel, approved_sdk_sha256)
         case_path = root / case
         case_path.mkdir()
         data = case_path / "data"
@@ -169,7 +172,7 @@ def refuse_missing(value):
                 # no publisher; any attempt to publish is a test failure.
                 publisher_owner.send(b"A")
             observer = assignment.start_task_launcher(lambda: subprocess.Popen([sys.executable, "-I", "-S", "-B",
-                root / "task_launcher.py", "observe", shutil.which("unshare"), root, task_python, str(cutoff),
+                runtime / "task_launcher.py", "observe", shutil.which("unshare"), runtime, task_python, str(cutoff),
                 root / "assignments" / f"slot-{slot}-selection", sdk_wheel, approved_sdk_sha256],
                 stdin=task_owner, cwd="/", env={"LC_ALL": "C"}, close_fds=True))
             task_owner.close()
@@ -273,6 +276,7 @@ def refuse_missing(value):
     assert put == ["factory", "versioning", "PUT", f"version {pinned}"]
     assert get == ["factory", "GET", f"exact-version {pinned}"]
     shutil.rmtree(root / "replacement-producer")
+    shutil.rmtree(root / "task-env")
     if native_reserve:
         reserve.run(root, pg, tls[1], Path(os.environ["RF_M201_TLS_DIRECTORY"]) / "ca.pem",
                     lambda slot, wrong: replay(slot, "produce", producer, reserve.WRONG_VERSION if wrong else pinned,
@@ -283,6 +287,8 @@ def refuse_missing(value):
     installed_replay(1, 0, "produce", pinned, PRODUCED, wrong_attempt=True)
     newest = admin.put_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), Body=PRODUCED)["VersionId"]
     assert versions(admin, workspace, PRODUCED) == {newest: True, pinned: False}
+    runtimes[1].mkdir()
+    stage_task(runtimes[1], origin, sdk_wheel)
     consumer, put, get = execute(1, "replacement-consumer", "consume", "rf_replacement")
     [returned] = versions(admin, workspace, CONSUMED)
     assert put == ["factory", "versioning", "PUT", f"version {returned}"]

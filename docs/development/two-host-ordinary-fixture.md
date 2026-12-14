@@ -28,6 +28,30 @@ This boundary assumes trusted native participants; it provides no hostile native
 worker isolation. Per-fixture start counts, patch versions, role UIDs, payload
 sizes and the loopback service layout are witness constraints, not product policy.
 
+### Install and run the local witness
+
+Use the existing [same-source wheel and operator install commands](provider-deadline.md#internal-worker-installation-boundary).
+The stock wheel still installs only the local SDK/native preview. The two
+operator executables are selected separately with Cargo's `operator-shared-worker`
+feature; give each host only its assigned binaries, configuration, and routes.
+The local installed witness brings up cached disposable PostgreSQL and versioned
+MinIO, then uses the installed dispatcher, SSH forced publisher and fresh
+metadata caller around ordinary Python task environments. It preselects
+workers on the same running deployment. It does not exercise multi-host service
+restart, route revocation or host isolation.
+
+For metadata recovery the launcher reserves discovery and replay capacity
+before exec and writes one owner-private JSON configuration under a trusted
+absolute directory. Use the original durable deployment, invocation, attempt and
+commit, a fresh local monotonic `cutoff_ns`, numeric PostgreSQL `address`,
+pinned `server_name`, `database` and DER CA byte array `ca_der`, and separate
+`discovery` and `replay` objects with their scoped `role` and `password`. Give the
+configuration only to the dedicated unprivileged recovery owner. Its stdout on
+success is one JSON record with `receipt`, `artifact` and `bundle_sha256`; record
+it in operator custody. Status 2 emits no usable receipt and leaves the original
+outcome unresolved. This mode needs no task launcher, provider credentials,
+object endpoint, producer files, or publisher rights.
+
 Run from the fixture checkout:
 
 ```sh
@@ -343,7 +367,7 @@ observations.
 | DB-host operator | `replacement_provision` initializes inventory and emits deployment/cluster identity. `DbHostRegistrationOwner` installs the exact fresh plan and selects one worker; `RetainedDbHostRegistrationOwner` handles registration after restart. The separate `provision_installed_shared_worker_plan` test fixture emits both `WORKER_ASSIGNMENT` records during bootstrap. | Allocate the disposable persistent service, operator-controlled peer mapping and private audited in-process importer (not shipped). Choose the local joined producer or independently confirmed preselection. After restart, bind B's selection from the retained registration under its fresh DB-host debit. Deliver each operator only its measured service identity and approved selection. Pin the installed worker, owner, fixture helpers and SDK wheel to the chosen source. |
 | Host A / B launch operators | In [`installed_shared_worker.py`](../../tools/tests/installed_shared_worker.py), `LaunchAssignment.start_preselected` takes the independent plan digest, invocation, worker, predecessor count, local decoder hash and grant. The installed `flow-shared-worker --assigned-stdio OPERATOR_UID OPERATOR_GID` requires that operator's private Unix seqpacket on stdin plus task/provider seqpackets and a publication datagram, in that order. `AttemptProviderOwner.provision_assigned_for_caller` uses the same local debit, ticket and cutoff; the task launcher sends the checked `T2` handoff using its own verified venv and SDK wheel. The grant takes a numeric PostgreSQL socket address, TLS server name, database, CA DER and scoped logins; the provider uses a separately configured HTTPS client, trust roots and scoped versioned-bucket credentials. | Resolve each route to the same disposable deployment and bucket; independently provision local UIDs, endpoints, attempt directories and approved artifacts. Existing TLS and HTTPS fixture setups use loopback relays and shared credentials; the route review has to replace that plumbing and prove isolation. No grant, Unix descriptor, attempt directory, provider secret or producer installation travels to B. |
 | Publication broker and DB-host issuer | Each local broker first binds the worker's acknowledged native fence through `bind_acknowledged`, then uses the one-shot publisher allocation. [`PublicationPort`](../../tools/publication_ssh.py) accepts a provisioned `SshEndpoint` (numeric address/port, fixed user, key and pinned host-key file). `flow-publication-owner --assigned` runs the fixed forced command with the exact persisted fence/scope and a DB-host-local PostgreSQL peer socket; only a fresh success returns the required worker ACK. | Supply a reviewed way for each launch operator to get that exact post-claim scope bound by the DB-host operator before enabling its distinct forced key. `start_broker` in `publication_ssh_postgres.py` assumes a shared `/run/rfpg`, localhost sshd and local access to the owner scope/authorized-key files. Do not make those files shared with workers or add a general remote command path. Caller monotonic cutoffs stay with the local broker; the issuer has its own local budget. |
-| B recovery operator | Native `inventory::reopen` via `FixtureEndpoint::Tls`, then `Acceptance::attach_tls` and `PreparedOrdinary::replay`, each with its own one-use allowance and bounded deadline. Compare the replayed receipt to the original deployment, invocation, commit and exact prepared artifact identity; version and digest are assertion inputs, never a locator in place of the native scope. | `replacement_receipt_caller` hard-codes loopback, `db.fixture.invalid`, `fenced_0`, fixture login names and mapped-UID/filesystem assertions. It offers no independently provisioned B recovery entry. Supply a reviewed bounded caller or a B-local binding that satisfies those assumptions without importing host A's socket/files or sharing B consumer credentials. Recovery gets no provider, publication, launch or peer SQL authority. |
+| B recovery operator | `flow-shared-worker --receipt PRIVATE_CONFIG` uses native `inventory::reopen` via the separately provisioned discovery role, then read-only `PreparedOrdinary::replay` via the replay role. It checks the original attempt and invocation and emits the exact native receipt and artifact metadata. | Provision both B-local roles, TLS trust, the original binding and the local cutoff through the gated recovery debit. Compare the resulting snapshot with the independently retained original receipt. Recovery gets no provider, publication, launch or peer SQL authority. The disposable reserve probe may still use `replacement_receipt_caller` for its specialized assertions. |
 | PostgreSQL service owner | `SqlEpochAdmission.maintain` and `PostgresMaintenanceControl` consume scoped service observations, not credentials or process control. | Supply the real fence/stop/restart/confirm adapter and its authority over only this disposable service; the [maintenance handoff](postgres-maintenance-access.md) specifies exact role OIDs, routes, owner boundaries, original publisher binding and independent B probe. No production observer is supplied by these fixture inputs. |
 
 For live provisioning, resolve each PostgreSQL route to a numeric address and
