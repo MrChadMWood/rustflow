@@ -188,7 +188,8 @@ impl Cohort {
 pub(super) fn capacity(workers: usize) -> Result<LocalAdmission> {
     let owners = 1 + 4 * workers as u64;
     LocalAdmission::new(Limits {
-        tasks: workers as u64,
+        // An all-offline cohort still needs its one status connection.
+        tasks: workers.max(1) as u64,
         stage_bytes: 0,
         fds: owners * CONTROL_FDS + 1,
         providers: 0,

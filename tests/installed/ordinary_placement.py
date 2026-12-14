@@ -13,6 +13,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep, time_ns
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, db_snapshot, require
@@ -1191,6 +1192,66 @@ def consumer(value):
     print(f"Configured scalar {outcome}: original fence and prepared completion retained", flush=True)
 
 
+def check_stale_claim(case):
+    case.source.write_text("""\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task
+def producer():
+    with Path("producer.effect").open("ab") as effect:
+        effect.write(b"once\\n")
+    return False
+""", encoding="utf-8")
+    case.set_policy({"profiles": {"original": {}}})
+    pg = case.journey
+    seen_ready, installed_replacement = Event(), Event()
+    release_ready, release_replacement = Event(), Event()
+
+    def pause_reply(entered, release):
+        entered.set()
+        require(release.wait(5), "fixture did not release the selected PostgreSQL reply")
+
+    # On the old command session, wait at ready-list readback (after attach,
+    # revision read and expiry scan). On the replacement, hold owner attachment
+    # after the policy publication so neither worker has yet made a claim.
+    with _hold_worker_commit_ready(
+        pg, "commands", commit_number=4, withhold=False,
+        before_reply=lambda: pause_reply(seen_ready, release_ready),
+    ) as (old_address, old_ready, _):
+        old_env = pg.flow_env(case.pg, address=f"host='{old_address}'")
+        with case.live(case.cli("run"), env=old_env) as old:
+            try:
+                require(seen_ready.wait(8), "original worker did not reach the ready-list cut")
+                require(not case.attempts(), "old worker claimed before the ready-list cut")
+                case.set_policy({"profiles": {"replacement": {}}, "expected_revision": 1})
+                with _hold_worker_commit_ready(
+                    pg, "commands", commit_number=1, withhold=False,
+                    before_reply=lambda: pause_reply(installed_replacement, release_replacement),
+                ) as (new_address, new_ready, _):
+                    new_env = pg.flow_env(case.pg, address=f"host='{new_address}'")
+                    with case.live(case.cli("resume"), env=new_env) as replacement:
+                        try:
+                            require(installed_replacement.wait(5), "replacement did not publish its head")
+                            release_ready.set()
+                            report = json.loads(case.result("old ready-list claim on replaced policy", old, (1,)))
+                            require(old_ready.is_set() and report == {
+                                "version": 1, "placement_revision": 2,
+                                "tasks": {"producer": {"status": "pending"}},
+                            } and not case.attempts(), "an old ready list granted a stale fresh claim")
+                        finally:
+                            release_replacement.set()
+                        final = json.loads(case.result("first claim under replacement", replacement))
+                        require(new_ready.is_set(), "replacement owner missed the fixture cut")
+            finally:
+                release_ready.set()
+    require(final["tasks"]["producer"]["value"] is False
+            and [(row[3], row[4], row[5]) for row in case.attempts()]
+            == [("replacement", 1, 2)], "replacement did not obtain the only fresh fence")
+    case.effects(("producer",))
+    print("Configured scalar stale ready-list claim: only the replacement admitted the body", flush=True)
+
+
 def check_cases(journey, postgres):
     check_cli(Case(journey, "placement_cli", postgres))
     check_sdk(Case(journey, "placement_sdk", postgres))
@@ -1244,6 +1305,7 @@ def main():
                                  for outcome in ("committed", "unconfirmed", "stale")]
                         with ThreadPoolExecutor(max_workers=3) as pool:
                             list(pool.map(lambda item: check_prepared_scalar(*item), cases))
+                        check_stale_claim(Case(journey, "placed_claim_race", True))
                     else:
                         check_cases(journey, True)
             else:
