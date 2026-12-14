@@ -154,7 +154,7 @@ impl SqliteTaskStore {
                     attempt,
                     &read.tasks,
                     link,
-                    |id| {
+                    |id| -> Result<Completion> {
                         let (completion, _) = accepted(tx, &self.deployment, id, None, None)?;
                         if let Some((selected, run)) = catalog {
                             if link.owned_capture().is_some() {
