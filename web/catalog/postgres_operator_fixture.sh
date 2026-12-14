@@ -18,7 +18,10 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
 [[ $CARGO_TARGET_DIR = /* ]]
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 
-mkdir -m700 "$work/s" "$work/cas" "$work/http" "$work/holds-http" "$work/inputs-http" "$work/archive-http"
+mkdir -m700 "$work/s" "$work/http" "$work/holds-http" "$work/inputs-http" "$work/archive-http"
+if [[ $# -eq 0 ]]; then
+    mkdir -m700 "$work/cas"
+fi
 mkdir -m700 "$work/http/catalog" "$work/holds-http/catalog" "$work/inputs-http/catalog" "$work/archive-http/catalog"
 "$INSTALLED_FLOW" --version
 
