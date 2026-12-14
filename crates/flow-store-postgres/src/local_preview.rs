@@ -863,14 +863,18 @@ fn read_tasks_at(
                 if !row.try_get::<_, bool>("ordinary_acceptance")? {
                     return Err(Error::Invariant);
                 }
-                if has_prepared && lookup_receipt(tx, commit, NAMESPACE)?.is_none() {
+                let producer = named.as_ref().filter(|plan| plan.is_producer(&id));
+                let succeeded: bool = row.try_get("succeeded")?;
+                if has_prepared
+                    && (producer.is_none() || !succeeded)
+                    && lookup_receipt(tx, commit, NAMESPACE)?.is_none()
+                {
                     return Err(Error::Invariant);
                 }
-                let producer = named.as_ref().filter(|plan| plan.is_producer(&id));
                 if let Some(plan) = named.as_ref().filter(|_| producer.is_none()) {
                     plan.check_accepted_consumer(tx, deployment, commit, &id)?;
                 }
-                match (row.try_get::<_, bool>("succeeded")?, bytes) {
+                match (succeeded, bytes) {
                     (false, None)
                         if outcome == failure
                             || ((objects.is_some() || named.is_some())

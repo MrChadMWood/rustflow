@@ -219,6 +219,9 @@ def check_unconfirmed(case):
                 old.communicate(timeout=5)
     require(fence(case, "producer", 1) == initial and not case.native()["accepted"],
             "uncertain completion changed the original attempt")
+    pin_sql = "SELECT preview_completion FROM flow_native_v1.attempt WHERE task = 'producer'"
+    prepared = case.journey.sql(case.name, pin_sql).strip()
+    require(prepared, "unconfirmed acceptance discarded the prepared envelope")
     wait_past(initial[-2])
     case.place(1)
     report = case.report("resume", code=1)
@@ -229,6 +232,8 @@ def check_unconfirmed(case):
             and fence(case, "producer", 1) == [*initial[:-1], "held"],
             "expiration or replacement rearmed the unresolved object completion")
     check_effects(case.cwd, {"producer": 1})
+    require(case.journey.sql(case.name, pin_sql).strip() == prepared,
+            "reopening the held attempt changed its original envelope")
     print("Unconfirmed object completion with no exact receipt expired into the original hold.", flush=True)
 
 

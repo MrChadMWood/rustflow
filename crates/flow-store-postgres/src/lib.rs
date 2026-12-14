@@ -977,7 +977,7 @@ fn lookup_receipt(
         return Ok(None);
     };
     named_returns::validate_accepted(tx, &row, namespace)?;
-    Ok(Some(preview_completion::checked_receipt(row, namespace)?))
+    Ok(Some(receipt(row, namespace)))
 }
 
 fn cancel_locked(

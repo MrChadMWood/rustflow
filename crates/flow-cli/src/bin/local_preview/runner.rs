@@ -2202,10 +2202,12 @@ where
     let deployment = store.deployment();
     let configured = matches!(workers, Workers::Configured(..));
     let deferral = graph.deferral_root();
-    let renewable = graph.named.is_some()
-        || S::ORDINARY_RENEWAL
-            && deferral.is_none()
-            && (graph.objects.is_some() || (!configured && link.is_none() && !graph.artifacts));
+    let renewable = named_endpoint.is_none()
+        && (graph.named.is_some()
+            || S::ORDINARY_RENEWAL
+                && deferral.is_none()
+                && (graph.objects.is_some()
+                    || (!configured && link.is_none() && !graph.artifacts)));
     let worker_error = run_worker_cohort(
         workers.members(),
         |worker, stop| {

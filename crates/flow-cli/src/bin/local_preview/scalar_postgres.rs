@@ -201,6 +201,7 @@ pub(super) fn capacity(workers: usize) -> Result<LocalAdmission> {
 }
 
 pub(super) struct NamedAcceptance {
+    renewal: ReservedControl,
     acceptance: Acceptance,
     readback: RefCell<Acceptance>,
     pub(super) retired: bool,
@@ -221,10 +222,32 @@ impl NamedAcceptance {
             })
         };
         Ok(Self {
+            renewal: ReservedControl::attach_unix(
+                &pool,
+                &socket,
+                config.clone().application_name("rustflow-named-renewal"),
+                deployment.clone(),
+                None,
+            )?,
             acceptance: attach("rustflow-named-acceptance")?,
             readback: RefCell::new(attach("rustflow-named-readback")?),
             retired: false,
         })
+    }
+
+    pub(super) fn prepare<T>(
+        &mut self,
+        claim: &Admission,
+        started: Instant,
+        prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
+    ) -> Result<(T, Publication)> {
+        let ((result, artifact), window) =
+            self.renewal
+                .supervise_attempt(claim, started, LEASE_MS, None, |watch| {
+                    prepare(Preparation::Renewing(watch))
+                })?;
+        let window = self.renewal.for_completion(claim, window, None, artifact)?;
+        Ok((result, Publication::Fenced(window)))
     }
 
     pub(super) fn complete(

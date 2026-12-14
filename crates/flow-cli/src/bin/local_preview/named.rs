@@ -227,7 +227,7 @@ impl Graph {
     ) -> Result<()> {
         let claim = attempt.admission().clone();
         super::check_claim(entry, &claim)?;
-        let (outcome, timing) = super::prepare_attempt(control, &claim, started, None, |timing| {
+        let prepare = |timing: Preparation<'_>| {
             let outcome = match &mut attempt {
                 Attempt::Producer(attempt) => {
                     let Ok(stages) = attempt.writers() else {
@@ -296,7 +296,12 @@ impl Graph {
             };
             let artifact = matches!(outcome, Outcome::Named);
             Ok((outcome, artifact))
-        })?;
+        };
+        let (outcome, timing) = if let Some(owned) = owned.as_deref_mut() {
+            owned.prepare(&claim, started, prepare)?
+        } else {
+            super::prepare_attempt(control, &claim, started, None, prepare)?
+        };
         timing.check()?;
         match (attempt, outcome) {
             (Attempt::Producer(attempt), outcome) => {
