@@ -73,7 +73,7 @@ class MonthlyCalendars(unittest.TestCase):
             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
-    def fixture(self):
+    def fixture(self, *, leap_and_spring=False):
         raw = (ROOT / "tests/fixtures/calendar/monthly/America_New_York.tzif").read_bytes()
         # A caller-selected private ambient database is not native authority.
         # Retain this exact input file for evidence, then remove its live path
@@ -85,11 +85,12 @@ class MonthlyCalendars(unittest.TestCase):
         self.ambient_file.write_bytes(raw)
         self.ambient_environment = dict(TZDIR=str(self.ambient), PYTHONTZPATH=str(self.ambient), TZ="America/New_York")
         self.environment = dict(os.environ, **self.ambient_environment)
-        # March 1 and March 15, 2024 at local midnight, independently fixed UTC.
-        self.points = [1709269200, 1710475200]
+        self.month_start = 1709269200  # March 1 at New York midnight.
+        # For the stopped explanation use February 29 and March 10, 2024.
+        self.points = [1709182800, 1710046800] if leap_and_spring else [self.month_start, 1710475200]
         members = [dict(hour=dict(tag="int", decimal=str(at))) for at in self.points]
         hour_space = self.register(self.seal("partition_space", dict(axes=["hour"], members=members)))
-        self.day_space = self.register(self.seal("partition_space", dict(axes=["day"], members=[dict(day=dict(tag="int", decimal="1709269200"))])))
+        self.day_space = self.register(self.seal("partition_space", dict(axes=["day"], members=[dict(day=dict(tag="int", decimal=str(self.month_start)))])))
         def binding(space, axis):
             return self.register(self.seal("partition_time_axis", dict(space_revision_id=space, axis=axis,
                 tzif_hex=raw.hex(), start_utc="1672531200", end_utc="1735689600")))
@@ -102,7 +103,8 @@ class MonthlyCalendars(unittest.TestCase):
                             for index, path in enumerate(("hour_a", "hour_b"))}
         self.assignments_file = self.root / "assignments.json"
         self.assignments_file.write_text(json.dumps(self.assignments))
-        self.query = dict(axis_binding_id=self.hour_time, grain="MONTH", anchor_local_seconds="1710460800", preceding_grains="0")
+        self.query = dict(axis_binding_id=self.hour_time, grain="MONTH", anchor_local_seconds="1710460800",
+                          preceding_grains="1" if leap_and_spring else "0")
 
     def preview(self, query=None, expected=0):
         return self.asset("time-window", write=query or self.query, expected=expected)
@@ -150,7 +152,8 @@ class MonthlyCalendars(unittest.TestCase):
         self.ambient_file.rename(self.root / "registered-calendar-update-input.tzif")
         self.assertEqual(self.preview()["data"]["utc_intervals"], preview["utc_intervals"])
 
-    def prepare_project(self, yaml=False):
+    def prepare_project(self, yaml=False, *, fail_second=False):
+        second = "raise RuntimeError('fixture lost the required output')" if fail_second else "return 7"
         entry = f'''from pathlib import Path
 from flow_sdk import DAG,asset,AssetKey,context_ref,RequiredInputWindow
 @asset(key=AssetKey('monthly',['first']))
@@ -162,10 +165,10 @@ def hour_a(coordinate):
 def hour_b(coordinate):
     assert coordinate['values']['hour'] == {self.points[1]}
     Path({str(self.marker)!r}).open('a').write('second\\n')
-    return 7
+    {second}
 @asset(key=AssetKey('monthly',['total']), input_windows={{'month': RequiredInputWindow(input_names=('first','second'), **{self.query!r})}})
 def day_total(first, second, coordinate):
-    assert coordinate['values']['day'] == {self.points[0]}
+    assert coordinate['values']['day'] == {self.month_start}
     Path({str(self.marker)!r}).open('a').write('total\\n')
     return first+second
 with DAG('monthly') as workflow:
@@ -212,11 +215,115 @@ def hour_b(*, context: TaskContext):
     return 7
 @task
 def day_total(first, second, *, context: TaskContext):
-    assert context.field('partition_key')['value']['values']['day'] == {self.points[0]}
+    assert context.field('partition_key')['value']['values']['day'] == {self.month_start}
     Path({str(self.marker)!r}).open('a').write('total\\n')
     return first+second
 '''
         self.prepare_yaml(source, {"tasks": module})
+
+    @unittest.skipUnless(os.environ.get("RF_MONTHLY_MAPPING_FLOW"), "requires an installed flow console")
+    def test_installed_stopped_mapping_keeps_exact_requirements(self):
+        self.fixture(leap_and_spring=True)
+        self.prepare_project()
+        # Both named edges still map, but the same source member cannot cover
+        # the other registered day. Reject the incomplete assignment before work.
+        repeated = self.assignments | {"hour_b": self.assignments["hour_a"]}
+        self.assignments_file.write_text(json.dumps(repeated))
+        invalid = self.call(intent="command:r128:" + "d" * 32)
+        self.assertNotEqual(invalid.returncode, 0, invalid.stdout)
+        self.assertIn("INPUT_WINDOW_MEMBER_SET_MISMATCH", invalid.stdout + invalid.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assignments_file.write_text(json.dumps(self.assignments))
+
+        console = Path(os.environ["RF_MONTHLY_MAPPING_FLOW"]).resolve(strict=True)
+        config = self.root / "monthly-explanation.json"
+        metadata_uri = (self.workspace / "metadata.sqlite").as_uri() + "?mode=ro"
+
+        def workspace_sequence():
+            with database(metadata_uri, uri=True) as db:
+                return db.execute("SELECT last_sequence FROM workspace_header").fetchone()
+
+        mapping = None
+        for number, fail_second in ((2100, False), (2101, True)):
+            if fail_second:
+                self.prepare_project(fail_second=True)
+            run = self.call(intent="command:r128:" + f"{number:032x}")
+            workflow = json.loads(run.stdout)["data"]["workflow"]
+            command = workflow["command"]
+            options = dict(version=1, workspace=str(self.workspace),
+                           workspace_id=command["workspace"], workflow_id=command["command_id"],
+                           task="day_total", window="month")
+            # The authoring sources, original timezone files, and prepared
+            # input are not part of the stopped reader's environment.
+            for path in self.root.iterdir():
+                if path.suffix in (".py", ".rfpy", ".tzif"):
+                    path.unlink()
+            before = self.marker.read_bytes()
+
+            def explain(profile, error=None):
+                config.write_text(json.dumps(profile), encoding="utf-8")
+                config.chmod(0o600)
+                sequence = workspace_sequence()
+                result = subprocess.run(
+                    [str(console), "mapped", "explain", str(config)],
+                    env={"PATH": "/nonexistent", "HOME": str(self.root), "TZ": "Pacific/Apia"},
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(workspace_sequence(), sequence)
+                self.assertEqual(self.marker.read_bytes(), before)
+                if error:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(error, result.stderr)
+                    return None
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+
+            result = explain(options)
+            self.assertEqual(result["workflow_id"], command["command_id"])
+            self.assertFalse(result["execution_authorized"])
+            self.assertEqual(result["target_partition"], dict(
+                space_revision_id=self.day_space, member_index=0, time_axis_binding_id=self.day_time,
+            ))
+            pin = result["window_pin"]
+            self.assertEqual(pin["axis_binding_id"], self.hour_time)
+            self.assertEqual(pin["subset"]["member_indices"], [0, 1])
+            self.assertEqual((pin["window_start_local"], pin["window_end_local"]),
+                             ("1706745600", "1711929600"))
+            self.assertEqual(pin["utc_intervals"], [
+                dict(start_utc="1706763600", end_utc="1710054000", offset_seconds="-18000"),
+                dict(start_utc="1710054000", end_utc="1711944000", offset_seconds="-14400"),
+            ])
+            inputs = result["required_inputs"]
+            self.assertEqual([row["input"] for row in inputs], ["first", "second"])
+            for index, (producer, row) in enumerate(zip(("hour_a", "hour_b"), inputs, strict=True)):
+                self.assertEqual(row["mapping_relation_id"], self.relation)
+                self.assertEqual(row["source_partition"], self.assignments[producer])
+                receipt = workflow["tasks"][producer]
+                self.assertEqual(row["producer_command_id"], receipt["command"]["command_id"])
+                if index == 1 and fail_second:
+                    self.assertEqual(row["output"]["state"], "missing")
+                    self.assertEqual(row["output"]["execution"], "FAILED")
+                    self.assertIsNone(row["output"]["result_id"])
+                else:
+                    self.assertEqual(row["output"]["state"], "present")
+                    self.assertEqual(row["output"]["result_id"], receipt["outputs"]["result"]["result"]["record_id"])
+            if mapping is None:
+                mapping = pin
+                # Discover a different space with a third date inside the
+                # window. It cannot add a requirement to the original plan.
+                successor = self.register(self.seal("partition_space", dict(axes=["hour"], members=[
+                    dict(hour=dict(tag="int", decimal=str(at)))
+                    for at in [self.points[0], self.points[1], 1710475200]
+                ])))
+                self.register(self.seal("partition_mapping", dict(
+                    source_space_revision_id=successor, target_space_revision_id=self.day_space,
+                    pairs=[[0, 0], [1, 0], [2, 0]],
+                )))
+            else:
+                self.assertEqual(pin, mapping)
+            self.assertEqual(explain(options), result)
+            explain(options | {"window": "unregistered"}, "MONTHLY_WINDOW_NOT_FOUND")
+            explain(options | {"workspace_id": "other"}, "MONTHLY_MAPPING_WORKSPACE_MISMATCH")
 
     def test_prepared_python_and_yaml_native_monthly_execution_cold_replay(self):
         self.fixture()

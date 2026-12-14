@@ -669,7 +669,8 @@ def main(argv=None):
                 help="absolute path to the retained artifact store",
             )
     mapped = commands.add_parser(
-        "mapped", help="operate one owner-approved SQLite projection", allow_abbrev=False
+        "mapped", help="inspect mapped inputs or operate an owner-approved SQLite projection",
+        allow_abbrev=False,
     )
     mapped_commands = mapped.add_subparsers(dest="operation", required=True)
     for verb, help_text in (
@@ -678,6 +679,10 @@ def main(argv=None):
     ):
         command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         command.add_argument("name", metavar="NAME", help="owner-provisioned logical name")
+    mapped_explain = mapped_commands.add_parser(
+        "explain", help="read one retained monthly input window", allow_abbrev=False
+    )
+    mapped_explain.add_argument("profile", metavar="PROFILE", help="absolute owner-private profile")
     check = commands.add_parser(
         "check", help="run one owner-approved SQLite text check", allow_abbrev=False
     )
@@ -999,7 +1004,9 @@ def main(argv=None):
             )
             print(json.dumps(report, separators=(",", ":")))
             return 0
-        if options.command in ("mapped", "check"):
+        if options.command == "mapped" and options.operation == "explain":
+            request = ["mapped", "explain", options.profile], None
+        elif options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
         elif options.command == "history" and options.operation == "inspect-batch":
             args = ["history", "inspect-batch", options.archive, options.ack_pin]
