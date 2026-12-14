@@ -15,7 +15,7 @@ struct AckPins {
     manifests: Vec<ObjectPin>,
 }
 
-fn read_acks(path: &Path, uid: u32, max: usize) -> Result<Vec<ObjectPin>, Error> {
+pub(super) fn read_acks(path: &Path, uid: u32, max: usize) -> Result<Vec<ObjectPin>, Error> {
     let pins: AckPins = read_private_config(path, uid, 2048).map_err(|_| ACKS)?;
     if !(2..=max).contains(&pins.manifests.len()) {
         return Err(ACKS);

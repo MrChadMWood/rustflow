@@ -118,9 +118,19 @@ fn postgres_static_acknowledged_archive() {
     checked(&mut history("enroll-postgres"));
     let original = selector(checked(&mut export("1")));
     let second = selector(checked(&mut export("1")));
-    let third = selector(checked(&mut export("1")));
     let original_id = original["batch_id"].as_str().unwrap();
     let pin: ObjectPin = serde_json::from_value(original["manifest"].clone()).unwrap();
+    let second_pin: ObjectPin = serde_json::from_value(second["manifest"].clone()).unwrap();
+    let pack_acks = work.join("pack-acks.json");
+    let pack_command = |acks: &[&ObjectPin]| {
+        private_json(&pack_acks, &json!({"manifests":acks}));
+        let mut command = history("pack-postgres");
+        command.arg(&pack_acks);
+        command
+    };
+    let pack = checked(&mut pack_command(&[&second_pin, &pin]));
+    assert_eq!(pack["status"], "packed");
+    let third = selector(checked(&mut export("1")));
     let report = checked(history("read-ack-postgres").arg(original_id));
     assert_eq!(report["manifest"], original["manifest"]);
     let accepted = native.history_batch(original_id).unwrap().unwrap();
@@ -134,7 +144,6 @@ fn postgres_static_acknowledged_archive() {
     let manifest_path = archive.join(&pin.path);
     let bytes = fs::read(&manifest_path).unwrap();
     let manifest = BatchManifest::decode_pinned(&pin, &bytes).unwrap();
-    let second_pin: ObjectPin = serde_json::from_value(second["manifest"].clone()).unwrap();
     let second_path = archive.join(&second_pin.path);
     let second_bytes = fs::read(&second_path).unwrap();
     let second_manifest = BatchManifest::decode_pinned(&second_pin, &second_bytes).unwrap();
@@ -644,6 +653,108 @@ fn postgres_static_acknowledged_archive() {
     assert_eq!(checked(&mut inspect_with(&profile, true)), chain);
     assert_eq!(fs::read_dir(&generations).unwrap().count(), 3);
     println!("CATALOG_PG_RETENTION {chain}");
+
+    // A later ACK does not enter the original pack or change its identity.
+    assert_eq!(checked(&mut pack_command(&[&pin, &second_pin])), pack);
+    let wrong_pin = ObjectPin {
+        sha256: third_pin.sha256.clone(),
+        ..pin.clone()
+    };
+    let wrong = pack_command(&[&wrong_pin, &second_pin]).output().unwrap();
+    assert!(
+        !wrong.status.success()
+            && wrong.stdout.is_empty()
+            && String::from_utf8_lossy(&wrong.stderr).contains("HISTORY_PACK_UNCONFIRMED")
+    );
+    let mut packed_profile = profile.clone();
+    packed_profile
+        .as_object_mut()
+        .unwrap()
+        .remove("invocations");
+    packed_profile["archive"]["batches"] = json!([original, second]);
+    packed_profile["archive"]["packed_layout"] = pack["layout"].clone();
+    let mut crossed = packed_profile.clone();
+    crossed["archive"]["batches"] = json!([original, third]);
+    let refuse_pack_view = |request: &Value, expected_head: &[u8]| {
+        let output = catalog(request).output().unwrap();
+        assert!(
+            !output.status.success()
+                && output.stdout.is_empty()
+                && String::from_utf8_lossy(&output.stderr).contains("CATALOG_ARCHIVE_UNAVAILABLE")
+        );
+        assert_eq!(fs::read(&head_path).unwrap(), expected_head);
+    };
+    refuse_pack_view(&crossed, &third_head);
+    let compact_data = archive.join(pack["parquet"]["path"].as_str().unwrap());
+    let other_data = archive.join(&third_manifest.parquet.path);
+    fs::rename(&compact_data, &saved).unwrap();
+    refuse_pack_view(&packed_profile, &third_head);
+    fs::copy(other_data, &compact_data).unwrap();
+    refuse_pack_view(&packed_profile, &third_head);
+    fs::rename(&saved, &compact_data).unwrap();
+
+    checked(&mut catalog(&packed_profile));
+    let compact_head = fs::read(&head_path).unwrap();
+    let compact_root: Value = serde_json::from_slice(&compact_head).unwrap();
+    let compact_retention = checked(&mut inspect_with(&packed_profile, true));
+    assert_eq!(compact_retention["previous"], chain["head"]);
+    assert_eq!(compact_retention["older"], chain["previous"]);
+    assert_eq!(
+        compact_retention["head"]["pack"],
+        json!({"layout":pack["layout"],"parquet":pack["parquet"]})
+    );
+    assert_eq!(compact_retention["removal_authority"], false);
+    for (kind, key) in [("packed_layout", "layout"), ("packed_parquet", "parquet")] {
+        assert!(
+            compact_retention["required_archive_objects"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({
+                    "kind":kind,"pin":pack[key],"required_by":[compact_retention["head"]["root"]],
+                }))
+        );
+    }
+    for prior in [&chain["head"], &chain["previous"], &chain["older"]] {
+        let root: ObjectPin = serde_json::from_value(prior["root"].clone()).unwrap();
+        let raw = fs::read(destination.join(&root.path)).unwrap();
+        assert_eq!(raw.len() as u64, root.size);
+        assert_eq!(flow_model::identity::blob_digest(&raw), root.sha256);
+    }
+    refuse_inspection(&profile, &compact_head);
+    fs::rename(&compact_data, &saved).unwrap();
+    refused_chain(&packed_profile, &compact_head);
+    fs::rename(&saved, &compact_data).unwrap();
+    assert_eq!(
+        checked(&mut inspect_with(&packed_profile, true)),
+        compact_retention
+    );
+
+    // Detached typed reopen uses only the unchanged external pin evidence
+    // plus the compact objects; there are no original objects in this copy.
+    let detached_pack = work.join("detached-pack");
+    fs::create_dir(&detached_pack).unwrap();
+    for key in ["layout", "parquet"] {
+        let name = pack[key]["path"].as_str().unwrap();
+        fs::copy(archive.join(name), detached_pack.join(name)).unwrap();
+    }
+    let layout_pin = work.join("layout-pin.json");
+    private_json(&layout_pin, &pack["layout"]);
+    private_json(&pack_acks, &json!({"manifests":[pin,second_pin]}));
+    let detached = checked(
+        flow()
+            .args(["history", "inspect-pack"])
+            .arg(&detached_pack)
+            .arg(&layout_pin)
+            .arg(&pack_acks)
+            .args(["--run", RUN]),
+    );
+    assert_eq!(detached["status"], "verified");
+    assert_eq!(detached["layout"], pack["layout"]);
+    println!(
+        "CATALOG_PG_COMPACT {}",
+        json!({"root":compact_root,
+        "retention":compact_retention, "groups":detached["groups"]})
+    );
     fs::rename(&archive, work.join("archive-offline")).unwrap();
     println!(
         "CATALOG_PG_ARCHIVE {}",

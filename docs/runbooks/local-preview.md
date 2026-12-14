@@ -2901,8 +2901,44 @@ ACK readback to check the original batch before starting another export. Preserv
 and database after an unconfirmed enrollment or damaged object; there is no
 automatic rebind, overwrite, or cleanup.
 
-This path exports native outcome history only. PostgreSQL archive compaction
-and reclamation are outside its scope.
+This path exports native outcome history only. You can additionally pack
+exact ACKed batches in the same enrolled archive. Reclamation is outside
+its scope.
+
+### Pack acknowledged PostgreSQL history
+
+Write an owner-private `ack-pins.json` with a `manifests` array containing
+two to four exact `{path, sha256, size}` pins from `export-next-postgres` or
+`read-ack-postgres`. Use the same owner profile and enrolled archive:
+
+```sh
+flow history pack-postgres /srv/rustflow/pg-history.json /srv/rustflow/ack-pins.json
+```
+
+The owner rechecks the original batch identities, ACKs, and typed Parquet
+rows in the bound deployment. While holding the existing archive lock it
+installs the same immutable layout and packed Parquet format used by
+`flow history pack`. The original files, ACKs and catalog roots stay in place.
+Retry with the same pins to identify the same layout; a later ACK does not
+enter an existing pack.
+
+To publish a compact view, first export an original archive-bearing catalog
+using the installed wheel's reader. In the same SELECT-only catalog profile,
+set `archive.packed_layout` to the returned `layout` pin. Set
+`archive.batches` to the pack's exact original ACK pins for one run and omit
+`invocations`, assets and other evidence selectors. Run `flow catalog
+export-postgres PROFILE DESTINATION` again. The packed rows and original
+ACKs are checked independently, and the new root links to the original one.
+Use a fresh destination if the existing static reader differs from the
+reader bundled with this wheel; retain the existing destination for its
+original readers.
+
+After PostgreSQL stops, Chromium can reopen either sealed view over GET.
+The compact view exposes selected packed outcomes and generation-local
+manifest copies. It does not serve either Parquet file. For offline typed
+inspection, use `flow history inspect-pack` with the layout, packed Parquet
+and independently retained original ACK pins. No pack grants removal or
+scheduling authority.
 
 ### Read back one exact PostgreSQL history ACK
 
@@ -2963,7 +2999,10 @@ pins under `archive_binding`. Each row gives the object kind, exact pin, and
 `required_by` list of sealed root pins. When two inspected generations depend
 on the same original object, the object appears once with both roots. The
 generation-local manifest copies are distinct and stay in the per-generation
-report. `removal_authority` is always `false`: an object absent from this
+report. For a compact root, the inspector also verifies and lists its
+`pack` and records its layout and packed Parquet in `required_archive_objects`.
+If the head is compact, use the catalog profile with its exact `packed_layout`.
+`removal_authority` is always `false`: an object absent from this
 bounded answer can still be required elsewhere.
 
 Add `--include-older` to verify one more retained generation. This requires
@@ -2991,9 +3030,7 @@ This is evidence for the selected acknowledged archive objects in the pair
 or bounded three-generation chain.
 It does not verify catalog pages, pending exports, actual reader access,
 complete archive coverage, a reader lease or a retention window, and grants
-no deletion authority. PostgreSQL publishes individual native batches on this
-route. For pre- and post-compaction identity on the supported SQLite route,
-see [Serve packed history in the managed catalog](#serve-packed-history-in-the-managed-catalog).
+no deletion authority.
 
 ### Inspect one detached history batch
 

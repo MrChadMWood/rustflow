@@ -1,6 +1,7 @@
 //! Owner-only history operations for a dedicated PostgreSQL preview.
 use super::*;
 use crate::private_postgres_reader::SocketReader;
+use flow_store::native_history::MAX_PACK_BATCHES;
 use flow_store_postgres::PostgresTasks;
 
 #[derive(Deserialize)]
@@ -21,6 +22,7 @@ enum Operation<'a> {
     Enroll,
     Export(u32),
     ReadAck(AckSelector<'a>),
+    Pack(&'a Path),
 }
 
 enum AckSelector<'a> {
@@ -31,6 +33,7 @@ enum AckSelector<'a> {
 pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value, Error> {
     let (profile, operation) = match (mode.to_str(), args) {
         (Some("enroll-postgres"), [profile]) => (profile, Operation::Enroll),
+        (Some("pack-postgres"), [profile, acks]) => (profile, Operation::Pack(Path::new(acks))),
         (Some("export-next-postgres"), [profile, flag, limit]) if flag == "--limit" => {
             let limit = limit
                 .to_str()
@@ -90,6 +93,13 @@ pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value
                 .enroll_local_history(&profile.archive)
                 .map_err(|_| Error("HISTORY_ENROLL_UNCONFIRMED"))?;
             Ok(json!({"status":"enrolled"}))
+        }
+        Operation::Pack(path) => {
+            let acks = packed::read_acks(path, uid, MAX_PACK_BATCHES)?;
+            let pack = store
+                .pack_local_history(&profile.archive, &acks)
+                .map_err(|_| Error("HISTORY_PACK_UNCONFIRMED"))?;
+            Ok(json!({"status":"packed","layout":pack.layout,"parquet":pack.parquet}))
         }
         Operation::ReadAck(selector) => {
             let (id, manifest) = match selector {

@@ -695,6 +695,7 @@ def main(argv=None):
         ("inspect-retention", "verify the immediately previous and current managed roots"),
         ("inspect-retention-postgres", "verify archive objects selected by two consecutive PostgreSQL roots"),
         ("pack", "pack 2–4 acknowledged batches in an enrolled archive"),
+        ("pack-postgres", "pack 2–4 exact acknowledged batches in the enrolled PostgreSQL archive"),
         ("pack-two", "pack exactly two acknowledged batches in an enrolled archive"),
     ):
         operation = history_commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -728,7 +729,7 @@ def main(argv=None):
                 "--commit", action="append", metavar="COMMIT_ID",
                 help="exact native commit ID of a batch member",
             )
-        elif verb in ("pack", "pack-two"):
+        elif verb in ("pack", "pack-two", "pack-postgres"):
             operation.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with manifest pins")
     inspect_batch = history_commands.add_parser(
         "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
@@ -1027,7 +1028,7 @@ def main(argv=None):
                     args.extend(("--commit", options.commit[0]))
                 else:
                     args.append(options.batch_id)
-            elif options.operation in ("pack", "pack-two"):
+            elif options.operation in ("pack", "pack-two", "pack-postgres"):
                 args.append(options.ack_pins)
             request = args, None
         elif options.command == "run" and options.retained is not None:

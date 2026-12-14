@@ -1,7 +1,7 @@
 //! Descriptor-pinned archive for the dedicated SQL history operator.
 use super::*;
 use crate::native_history::{DurableBatch, PinnedBatchReadError};
-use flow_model::native_history::OutcomeBatch;
+use flow_model::native_history::{OutcomeBatch, OutcomeEvent};
 
 const BINDING_FORMAT: &str = "rustflow.pg-local-history/1";
 const MARKER_PREFIX: &str = "pg1:";
@@ -68,6 +68,29 @@ impl LocalHistoryArchive {
     ) -> Result<DurableBatch> {
         HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
             .publish_checked(batch, finalize)
+    }
+
+    /// Publish an additional layout through the backend's existing archive
+    /// link fence, leaving the original batch ACKs and objects in place.
+    pub fn pack(
+        &self,
+        batches: &[OutcomeBatch],
+        finalize: impl FnMut(&dyn Fn() -> io::Result<()>) -> Result<()>,
+    ) -> Result<PackedHistoryReferences> {
+        HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
+            .pack_enrolled(batches, finalize)
+    }
+
+    /// Return the compact rows and data pin only after checking the exact
+    /// layout against independently selected SQL ACKs and their typed rows.
+    pub fn read_acknowledged_pack(
+        &self,
+        layout: &ObjectPin,
+        batches: &[OutcomeBatch],
+    ) -> Result<(Vec<Vec<OutcomeEvent>>, ObjectPin)> {
+        let (rows, proof) = HistoryArchive::from_bound_directory(self.0.dir.try_clone()?)
+            .read_acknowledged_pack(layout, batches)?;
+        Ok((rows, proof.parquet_pin().clone()))
     }
 
     /// Read the acknowledged objects through the same pinned directory, without

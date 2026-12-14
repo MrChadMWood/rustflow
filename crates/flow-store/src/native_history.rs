@@ -113,6 +113,9 @@ pub(crate) const MANAGED_MARKER: &str = ".rustflow-history.managed";
 #[cfg(target_os = "linux")]
 pub(crate) mod compaction;
 #[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use compaction::ordered_acks as ordered_pack_acks;
+#[cfg(target_os = "linux")]
 pub use compaction::{MAX_PACK_BATCHES, PackedHistoryBatch, PackedHistoryReferences};
 
 impl HistoryArchive {

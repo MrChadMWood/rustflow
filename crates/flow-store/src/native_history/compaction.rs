@@ -31,9 +31,13 @@ pub struct PackedHistoryBatch {
 pub(crate) struct PackedFileProof {
     layout: FileProof,
     parquet: FileProof,
+    data: ObjectPin,
 }
 
 impl PackedFileProof {
+    pub(crate) fn parquet_pin(&self) -> &ObjectPin {
+        &self.data
+    }
     pub(crate) fn revalidate(&self, archive: &HistoryArchive) -> io::Result<()> {
         self.layout.revalidate(archive)?;
         self.parquet.revalidate(archive)
@@ -102,7 +106,7 @@ pub(crate) fn valid_layout_pin(reference: &ObjectPin) -> bool {
     check_pin(reference, MAX_LAYOUT_BYTES, layout_path).is_ok()
 }
 
-pub(crate) fn ordered_acks(pins: &[ObjectPin]) -> io::Result<Vec<(String, &ObjectPin)>> {
+pub fn ordered_acks(pins: &[ObjectPin]) -> io::Result<Vec<(String, &ObjectPin)>> {
     if !(2..=MAX_PACK_BATCHES).contains(&pins.len()) {
         return Err(invalid());
     }
@@ -310,6 +314,20 @@ impl HistoryArchive {
         self.read_pack(reference, &ordered, LAYOUT_FORMAT)
     }
 
+    pub(crate) fn read_acknowledged_pack(
+        &self,
+        reference: &ObjectPin,
+        batches: &[OutcomeBatch],
+    ) -> io::Result<(Vec<Vec<OutcomeEvent>>, PackedFileProof)> {
+        let acks = batch_acks(batches)?;
+        let (groups, proof) = self.read_pack(reference, &acks, LAYOUT_FORMAT)?;
+        check_sql_rows(&groups, batches)?;
+        Ok((
+            groups.into_iter().map(|group| group.events).collect(),
+            proof,
+        ))
+    }
+
     fn read_pack(
         &self,
         reference: &ObjectPin,
@@ -329,6 +347,7 @@ impl HistoryArchive {
         let proof = PackedFileProof {
             layout: layout_proof,
             parquet,
+            data: layout.data,
         };
         proof.revalidate(self)?;
         Ok((rows, proof))
@@ -423,10 +442,11 @@ impl Layout {
 }
 
 fn check_sql_rows(rows: &[PackedHistoryBatch], batches: &[OutcomeBatch]) -> io::Result<()> {
-    if rows
-        .iter()
-        .zip(batches)
-        .any(|(group, batch)| group.events != batch.events)
+    if rows.len() != batches.len()
+        || rows
+            .iter()
+            .zip(batches)
+            .any(|(group, batch)| !group.manifest.matches(batch) || group.events != batch.events)
     {
         return Err(invalid());
     }

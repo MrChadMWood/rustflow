@@ -83,7 +83,9 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     if let [mode, args @ ..] = args
         && matches!(
             mode.to_str(),
-            Some("enroll-postgres" | "export-next-postgres" | "read-ack-postgres")
+            Some(
+                "enroll-postgres" | "export-next-postgres" | "read-ack-postgres" | "pack-postgres"
+            )
         )
     {
         return postgres::execute(mode, args);

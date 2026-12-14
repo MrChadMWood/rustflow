@@ -344,7 +344,7 @@ function rootSchema(v) {
             && p.path !== `generations/${gen}/root.json` && digest(p.sha256)
             && uint(p.size) && p.size > 0 && p.size <= LIMIT;
         check(v.mode === "export" && n.cut_kind === "selected-native-sha256"
-            && !Object.hasOwn(v, "packed_layout") && o === null && c.archive === "partial"
+            && o === null && c.archive === "partial"
             && i.asset.length === 0 && i.run.length === 1
             && shape(link, "binding", "run", "previous") && digest(link.binding) && nativeKey(link.run)
             && i.run[0].first === link.run && i.run[0].last === link.run
@@ -389,7 +389,9 @@ function rootSchema(v) {
     return v;
 }
 
-async function verifyPackedHistory(groups, run, root, base) {
+async function verifyPackedHistory(detail, run, root, base) {
+    const groups = detail.packed_history;
+    const postgres = root.postgres_archive_retention;
     const row = v => shape(v, "event_id", "invocation", "epoch", "succeeded", "outcome_digest")
         && nativeKey(v.event_id) && invocationId(v.invocation) && v.invocation.run === run
         && positiveI64(v.epoch) && typeof v.succeeded === "boolean" && digest(v.outcome_digest);
@@ -405,13 +407,17 @@ async function verifyPackedHistory(groups, run, root, base) {
         const ref = root.archives[i];
         const manifest = await verifyArchiveManifest(root, base, ref);
         check(manifest.batch_id === group.batch_id && manifest.member_ids.length === group.outcomes.length
+            && (!postgres || manifest.reserved_incarnation === root.native.incarnation)
             && manifest.member_ids.every((id, index) => id === group.outcomes[index].event_id));
         acks.push([group.batch_id, {
             path: `batch-${group.batch_id.slice(7)}.json`, sha256: `sha256:${ref.sha256}`, size: ref.size,
         }]);
     }
     const deployment = {namespace: root.native.workspace, incarnation: root.native.incarnation};
-    const selection = ["rustflow.sqlite-packed-static-selection/1", deployment, run, acks];
+    const selection = postgres
+        ? ["rustflow.postgres-packed-static-selection/1", deployment, postgres.binding,
+            root.packed_layout, detail, acks]
+        : ["rustflow.sqlite-packed-static-selection/1", deployment, run, acks];
     check(await sha256(new TextEncoder().encode(canonical(selection))) === root.native.read_cut);
 }
 
@@ -907,7 +913,7 @@ export async function openCatalog() {
             if (hasPackedHistory) {
                 check(fields.length === 7 && id === root.indexes.run[0].first && v.label === id
                     && v.attempts === null && v.lineage === null && v.source_url === null);
-                await verifyPackedHistory(v.packed_history, id, root, base);
+                await verifyPackedHistory(v, id, root, base);
             }
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));

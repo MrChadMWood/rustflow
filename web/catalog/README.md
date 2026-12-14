@@ -1197,6 +1197,14 @@ inspected roots that require it, including shared and older-only files.
 It grants no removal authority, and the owner-side report is not served by
 the browser. The browser verifies the generation-local manifest copies.
 
+For a compact PostgreSQL generation, pack the exact originals with
+[`flow history pack-postgres`](../../docs/runbooks/local-preview.md#pack-acknowledged-postgresql-history)
+and add `archive.packed_layout` to the catalog export profile. Its selected
+cut binds the archive enrollment, layout, exact ACKs, and typed packed
+detail. The same `packed_history` run-detail protocol serves SQLite and
+PostgreSQL; PostgreSQL also retains the exact predecessor pin. Original and
+compact generations keep their separate immutable dependencies.
+
 Run the archive-only installed and stopped-browser fixture with
 `INSTALLED_FLOW=/absolute/path/to/flow CATALOG_BROWSER_PYTHON=/absolute/path/to/python
 bash web/catalog/postgres_operator_fixture.sh --archive-only`.
