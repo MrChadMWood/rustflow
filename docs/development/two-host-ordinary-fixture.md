@@ -126,7 +126,9 @@ hashes against the artifact source's inputs. Report this as composed evidence;
 the normal same-source preflight remains the default.
 
 With the ordinary installed witness environment and staged artifacts in a new
-scratch root, the composed driver entry is:
+scratch root, pin the new executable with `RF_M201_INSTALLED_REGISTRAR`,
+`RF_M201_INSTALLED_REGISTRAR_SHA256` and `RF_M201_REGISTRAR_SOURCE` (the
+registrar/driver commit). The composed driver entry is:
 
 ```sh
 RF_M201_INSTALLED_RESTART=1 python3.14 -B -m tools.tests.native_provider_fenced \
@@ -134,9 +136,10 @@ RF_M201_INSTALLED_RESTART=1 python3.14 -B -m tools.tests.native_provider_fenced 
   replacement-ssh-tls-https
 ```
 
-The warm-loopback adapter is fixture-only. The independent deployment still
-needs independently provisioned routes and a DB-host-local retained importer
-under its live debit, rather than the ignored subprocess adapter used here.
+The warm-loopback supervisor is fixture-only. The current restart driver uses
+the [installed native registrar](#installed-db-host-retained-registrar) on the
+same DB-host operator path. The archived `5cfca21e` result below used the
+earlier ignored subprocess adapter.
 
 On 13 December 2026, restart driver `5cfca21eb2367594e277d03e44300adad75fd0ca`
 passed in **39.40 s** on PostgreSQL 16.4, composing the unchanged, hash-checked
@@ -392,6 +395,98 @@ also exercised. The tool tests exercise debit and ACK handling with an injected
 importer. This is same-host evidence; independent-host registration and object
 recovery have not run.
 
+### Installed DB-host retained registrar
+
+Use the native-owner alternative for this one registration. Python provisions
+the chosen slot while the confirmed `SqlEpochAdmission` successor is live;
+it does not call `LaunchAssignment.debit` for registration or transmit a
+live debit to a subprocess. `flow-db-host-registration` is the operator that
+owns the epoch lock and the one-start debit, in the same process as the
+native PostgreSQL call. There is no FFI loader, listener, or remotely callable
+registration endpoint.
+
+Build the private operator on the reviewed source:
+
+```sh
+cargo install --offline --locked --path crates/flow-cli \
+  --features operator-db-host-registration --bin flow-db-host-registration \
+  --root "$DB_OPERATOR_INSTALL"
+```
+
+The installed executable is separate from the worker wheel. The local
+operator build currently shares the existing operator feature surface:
+retained registration is exported by `flow-store-postgres` under its
+`unix-control-test` feature. Keep this out of stock artifacts. Before approving
+a production operator build, review a retained-only export with the PostgreSQL
+owner and compile the existing prepared-envelope decoder independently of the
+fixture inventory. This does not require a different native registration
+decision.
+
+On the DB host, have the service owner confirm the successor, then use
+`tools.db_host_owner.stage_native_retained_registration` with the existing
+admission root, independently pinned registration target/role OID, actual
+old and fresh postmaster times, B's exact invocation and approved decoder,
+retained plan bytes and the original prepared envelope from publisher custody.
+The helper reads the binding from the old durable slot. It installs private
+`retained-launch-plan`, `retained-prepared` and `retained-registration`
+files before the one invocation. The registration cutoff is a DB-host-local
+monotonic deadline; retain any existing native task cutoff.
+
+```sh
+selection=$("$DB_OPERATOR_INSTALL/bin/flow-db-host-registration" \
+  --retained-stdio < "$OWNER_EPOCH_ROOT")
+```
+
+The trusted launcher opens the approved, owner-only epoch directory, whose
+path and ancestors the deployment protects against replacement, and passes
+just that directory as stdin. The registrar opens its own descriptor,
+takes the same epoch lock as maintenance, checks the original closed and
+successor ready records and private files, then creates and syncs the
+one-start `retained-registration-spent` record before the native peer call.
+An existing or interrupted debit cannot be reused. A busy or closed epoch,
+crossed pin, failed call or missing/late output produces no usable selection.
+Never delete the debit, reissue the command, or use a lookup miss to release
+it. Accept only the live JSON response from that invocation, before the
+cutoff and only with successful command status. Use a dedicated stdout pipe.
+The response is metadata for B's independently reviewed decision,
+not a launch grant. The command currently serves the first confirmed
+successor; that bound is part of this operator profile, not a product rule
+about service lifetime or startup accounting.
+
+On 13 December 2026, `ee41e427187ef6dba20577c0cd9352539c4e9146` built and
+installed the registrar offline (43.13 s). The composed restart witness
+passed in 38.66 s with that registrar and the unchanged, hash-checked
+`acc5fd90` worker, publisher, helper and SDK artifacts. Under the mapped
+DB-host operator, an already held epoch lock refused before a spend was
+created, the installed registrar then created the durable debit and
+registered the fresh worker over peer SQL, and another invocation returned
+no selection and left the debit unchanged. The installed consumer used that
+worker and fetched the original version. This checks the installed native
+debit-to-registration change on the same-host witness; it adds no
+independent-host evidence.
+
+### Independent deployment input handoff
+
+Arrange these allocations and operators before a live run:
+
+| Owner | Reviewed inputs, action and teardown |
+| --- | --- |
+| A and B launch operators | Independently allocated compatible Linux environments, approved wheel and `flow-shared-worker` at fixed paths, the same exact plan and local decoder approvals, distinct launcher/task/provider identities and bounded resources. Use `flow-shared-worker --assigned-stdio OPERATOR_UID OPERATOR_GID` only with a live `LaunchAssignment.start_preselected` handoff. Reap their attempt processes, close delivered channels and account for staged files; retain uncertain charges and original scope. B receives no producer path, live debit, or serving credential from A. |
+| PostgreSQL service and DB-host owner | A preselected native registration on the provisioned active deployment, observed database/cluster/role OIDs and trustworthy restart authority over that cluster. Close old ingress and verify complete stop and fresh identity with `PostgresMaintenanceControl`. Use the installed retained registrar on the DB host, with an operator-controlled Unix peer mapping. Own the epoch roots, exact publisher bindings and role retirement; account for already admitted sessions as well as future starts. |
+| Serving and publication operators | Reviewed per-host PostgreSQL TLS routes and scoped serving logins, and independently assigned forced SSH keys/routes to `flow-publication-owner --assigned PRIVATE_CONFIG`. Bind each forced command to its own acknowledged native fence; keep issuer authority on the DB host. Retire A's keys and sessions and demonstrate A-specific denial while the route is still live for B. |
+| Object and recovery operators | A reachable versioned HTTPS bucket with scoped A/B provider principals and pinned trust, no latest-version fallback, and an operator-only equal-byte decoy if used. Revoke and account for A's provider access; preserve all accepted and unresolved exact versions. Give B's `flow-shared-worker --receipt-stdio` distinct discovery and replay logins and the original durable binding. A miss holds the outcome; B's replacement launch requires the positively confirmed original receipt. |
+
+Use the [restart preflight](#restart-preflight-separate-db-host) on approved
+nonsecret references before provisioning. Install and run the producer, retain
+its exact acceptance and binding, perform the observed fenced transition,
+register and recover on B's fresh scope, then observe B's exact-version GET and
+distinct acceptance. Physical allocations, route isolation and revocation
+authority are independent inputs, not supplied by the local Docker/mapped-UID
+witness. Patch versions, fixture role numbers, scratch layout, exact
+one-start-per-lane counts and the fixed witness payload are local evidence
+parameters; trusted fencing, immutable versions, custody and bounded operation
+are the product requirements.
+
 ## Inputs and scope
 
 | Supplied independently | What the offline contract checks |
@@ -464,7 +559,7 @@ observations.
 
 | Owner | Existing interface and inputs | Still required for a live driver |
 | --- | --- | --- |
-| DB-host operator | `replacement_provision` initializes inventory and emits deployment/cluster identity. `DbHostRegistrationOwner` installs the exact fresh plan and selects one worker; `RetainedDbHostRegistrationOwner` handles registration after restart. The separate `provision_installed_shared_worker_plan` test fixture emits both `WORKER_ASSIGNMENT` records during bootstrap. | Allocate the disposable persistent service, operator-controlled peer mapping and private audited in-process importer (not shipped). Choose the local joined producer or independently confirmed preselection. After restart, bind B's selection from the retained registration under its fresh DB-host debit. Deliver each operator only its measured service identity and approved selection. Pin the installed worker, owner, fixture helpers and SDK wheel to the chosen source. |
+| DB-host operator | `replacement_provision` initializes fixture inventory and emits deployment/cluster identity. The fresh-plan adapter and preselected bootstrap are separate from `flow-db-host-registration --retained-stdio`, which owns the retained registration debit after restart. | Allocate the persistent service, operator-controlled peer mapping and approved DB-host build. For A use independently confirmed preselection. After restart, bind B's selection from its fresh native debit. Deliver each operator only its measured service identity and approved selection. |
 | Host A / B launch operators | In [`installed_shared_worker.py`](../../tools/tests/installed_shared_worker.py), `LaunchAssignment.start_preselected` takes the independent plan digest, invocation, worker, predecessor count, local decoder hash and grant. The installed `flow-shared-worker --assigned-stdio OPERATOR_UID OPERATOR_GID` requires that operator's private Unix seqpacket on stdin plus task/provider seqpackets and a publication datagram, in that order. `AttemptProviderOwner.provision_assigned_for_caller` uses the same local debit, ticket and cutoff; the task launcher sends the checked `T2` handoff using its own verified venv and SDK wheel. The grant takes a numeric PostgreSQL socket address, TLS server name, database, CA DER and scoped logins; the provider uses a separately configured HTTPS client, trust roots and scoped versioned-bucket credentials. | Resolve each route to the same disposable deployment and bucket; independently provision local UIDs, endpoints, attempt directories and approved artifacts. Existing TLS and HTTPS fixture setups use loopback relays and shared credentials; the route review has to replace that plumbing and prove isolation. No grant, Unix descriptor, attempt directory, provider secret or producer installation travels to B. |
 | Publication broker and DB-host issuer | Each local broker first binds the worker's acknowledged native fence through `bind_acknowledged`, then uses the one-shot publisher allocation. [`PublicationPort`](../../tools/publication_ssh.py) accepts a provisioned `SshEndpoint` (numeric address/port, fixed user, key and pinned host-key file). `flow-publication-owner --assigned` runs the fixed forced command with the exact persisted fence/scope and a DB-host-local PostgreSQL peer socket; only a fresh success returns the required worker ACK. | Supply a reviewed way for each launch operator to get that exact post-claim scope bound by the DB-host operator before enabling its distinct forced key. `start_broker` in `publication_ssh_postgres.py` assumes a shared `/run/rfpg`, localhost sshd and local access to the owner scope/authorized-key files. Do not make those files shared with workers or add a general remote command path. Caller monotonic cutoffs stay with the local broker; the issuer has its own local budget. |
 | B recovery operator | `flow-shared-worker --receipt-stdio` uses native `inventory::reopen` via the separately provisioned discovery role, then read-only `PreparedOrdinary::replay` via the replay role. It checks the original attempt and invocation and emits the exact native receipt and artifact metadata. | Provision both B-local roles, TLS trust, the original binding and the local cutoff through the gated recovery debit. Compare the resulting snapshot with the independently retained original receipt. Recovery gets no provider, publication, launch or peer SQL authority. The disposable reserve probe may still use `replacement_receipt_caller` for its specialized assertions. |
