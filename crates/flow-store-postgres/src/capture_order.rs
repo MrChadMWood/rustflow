@@ -55,6 +55,15 @@ impl PostgresTasks {
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<(CaptureBatchPage, BTreeMap<String, String>), Error> {
         let after = coverage_after(order.cut, suffix).map_err(Error::Selection)?;
+        Self::read_order_range(tx, order, after)
+    }
+
+    /// Verify a complete interval; the sensor supplies its retained prefix.
+    pub(super) fn read_order_range(
+        tx: &mut impl TransactionSql,
+        order: &AuthorizedOrder<'_>,
+        after: i64,
+    ) -> Result<(CaptureBatchPage, BTreeMap<String, String>), Error> {
         let local = ordered_consumption::local_orders_kind(
             order.scope.target(),
             order.scope.consumer(),

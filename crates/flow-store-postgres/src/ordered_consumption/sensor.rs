@@ -3,8 +3,9 @@
 
 use super::*;
 use flow_model::{
-    identity::blob_digest, native_selection::CaptureSelectionRequest,
-    native_task::STOCK_ORDERS_STREAM,
+    identity::blob_digest,
+    native_selection::CaptureSelectionRequest,
+    native_task::{MAX_CAPTURE_BATCH_PAGE, STOCK_ORDERS_STREAM},
 };
 use postgres::error::SqlState;
 use std::{collections::BTreeMap, num::NonZeroU64};
@@ -41,6 +42,7 @@ pub struct MergeSensorResult {
     pub revision: i64,
     pub replayed: bool,
     pub awaiting_confirmation: bool,
+    pub continuation: Option<i64>,
     pub request: Option<MergeSensorHandoff>,
 }
 
@@ -62,6 +64,7 @@ struct Origin {
     scope: String,
     initial: Pin,
     cut: i64,
+    cut_commit: String,
     policy: String,
     schema: String,
     reader: String,
@@ -72,6 +75,72 @@ struct Origin {
 struct Cursor {
     origin: Origin,
     awaiting_confirmation: bool,
+    incomplete: bool,
+    frontier: Frontier,
+}
+
+/// The exact source prefix whose nonempty applications all have durable
+/// confirmation in this scope. Empty coverage advances only `through`.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frontier {
+    through: Option<Pin>,
+    prior: Option<Pin>,
+}
+
+impl Frontier {
+    fn revision(&self) -> i64 {
+        self.through.as_ref().map_or(0, |pin| pin.0)
+    }
+
+    fn advance(&mut self, tx: &mut Transaction<'_>, revision: i64) -> Result<(), Error> {
+        validate(revision >= self.revision())?;
+        if revision > self.revision() {
+            self.through = Some(Pin(revision, accepted_cut_commit(tx, revision)?));
+        }
+        Ok(())
+    }
+}
+
+struct PageDecision {
+    request: Option<MergeSensorHandoff>,
+    awaiting_confirmation: bool,
+    incomplete: bool,
+}
+
+fn accepted_cut_commit(tx: &mut Transaction<'_>, revision: i64) -> Result<String, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT c.commit_id FROM flow_native_v1.source_capture c
+         JOIN flow_native_v1.acceptance a USING (commit_id)
+         WHERE c.source = $1 AND c.revision = $2 AND a.succeeded AND a.captured
+             AND a.bundled = (c.batch_digest IS NOT NULL)",
+            &[&STOCK_ORDERS_STREAM, &revision],
+        )?
+        .ok_or(Rejection::Stale)?
+        .try_get(0)?)
+}
+
+fn check_frontier(tx: &mut Transaction<'_>, cursor: &Cursor) -> Result<(), Error> {
+    let Frontier { through, prior } = &cursor.frontier;
+    let revision = cursor.frontier.revision();
+    let initial = cursor.origin.initial.0;
+    validate(
+        (0..=cursor.origin.cut).contains(&revision)
+            && accepted_cut_commit(tx, cursor.origin.cut)? == cursor.origin.cut_commit
+            && (!cursor.incomplete
+                || (revision < cursor.origin.cut && !cursor.awaiting_confirmation))
+            && if let Some(prior) = prior {
+                (initial..=revision).contains(&prior.0)
+                    && (prior.0 != initial || prior == &cursor.origin.initial)
+            } else {
+                revision < initial
+            },
+    )?;
+    for pin in through.iter().chain(prior) {
+        validate(pin.0 > 0 && accepted_cut_commit(tx, pin.0)? == pin.1)?;
+    }
+    Ok(())
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
@@ -121,8 +190,8 @@ fn merge_writes(namespace: &str) -> Result<WriteSet, Error> {
 }
 
 impl PostgresTasks {
-    /// One consistent, bounded origin scan and one atomic trigger decision.
-    /// Large histories outside the origin proof refuse instead of reporting empty.
+    /// One consistent page of accepted revisions and one atomic trigger
+    /// decision. The retained frontier excludes unconfirmed inputs.
     pub fn wake_local_merge_sensor(
         &self,
         wake: &MergeSensorWake<'_>,
@@ -131,7 +200,7 @@ impl PostgresTasks {
         validate(
             local_orders_source(namespace, STOCK_ORDERS_STREAM)
                 && (0..i64::MAX).contains(&wake.expected_revision)
-                && (1..=MAX_ORIGIN_CUT).contains(&wake.cut)
+                && wake.cut > 0
                 && valid_digest(wake.policy)
                 && valid_digest(wake.schema)
                 && valid_digest(wake.reader),
@@ -191,6 +260,7 @@ impl PostgresTasks {
             scope: scope.digest(),
             initial: wake.initial.into(),
             cut: wake.cut,
+            cut_commit: accepted_cut_commit(tx, wake.cut)?,
             policy: wake.policy.into(),
             schema: wake.schema.into(),
             reader: wake.reader.into(),
@@ -219,22 +289,39 @@ impl PostgresTasks {
                 revision,
                 replayed: true,
                 awaiting_confirmation: cursor.awaiting_confirmation,
+                continuation: cursor.incomplete.then(|| cursor.frontier.revision()),
                 request,
             });
         }
         if current != wake.expected_revision {
             return Err(Rejection::Stale.into());
         }
-        if current > 0 {
+        let mut frontier = if current > 0 {
             let row = tx.query_one(
                 "SELECT cursor FROM flow_native_v1.trigger_evaluation WHERE trigger_key = $1 AND revision = $2",
                 &[&trigger, &current],
             )?;
             let prior: Cursor = decode(row.try_get(0)?)?;
-            validate(prior.origin.cut <= origin.cut)?;
-        }
-        let (request, awaiting_confirmation) =
-            self.select_merge_handoff(tx, scope, wake, &trigger)?;
+            validate(
+                prior.origin.scope == origin.scope
+                    && prior.origin.initial == origin.initial
+                    && prior.origin.policy == origin.policy
+                    && prior.origin.cut <= origin.cut
+                    && (!prior.incomplete
+                        || (prior.origin.cut == origin.cut
+                            && prior.origin.cut_commit == origin.cut_commit)),
+            )?;
+            check_frontier(tx, &prior)?;
+            prior.frontier
+        } else {
+            Frontier::default()
+        };
+        let PageDecision {
+            request,
+            awaiting_confirmation,
+            incomplete,
+        } = self.select_merge_handoff(tx, scope, wake, &trigger, &mut frontier)?;
+        let continuation = incomplete.then(|| frontier.revision());
         let requests = request
             .as_ref()
             .map(|handoff| {
@@ -255,6 +342,8 @@ impl PostgresTasks {
             next_cursor: encode(&Cursor {
                 origin,
                 awaiting_confirmation,
+                incomplete,
+                frontier,
             })?,
             requests,
         };
@@ -274,6 +363,7 @@ impl PostgresTasks {
             revision,
             replayed: false,
             awaiting_confirmation,
+            continuation,
             request,
         })
     }
@@ -284,40 +374,41 @@ impl PostgresTasks {
         scope: &ConsumptionScope,
         wake: &MergeSensorWake<'_>,
         trigger: &str,
-    ) -> Result<(Option<MergeSensorHandoff>, bool), Error> {
+        frontier: &mut Frontier,
+    ) -> Result<PageDecision, Error> {
         let namespace = &self.deployment.namespace;
+        let after = frontier.revision();
+        let end = wake
+            .cut
+            .min(after.saturating_add(i64::from(MAX_CAPTURE_BATCH_PAGE)));
         let order = AuthorizedOrder {
             namespace,
             scope,
             source: STOCK_ORDERS_STREAM,
             policy: wake.policy,
-            cut: wake.cut,
+            cut: end,
             initial: Some(wake.initial),
             acceptance: AcceptancePolicy::StrictPerBatch,
             on_unsatisfied: UnsatisfiedAction::WaitForRepair,
         };
-        let (page, confirmed) = Self::read_order_evidence(tx, &order, None)?;
-        let Some(initial) = page.batches.first() else {
-            return Err(Error::Invariant);
-        };
-        validate(
-            initial.commit == wake.initial.commit
-                && initial.capture.revision() == Some(wake.initial.revision),
-        )?;
-        let mut prior = None;
+        let (page, confirmed) = Self::read_order_range(tx, &order, after)?;
         for batch in &page.batches {
             let [input] = batch.materializations.as_slice() else {
                 return Err(Error::Invariant);
             };
+            let first = batch_boundary(batch)?;
+            if frontier.prior.is_none() {
+                validate(first == wake.initial)?;
+            }
             if confirmed.contains_key(&input.id) {
-                prior = Some(batch);
+                frontier.prior = Some(first.into());
                 continue;
             }
+            frontier.advance(tx, first.revision - 1)?;
             validate(batch.capture.schema == wake.schema)?;
             let operation = scope
                 .application_digest(&input.id)
                 .map_err(Error::Selection)?;
-            let first = batch_boundary(batch)?;
             let invocation = merge_invocation(wake.target_incarnation, first.revision);
             let handed_off = tx.query_opt(
                 "SELECT pending FROM flow_native_v1.trigger_request_intent WHERE trigger_key = $1 AND request_key = $2",
@@ -330,11 +421,16 @@ impl PostgresTasks {
             {
                 // The oldest input already has its original handoff. A later
                 // capture cannot replace it or progress around its unresolved effect.
-                return Ok((None, true));
+                return Ok(PageDecision {
+                    request: None,
+                    awaiting_confirmation: true,
+                    incomplete: false,
+                });
             }
-            let boundary = prior
-                .map(batch_boundary)
-                .transpose()?
+            let boundary = frontier
+                .prior
+                .as_ref()
+                .map(Pin::get)
                 .map_or(OrderedCaptureBoundary::Initial, |prior| {
                     OrderedCaptureBoundary::After(CaptureOrderSuffix { prior, first })
                 });
@@ -365,20 +461,27 @@ impl PostgresTasks {
                     writes: &merge_writes(namespace)?,
                 },
             )?)?;
-            return Ok((
-                Some(MergeSensorHandoff {
+            return Ok(PageDecision {
+                request: Some(MergeSensorHandoff {
                     invocation,
                     capture_revision: first.revision,
                     producer_commit: batch.commit.clone(),
-                    prior_commit: prior.map(|batch| batch.commit.clone()),
+                    prior_commit: frontier.prior.as_ref().map(|pin| pin.1.clone()),
                     materialization: input.id.clone(),
                     operation,
                     recipe_digest,
                 }),
-                false,
-            ));
+                awaiting_confirmation: false,
+                incomplete: false,
+            });
         }
-        Ok((None, false))
+        validate(end < wake.initial.revision || frontier.prior.is_some())?;
+        frontier.advance(tx, end)?;
+        Ok(PageDecision {
+            request: None,
+            awaiting_confirmation: false,
+            incomplete: end < wake.cut,
+        })
     }
 
     /// Authenticate the exact retained handoff before a sensor-selected
@@ -425,6 +528,7 @@ fn retained_handoff(
     cursor: &Cursor,
 ) -> Result<Option<MergeSensorHandoff>, Error> {
     let origin = &cursor.origin;
+    check_frontier(tx, cursor)?;
     validate(
         scope.target() == LOCAL_ORDERS_MERGE
             && scope.consumer() == LOCAL_ORDERS_MERGE
@@ -468,6 +572,10 @@ fn retained_handoff(
     )?.try_get(0)?;
     validate(
         !cursor.awaiting_confirmation
+            && !cursor.incomplete
+            && first.revision.checked_sub(1) == Some(cursor.frontier.revision())
+            && handoff.prior_commit.as_deref()
+                == cursor.frontier.prior.as_ref().map(|pin| pin.1.as_str())
             && !pending
             && trigger_delivery::run_id(tx, &record.trigger, &request.key)?.is_none()
             && recipe_scope == origin.scope

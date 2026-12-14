@@ -748,8 +748,14 @@ The wake considers only the oldest unconfirmed landing in this merge scope.
 A completed-empty window has no landing, but a wake at that cut can still
 hand off an earlier nonempty input. `awaiting_confirmation` means the earlier
 input already has a handoff or unresolved execution; a later landing cannot
-pass it. If the existing bounded history reader cannot prove the oldest
-input, the wake refuses without advancing its cursor.
+pass it. A discovery page verifies up to 32 source revisions. A non-null `continuation`
+reports the last verified revision of an incomplete scan. Pass the returned
+sensor `revision` as `--expected-revision` and keep the same source cut,
+target, and initial plan to resume. That prefix contains only verified empty
+coverage and destination-confirmed inputs. An exact wake replay returns its
+original continuation even after a later page has been accepted.
+Merge admission still verifies the exact predecessor suffix. If its distance
+exceeds the native proof bound, the handoff refuses at that input.
 
 A request acknowledges the durable merge declaration only. To apply it,
 use `ordered-deliver --merge-orders --sensor-evaluation "$evaluation"` with
