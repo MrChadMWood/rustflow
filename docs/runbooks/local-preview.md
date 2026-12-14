@@ -1678,7 +1678,11 @@ partitioned and unpartitioned side inputs changes the exact-input and plan pins
 even when the graph and window are identical. An unsuccessful side producer
 leaves its required receipt absent and blocks the consumer. This still runs an
 unconfigured inline-scalar SQLite DAG; the window and side bindings do not
-establish asset materialization.
+establish asset materialization. Asset declarations on this route are refused
+before admission, even when every input matches. Stopped `output_evidence`
+names producer task receipts, not accepted output-partition coverage. The
+[publication design](../development/mapped-window-publication.md) describes
+the missing native admission and receipt boundary.
 
 ##### Bind a month to registered dynamic membership
 

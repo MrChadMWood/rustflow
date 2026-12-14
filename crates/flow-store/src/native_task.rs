@@ -90,6 +90,9 @@ mod hold;
 mod late_report;
 #[cfg(target_os = "linux")]
 pub mod local_preview;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod mapped_window_sink;
 mod materialization;
 #[cfg(target_os = "linux")]
 pub mod preview_materialization;

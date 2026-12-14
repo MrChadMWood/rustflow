@@ -317,8 +317,19 @@ impl SqliteTaskStore {
                             &completion.fence.invocation,
                         )?)),
         )?;
+        let mapped = capture.is_none()
+            && completion.fence.invocation.run == super::local_preview::RUN
+            && super::mapped_window_sink::present(&self.conn)?;
         if lookup(&self.conn, &self.deployment.namespace, &completion.commit)?.is_none() {
-            verify_local_outputs(bundle, artifacts, byte_limit, deadline)?;
+            let limit = if mapped {
+                byte_limit.min(super::mapped_window_sink::MAX_OUTPUT_BYTES)
+            } else {
+                byte_limit
+            };
+            verify_local_outputs(bundle, artifacts, limit, deadline)?;
+        }
+        if mapped {
+            return self.complete_with(completion, Some(bundle), None, None, true, None, None);
         }
         self.complete_prepared(completion, Some(bundle), capture)
     }

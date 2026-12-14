@@ -20,7 +20,7 @@ pub(super) fn deadline_graph(conn: &Connection) -> Result<bool> {
 
 pub(super) fn closed_preview_graph(conn: &Connection) -> Result<bool> {
     #[cfg(target_os = "linux")]
-    if local_preview::loss_recovery_graph(conn)? {
+    if local_preview::loss_recovery_graph(conn)? || super::mapped_window_sink::present(conn)? {
         return Ok(true);
     }
     Ok(control_graph(conn)?

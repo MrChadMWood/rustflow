@@ -42,6 +42,8 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 pub(super) enum ClaimRoute<'a> {
     Regular,
     #[cfg(target_os = "linux")]
+    MappedWindowSink(&'a super::mapped_window_sink::MappedWindowSinkPin),
+    #[cfg(target_os = "linux")]
     ScheduledSealedJson(&'a Invocation),
     #[cfg(target_os = "linux")]
     CampaignStage,
@@ -211,6 +213,18 @@ impl SqliteTaskStore {
                 return Ok(None);
             };
             if stored.state != "ready" {
+                return Ok(None);
+            }
+            #[cfg(target_os = "linux")]
+            let mapped_sink = match &route {
+                ClaimRoute::MappedWindowSink(expected) => {
+                    require(stock && stored.epoch == 0 && protected.is_none() && expected_consumption.is_none())?;
+                    Some(*expected)
+                }
+                _ => None,
+            };
+            #[cfg(target_os = "linux")]
+            if stock && !super::mapped_window_sink::check_claim(tx, deployment, id, mapped_sink)? {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
@@ -528,6 +542,8 @@ impl SqliteTaskStore {
                 ClaimRoute::PreviewTextCheck(authority) => {
                     authority.validate_claim(tx, deployment, id)?;
                 }
+                #[cfg(target_os = "linux")]
+                ClaimRoute::MappedWindowSink(_) => require(scoped)?,
                 _ => coverage::validate_pin(tx, &invocation, &deployment.namespace)?,
             }
             for (kind, key) in &retained {
@@ -605,7 +621,12 @@ impl SqliteTaskStore {
                 )?);
             }
             if scoped {
-                write_scope::reserve(tx, id, epoch)?;
+                let _generation = write_scope::reserve(tx, id, epoch)?;
+                #[cfg(target_os = "linux")]
+                if mapped_sink.is_some() {
+                    super::mapped_window_sink::retain_claim(tx, &fence, _generation, &predecessors)?;
+                    active_deadline(tx, deployment, &fence, now(tx)?)?;
+                }
             }
             if write_once {
                 once::retain(tx, id, &deployment.namespace, &fence.attempt)?;

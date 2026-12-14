@@ -498,6 +498,16 @@ impl SqliteTaskStore {
             }
             let named_contract = super::named_returns::read_contract(tx, &fence.invocation)?;
             let prior_receipt = lookup(tx, &deployment.namespace, &completion.commit)?;
+            #[cfg(target_os = "linux")]
+            let mapped_sink = stock && super::mapped_window_sink::validate_completion(
+                tx, deployment, completion, bundle, prior_receipt.is_some(),
+            )?;
+            #[cfg(not(target_os = "linux"))]
+            let mapped_sink = false;
+            if mapped_sink {
+                require(capture.is_none() && confirmation.is_none() && named.is_none()
+                    && private.is_none() && (completion.status == OutcomeStatus::Failed || local_artifact))?;
+            }
             if named_origin && prior_receipt.is_none() && matches!(named, Some(NamedEvidence::Replay(_))) {
                 return Err(Rejection::Conflict.into());
             }
@@ -656,7 +666,7 @@ impl SqliteTaskStore {
                 let generic_coverage = preview_check.is_none();
                 #[cfg(not(target_os = "linux"))]
                 let generic_coverage = true;
-                if generic_coverage && !campaign_stage {
+                if generic_coverage && !campaign_stage && !mapped_sink {
                     super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
                 }
             }
@@ -678,7 +688,7 @@ impl SqliteTaskStore {
             if let (Some(contract), Some(named)) = (&named_contract, &named) {
                 named.check_verified(contract).map_err(CommandError::Artifact)?;
             }
-            if named.is_some() || consumer_origin || mapped {
+            if named.is_some() || consumer_origin || mapped || mapped_sink {
                 active_deadline(tx, deployment, fence, now(tx)?)?;
             }
             #[cfg(all(test, target_os = "linux"))]

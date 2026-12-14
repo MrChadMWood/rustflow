@@ -285,6 +285,20 @@ pub(super) fn validate_schema_for(conn: &Connection, schema: NativeSchema) -> Re
          ORDER BY type COLLATE BINARY, name COLLATE BINARY";
     let fresh = Connection::open_in_memory()?;
     schema.install(&fresh)?;
+    #[cfg(target_os = "linux")]
+    if matches!(schema, NativeSchema::Configured)
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+                WHERE type = 'table' AND name = 'mapped_window_sink_claim')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+        && super::mapped_window_sink::present(conn)?
+    {
+        // This exact extension is installed together with the mapped pin.
+        // The earlier pin-only shape has no claim or acceptance authority.
+        fresh.execute_batch(super::mapped_window_sink::CLAIM_SCHEMA)?;
+    }
     let mut reference = fresh.prepare(CATALOG)?;
     let mut stored = conn.prepare(CATALOG)?;
     let mut expected = reference.query([])?;
@@ -458,6 +472,10 @@ fn validate_history_at(
         }
         super::checkpoint::validate_landing_clocks(conn)?;
         require(campaign_preview == super::backfill_campaign::history::present(conn)?)?;
+        // The retained mapped admission has no inactive-history consumer yet.
+        if super::mapped_window_sink::present(conn)? {
+            return Err(CommandError::Format);
+        }
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
