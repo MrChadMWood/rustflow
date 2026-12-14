@@ -997,12 +997,14 @@ def inactive_attested_catalog(capture, deployment, accepted, report, recency, ro
     archive = root / "retained-archive"
     archive.mkdir(mode=0o700)
     source_archive = root / "history-archive"
-    source_manifest = next(
-        p for p in source_archive.glob("*.json") if json.loads(p.read_bytes()) == original_batch
-    )
-    for source in (source_manifest, source_archive / original_batch["parquet"]["path"]):
-        shutil.copyfile(source, archive / source.name)
-    manifest_name = source_manifest.name
+    # Both ACKs have intact archive bytes; the later one must still fail the
+    # original receipt join rather than failing on an unavailable archive.
+    for batch in (original_batch, later_batch):
+        manifest = source_archive / f"batch-{batch['batch_id'][7:]}.json"
+        require(json.loads(manifest.read_bytes()) == batch, "wrong retained history manifest")
+        for source in (manifest, source_archive / batch["parquet"]["path"]):
+            shutil.copyfile(source, archive / source.name)
+    manifest_name = f"batch-{original_batch['batch_id'][7:]}.json"
     destination = root / "inactive-catalog"
     destination.mkdir(mode=0o700)
     head = destination / "catalog-v1.json"

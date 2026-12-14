@@ -1559,6 +1559,19 @@ M5 task.
   reports and missing or corrupt holds leave the published head unchanged.
   Only sealed files leave the temporary installed fixture; Chromium inspects
   the selected run via GET after the native workspace is gone.
+- [Inactive owner-attested capture copy](../../docs/runbooks/local-preview.md#copy-the-attested-capture-for-stopped-inspection):
+  the metadata-only SQLite exporter uses the same run detail with a verified
+  inactive deployment. The installed fixture moves the original workspace and
+  the copy's landing CAS offline before export; it verifies that crossed
+  identity, holds, or archive evidence cannot replace the detached head.
+
+  ```sh
+  "$WHEEL_PYTHON" -B tests/installed/incremental_capture.py "$WHEEL" \
+    --inactive-attested-catalog-output "$PRIVATE_DIR/catalog"
+  "$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
+    --inactive-attested-catalog "$PRIVATE_DIR/catalog"
+  ```
+
 - [Installed exact-consumption inspection](installed-consumption-fixture.md)
   checks the separately installed native exporter and matching static files,
   with a stock-wheel refusal control and no native source on the HTTP side.
