@@ -291,6 +291,8 @@ pub struct SealedJsonOccurrenceEvidence {
     pub target_cut: String,
     pub schedule_pin: String,
     pub admission_pin: String,
+    pub due_utc: i64,
+    pub observed_utc: i64,
 }
 
 pub(in crate::native_task) fn read_sealed_json_occurrence_evidence(
@@ -302,7 +304,7 @@ pub(in crate::native_task) fn read_sealed_json_occurrence_evidence(
     let (trigger, registration, admission) = read_settled_occurrence(tx, receipt, task)?;
     let evaluation =
         read_evaluation(tx, &trigger, &admission.evaluation_id)?.ok_or(CommandError::Format)?;
-    flow_core::schedule::verify_single_day_request(
+    let (due_utc, observed_utc) = flow_core::schedule::single_day_request_times(
         &registration.pin,
         &registration.digest,
         &evaluation,
@@ -316,6 +318,8 @@ pub(in crate::native_task) fn read_sealed_json_occurrence_evidence(
         target_cut: registration.digest,
         schedule_pin: format!("sha256:{}", flow_model::identity::hex(&registration.pin)),
         admission_pin: format!("sha256:{}", flow_model::identity::hex(&admission.evidence)),
+        due_utc,
+        observed_utc,
     })
 }
 

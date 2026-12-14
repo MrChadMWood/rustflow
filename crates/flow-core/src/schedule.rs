@@ -230,6 +230,16 @@ pub fn verify_single_day_request(
     evaluation: &TriggerEvaluation,
     key: &str,
 ) -> Option<()> {
+    single_day_request_times(pin, target, evaluation, key).map(|_| ())
+}
+
+/// Read the original due time and observed cut from verified one-day framing.
+pub fn single_day_request_times(
+    pin: &[u8],
+    target: &str,
+    evaluation: &TriggerEvaluation,
+    key: &str,
+) -> Option<(i64, i64)> {
     let [request] = evaluation.requests.as_slice() else {
         return None;
     };
@@ -244,6 +254,7 @@ pub fn verify_single_day_request(
     let local = read_i64(payload.get(32..40)?);
     let cut = read_i64(&header[32..40]);
     let day = read_i64(&header[40..48]);
+    let due_utc = read_i64(due);
     (evaluation.validated_next_revision() == Some(1)
         && evaluation.id == evaluation_id(0, &evaluation.next_cursor)
         && &header[..32] == pin
@@ -254,8 +265,8 @@ pub fn verify_single_day_request(
         && key == format!("{SCHEDULE_TICK_KEY_PREFIX}{local}")
         && local.div_euclid(DAY) == day
         && *tag == 2
-        && read_i64(due) <= cut)
-        .then_some(())
+        && due_utc <= cut)
+        .then_some((due_utc, cut))
 }
 
 fn evaluation_id(revision: i64, cursor: &[u8]) -> String {

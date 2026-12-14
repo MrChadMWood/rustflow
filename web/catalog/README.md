@@ -422,7 +422,30 @@ sealed root, its referenced generation and the four matching frontend files.
 No RustFlow process, database, CAS, destination or selection file is needed on
 the static host.
 
-### Verify stopped sealed JSON capture and inbox evidence
+### Export stopped sealed JSON capture and inbox evidence
+
+Use the existing read-only SQLite exporter with an owner-private pins file:
+
+```sh
+flow catalog export-capture DB STATIC_DIRECTORY CONFIRMED_CONSUMER_RUN --pins PROFILE
+```
+
+| Field | Exact operand |
+| --- | --- |
+| `format` | `rustflow.catalog-sealed-json-inbox-pins/1` |
+| `workspace`, `incarnation`, `run` | Native deployment and the exact confirmed consumer run. |
+| `confirmed` | The consumer's `revision`, `task`, `operation`, original `producer_commit`, and retained `recipe` string. The recipe selects one exact accepted sealed JSON landing at the completed-empty source cut. |
+| `confirmation_commit` | The original native confirmation of that selection. |
+| `empty_commit`, `empty_window` | The original completed-empty receipt commit and window at the recipe's source cut. |
+| `pending` | A separate scope's `consumer`, `target`, `target_incarnation`, `generation`, `policy_digest`, `after`, `limit`, `readers` (schema/reader digest pairs), and exact pending-page `selection_digest`. Source and cut come from the confirmed recipe. |
+
+The exporter reads all evidence in one SQLite snapshot. Schedule fields do
+not belong in the pins file: the original batch and completed-empty rows
+include an occurrence only when the native read verifies its original
+schedule admission. Manual rows omit it. The catalog does not contact the
+source or destination, observe an actual read, or grant replay authority.
+
+#### Verify the sealed JSON catalog export
 
 With the exact format-92 wheel, the installed sealed JSON fixtures can retain
 one native snapshot just after the independent inbox confirms the older batch.
@@ -451,13 +474,12 @@ retained admission for each scheduled receipt. It also checks that the manual
 receipts have their original source-position identity. A supplied input for
 the pending scope still has unknown consumption evidence.
 
-The detached browser fixture serves only the hash-checked static roots, pages
-and frontend. The existing renderer displays exact batch and empty coverage,
-the ordered scope's backlog and the independent scope's native confirmation.
-Schedule-identity proof is retained separately as `native-occurrences.json`;
-the current catalog wire has no field for it, and the installed delivery
-selector does not publish this join. These reads assert neither an independent
-destination observation nor authority to execute or repeat the operation.
+The detached browser fixture serves only the hash-checked roots, pages and
+frontend. Chromium checks the original scheduled identities, explicit empty
+coverage, ordered backlog and the independent native confirmation. It refuses
+crossed or altered occurrence evidence even when the page references have
+been resealed. The source fixture also checks that crossed publication
+selections preserve the serving head.
 
 ### Export independent ordered deliveries of the same source input
 

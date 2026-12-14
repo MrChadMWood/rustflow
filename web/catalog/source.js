@@ -502,6 +502,53 @@ async function consumptionScope(scope, root) {
     return scope.digest === `sha256:${await sha256(bytes)}`;
 }
 
+// Check the retained one-day framing and its source position. The root still
+// comes from the trusted publisher; these digests are not an authority grant.
+async function sealedJsonOccurrence(v, root, source, revision, commit) {
+    if (!(shape(v, "format", "trigger", "evaluation", "request", "target_cut", "schedule_pin",
+        "admission_pin", "due_utc", "observed_utc") && v.format === "rustflow.catalog-sealed-json-occurrence/1"
+        && source.startsWith("sealed-json:") && source !== "sealed-json:" && positiveI64(revision)
+        && nativeKey(v.trigger) && nativeKey(v.evaluation) && nativeKey(v.request)
+        && v.request.startsWith("schedule-tick-v1:")
+        && [v.target_cut, v.schedule_pin, v.admission_pin].every(digest))) return false;
+    const signed = s => {
+        if (typeof s !== "string" || s.length > 20 || !/^(0|-?[1-9][0-9]*)$/.test(s)) return null;
+        const value = BigInt(s);
+        return BigInt.asIntN(64, value) === value && String(value) === s ? value : null;
+    };
+    const tick = signed(v.request.slice("schedule-tick-v1:".length));
+    const due = signed(v.due_utc);
+    const observed = signed(v.observed_utc);
+    if (tick === null || due === null || observed === null || due > observed
+        || v.trigger !== `scheduled-sealed-json-v1:${await framedDigest(source, String(BigInt(revision) - 1n))}`) return false;
+    const encode = s => new TextEncoder().encode(s);
+    const i64 = n => {
+        const bytes = new Uint8Array(8);
+        new DataView(bytes.buffer).setBigInt64(0, n);
+        return bytes;
+    };
+    // nativeKey above limits these keys to 128 ASCII bytes.
+    const key = v => [v.length, ...encode(v)];
+    const run = await sha256(new Uint8Array([...encode("rustflow/native/trigger-run/v1\0"),
+        ...key(root.native.workspace), ...key(v.trigger), ...key(v.request)]));
+    if (commit !== `trigger-run-v1:sha256:${run}:accepted`) return false;
+
+    // Match Rust's Euclidean day division, including days before the epoch.
+    const day = (tick - ((tick % 86400n + 86400n) % 86400n)) / 86400n;
+    const pin = v.schedule_pin.slice(7).match(/../g).map(byte => parseInt(byte, 16));
+    const cursor = [...encode("rustflow/daily-civil-cursor/v1\0"), ...pin,
+        ...i64(observed), ...i64(day), 2, ...i64(due)];
+    const evaluation = await sha256(new Uint8Array([...i64(0n), ...cursor]));
+    if (v.evaluation !== `schedule-eval-v1:sha256:${evaluation}`) return false;
+    const payload = [...encode("rustflow/daily-civil-request/v1\0"), ...pin,
+        ...i64(tick), ...i64(due), ...encode(v.target_cut)];
+    const fields = [encode(root.native.workspace), encode(v.trigger), pin, encode(v.target_cut),
+        encode(v.evaluation), encode(v.request), cursor, encode(v.request), payload];
+    const admission = new Uint8Array([...encode("rustflow/daily-schedule-admission/v1\0"),
+        ...i64(1n), ...i64(0n), ...fields.flatMap(bytes => [...i64(BigInt(bytes.length)), ...bytes])]);
+    return v.admission_pin === `sha256:${await sha256(admission)}`;
+}
+
 // One source cut with two separate native selectors. No inference from run
 // status, asset partitions, pending absence, or a newer/older generation.
 async function captureWindow(v, root) {
@@ -517,10 +564,12 @@ async function captureWindow(v, root) {
         && v.format === "rustflow.catalog-capture-window/1"
         && nativeKey(v.source) && positiveI64(v.source_revision_cut))) return false;
     const {source_revision_cut: cut, original, completed_empty: empty, pending: p} = v;
-    if (!(shape(original, "batch", "outcome_digest", "selection_digest") && batch(original.batch)
+    if (!(shape(original, "batch", "outcome_digest", "selection_digest",
+        ...(Object.hasOwn(original, "occurrence") ? ["occurrence"] : [])) && batch(original.batch)
         && original.batch.materializations.length === 1 && digest(original.outcome_digest)
         && digest(original.selection_digest) && cmpDecimal(original.batch.revision, cut) < 0
-        && shape(empty, "status", "commit", "window", "source_schema", "outcome_digest", "landing_materialization")
+        && shape(empty, "status", "commit", "window", "source_schema", "outcome_digest", "landing_materialization",
+            ...(Object.hasOwn(empty, "occurrence") ? ["occurrence"] : []))
         && empty.status === "completed_empty" && empty.landing_materialization === null
         && nativeKey(empty.commit) && empty.commit !== original.batch.commit
         && [empty.window, empty.source_schema, empty.outcome_digest].every(digest)
@@ -530,6 +579,10 @@ async function captureWindow(v, root) {
         && nullable(n => positiveI64(n) && cmpDecimal(p.after, n) < 0 && cmpDecimal(n, cut) < 0, p.next_after)
         && list(p.batches, p.limit, batch))) return false;
     const {batch: older} = original;
+    if (Object.hasOwn(original, "occurrence")
+        && !await sealedJsonOccurrence(original.occurrence, root, v.source, older.revision, older.commit)) return false;
+    if (Object.hasOwn(empty, "occurrence")
+        && !await sealedJsonOccurrence(empty.occurrence, root, v.source, cut, empty.commit)) return false;
     const inputs = new Map();
     const commits = new Set([empty.commit]);
     let previous = p.after;
@@ -1009,6 +1062,17 @@ function catalogAt(root, base) {
             if (hasInvocationEvidence) check(invocationEvidence(v.invocation_evidence, id, root));
             if (hasConsumptionEvidence) check(consumptionEvidence(v.consumption_evidence, root));
             if (hasCaptureWindow) check(await captureWindow(v.capture_window, root));
+            if (hasCaptureWindow && (v.capture_window.original.occurrence || v.capture_window.completed_empty.occurrence)) {
+                const window = v.capture_window;
+                const point = v.consumption_evidence;
+                check(hasConsumptionEvidence && !hasCrossRunDelivery && !hasCaptureLineage
+                    && point.retained_confirmation && point.consumer_invocation.run === id
+                    && point.source === window.source && point.source_revision_cut === window.source_revision_cut
+                    && point.producer_commit === window.original.batch.commit
+                    && point.materialization === window.original.batch.materializations[0]
+                    && point.input_selection_digest === window.original.selection_digest
+                    && point.scope_digest !== window.pending.scope.digest);
+            }
             if (hasCrossRunDelivery) check(hasCaptureWindow && hasConsumptionEvidence && !hasInvocationEvidence
                 && crossRunDelivery(v.cross_run_delivery, id, root, v.consumption_evidence, v.capture_window));
             if (hasCaptureWindow && Object.hasOwn(v.capture_window, "capture_recency")) check(hasCrossRunDelivery

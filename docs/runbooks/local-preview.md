@@ -1096,6 +1096,17 @@ and CAS can be offline. Empty coverage still requires verified empty JSON and
 preserves earlier inbox backlog. The existing PostgreSQL stock orders commands
 use their stock plans. No background timer or retry is started by these commands.
 
+To inspect an accepted sealed JSON landing, a later completed-empty poll, and
+the exact inbox evidence together, run
+`flow catalog export-capture DB STATIC_DIRECTORY CONFIRMED_CONSUMER_RUN --pins PROFILE`
+with the `rustflow.catalog-sealed-json-inbox-pins/1` profile documented in
+`web/catalog/README.md`. The independent confirmation and the pending scope
+are selected separately. The scheduled batch and empty rows show their
+original retained occurrences; manual rows show no schedule evidence.
+Serve the exported directory over static HTTP with capture and inbox processes
+stopped. The catalog records native evidence and does not establish actual
+reads, independent destination finality, or authority to repeat the operation.
+
 #### Supply an accepted landing to an ordinary DAG
 
 On SQLite, identify a nonempty stock orders landing by its original owner plan

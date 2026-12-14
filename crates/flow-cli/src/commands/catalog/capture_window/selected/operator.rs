@@ -32,6 +32,7 @@ const DELIVERY_FORMAT: &str = "rustflow.catalog-capture-window-delivery-pins/1";
 const CROSS_RUN_DELIVERY_FORMAT: &str = "rustflow.catalog-cross-run-capture-window-delivery-pins/1";
 const ORDERED_PASS_FORMAT: &str = "rustflow.catalog-ordered-pass-pins/1";
 const INDEPENDENT_FORMAT: &str = "rustflow.catalog-independent-delivery-pins/1";
+const SEALED_JSON_FORMAT: &str = "rustflow.catalog-sealed-json-inbox-pins/1";
 const MAX_BYTES: u64 = 48 * 1024;
 
 #[derive(Deserialize)]
@@ -132,6 +133,68 @@ struct IndependentPins {
     confirmation_commit: String,
     held_attempt: String,
     hold_generation: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SealedJsonPins {
+    format: String,
+    workspace: String,
+    incarnation: String,
+    run: String,
+    confirmed: Consumer,
+    confirmation_commit: String,
+    empty_commit: String,
+    empty_window: String,
+    pending: Selection,
+}
+
+impl SealedJsonPins {
+    fn export(self, db: &Path, destination: &Path, run: &str) -> Result<Value, Error> {
+        if self.format != SEALED_JSON_FORMAT
+            || self.run != run
+            || ![
+                &self.workspace,
+                &self.incarnation,
+                &self.confirmation_commit,
+                &self.empty_commit,
+            ]
+            .into_iter()
+            .all(|key| valid_key(key))
+            || !valid_digest(&self.empty_window)
+        {
+            return Err(INVALID);
+        }
+        let deployment = Deployment {
+            namespace: self.workspace,
+            incarnation: self.incarnation,
+        };
+        let confirmed = self.confirmed.selection(&deployment, run)?;
+        let original = confirmed.capture.as_request();
+        let readers = self.pending.readers()?;
+        let pending = self
+            .pending
+            .request(original.source, original.cut, &readers);
+        let pins = CatalogCaptureWindowSelection {
+            deployment: &deployment,
+            original: &confirmed.capture,
+            producer_commit: &confirmed.producer_commit,
+            empty: InitialBoundary {
+                commit: &self.empty_commit,
+                revision: original.cut,
+            },
+            empty_window: &self.empty_window,
+        };
+        super::publish_sealed_json_inbox(
+            db,
+            destination,
+            &pins,
+            &pending,
+            &confirmed,
+            &self.confirmation_commit,
+            &self.pending.selection_digest,
+        )
+    }
 }
 
 impl IndependentPins {
@@ -356,6 +419,12 @@ fn export(
         && let Ok(pins) = serde_json::from_slice::<OrderedPassPins>(&raw)
     {
         return pins.publish(&raw, guard, request);
+    }
+    if let Publisher::Unregistered(destination) = &publisher
+        && format == DELIVERY_FORMAT
+        && let Ok(pins) = serde_json::from_slice::<SealedJsonPins>(&raw)
+    {
+        return pins.export(db, destination, run);
     }
     if let Publisher::Unregistered(destination) = &publisher
         && format == DELIVERY_FORMAT

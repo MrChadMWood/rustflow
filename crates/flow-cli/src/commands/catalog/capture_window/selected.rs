@@ -11,8 +11,9 @@ use flow_model::{
 use flow_store::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindow, CatalogCaptureWindowCheckSelection,
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection, CatalogConsumptionPoint,
-    CatalogCrossRunCaptureDeliverySelection, CatalogExactCheckSelection,
-    CatalogExportCaptureDelivery, CatalogOrderedPassSelection, CommandError, SqliteTaskStore,
+    CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
+    CatalogExactCheckSelection, CatalogExportCaptureDelivery, CatalogOrderedPassSelection,
+    CommandError, SqliteTaskStore,
     history_scope::{CatalogCapturePublication, CatalogRequest, ScopeGuard},
 };
 use serde_json::{Value, json};
@@ -166,6 +167,7 @@ fn project(
             batch: batch(original)?,
             outcome_digest: point.producer_receipt.completion.outcome,
             selection_digest: point.original.digest().into(),
+            occurrence: None,
         },
         completed_empty: CompletedEmpty {
             commit: point.empty_receipt.completion.commit,
@@ -173,6 +175,7 @@ fn project(
             source_schema: empty.schema,
             outcome_digest: point.empty_receipt.completion.outcome,
             landing_materialization: (),
+            occurrence: None,
         },
         pending: Pending {
             scope: Scope {
@@ -202,6 +205,42 @@ fn project(
                 .collect(),
         },
     })
+}
+
+fn publish_sealed_json_inbox(
+    db: &Path,
+    destination: &Path,
+    pins: &CatalogCaptureWindowSelection<'_>,
+    pending: &CaptureSelectionRequest<'_>,
+    confirmed: &CatalogConsumptionSelection,
+    confirmation_commit: &str,
+    pending_digest: &str,
+) -> Result<Value, Error> {
+    let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    let (read, point) = store
+        .read_catalog_sealed_json_inbox(pins, pending, confirmed, confirmation_commit)
+        .map_err(|_| UNAVAILABLE)?;
+    drop(store);
+    let expected = Expected {
+        original: &point.confirmation.input_selection_digest,
+        pending: pending_digest,
+    };
+    let mut window = project(&read, point.window, pending, expected)?;
+    window.original.occurrence = point.batch_occurrence.map(Into::into);
+    window.completed_empty.occurrence = point.empty_occurrence.map(Into::into);
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        destination,
+        &confirmed.consumer_invocation.run,
+        read,
+        None,
+        None,
+        Details {
+            capture_window: Some(window),
+            consumption: Some(exact_consumption::project(&point.confirmation)?),
+            ..Details::default()
+        },
+    )
 }
 
 enum DeliverySelection<'a> {

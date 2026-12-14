@@ -1,6 +1,8 @@
 //! Optional passive run-detail projection for native catalog publication.
 //! Never deserialize a publication candidate or call the native writer.
-use flow_store::native_task::{CaptureFreshnessStatus, CatalogBoundCaptureCheck};
+use flow_store::native_task::{
+    CaptureFreshnessStatus, CatalogBoundCaptureCheck, SealedJsonOccurrenceEvidence,
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -44,6 +46,8 @@ struct Original {
     batch: Batch,
     outcome_digest: String,
     selection_digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occurrence: Option<Occurrence>,
 }
 
 #[derive(Serialize)]
@@ -54,6 +58,36 @@ struct CompletedEmpty {
     source_schema: String,
     outcome_digest: String,
     landing_materialization: (),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occurrence: Option<Occurrence>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "format", rename = "rustflow.catalog-sealed-json-occurrence/1")]
+struct Occurrence {
+    trigger: String,
+    evaluation: String,
+    request: String,
+    target_cut: String,
+    schedule_pin: String,
+    admission_pin: String,
+    due_utc: String,
+    observed_utc: String,
+}
+
+impl From<SealedJsonOccurrenceEvidence> for Occurrence {
+    fn from(point: SealedJsonOccurrenceEvidence) -> Self {
+        Self {
+            trigger: point.trigger,
+            evaluation: point.evaluation,
+            request: point.request,
+            target_cut: point.target_cut,
+            schedule_pin: point.schedule_pin,
+            admission_pin: point.admission_pin,
+            due_utc: point.due_utc.to_string(),
+            observed_utc: point.observed_utc.to_string(),
+        }
+    }
 }
 
 #[derive(Serialize)]

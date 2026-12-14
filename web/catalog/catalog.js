@@ -339,6 +339,23 @@ function showAttestedCapture(parent, point) {
     add(section, "p", "The acceptance clock does not establish event-time freshness. This view shows owner testimony and a pinned policy assessment; it does not establish actual reads, version checks, consumption, or activation authority.");
 }
 
+function showCaptureOccurrence(parent, title, occurrence) {
+    if (!occurrence) return;
+    const section = add(parent, "section", "");
+    section.setAttribute("aria-label", title);
+    add(section, "h4", title);
+    const keys = add(section, "dl", "");
+    field(keys, "Trigger", occurrence.trigger);
+    field(keys, "Evaluation", occurrence.evaluation);
+    field(keys, "Request", occurrence.request);
+    field(keys, "Due UTC (Unix seconds)", occurrence.due_utc);
+    field(keys, "Observed UTC (Unix seconds)", occurrence.observed_utc);
+    field(keys, "Schedule pin", occurrence.schedule_pin);
+    field(keys, "Target cut", occurrence.target_cut);
+    field(keys, "Admission pin", occurrence.admission_pin);
+    add(section, "p", "Original retained occurrence and admission evidence only. It does not grant permission to execute or replay.");
+}
+
 function showCaptureWindow(parent, point) {
     const title = "Exact source capture window";
     const section = add(parent, "section", "");
@@ -365,6 +382,7 @@ function showCaptureWindow(parent, point) {
     field(original, "Original outcome digest", point.original.outcome_digest);
     field(original, "Exact input selection digest", point.original.selection_digest);
     add(section, "p", "Only the exact selected input from this original batch is shown.");
+    showCaptureOccurrence(section, "Original batch schedule occurrence", point.original.occurrence);
     if (point.capture_recency) {
         const recency = point.capture_recency;
         const title = "Native materialization recency";
@@ -390,6 +408,7 @@ function showCaptureWindow(parent, point) {
     field(empty, "Empty source schema", point.completed_empty.source_schema);
     field(empty, "Empty outcome digest", point.completed_empty.outcome_digest);
     field(empty, "Landing materialization", "None — completed-empty");
+    showCaptureOccurrence(section, "Completed-empty schedule occurrence", point.completed_empty.occurrence);
 
     const {pending: p} = point;
     add(section, "h4", "Scoped pending backlog");
