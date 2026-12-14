@@ -53,6 +53,31 @@ def consume(month, reference):
     return 7
 """
 
+UNPARTITIONED_SOURCE = """\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task
+def first_hour():
+    return False
+
+@task
+def second_hour():
+    return 15
+
+@task
+def side():
+    if Path("fail-side").exists():
+        raise RuntimeError("no successful unpartitioned input")
+    return None
+
+@task(inputs={"first": "first_hour", "second": "second_hour", "reference": "side"})
+def total(first, second, reference):
+    assert first is False and second == 15 and reference is None
+    Path("ran-with-side").touch()
+    return 7
+"""
+
 
 def exercise(root, flow, environment):
     profile = root / "window.json"
@@ -401,6 +426,106 @@ def exercise(root, flow, environment):
         write(profile_revision)
         wrong = inspect(db, incarnation, status=None, expected=alternate)
         require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
+
+    source.write_text(UNPARTITIONED_SOURCE, encoding="utf-8")
+    side = {"kind": "unpartitioned", "input": "reference", "producer": "side"}
+    fold_members = [
+        {"utc_seconds": 1730611800, "producer": "first_hour", "input": "first"},
+        {"utc_seconds": 1730615400, "producer": "second_hour", "input": "second"},
+    ]
+    side_profile = declaration | {
+        "anchor_local_seconds": 1730419200, "preceding_months": 0,
+        "members": fold_members, "exact_input": side,
+    }
+    write(side_profile)
+    side_binding = bind()
+    require(len(side_binding["utc_intervals"]) == 2, side_binding)
+    window_inputs = side_binding["required_inputs"][:-1]
+    require(
+        [(row["utc_seconds"], row["producer"], row["input"]) for row in window_inputs]
+        == [(row["utc_seconds"], row["producer"], row["input"]) for row in fold_members],
+        side_binding,
+    )
+    require(side_binding["required_inputs"][-1] == side, side_binding)
+    require(side_binding["exact_input"] == {"binding": side}, side_binding)
+
+    mapped_profile = side_profile | {
+        "exact_input": {
+            "input": "reference", "producer": "side",
+            "source_partition": "baseline", "target_partition": "comparison",
+        },
+    }
+    write(mapped_profile)
+    mapped = bind()
+    for field in ("window_pin", "graph_revision"):
+        require(mapped[field] == side_binding[field], mapped)
+    for field in ("exact_input_pin", "plan_revision"):
+        require(mapped[field] != side_binding[field], mapped)
+    for invalid_exact in (
+        side | {"source_partition": "baseline", "target_partition": "comparison"},
+        {"input": "reference", "producer": "side"},
+    ):
+        write(side_profile | {"exact_input": invalid_exact})
+        call("mapped", "bind-window", profile, source, status=None)
+    outside = {"utc_seconds": 1733029200, "producer": "side", "input": "outside"}
+    write(side_profile | {"members": [*fold_members, outside]})
+    wrong = call("mapped", "bind-window", profile, source, status=None)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
+
+    write(side_profile)
+    db = root / "with-side.sqlite"
+    crossed = side_binding | {"exact_input_pin": mapped["exact_input_pin"]}
+    wrong = mixed_run("run-window", db, status=None, expected=crossed)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr and not db.exists(), wrong.stderr)
+    mixed_run("run-window", db, "--max-attempts", 1, status=1, expected=side_binding)
+    incarnation, accepted = state(db)
+    initial_attempts = attempts(db)
+    evidence = json.loads(inspect(db, incarnation, expected=side_binding).stdout)["output_evidence"]
+    first_receipt = evidence["first"]
+    require(accepted == [("first_hour", first_receipt["commit"], 1)], accepted)
+    require(evidence == {"first": first_receipt, "second": None, "reference": None}, evidence)
+
+    wrong = mixed_run("resume-window", db, status=None, expected=crossed)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
+    write(mapped_profile)
+    wrong = mixed_run("resume-window", db, status=None, expected=mapped)
+    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require(state(db) == (incarnation, accepted) and attempts(db) == initial_attempts, wrong.stderr)
+    write(side_profile)
+    mixed_run("resume-window", db, expected=side_binding)
+    completed = attempts(db)
+    require([row[0] for row in completed] == ["first_hour", "second_hour", "side", "total"], completed)
+    require(completed[:1] == initial_attempts and (root / "ran-with-side").exists(), completed)
+
+    (root / "ran-with-side").unlink()
+    (root / "fail-side").touch()
+    failed_db = root / "failed-side.sqlite"
+    mixed_run("run-window", failed_db, status=1, expected=side_binding)
+    failed_attempts = attempts(failed_db)
+    mixed_run("resume-window", failed_db, status=1, expected=side_binding)
+    require([row[0] for row in failed_attempts] == ["first_hour", "second_hour", "side"], failed_attempts)
+    require(attempts(failed_db) == failed_attempts and not (root / "ran-with-side").exists(), failed_attempts)
+
+    source.rename(root / "offline-side")
+    reopened = json.loads(inspect(db, incarnation, expected=side_binding).stdout)
+    require(reopened["exact_input"] == {"binding": side} and not reopened["execution_authorized"], reopened)
+    require(reopened["output_evidence"]["first"] == first_receipt, reopened)
+    receipts = reopened["output_evidence"]
+    require(
+        {name: receipt["fence"]["invocation"]["task"] for name, receipt in receipts.items()}
+        == {"first": "first_hour", "second": "second_hour", "reference": "side"},
+        receipts,
+    )
+    require(
+        {receipt["fence"]["invocation"]["task"]: receipt["commit"] for receipt in receipts.values()}
+        == {task: commit for task, commit, succeeded in state(db)[1] if task != "total" and succeeded},
+        receipts,
+    )
+    wrong = inspect(db, incarnation, status=None, expected=crossed)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
+    failed = json.loads(inspect(failed_db, state(failed_db)[0], expected=side_binding).stdout)
+    failed_evidence = failed["output_evidence"]
+    require(failed_evidence["first"] and failed_evidence["second"] and failed_evidence["reference"] is None, failed)
     print("stock SQLite monthly DATA window passed")
 
 

@@ -1649,6 +1649,27 @@ successful output. Each mapping can change without changing the other mapping's
 pin, but any change requires a new run. Profiles without `exact_input` retain
 their original commands, pins, and revisions.
 
+For an unpartitioned side input, use this alternative `exact_input` declaration:
+
+```json
+{
+  "kind": "unpartitioned",
+  "input": "reference",
+  "producer": "load_reference"
+}
+```
+
+Use the same ordinary DATA edge and `--exact-input-pin` commands. Use a producer
+outside the window's member list and a distinct input name. Do not supply
+`source_partition` or `target_partition`: stopped inspection reports the side
+binding without coordinates or a mapping relation, and reports its exact
+accepted receipt separately from the window receipts. Changing between
+partitioned and unpartitioned side inputs changes the exact-input and plan pins
+even when the graph and window are identical. An unsuccessful side producer
+leaves its required receipt absent and blocks the consumer. This still runs an
+unconfigured inline-scalar SQLite DAG; the window and side bindings do not
+establish asset materialization.
+
 ##### Bind a month to registered dynamic membership
 
 Use an owner-private local partition registry when the sparse source membership

@@ -365,12 +365,25 @@ pub(super) struct MonthlyRegisteredSource {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct MonthlyExactInput {
-    pub(super) input: String,
-    pub(super) producer: String,
-    pub(super) source_partition: String,
-    pub(super) target_partition: String,
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum MonthlyExactInput {
+    Partitioned {
+        input: String,
+        producer: String,
+        source_partition: String,
+        target_partition: String,
+    },
+    Unpartitioned {
+        input: String,
+        producer: String,
+        kind: UnpartitionedInputKind,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum UnpartitionedInputKind {
+    Unpartitioned,
 }
 
 #[derive(Deserialize, Serialize)]

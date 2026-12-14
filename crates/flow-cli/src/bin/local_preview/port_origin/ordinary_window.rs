@@ -333,9 +333,13 @@ impl Profile {
             .exact_input
             .as_ref()
             .map(|exact| {
-                if bindings
-                    .insert(exact.input.clone(), exact.producer.clone())
-                    .is_some()
+                let (input, producer) = exact.edge();
+                if (matches!(exact, MonthlyExactInput::Unpartitioned { .. })
+                    && self
+                        .members
+                        .iter()
+                        .any(|member| member.input == input || member.producer == producer))
+                    || bindings.insert(input.into(), producer.into()).is_some()
                 {
                     return Err(BINDING);
                 }
@@ -357,30 +361,49 @@ impl Profile {
 }
 
 impl MonthlyExactInput {
+    fn edge(&self) -> (&str, &str) {
+        match self {
+            Self::Partitioned {
+                input, producer, ..
+            }
+            | Self::Unpartitioned {
+                input, producer, ..
+            } => (input, producer),
+        }
+    }
+
     fn prepare(&self, consumer: &str) -> Result<(String, Value), Error> {
-        if !identifier(&self.input)
-            || !identifier(&self.producer)
-            || self.producer == consumer
-            || self.source_partition.is_empty()
-            || self.target_partition.is_empty()
-        {
+        let (input, producer) = self.edge();
+        if !identifier(input) || !identifier(producer) || producer == consumer {
             return Err(INVALID);
         }
-        let source = space(
-            "partition",
-            [json!({"tag": "text", "value": self.source_partition})],
-        )?;
-        let target = space(
-            "partition",
-            [json!({"tag": "text", "value": self.target_partition})],
-        )?;
-        let relation = MappingRelation::new(&source, &target, &[(0, 0)], LIMITS)?;
-        let evidence = json!({
-            "binding": self,
-            "source_space_revision": source.id(),
-            "target_space_revision": target.id(),
-            "mapping_relation_revision": relation_revision(&relation)?,
-        });
+        let evidence = match self {
+            Self::Unpartitioned { .. } => json!({"binding": self}),
+            Self::Partitioned {
+                source_partition,
+                target_partition,
+                ..
+            } => {
+                if source_partition.is_empty() || target_partition.is_empty() {
+                    return Err(INVALID);
+                }
+                let source = space(
+                    "partition",
+                    [json!({"tag": "text", "value": source_partition})],
+                )?;
+                let target = space(
+                    "partition",
+                    [json!({"tag": "text", "value": target_partition})],
+                )?;
+                let relation = MappingRelation::new(&source, &target, &[(0, 0)], LIMITS)?;
+                json!({
+                    "binding": self,
+                    "source_space_revision": source.id(),
+                    "target_space_revision": target.id(),
+                    "mapping_relation_revision": relation_revision(&relation)?,
+                })
+            }
+        };
         let pin = blob_digest(&flow_model::identity::canonical(
             &json!({
                 "format": "rustflow/ordinary-exact-input/v1", "consumer": consumer, "selection": evidence,
