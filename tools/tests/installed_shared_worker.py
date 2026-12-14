@@ -12,8 +12,10 @@ from hashlib import sha256
 from pathlib import Path
 from time import monotonic, monotonic_ns
 
+from tools.cross_host_restart import installed_receipt_snapshot
+from tools.deployment_maintenance import ServiceRun
 from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch
-from tools.tests.publication_ssh_postgres import start_broker
+from tools.tests.publication_ssh_postgres import installed_scope, probe_spent_publisher, start_broker
 from tools.tests.versioned_https_fixture import BUCKET, CONSUMED, PRODUCED, key, versions
 
 
@@ -34,16 +36,16 @@ def check_before_spawn(stdin, selection_path, grant, transferred):
 
 def journey(role, pg, identity, cluster, assignments, ssh, tls, admin):
     from tools.tests import native_recovery_reserve as reserve
-    from tools.tests.native_task_launch_fixture import approved_json_identity
+    from tools.tests.native_task_launch_fixture import approved_json_identity, stage_task
     from tools.tests.native_provider_read_subprocess import replacement_db_env
     from tools.tests.publication_tls_fixture import ROLES, credentials
 
     native_reserve = reserve.enabled()
     root = Path.cwd()
-    task_python = root / "task-env/bin/python"
+    origin = Path(__file__).resolve().parents[2]
+    runtimes = {0: root, 1: root / "replacement-runtime"}
     sdk_wheel = os.environ["RF_M201_INSTALLED_SDK"]
     approved_sdk_sha256 = os.environ["RF_M201_INSTALLED_SDK_SHA256"]
-    decoder = approved_json_identity(task_python, sdk_wheel, approved_sdk_sha256)
     assert len({os.geteuid(), role.CALLER, role.PROVIDER, role.TASK, 31, 32}) == 6
     (root / "shared-versions").mkdir(mode=0o700)  # recovery sees no provider files
     source = '''from flow_sdk.local import task
@@ -67,15 +69,26 @@ def consume(value):
     role_check()
     assert type(value) is dict and value == {"count":41}
     return {"count":42}
+
+@task(inputs={"value":"produce"}, output_codec={"id":"json", "version":1, "max_bytes":96000})
+def refuse_missing(value):
+    with open(MISSING_MARKER_LITERAL, "wb") as marker:
+        marker.write(b"body entered")
+    raise AssertionError("input refusal entered the task body")
 '''
     cfg = credentials(Path(os.environ["RF_M201_TLS_DIRECTORY"]), root / "installed-native-tls", role.CALLER,
                       ROLES[:3] if native_reserve else ROLES)
     private_paths = [cfg / "credentials.json", root / "live-s3/config", Path("/run/rfpg/client")]
     source = source.replace("CONFIG_PATHS_LITERAL", repr(list(map(str, private_paths))))
+    missing_marker = root / "missing-body-marker"
+    missing_marker.touch(mode=0o600, exist_ok=False)
+    os.chown(missing_marker, role.TASK, role.TASK)
+    source = source.replace("MISSING_MARKER_LITERAL", repr(str(missing_marker)))
     codec = {"id": "json", "version": 1, "max_bytes": 96000}
     plan = {"version": 1, "source": source, "artifacts": True, "tasks": [
         {"name": "produce", "inputs": {}, "output_codec": codec},
         {"name": "consume", "inputs": {"value": "produce"}, "output_codec": codec},
+        {"name": "refuse_missing", "inputs": {"value": "produce"}, "output_codec": codec},
     ]}
     raw = json.dumps(plan)
     path = root / "operator-plan"
@@ -101,7 +114,10 @@ def consume(value):
                              extra_groups=(), env={}, cwd="/", timeout=3)
     assert refused.returncode == 2, "worker admitted a launch without a trusted handoff"
 
-    def execute(slot, case, name, publisher_role):
+    def execute(slot, case, name, publisher_role, *, missing_version=None):
+        runtime = runtimes[0 if slot == 0 else 1]
+        task_python = runtime / "task-env/bin/python"
+        decoder = approved_json_identity(task_python, sdk_wheel, approved_sdk_sha256)
         case_path = root / case
         case_path.mkdir()
         data = case_path / "data"
@@ -146,12 +162,19 @@ def consume(value):
             fence = scope["fence"]
             assignment.bind_acknowledged(**fence["deployment"], attempt=fence["attempt"], commit=scope["commit"],
                                          invocation=fence["invocation"], worker=fence["worker_incarnation"])
-            broker = assignment.allocate_publisher(lambda _: start_broker(ssh, scope, cluster, root, publisher_owner,
-                starts=3, cutoff=cutoff, publisher_role=publisher_role))
-            publisher_owner.close()
-            owned.callback(reap, broker)
+            if missing_version is None:
+                broker = assignment.allocate_publisher(lambda _: start_broker(
+                    ssh, scope, cluster, root, publisher_owner, starts=3, cutoff=cutoff,
+                    publisher_role=publisher_role, record_fixture_request=True,
+                ))
+                publisher_owner.close()
+                owned.callback(reap, broker)
+            else:
+                # Confirm only the durable binding. This negative start gets
+                # no publisher; any attempt to publish is a test failure.
+                publisher_owner.send(b"A")
             observer = assignment.start_task_launcher(lambda: subprocess.Popen([sys.executable, "-I", "-S", "-B",
-                root / "task_launcher.py", "observe", shutil.which("unshare"), root, task_python, str(cutoff),
+                runtime / "task_launcher.py", "observe", shutil.which("unshare"), runtime, task_python, str(cutoff),
                 root / "assignments" / f"slot-{slot}-selection", sdk_wheel, approved_sdk_sha256],
                 stdin=task_owner, cwd="/", env={"LC_ALL": "C"}, close_fds=True))
             task_owner.close()
@@ -167,6 +190,16 @@ def consume(value):
                                                                        ticket=ticket, cutoff_ns=cutoff_ns)
             owned.callback(owner.close)
             owner.serve()
+            if missing_version is not None:
+                assert worker.wait(timeout=max(.01, cutoff + 1 - monotonic())) == 2
+                assert observer.wait(timeout=max(.01, cutoff + 1 - monotonic())) != 0
+                assert not select.select([publisher_owner], [], [], 0)[0]
+                assert not list(endpoint.iterdir()) and not (data / "put.trace").exists()
+                assert (data / "get.trace").read_text().splitlines() == [
+                    "factory", "GET", f"exact-version {missing_version}",
+                ]
+                assert missing_marker.read_bytes() == b""
+                return
             for child in (worker, broker, observer):
                 result = child.wait(timeout=max(.01, cutoff + 1 - monotonic()))
                 assert result == 0, (child.pid, result, [path.name for path in data.iterdir()])
@@ -185,8 +218,9 @@ def consume(value):
     from tools.deployment_assignment import AssignmentPlan, AssignmentStore
 
     recovery = AssignmentStore(root / "installed-recovery-assignments", AssignmentPlan(
-        workspace, identity["incarnation"], "installed-replay", 2, 2, 1, 32))
+        workspace, identity["incarnation"], "installed-replay", 3, 2, 1, 32))
     recovery.initialize()
+    local_run = ServiceRun("mapped-fixture", cluster, "mapped-replacement")
 
     def replay(slot, task, commit, version, *, reserve_case=None):
         grant = recovery.debit(slot, cutoff_ns=monotonic_ns() + 8_000_000_000)
@@ -201,19 +235,66 @@ def consume(value):
         if reserve_case is not None:
             reserve.assert_result(result, wrong_version=reserve_case)
 
+    def installed_replay(slot, worker_slot, task, version, payload, *, wrong_attempt=False):
+        namespace, incarnation, attempt, commit = assignments.read_binding(worker_slot)
+        assert {"namespace": namespace, "incarnation": incarnation} == identity
+        debit = recovery.debit(slot, cutoff_ns=monotonic_ns() + 5_000_000_000)
+        assert debit.sql_starts == 2
+        config = recovery_cfg / f"assignment-{slot}"
+        recovery_passwords = json.loads((recovery_cfg / "credentials.json").read_text())
+        installed_scope(config, {
+            "deployment": identity, "invocation": bound[task]["invocation"],
+            "attempt": "wrong-attempt" if wrong_attempt else attempt, "commit": commit,
+            "cutoff_ns": debit.cutoff_ns, "address": f"127.0.0.1:{tls[1]}",
+            "server_name": "db.fixture.invalid", "database": pg[1],
+            "ca_der": list((recovery_cfg / "ca.der").read_bytes()),
+            "discovery": {"role": ROLES[3], "password": recovery_passwords[ROLES[3]]},
+            "replay": {"role": ROLES[4], "password": recovery_passwords[ROLES[4]]},
+        })
+        os.chown(config, 32, 32)
+        with config.open("rb") as private:
+            config.unlink()
+            result = debit.start_caller(lambda: subprocess.run(
+                [binary, "--receipt-stdio"], user=32, group=32, extra_groups=(),
+                stdin=private, cwd="/", env={}, capture_output=True, timeout=6,
+            ))
+        if wrong_attempt:
+            assert result.returncode == 2 and not result.stdout
+            return
+        assert result.returncode == 0, result.stderr
+        value = json.loads(result.stdout)
+        completion = value["receipt"]["completion"]
+        assert completion["commit"] == commit and completion["status"] == "Succeeded"
+        assert completion["fence"] == {
+            "deployment": identity, "invocation": bound[task]["invocation"],
+            "worker_incarnation": bound[task]["worker"], "attempt": attempt, "epoch": 1,
+        }
+        snapshot = installed_receipt_snapshot(
+            result.stdout, durable_binding=(namespace, incarnation, attempt, commit), service_run=local_run,
+        )
+        assert snapshot["object"] == {
+            "bucket": BUCKET, "key": key(namespace, payload), "version": version,
+            "bytes": len(payload), "sha256": "sha256:" + sha256(payload).hexdigest(),
+        }
+
     producer, put, get = execute(0, "replacement-producer", "produce", "rf_publisher")
     [pinned] = versions(admin, workspace, PRODUCED)
     assert put == ["factory", "versioning", "PUT", f"version {pinned}"]
     assert get == ["factory", "GET", f"exact-version {pinned}"]
     shutil.rmtree(root / "replacement-producer")
+    shutil.rmtree(root / "task-env")
     if native_reserve:
         reserve.run(root, pg, tls[1], Path(os.environ["RF_M201_TLS_DIRECTORY"]) / "ca.pem",
                     lambda slot, wrong: replay(slot, "produce", producer, reserve.WRONG_VERSION if wrong else pinned,
                                                reserve_case=wrong))
         return
-    replay(0, "produce", producer, pinned)
+    probe_spent_publisher(ssh, "rf_publisher")
+    installed_replay(0, 0, "produce", pinned, PRODUCED)
+    installed_replay(1, 0, "produce", pinned, PRODUCED, wrong_attempt=True)
     newest = admin.put_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), Body=PRODUCED)["VersionId"]
     assert versions(admin, workspace, PRODUCED) == {newest: True, pinned: False}
+    runtimes[1].mkdir()
+    stage_task(runtimes[1], origin, sdk_wheel)
     consumer, put, get = execute(1, "replacement-consumer", "consume", "rf_replacement")
     [returned] = versions(admin, workspace, CONSUMED)
     assert put == ["factory", "versioning", "PUT", f"version {returned}"]
@@ -221,8 +302,14 @@ def consume(value):
     assert producer != consumer
     assert (ssh / "rf_publisher.pub").read_bytes() != (ssh / "rf_replacement.pub").read_bytes()
     shutil.rmtree(root / "replacement-consumer")
-    replay(1, "consume", consumer, returned)
-    print("PASS installed operator attempts: separate native commits and scoped SSH publisher ACKs; exact pinned HTTPS input", flush=True)
+    installed_replay(2, 1, "consume", returned, CONSUMED)
+    # Negative vector is last and disposable: remove exactly the pinned
+    # version while retaining the equal-byte latest. Never do this in service.
+    admin.delete_object(Bucket=BUCKET, Key=key(workspace, PRODUCED), VersionId=pinned)
+    assert versions(admin, workspace, PRODUCED) == {newest: True}
+    execute(2, "replacement-missing", "refuse_missing", None, missing_version=pinned)
+    assert versions(admin, workspace, CONSUMED) == {returned: True}
+    print("PASS installed operator attempts: original receipts, old publisher refused, exact HTTPS input and missing version refusal", flush=True)
 
 
 def reap(child):

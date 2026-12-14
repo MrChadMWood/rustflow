@@ -27,6 +27,35 @@ class CrossHostRestart(unittest.TestCase):
         return restart.restart_handoff(self.data, self.inputs, expected_source=self.data["source"],
                                        plan_bytes=fixture.example_plan())
 
+    def test_installed_receipt_projects_exact_version_and_refuses_crossed_binding(self):
+        workspace = "workspace:r128:" + "1" * 32
+        binding = (workspace, "active", "original-attempt", "original-commit")
+        deployment = {"namespace": workspace, "incarnation": "active"}
+        invocation = {"run": "ordinary", "revision": "revision", "task": "produce"}
+        digest = fixture.sha256_id(b'{"count":41}')
+        wire = json.dumps({
+            "receipt": {"completion": {
+                "fence": {"deployment": deployment, "worker_incarnation": "worker",
+                          "invocation": invocation, "attempt": binding[2], "epoch": 1},
+                "commit": binding[3], "status": "Succeeded", "outcome": fixture.sha256_id(b"outcome"),
+            }},
+            "artifact": {"format": "artifact-ref-v1", "backend": "s3", "workspace_id": workspace,
+                         "blob_digest": digest, "byte_count": "12", "bucket": "fixture-bucket",
+                         "version_id": "version+original="},
+            "bundle_sha256": fixture.sha256_id(b"bundle"),
+        }).encode()
+        service = ServiceRun("db-service", "cluster", "run-fresh")
+        snapshot = restart.installed_receipt_snapshot(wire, durable_binding=binding, service_run=service)
+        self.assertEqual(snapshot["binding"], list(binding))
+        self.assertEqual(snapshot["invocation"], invocation)
+        self.assertEqual(snapshot["object"], {
+            "bucket": "fixture-bucket", "key": f"rustflow/artifacts/{'1' * 32}/blob-{digest[7:]}",
+            "version": "version+original=", "bytes": 12, "sha256": digest,
+        })
+        with self.assertRaisesRegex(ValueError, "original durable binding"):
+            restart.installed_receipt_snapshot(wire, durable_binding=(*binding[:2], "wrong", binding[3]),
+                                               service_run=service)
+
     def test_restart_keeps_deployment_and_splits_exact_allowances(self):
         with patch("socket.socket", side_effect=AssertionError("no dial")), \
                 patch("subprocess.Popen", side_effect=AssertionError("no process")):

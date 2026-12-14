@@ -99,7 +99,8 @@ MaxSessions 1
 ROOT = Path("/run/rfpg")
 
 
-def start_broker(root, scope, service_identity, delegate, port, *, starts, cutoff, publisher_role=None):
+def start_broker(root, scope, service_identity, delegate, port, *, starts, cutoff, publisher_role=None,
+                 record_fixture_request=False):
     # The operator's scope is already durable in the launch store. Provision
     # the separately trusted endpoint before it can accept any request.
     fence = scope["fence"]
@@ -146,7 +147,8 @@ def start_broker(root, scope, service_identity, delegate, port, *, starts, cutof
         os.fsync(directory)
     finally:
         os.close(directory)
-    return subprocess.Popen([sys.executable, "-I", "-S", "-B", root / "entry.py", "broker", str(assignment), label],
+    return subprocess.Popen([sys.executable, "-I", "-S", "-B", root / "entry.py", "broker", str(assignment), label,
+                             "record" if record_fixture_request else "discard"],
                             stdin=port, cwd=delegate, env={"RF_LOCAL_CUTOFF": str(cutoff)})
 
 
@@ -185,7 +187,22 @@ def inputs(assigned=None):
     return service, Scope(**assignment["scope"]), assignment["fence"], assignment["starts"]
 
 
-def broker(assigned=None, label="client"):
+def probe_spent_publisher(root, label):
+    """Exercise the old authenticated forced command with its exact spent frame."""
+    service = json.loads((root / "service").read_text())
+    ssh = SshEndpoint(Path(shutil.which("ssh")), "127.0.0.1", service["port"], "root",
+                      root / label, root / "known")
+    spent = root / f"spend-{label}/ssh-spent"
+    before = spent.stat()
+    data = (root / f"request-{label}").read_bytes()
+    result = subprocess.run(ssh.argv(), input=struct.pack("!I", len(data)) + data,
+                            cwd="/", env={"LC_ALL": "C"}, capture_output=True, timeout=3)
+    assert result.returncode == 2 and result.stdout == b"", (result.returncode, result.stderr)
+    after = spent.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def broker(assigned=None, label="client", trace="discard"):
     service, scope, fence, _ = inputs(assigned)
     until = float(os.environ["RF_LOCAL_CUTOFF"])
     with socket.socket(fileno=0) as caller:
@@ -197,6 +214,11 @@ def broker(assigned=None, label="client"):
         data = json.loads(frame)
         if data["admission"]["fence"] != fence:
             return 19
+        if trace == "record":
+            installed_scope(ROOT / f"request-{label}", {
+                "scope": asdict(scope), "admission": data["admission"],
+                "confirmed_until_ms": data["confirmed_until_ms"], "record": data["record"],
+            })
         ssh = SshEndpoint(Path(shutil.which("ssh")), "127.0.0.1", service["port"], "root",
                           ROOT / label, ROOT / "known")
         # Interpret native caller's monotonic value only on this (caller) host.
