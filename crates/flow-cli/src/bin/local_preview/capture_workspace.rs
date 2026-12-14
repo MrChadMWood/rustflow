@@ -44,6 +44,12 @@ pub(in crate::runner) fn execute(
         .map(|arg| arg.into_string().map_err(|_| Error::Usage))
         .collect::<Result<Vec<_>>>()?;
     let uid = rustix::process::geteuid().as_raw();
+    if let Some(operation) = operation
+        .to_str()
+        .and_then(|operation| operation.strip_prefix("pg-"))
+    {
+        return ordinary::postgres::execute(operation, &root, &operands, input, uid);
+    }
     trusted_parents(&root, uid).map_err(|_| Error::InboxConfig)?;
     let db = root.join("native.sqlite");
     let artifacts = root.join("cas");
@@ -108,22 +114,7 @@ pub(in crate::runner) fn execute(
             )
         }
         (Some("ordinary-poll"), [plan, snapshot, declaration_mode @ ..]) => {
-            let declaration = match declaration_mode {
-                [] => None,
-                [mode] if mode == "python-declaration" => {
-                    let limit = crate::runner::wire::MAX_SOURCE_BYTES;
-                    let mut source = Vec::new();
-                    input
-                        .take(limit as u64 + 1)
-                        .read_to_end(&mut source)
-                        .map_err(|_| Error::CaptureConfig)?;
-                    if source.is_empty() || source.len() > limit {
-                        return Err(Error::CaptureConfig);
-                    }
-                    Some(source)
-                }
-                _ => return Err(Error::Usage),
-            };
+            let declaration = read_declaration(declaration_mode, input)?;
             ordinary::poll(
                 reader,
                 &db,
@@ -389,6 +380,25 @@ pub(in crate::runner) fn execute(
                     exact_inputs: None,
                 },
             )
+        }
+        _ => Err(Error::Usage),
+    }
+}
+
+fn read_declaration(mode: &[String], input: impl Read) -> Result<Option<Vec<u8>>> {
+    match mode {
+        [] => Ok(None),
+        [mode] if mode == "python-declaration" => {
+            let limit = crate::runner::wire::MAX_SOURCE_BYTES;
+            let mut source = Vec::new();
+            input
+                .take(limit as u64 + 1)
+                .read_to_end(&mut source)
+                .map_err(|_| Error::CaptureConfig)?;
+            if source.is_empty() || source.len() > limit {
+                return Err(Error::CaptureConfig);
+            }
+            Ok(Some(source))
         }
         _ => Err(Error::Usage),
     }

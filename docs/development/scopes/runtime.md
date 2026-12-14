@@ -721,6 +721,15 @@ General Python extraction bodies, shared workers, restore/activation of this
 deployment, and independent target-schema observations remain outside this
 installed route.
 
+The [dedicated PostgreSQL stock poll](../../runbooks/postgres-preview.md#capture-an-owner-issued-orders-window)
+uses the same issued stock reader, one-shot native claim and closed source
+evidence. Its local-CAS proof is accepted only for that stock invocation
+and exact predecessor; the existing transactional source lock covers the
+cursor and revision check. The original receipt is recovered by exact
+metadata on a read-only Unix-socket connection. The existing shared S3
+capture command still uses independently verified versioned-object proof;
+the dedicated local journey makes no shared storage or replacement claim.
+
 With the same-cut `local_merge_binding` fixture, `orders_merge_operator` and
 wheel-installed `flow`, run:
 

@@ -1,0 +1,160 @@
+//! One-shot PostgreSQL stock capture using a same-host private CAS.
+
+use super::*;
+use crate::runner::store::SocketEndpoint;
+use flow_model::identity::{hex, is_event_id};
+use flow_store_postgres::PostgresTasks;
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+};
+
+pub(in crate::runner) fn execute(
+    operation: &str,
+    root: &Path,
+    args: &[String],
+    input: impl Read,
+    uid: u32,
+) -> Result<u8> {
+    super::super::trusted_parents(root, uid).map_err(|_| Error::CaptureConfig)?;
+    let endpoint = SocketEndpoint::from_env()?;
+    if operation == "init" && args.is_empty() {
+        return initialize(&endpoint, root);
+    }
+    let meta = fs::symlink_metadata(root).map_err(|_| Error::CaptureConfig)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(Error::CaptureConfig);
+    }
+    let (plan_path, snapshot, declaration) = match (operation, args) {
+        ("ordinary-receipt", [plan]) => (plan.as_ref(), None, None),
+        ("ordinary-poll", [plan, snapshot, mode @ ..]) => (
+            plan.as_ref(),
+            Some(Path::new(snapshot)),
+            super::super::read_declaration(mode, input)?,
+        ),
+        _ => return Err(Error::Usage),
+    };
+    let owner_plan: Plan = read_private_json(plan_path, uid)?;
+    let deployment = owner_plan.deployment.clone();
+    if !is_event_id("workspace", &deployment.namespace) {
+        return Err(Error::CaptureConfig);
+    }
+    let mut issued = Issued::from_plan(owner_plan, &deployment)?;
+    issued.invocation.inputs =
+        PostgresTasks::owned_orders_inputs(&issued.predecessor, &issued.capture)?;
+    issued.check_declaration(declaration.as_deref())?;
+    let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
+    let state = reader.read_local_owned_orders_capture(
+        &issued.invocation,
+        &issued.predecessor,
+        &issued.capture,
+    )?;
+    if let Some((receipt, records)) = state.accepted() {
+        return issued.report(receipt, records);
+    }
+    let Some(snapshot) = snapshot else {
+        return issued.report_status(state.status());
+    };
+    if !state.is_unissued() {
+        return Err(Error::CompletionUnknown);
+    }
+    issued.require_declaration(declaration.as_deref())?;
+    drop(reader);
+    let writer = PostgresTasks::attach(endpoint.connect(false)?, deployment)?;
+    poll(writer, &issued, snapshot, &root.join("cas"), uid)
+}
+
+fn initialize(endpoint: &SocketEndpoint, root: &Path) -> Result<u8> {
+    endpoint.require_fresh()?;
+    let mut client = endpoint.connect(false)?;
+    let mut nonce = [0; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut nonce))
+        .map_err(|_| Error::Native)?;
+    let deployment = Deployment {
+        namespace: format!("workspace:r128:{}", hex(&nonce[..16])),
+        incarnation: hex(&nonce[16..]),
+    };
+    let mut mkdir = fs::DirBuilder::new();
+    mkdir.mode(0o700);
+    mkdir.create(root).map_err(|_| Error::DatabasePath)?;
+    let artifacts = root.join("cas");
+    mkdir.create(&artifacts).map_err(|_| Error::Artifact)?;
+    LocalArtifacts::initialize(&artifacts, &deployment.namespace).map_err(|_| Error::Artifact)?;
+    for dir in [root, root.parent().ok_or(Error::DatabasePath)?] {
+        fs::File::open(dir)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| Error::DatabasePath)?;
+    }
+    PostgresTasks::initialize(&mut client, &deployment)?;
+    write_response(&json!({
+        "version": 1, "status": "initialized",
+        "namespace": deployment.namespace, "incarnation": deployment.incarnation,
+    }))?;
+    Ok(0)
+}
+
+fn poll(
+    mut writer: PostgresTasks,
+    issued: &Issued,
+    snapshot: &Path,
+    root: &Path,
+    uid: u32,
+) -> Result<u8> {
+    if writer.checkpoint(&issued.capture.source)? != issued.predecessor {
+        return Err(Error::CompletionStale);
+    }
+    match issued.plan.coverage {
+        Coverage::Empty => writer.submit(&issued.invocation)?,
+        Coverage::Batch => writer.submit_capture_batch(
+            &issued.invocation,
+            &CaptureBatch::output_contract(&issued.capture.source)
+                .map_err(|_| Error::CaptureConfig)?,
+            &issued.capture.source,
+            issued.predecessor.revision,
+        )?,
+    }
+    let worker = writer.register_worker("ordinary-orders-reader")?;
+    let admitted = writer
+        .claim(&issued.invocation.id, &worker, 60_000)?
+        .ok_or(Error::CompletionUnknown)?;
+    issued.check_admission(&admitted, writer.deployment())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let prepare = || {
+        if writer.checkpoint(&issued.capture.source)? != issued.predecessor {
+            return Err(Error::CompletionStale);
+        }
+        issued.prepare(snapshot, root, uid, deadline)
+    };
+    let prepared = match prepare() {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if writer.cancel(&issued.invocation.id)? != Cancellation::HeldForRecovery {
+                return Err(Error::CompletionUnknown);
+            }
+            return Err(error);
+        }
+    };
+    let completion =
+        issued.completion(admitted.fence, prepared.as_ref().map(|(_, batch)| batch))?;
+    // After any unconfirmed write, resolve the retained operation. No fresh
+    // body, source read, or cancellation is authorized by a failed response.
+    let receipt = writer.complete_local_owned_orders_capture(
+        &completion,
+        &issued.predecessor,
+        &issued.capture,
+        prepared.as_ref().map(|(cas, batch)| (&batch.bundle, cas)),
+        deadline,
+    )?;
+    let state = writer.read_local_owned_orders_capture(
+        &issued.invocation,
+        &issued.predecessor,
+        &issued.capture,
+    )?;
+    let (resolved, records) = state.accepted().ok_or(Error::CompletionUnknown)?;
+    if &receipt != resolved {
+        return Err(Error::CompletionUnknown);
+    }
+    issued.report(resolved, records)
+}
