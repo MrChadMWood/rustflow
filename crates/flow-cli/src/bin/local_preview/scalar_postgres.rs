@@ -16,7 +16,7 @@ use flow_model::{
     native_task::{
         Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, Receipt, Rejection,
     },
-    result_bundle::ResultBundle,
+    result_bundle::{NamedReturnBundle, ResultBundle},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
@@ -47,6 +47,7 @@ pub(super) struct Cohort {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
     Scalar,
+    Bytes,
     PlacedCheckpoint,
     Json { placed: bool },
 }
@@ -167,22 +168,24 @@ impl Cohort {
         if let Some(snapshot) = self.completed.take() {
             return Ok(u8::from(!report(snapshot, link, None)?));
         }
-        let (revision, tasks) =
-            if matches!(self.route, Route::Scalar | Route::Json { placed: false }) {
-                (None, self.launcher.preview_snapshot(deadline())?)
+        let (revision, tasks) = if matches!(
+            self.route,
+            Route::Scalar | Route::Bytes | Route::Json { placed: false }
+        ) {
+            (None, self.launcher.preview_snapshot(deadline())?)
+        } else {
+            let (revision, tasks) = if matches!(self.route, Route::Json { placed: true }) {
+                self.launcher.placed_json_snapshot(deadline())?
             } else {
-                let (revision, tasks) = if matches!(self.route, Route::Json { placed: true }) {
-                    self.launcher.placed_json_snapshot(deadline())?
-                } else {
-                    self.launcher.placed_checkpoint_snapshot(deadline())?
-                };
-                (Some(revision), tasks)
+                self.launcher.placed_checkpoint_snapshot(deadline())?
             };
+            (Some(revision), tasks)
+        };
         Ok(u8::from(!report(tasks, link, revision)?))
     }
 }
 
-fn capacity(workers: usize) -> Result<LocalAdmission> {
+pub(super) fn capacity(workers: usize) -> Result<LocalAdmission> {
     let owners = 1 + 4 * workers as u64;
     LocalAdmission::new(Limits {
         tasks: workers as u64,
@@ -195,6 +198,76 @@ fn capacity(workers: usize) -> Result<LocalAdmission> {
         provider_fds: 0,
     })
     .map_err(|_| Error::LeaseLost)
+}
+
+pub(super) struct NamedAcceptance {
+    acceptance: Acceptance,
+    readback: RefCell<Acceptance>,
+    pub(super) retired: bool,
+}
+
+impl NamedAcceptance {
+    pub(super) fn attach(endpoint: &SocketEndpoint, deployment: &Deployment) -> Result<Self> {
+        let pool = capacity(1)?;
+        let (socket, config) = endpoint.owned_unix();
+        let attach = |name| {
+            ReservedControl::attach_with(&pool, None, |until| {
+                Acceptance::attach(
+                    &socket,
+                    config.clone().application_name(name),
+                    deployment.clone(),
+                    until,
+                )
+            })
+        };
+        Ok(Self {
+            acceptance: attach("rustflow-named-acceptance")?,
+            readback: RefCell::new(attach("rustflow-named-readback")?),
+            retired: false,
+        })
+    }
+
+    pub(super) fn complete(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<(&NamedReturnBundle, &LocalArtifacts)>,
+        timing: Publication,
+    ) -> Result<Receipt> {
+        let Publication::Fenced(window) = timing else {
+            return Err(Error::LeaseLost);
+        };
+        window.check()?;
+        match self.acceptance.complete_preview_named(
+            completion,
+            bundle,
+            named,
+            window.verification_deadline(),
+            || window.io_deadline().min(deadline()),
+        ) {
+            Ok(receipt) => Ok(receipt),
+            Err(PgError::Artifact(_)) => Err(Error::Artifact),
+            Err(error) => {
+                self.retired = true;
+                Err(match error {
+                    PgError::Rejected(Rejection::Stale) => Error::CompletionStale,
+                    _ => Error::CompletionUnknown,
+                })
+            }
+        }
+    }
+
+    pub(super) fn retains_exact(
+        &self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<&NamedReturnBundle>,
+    ) -> bool {
+        matches!(
+            self.readback.borrow_mut().lookup_preview_named(completion, bundle, named, deadline()),
+            Ok(Some(receipt)) if receipt.completion == *completion
+        )
+    }
 }
 
 pub(super) struct Worker {
@@ -322,7 +395,7 @@ impl Worker {
             (Route::PlacedCheckpoint, Some(revision)) => {
                 control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
             }
-            (Route::Scalar | Route::Json { placed: false }, None) => {
+            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) => {
                 control.claim_ordinary(id, worker, LEASE_MS, until)
             }
             _ => return Err(Error::Contract),
@@ -331,7 +404,10 @@ impl Worker {
     }
 
     pub(super) fn placement_revision(&mut self) -> Result<i64> {
-        if matches!(self.route, Route::Scalar | Route::Json { placed: false }) {
+        if matches!(
+            self.route,
+            Route::Scalar | Route::Bytes | Route::Json { placed: false }
+        ) {
             return Err(Error::Contract);
         }
         Ok(self
@@ -351,16 +427,15 @@ impl Worker {
         if cutoff.is_some_and(|cutoff| claim.lease_until_ms > cutoff) {
             return Err(Error::Native);
         }
-        let ((value, artifact), window) = self.renewal.borrow_mut().supervise_attempt(
-            claim,
-            started,
-            LEASE_MS,
-            Some(stop),
-            |watch| prepare(Preparation::Renewing(watch)),
-        )?;
-        if artifact && !matches!(self.route, Route::Json { .. }) {
+        let mut renewal = self.renewal.borrow_mut();
+        let ((value, artifact), window) =
+            renewal.supervise_attempt(claim, started, LEASE_MS, Some(stop), |watch| {
+                prepare(Preparation::Renewing(watch))
+            })?;
+        if artifact && !matches!(self.route, Route::Bytes | Route::Json { .. }) {
             return Err(Error::Contract);
         }
+        let window = renewal.for_completion(claim, window, cutoff, artifact)?;
         Ok((value, Publication::Fenced(window)))
     }
 
@@ -377,6 +452,8 @@ impl Worker {
         let mut commands = self.commands.borrow_mut();
         if let Route::Json { placed } = self.route {
             commands.lookup_preview_json_predecessor(commit, with_bundle, placed, cutoff)?
+        } else if self.route == Route::Bytes {
+            commands.lookup_preview_bytes_predecessor(commit, with_bundle, cutoff)?
         } else {
             commands.lookup_preview_predecessor(commit, with_bundle, cutoff)?
         }
@@ -426,11 +503,11 @@ impl Worker {
         timing: Publication,
     ) -> Result<Receipt> {
         let until = publication_deadline(timing)?;
+        let Publication::Fenced(window) = timing else {
+            return Err(Error::LeaseLost);
+        };
         let result = match (self.route, artifact) {
             (Route::Json { placed }, Some((cas, Some(limit)))) => {
-                let Publication::Fenced(window) = timing else {
-                    return Err(Error::Contract);
-                };
                 self.acceptance.complete_preview_json_object(
                     completion,
                     bundle.ok_or(Error::Contract)?,
@@ -440,12 +517,21 @@ impl Worker {
                     || window.io_deadline().min(deadline()),
                 )
             }
+            (Route::Bytes, Some((cas, None))) => self.acceptance.complete_preview_bytes(
+                completion,
+                bundle.ok_or(Error::Contract)?,
+                cas,
+                window.verification_deadline(),
+                || window.io_deadline().min(deadline()),
+            ),
             (Route::Json { placed }, None) => self
                 .acceptance
                 .complete_preview_json_inline(completion, bundle, placed, until),
             (_, None) => self
                 .acceptance
-                .complete_preview_inline(completion, bundle, until),
+                .complete_installed_inline(completion, bundle, || {
+                    window.io_deadline().min(deadline())
+                }),
             _ => return Err(Error::Contract),
         };
         // A definite CAS refusal was made before sending an acceptance. Keep
@@ -476,6 +562,8 @@ impl Worker {
         let mut readback = self.readback.borrow_mut();
         let receipt = if let Route::Json { placed } = self.route {
             readback.lookup_preview_json(completion, bundle, placed, deadline())
+        } else if self.route == Route::Bytes {
+            readback.lookup_preview_bytes(completion, bundle, deadline())
         } else {
             readback.lookup_preview_inline(completion, bundle, deadline())
         };

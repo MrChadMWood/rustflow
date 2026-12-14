@@ -217,7 +217,10 @@ impl Graph {
         &self,
         mut attempt: Attempt,
         store: &mut S,
-        control: Option<&mut S>,
+        (control, mut owned): (
+            Option<&mut S>,
+            Option<&mut super::scalar_postgres::NamedAcceptance>,
+        ),
         entry: &Entry<'_>,
         (python, cas): (&Path, &LocalArtifacts),
         started: Instant,
@@ -303,25 +306,53 @@ impl Graph {
                     Outcome::Scalar(_) => return Err(Error::Child),
                 };
                 let response = if success {
-                    match store.complete_local_named_staged(
-                        &attempt,
-                        cas,
-                        timing.verification_deadline(),
-                    ) {
+                    let response = if let Some(owned) = owned.as_deref_mut() {
+                        let bundle = attempt.installed_bundle().ok_or(Error::Native)?;
+                        let expected = attempt.expected_completion(true, None)?;
+                        owned.complete(&expected, None, Some((bundle, cas)), timing)
+                    } else {
+                        store.complete_local_named_staged(
+                            &attempt,
+                            cas,
+                            timing.verification_deadline(),
+                        )
+                    };
+                    match response {
                         Err(Error::Artifact) => {
                             timing.check()?;
                             success = false;
                             stage = Some(ObjectFailure::OutputWrite);
-                            store.fail_local_named_attempt(&attempt, stage)
+                            match owned.as_deref_mut() {
+                                Some(owned) => owned.complete(
+                                    &attempt.expected_completion(false, stage)?,
+                                    None,
+                                    None,
+                                    timing,
+                                ),
+                                None => store.fail_local_named_attempt(&attempt, stage),
+                            }
                         }
                         response => response,
                     }
                 } else {
-                    store.fail_local_named_attempt(&attempt, stage)
+                    match owned.as_deref_mut() {
+                        Some(owned) => owned.complete(
+                            &attempt.expected_completion(false, stage)?,
+                            None,
+                            None,
+                            timing,
+                        ),
+                        None => store.fail_local_named_attempt(&attempt, stage),
+                    }
                 };
                 let expected = attempt.expected_completion(success, stage)?;
-                timing.confirm_exact(&expected, response, || {
-                    store.retains_local_named_attempt(&attempt, &expected)
+                timing.confirm_exact(&expected, response, || match owned {
+                    Some(owned) => owned.retains_exact(
+                        &expected,
+                        None,
+                        attempt.installed_bundle().filter(|_| success),
+                    ),
+                    None => store.retains_local_named_attempt(&attempt, &expected),
                 })
             }
             (Attempt::Consumer(attempt), outcome) => {
@@ -344,10 +375,13 @@ impl Graph {
                     Outcome::Named => return Err(Error::Child),
                 };
                 let expected = attempt.expected_completion(bundle.as_ref(), stage);
-                let response =
-                    store.complete_local_named_consumer(&attempt, bundle.as_ref(), stage);
-                timing.confirm_exact(&expected, response, || {
-                    store.retains_local_named_consumer(&attempt, bundle.as_ref(), stage)
+                let response = match owned.as_deref_mut() {
+                    Some(owned) => owned.complete(&expected, bundle.as_ref(), None, timing),
+                    None => store.complete_local_named_consumer(&attempt, bundle.as_ref(), stage),
+                };
+                timing.confirm_exact(&expected, response, || match owned {
+                    Some(owned) => owned.retains_exact(&expected, bundle.as_ref(), None),
+                    None => store.retains_local_named_consumer(&attempt, bundle.as_ref(), stage),
                 })
             }
         }

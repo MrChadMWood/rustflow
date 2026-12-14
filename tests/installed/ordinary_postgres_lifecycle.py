@@ -1,6 +1,7 @@
 """Exercise expanded repair and linked restart on an installed PostgreSQL wheel."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -9,12 +10,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, require
 from ordinary_cancel import check_ack
 from ordinary_postgres_rerun import facts
 from ordinary_repair import replace_once
 from ordinary_resume import lose_runner
+from ordinary_renewal import wait_for
 from ordinary_rerun import check_plan, install
 from postgres_preview import Journey
 
@@ -290,12 +293,94 @@ def check_lifecycle(journey):
     require(journey.snapshot(parent) == parent_before, "continuation rewrote parent history")
 
 
+def check_renewable_route(journey, route):
+    cwd = journey.root / route
+    cwd.mkdir()
+    source = cwd / "dag.py"
+    cas = cwd / "cas"
+    cas.mkdir(mode=0o700)
+    materialization = route == "materialization"
+    options = 'assets=["example:rows"]' if materialization else 'output_codec="json"'
+    result = 'b"exact rows"' if materialization else '{"answer": 42}'
+    source.write_text(f"""\
+from pathlib import Path
+from time import monotonic, sleep
+from flow_sdk.local import task
+
+@task({options})
+def producer():
+    with Path("body").open("a", encoding="utf-8") as effect:
+        effect.write("once\\n")
+    until = monotonic() + 65
+    while not Path("release").exists():
+        assert monotonic() < until
+        sleep(0.03)
+    return {result}
+""", encoding="utf-8")
+    storage = ["--postgres", "--artifact-root", cas]
+    db = f"lifetime_{route}"
+    journey.sql("postgres", f"CREATE DATABASE {db}")
+    args = [journey.flow, "materialize" if materialization else "run", source, *storage]
+    env = journey.flow_env(db)
+    if route == "linked":
+        parent = db
+        (cwd / "release").touch()
+        journey.command("run original JSON graph", args, cwd=cwd, env=env)
+        baseline = journey.snapshot(parent)
+        (cwd / "release").unlink()
+        (cwd / "body").unlink()
+        db = "lifetime_linked_target"
+        journey.sql("postgres", f"CREATE DATABASE {db}")
+        args = [journey.flow, "rerun", source, *storage, "--task", "producer", "--target-database", db]
+    sql = "SELECT id, epoch, deadline_ms FROM flow_native_v1.attempt WHERE task='producer'"
+
+    def dispatch():
+        return journey.sql(db, sql).strip().split("|")
+
+    started = monotonic()
+    with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            wait_for((cwd / "body").exists, process, "first dispatch", 8)
+            original = dispatch()
+            wait_for(lambda: monotonic() - started >= 36 and dispatch() != original,
+                     process, "same invocation beyond the first lease", 45)
+            renewed = dispatch()
+            require(renewed[:2] == original[:2] and original[1] == "1"
+                    and int(renewed[2]) > int(original[2]), "the original fence did not renew")
+            (cwd / "release").touch()
+            raw, err = process.communicate(timeout=12)
+            require(process.returncode == 0, f"{route} completion refused: {err.decode()}")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+    result = json.loads(raw)
+    require((cwd / "body").read_text() == "once\n", "producer body repeated")
+    archived = journey.sql(db, """
+        SELECT json_build_array(t.id, t.epoch, a.commit_id, convert_from(t.preview_completion, 'UTF8'))
+        FROM flow_native_v1.attempt t JOIN flow_native_v1.acceptance a ON a.attempt = t.id
+    """).strip()
+    attempt, epoch, commit, prepared = json.loads(archived)
+    require([attempt, str(epoch)] == original[:2] and json.loads(prepared)["completion"]["commit"] == commit,
+            "acceptance did not keep the original prepared fence and commit")
+    before = journey.snapshot(db)
+    source.unlink()
+    inspect = (["inspect-materialization", "example:rows"] if materialization else ["inspect"])
+    reopened = journey.command("read original receipt without source", [journey.flow, *inspect, "--postgres"],
+                               cwd=cwd, env=journey.flow_env(db))
+    require(json.loads(reopened) == result and journey.snapshot(db) == before, "inspection changed retained history")
+    if route == "linked":
+        require(journey.snapshot(parent) == baseline, "selected execution changed the original run")
+    print(f"{route}: retained the original prepared and accepted fence after {monotonic() - started:.2f}s")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
     parser.add_argument(
         "--image", default="postgres:16.4", help="cached PostgreSQL 16 Docker image"
     )
+    parser.add_argument("--lifetime", action="store_true", help="exercise renewable JSON, linked and materialization paths")
     args = parser.parse_args()
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
@@ -317,7 +402,12 @@ def main():
             journey = Journey(root, Path(docker).resolve())
             install(root, wheel, journey.env)
             with journey.server(args.image) as version:
-                check_lifecycle(journey)
+                if args.lifetime:
+                    with ThreadPoolExecutor(max_workers=3) as pool:
+                        list(pool.map(lambda route: check_renewable_route(journey, route),
+                                      ("fresh", "linked", "materialization")))
+                else:
+                    check_lifecycle(journey)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordinary lifecycle (PostgreSQL): {error}", file=sys.stderr)
         return 1

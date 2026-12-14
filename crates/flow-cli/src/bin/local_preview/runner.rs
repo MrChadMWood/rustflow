@@ -1300,7 +1300,7 @@ fn command() -> Result<u8> {
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
-                cas.as_ref(),
+                (cas.as_ref(), None),
                 |deployment| store::open_sqlite_worker(&db, deployment),
             )
         }
@@ -1449,7 +1449,7 @@ fn command() -> Result<u8> {
                                 workers,
                                 &graph,
                                 None,
-                                cas.as_ref(),
+                                (cas.as_ref(), None),
                                 |deployment| store::open_sqlite_worker(&db, deployment),
                             )
                         },
@@ -1910,7 +1910,7 @@ fn resume_linked(
                     Workers::Unconfigured(workers),
                     graph,
                     Some(link),
-                    cas.as_ref(),
+                    (cas.as_ref(), None),
                     |deployment| store::open_sqlite_worker(&db, deployment),
                 )
             },
@@ -2193,7 +2193,7 @@ fn run_workers<S: PreviewStore + Send>(
     workers: Workers,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
-    cas: Option<&LocalArtifacts>,
+    (cas, named_endpoint): (Option<&LocalArtifacts>, Option<&SocketEndpoint>),
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
 ) -> Result<u8>
 where
@@ -2212,9 +2212,12 @@ where
             let store = open_worker(deployment)?;
             // Ordinary SQLite reserves one control connection before any claim.
             let control = renewable.then(|| open_worker(deployment)).transpose()?;
+            let named = named_endpoint
+                .map(|endpoint| scalar_postgres::NamedAcceptance::attach(endpoint, deployment))
+                .transpose()?;
             work(
                 WorkerDb::Standard(store),
-                control,
+                (control, named),
                 python,
                 graph,
                 worker,
@@ -2285,12 +2288,20 @@ fn run_postgres_bound(
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
     let placed = matches!(workers, Workers::Configured(..));
-    let route = if graph.named.is_some() || (graph.objects.is_none() && (placed || cas.is_some())) {
-        return run_workers(&store, python, workers, graph, link, cas, |deployment| {
-            endpoint.open_worker(deployment)
-        });
+    let route = if graph.named.is_some() || (graph.objects.is_none() && placed) {
+        return run_workers(
+            &store,
+            python,
+            workers,
+            graph,
+            link,
+            (cas, graph.named.is_some().then_some(endpoint)),
+            |deployment| endpoint.open_worker(deployment),
+        );
     } else if graph.objects.is_some() {
         scalar_postgres::Route::Json { placed }
+    } else if graph.artifacts {
+        scalar_postgres::Route::Bytes
     } else {
         scalar_postgres::Route::Scalar
     };
@@ -2319,7 +2330,7 @@ fn run_postgres_workers(
         |(owner, worker), stop| {
             work::<PostgresTasks>(
                 WorkerDb::Postgres(Box::new(owner)),
-                None,
+                (None, None),
                 python,
                 graph,
                 worker,
@@ -2986,7 +2997,7 @@ where
 
 fn work<S: PreviewStore + Send>(
     mut store: WorkerDb<S>,
-    mut control: Option<S>,
+    (mut control, mut named_acceptance): (Option<S>, Option<scalar_postgres::NamedAcceptance>),
     python: &Path,
     graph: &Graph<'_>,
     worker: Worker<'_>,
@@ -3023,6 +3034,7 @@ where
     let mut exchange_error = None;
     loop {
         if store.retired()
+            || named_acceptance.as_ref().is_some_and(|owned| owned.retired)
             || (stop_on_error && stop.load(Ordering::Relaxed))
             || (revision.is_some() && store.local_preview_placement_revision()? != revision)
         {
@@ -3084,7 +3096,7 @@ where
                 named.execute(
                     attempt,
                     store,
-                    control.as_mut(),
+                    (control.as_mut(), named_acceptance.as_mut()),
                     entry,
                     (python, cas.ok_or(Error::Artifact)?),
                     started,

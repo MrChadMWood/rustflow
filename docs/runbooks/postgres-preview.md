@@ -170,21 +170,29 @@ off the launch path, with no total throughput gain demonstrated.
 
 ## Renewal and lost replies
 
-Unconfigured scalar, configured checkpoint, and configured built-in JSON `flow run` and `flow resume`
-use a renewable 35-second
-lease, refreshed about every 10 seconds while the same attempt prepares and
-executes. The child exchange and supervision have independent limits described
+Unconfigured scalar and byte returns, unconfigured and placed built-in JSON,
+linked execution, stock named returns, configured checkpoints and one-shot
+materialization use a renewable 35-second lease, refreshed about every 10
+seconds while the same attempt prepares and executes. The child exchange,
+artifact staging and supervision have independent limits described
 under [Linux process controls](local-preview.md#linux-process-and-resource-controls).
 An explicit retry remains a separate, fenced decision after a known task
 failure. An unknown claim or retry reply does not authorize a new dispatch.
 
 Allow four PostgreSQL connections per worker plus one for launch and final
-status (nine total for two workers). Each worker attaches dedicated command,
-renewal, acceptance, and exact readback sessions before any task is claimed.
+status (nine total for two workers). Reserve dedicated command, renewal,
+acceptance, and exact readback sessions before dispatch.
 Startup and SQL commands have client deadlines. The same healthy sessions serve
 successive attempts; these workers do not reconnect after a timed-out command.
 Closing the local connection does not prove that PostgreSQL rolled back or
 exited.
+
+After any required artifact verification, the runner commits the exact
+completion envelope on the live original attempt before sending the final
+acceptance transaction. The envelope includes its fence, stable commit key,
+outcome and canonical result metadata. No task code or object payload is
+stored in this envelope. If the preparation acknowledgment is missing,
+the runner does not send final acceptance.
 
 If acceptance's reply is lost, the worker may confirm the exact original
 receipt and result from its readback connection. It retires after that attempt.
@@ -194,7 +202,11 @@ also supply the same artifact root and the replacement placement file. If exact 
 cannot confirm the reply, the runner exits with an error. Use `flow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
-unresolved dispatch after its last lease expires.
+unresolved dispatch after its last lease expires. A durable prepared
+completion without an acceptance stays held even when the author opted into
+retry-safe recovery for lost dispatches. Inspection checks a retained receipt
+against its original prepared envelope without loading source or reading the
+artifact payload. It cannot resend the completion or authorize another attempt.
 
 After an abrupt child exit, `inspect` can show the task and its dependents as
 pending while the original lease is still live. Inspection leaves that state
@@ -576,6 +588,8 @@ python3 -B tests/installed/postgres_preview.py "$wheel" --renewal
 python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel" --lifetime
+python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
 ```

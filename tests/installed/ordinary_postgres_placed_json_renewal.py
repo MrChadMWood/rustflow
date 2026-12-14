@@ -125,7 +125,7 @@ def check_applied_ack(case):
 
     try:
         with _hold_worker_commit_ready(
-            case.journey, "acceptance", route="json", commit_number=3, before_reply=remove_bytes,
+            case.journey, "acceptance", route="json", commit_number=4, before_reply=remove_bytes,
         ) as (address, ready, retired):
             first = json.loads(proxy_run(case, address, 1))
             require(ready.is_set() and retired.wait(1) and offline.exists(),
