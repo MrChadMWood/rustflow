@@ -18,51 +18,76 @@ with synchronous local commit on both.
 
 ## Daily backfill: 1,000 historical partitions
 
-This is a proposed installed workload for the adopted
-[automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
-The current [SQLite daily backfill](../docs/runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
-selects up to four retained occurrences per selection, admits one day per
-launch, and has a 16-day ordinary daily registration limit. Its installed
-fixtures verify ordered admission, original receipt reopen and
-cancellation/launch arbitration. The stock capture backfill supports one
-exact day at a time. Neither route demonstrates one 1,000-day campaign.
-Looping over unrelated preview registrations would measure client scripting,
-not durable campaign planning and continuation.
+Use the normal installed [`flow backfill` campaign](../docs/runbooks/local-preview.md#run-a-fixed-utc-daily-backfill-campaign)
+for the local [automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
+Each treatment uses one fresh 1,000-day campaign, the same immutable source,
+and the same durability settings: native SQLite WAL with `synchronous=FULL`
+and a separate SQLite destination with a DELETE journal and `synchronous=FULL`.
+The workload has 10,000 rows on an ordinary nonempty day and 15,000 on a
+heavier day. Deterministic empty days, repeated business keys and duplicate
+updates exercise both ordered changes and destination-confirmed no-change.
 
-### Workload and controls
+### Run the installed comparison
 
-- Pin 1,000 daily partitions in UTC. Use a deterministic source with roughly
-  10,000 records per nonempty day, a fixed set of empty days, and a few heavier
-  days. Include keys updated on later days so applying data out of order changes
-  the final state. Record actual row and byte counts and the fixture seed.
-- Serve the same inputs from a controlled local source. Run one low-latency
-  case to expose orchestration cost and one fixed-latency/skew case to exercise
-  bounded prefetch. Use the same delays, data and durable commit settings for all
-  comparisons; keep public API availability and rate limits outside this test.
-- Compare serial fetch and application with bounded parallel fetch and the same
-  ordered application. Sweep fetch concurrency and the maximum number of
-  prefetched days or bytes. Independently measure fetch/stage-only and
-  merge-only on pre-staged immutable inputs to locate the bottleneck.
-- Keep queue page size separate from merge transaction size. Under a strict
-  predecessor policy, a page is a scheduling window: later ready inputs can
-  wait, but an unconfirmed day can't satisfy its successor. Measure any
-  grouped atomic merge as a separately declared policy with stable operation
-  identity and explicit order inside the group.
+Pass an exact stock Linux wheel and its compatible Python interpreter. Set
+`PRIVATE_SCRATCH` to a writable directory on the filesystem under test. The
+driver installs offline in a fresh venv, writes one shared immutable source,
+and removes the disposable campaigns on exit. Keep the JSON report outside
+that temporary data.
 
-### Correctness and measurements
+```sh
+python3.13 -B tools/daily_backfill_measurement.py "$WHEEL" \
+  --scratch "$PRIVATE_SCRATCH" --smoke --fetch-workers 2 --prefetched-days 3 \
+  --page-days 2 > backfill-smoke.json
 
-The oracle checks the exact day set, ordered application and final destination
-rows, including distinct completed-empty and destination-confirmed no-change
-outcomes. Interrupt an ordered run and resume the original campaign without
-rebuilding its membership or refetching accepted inputs. Discard an
-acknowledgement after destination commit and verify original-operation
-reconciliation or a retained hold, without repeated effects. Verify that
-another scope can still make progress.
+python3.13 -B tools/daily_backfill_measurement.py "$WHEEL" \
+  --scratch "$PRIVATE_SCRATCH" --fetch-workers 4 --prefetched-days 8 \
+  --page-days 17 > backfill-1000.json
+```
 
-Record elapsed time to settle the campaign, useful days and rows per second,
-per-stage time, ordered wait time, peak queued artifact bytes and memory,
-database round trips, resume time, and delays to a small independent workload.
-Report backend, durability settings, page and concurrency settings, sample
-counts and spread. The merge-only control bounds what parallel fetching can
-improve under the same ordering policy. Report the fastest measured setting
-for that workload rather than a general claim of optimality.
+`--smoke` runs six days at about 40 rows per nonempty day. Without it, the
+driver runs the three treatments **sequentially**:
+
+| Treatment | Work |
+| --- | --- |
+| `serial` | One fetch, then one apply, then the next day. |
+| `pipelined` | Up to the declared number of concurrent fetch calls within the declared staging window. A single apply caller drains days in order while later fetches run. |
+| `stage-all` | Explicitly budget the full staging window and accept this campaign's own receipts before timing its serial merge-only phase. This control uses more staging capacity than the pipelined treatment. |
+
+All treatments use the same page size and stage byte limit per day. Page size
+does not set the merge transaction size. Select a treatment with `--mode`
+(repeat for several), or repeat the comparison with `--samples N`. Repeated
+samples rotate the order; the driver does not drop OS caches. One sample can
+show the effect on that run but cannot establish a stable speedup. Source
+generation and hashing may warm the page cache before the first treatment.
+
+### Read the results
+
+End-to-end time covers queuing through the last settled apply. Provisioning
+is reported separately; source generation, venv setup and the oracle are
+outside those timings. The report records exact source and wheel digests,
+row and byte counts, admission limits, public command durations, observed
+stage/apply overlap, time awaiting the next staged member, and the peak
+input bytes acknowledged as staged but not yet settled. That peak is a
+logical backlog estimate; it is not physical CAS growth or process memory.
+For `stage-all`, the separate queue-and-stage and merge-only wall times show
+the cost of each phase on its own campaign.
+
+The driver checks every stage receipt and nonempty artifact against the
+source, then verifies that the ordered apply calls report the expected
+changed-row counts. After execution it independently reads the stopped
+destination and checks the complete row map and exact receipt set. Empty
+days must have stage evidence and no destination receipt; nonempty
+no-change days must have a destination receipt. Interruption, original
+receipt replay and held apply are checked by
+[`tests/installed/daily_backfill_campaign.py`](../tests/installed/daily_backfill_campaign.py),
+outside the performance comparison.
+
+These timings include a Python and native command launch per public call.
+The separate `flow --help` samples illustrate startup cost; they are not
+subtracted from the measurements. Compare pipelined and serial end-to-end
+time to see whether overlapping local staging helps. A shorter campaign
+does not imply faster individual merges. This driver uses local files and no
+injected latency, remote source, or cache-flush treatment. Controlled network
+latency, peak memory, database round trips, and general performance bounds
+remain outside this comparison.
