@@ -168,6 +168,7 @@ def browse(browser, url, run, root, point, paths, *,
             expect(page.locator("#status")).to_have_text(UNAVAILABLE)
             expect(evidence).to_have_count(0)
             expect(page.get_by_role("region", name="Owner-required PASS")).to_have_count(0)
+            expect(page.get_by_role("region", name="Supplied asset-version lineage")).to_have_count(0)
         else:
             expect(page.locator("#status")).to_have_text(f'Showing run {run} in generation {root["generation"]}.')
             capture_recency = page.get_by_role("region", name="Native materialization recency")
@@ -270,14 +271,16 @@ def browse(browser, url, run, root, point, paths, *,
                         ("Producer Definition", lineage["producer"]["definition"]),
                         ("Confirmed consumer Definition", lineage["consumer"]["definition"]),
                         ("Confirmation commit", receipt["commit"]),
-                        ("Target version", target["version"]),
-                        ("Target schema", target["schema"]),
-                        ("Observed target identity", target["observation"]["identity"]),
-                        ("Destination receipt digest", target["observation"]["receipt_digest"]),
+                        ("Target version", target["version"] or "Unknown"),
+                        ("Target schema", target["schema"] or "Unknown"),
                         ("Declared target transform", "initial-load (reported JobEvent)"
                          if target["declared_transform"] else "Unknown"),
                     ):
                         expect(region.locator(f"dt:text-is('{label}') + dd")).to_have_text(value)
+                    observed = target["observation"]
+                    if observed:
+                        expect(region.locator("dt:text-is('Observed target identity') + dd")).to_have_text(observed["identity"])
+                        expect(region.locator("dt:text-is('Destination receipt digest') + dd")).to_have_text(observed["receipt_digest"])
                     if target["declared_transform"]:
                         expect(region.locator("dt:text-is('Reported field mapping') + dd")).to_have_text(
                             "order, quantity, seq → body"
@@ -286,6 +289,28 @@ def browse(browser, url, run, root, point, paths, *,
                             target["observation"]["declaration_digest"]
                         )
                     expect(region).not_to_contain_text(joined["held_input"])
+                    edge = page.get_by_role("region", name="Supplied asset-version lineage")
+                    if observed and observed["changed_rows"] == 1:
+                        scope = joined["lineage_scope"]
+                        for label, value in (
+                            ("Workspace namespace", root["native"]["workspace"]),
+                            ("Input asset binding", point["binding"]),
+                            ("Input asset coordinate", point["coordinate"]),
+                            ("Supplied input version", point["materialization"]),
+                            ("Destination scope", f'{scope["target"]} / {scope["target_incarnation"]}'),
+                            ("Observed output asset", observed["identity"]),
+                            ("Observed output version", target["version"]),
+                            ("Binding confirmation commit", receipt["commit"]),
+                            ("Destination receipt digest", observed["receipt_digest"]),
+                        ):
+                            expect(edge.locator(f"dt:text-is('{label}') + dd")).to_have_text(value)
+                        for unrelated in (joined["held_input"], *joined.get("unrelated", ())):
+                            expect(edge).not_to_contain_text(unrelated)
+                    else:
+                        expect(edge).to_contain_text("Target output edge: Unknown")
+                        expect(edge.locator("dd")).to_have_count(0)
+                    expect(edge.get_by_role("button")).to_have_count(0)
+                    expect(edge.get_by_role("link")).to_have_count(0)
 
         if manifests and not mixed:
             page.get_by_text("Accepted archive manifest references").click()
@@ -399,7 +424,8 @@ def check_capture_lineage(detail, point):
     return lineage
 
 
-def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=False, archived=False):
+def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=False, archived=False,
+                           independent=None):
     # The native fixture independently checked the receipt and hold pins
     # before detaching just the sealed frontend generation.
     assert directory.name == "catalog" and set(directory.parent.iterdir()) == {directory}
@@ -456,6 +482,14 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
         joined["held_invocation"] = held["invocation"]
     if sensor:
         joined["lineage"] = check_capture_lineage(detail, point)
+        joined["lineage_scope"] = window["pending"]["scope"]
+    if independent:
+        other_root, other_detail, _ = independent
+        other_point = other_detail["consumption_evidence"]
+        other_target = other_detail["capture_lineage"]["target"]
+        joined["unrelated"] = (
+            other_root["native"]["workspace"], other_point["materialization"], other_target["observation"]["identity"],
+        )
     if checked:
         bound = window["bound_check"]
         assert bound["subject_commit"] == pending["commit"]
@@ -471,6 +505,9 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
             if sensor:
                 def wrong_landing(run_detail):
                     run_detail["capture_lineage"]["landing"]["materialization"] = held_input
+
+                def wrong_asset(run_detail):
+                    run_detail["consumption_evidence"]["coordinate"] = "asset_coordinate:sha256:" + "0" * 64
 
                 def wrong_target(run_detail):
                     lineage = run_detail["capture_lineage"]
@@ -492,7 +529,15 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
                     observed["declaration_digest"] = declaration_digest(event)
                     observed["receipt_digest"] = orders_receipt_digest(lineage, point)
 
-                substitutions = [wrong_landing, wrong_target]
+                substitutions = [wrong_landing, wrong_asset, wrong_target]
+                if independent:
+                    def crossed_output(run_detail):
+                        lineage = run_detail["capture_lineage"]
+                        target = lineage["target"]
+                        target["observation"]["identity"] = other_target["observation"]["identity"]
+                        target["observation"]["receipt_digest"] = orders_receipt_digest(lineage, point)
+
+                    substitutions.append(crossed_output)
                 if joined["lineage"]["target"]["declared_transform"]:
                     substitutions.append(wrong_declaration)
                 if checked:
@@ -512,12 +557,45 @@ def browse_installed_inbox(directory, *, scheduled=False, sensor=False, checked=
                         bad_root, _, bad_paths = reseal_run_detail(forged, substitute, publisher_lock=False, archived=archived)
                         with server(forged.parent) as bad_url:
                             browse(browser, bad_url, detail["id"], bad_root, point, bad_paths, mixed=True)
+                if independent:
+                    # Withholding the observation must leave the output unknown.
+                    unknown = dict(version=None, schema=None, declared_transform=None, observation=None)
+                    with tempfile.TemporaryDirectory(prefix="rf-unknown-output-") as temp:
+                        absent = Path(temp) / "catalog"
+                        shutil.copytree(directory, absent)
+                        absent_root, absent_detail, absent_paths = reseal_run_detail(
+                            absent, lambda run: run["capture_lineage"].update(target=unknown),
+                            publisher_lock=False,
+                        )
+                        with server(absent.parent) as absent_url:
+                            browse(browser, absent_url, detail["id"], absent_root, point, absent_paths,
+                                   joined=dict(joined, lineage=absent_detail["capture_lineage"]), cross_run=True)
         finally:
             browser.close()
     route = "Sensor-launched cross-run merge" if sensor else (
         "Scheduled cross-run merge" if scheduled else "Installed ordered inbox"
     )
     print(f"{route}: detached SQLite capture, confirmation and hold over GET-only HTTP.")
+
+
+def browse_asset_edges(first, second):
+    with tempfile.TemporaryDirectory(prefix="rf-asset-edge-browser-") as temp:
+        catalogs = []
+        for index, original in enumerate((first, second)):
+            assert original.name == "catalog" and set(original.parent.iterdir()) == {original}
+            directory = Path(temp) / str(index) / "catalog"
+            shutil.copytree(original, directory)
+            for name in FRONTEND:
+                shutil.copyfile(Path(__file__).with_name(name), directory / name)
+            catalogs.append((directory, read_generation(directory, publisher_lock=False)))
+        (_, (left_root, left, _)), (_, (right_root, right, _)) = catalogs
+        assert left_root["native"]["workspace"] != right_root["native"]["workspace"]
+        left_target, right_target = (row["capture_lineage"]["target"] for row in (left, right))
+        assert left_target["version"] == right_target["version"]
+        assert left_target["observation"]["identity"] != right_target["observation"]["identity"]
+        for (directory, _), (_, other) in (catalogs, catalogs[::-1]):
+            browse_installed_inbox(directory, scheduled=True, sensor=True, independent=other)
+    print("Installed asset-version edges: independent namespaces, equal output versions, and unknown output checked.")
 
 
 def browse_ordered_pass(directory, *, generation="ordered-pass", revision=1):
@@ -621,6 +699,9 @@ def browse_capture_recency(directory):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--published-asset-edges":
+        browse_asset_edges(*(Path(arg).resolve(strict=True) for arg in sys.argv[2:]))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--published-capture-recency":
         browse_capture_recency(Path(sys.argv[2]).resolve(strict=True))
         return

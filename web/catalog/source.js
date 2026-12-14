@@ -706,6 +706,7 @@ async function independentDelivery(v, run, root) {
 }
 
 const jsonDigest = async value => `sha256:${await sha256(new TextEncoder().encode(JSON.stringify(value)))}`;
+const framedDigest = async (...fields) => `sha256:${await sha256(new TextEncoder().encode(fields.join("\0")))}`;
 
 async function declaredOrdersTransform(transform, pin) {
     if (transform === null) return true;
@@ -774,7 +775,16 @@ async function captureLineage(v, confirmation, window, delivery, root) {
         && shape(c, "invocation", "definition", "confirmation_commit") && invocation(c.invocation)
         && Object.keys(c.invocation).every(key => c.invocation[key] === confirmation.consumer_invocation[key])
         && c.confirmation_commit === confirmation.retained_confirmation.commit && digest(c.definition))) return false;
-    return s.schema === await jsonDigest(["fixture-order-columns-v1", s.columns])
+    // The confirmation commits to the supplied materialization, not to a
+    // free-standing asset label. Check the writer's stock slot and native ID.
+    const owner = "local-preview-inbox-capture-v1";
+    const coordinate = `asset_coordinate:${await framedDigest(owner, "landing", confirmation.source)}`;
+    const materialization = await framedDigest("rustflow/native-materialization/v1",
+        root.native.workspace, confirmation.producer_commit, coordinate);
+    return confirmation.binding === `asset_binding:${await framedDigest(owner)}`
+        && confirmation.coordinate === coordinate
+        && confirmation.materialization === `materialization:${materialization}`
+        && s.schema === await jsonDigest(["fixture-order-columns-v1", s.columns])
         && l.schema === await jsonDigest(["json-row-shape-v1", l.columns])
         && await historicalOrdersTarget(t, c.definition, confirmation, window.pending.scope, root);
 }

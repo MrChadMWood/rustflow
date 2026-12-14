@@ -453,6 +453,31 @@ function showCaptureLineage(parent, point) {
     }
 }
 
+function showCaptureAssetEdge(parent, run, root) {
+    const section = add(parent, "section", "");
+    const title = "Supplied asset-version lineage";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    const {target} = run.capture_lineage;
+    if (target.observation?.changed_rows !== 1) {
+        add(section, "p", "Target output edge: Unknown");
+        return;
+    }
+    const input = run.consumption_evidence;
+    const scope = run.capture_window.pending.scope;
+    const dl = add(section, "dl", "");
+    field(dl, "Workspace namespace", root.native.workspace);
+    field(dl, "Input asset binding", input.binding);
+    field(dl, "Input asset coordinate", input.coordinate);
+    field(dl, "Supplied input version", input.materialization);
+    field(dl, "Destination scope", `${scope.target} / ${scope.target_incarnation}`);
+    field(dl, "Observed output asset", target.observation.identity);
+    field(dl, "Observed output version", target.version);
+    field(dl, "Binding confirmation commit", input.retained_confirmation.commit);
+    field(dl, "Destination receipt digest", target.observation.receipt_digest);
+    add(section, "p", "The confirmation binds this supplied landing version to one historical orders-table effect. It does not prove actual reads, current target state, or scheduling authority.");
+}
+
 function showBoundCaptureCheck(parent, check, consumption) {
     const section = add(parent, "section", "");
     const title = "Accepted check bound to this scope";
@@ -618,7 +643,10 @@ async function start() {
                 showCrossRunDelivery(detail, v.cross_run_delivery);
                 if (v.capture_window?.bound_check)
                     showBoundCaptureCheck(detail, v.capture_window.bound_check, v.consumption_evidence);
-                if (v.capture_lineage) showCaptureLineage(detail, v.capture_lineage);
+                if (v.capture_lineage) {
+                    showCaptureLineage(detail, v.capture_lineage);
+                    showCaptureAssetEdge(detail, v, catalog.root);
+                }
             }
         }
         if (v.supplied_inputs) {

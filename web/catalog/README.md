@@ -347,6 +347,29 @@ are gone; Chromium verifies the exact scheduled-producer and sensor-trigger
 consumer identities and the original source-to-landing projection over
 GET-only HTTP.
 
+With a receipt-bound target observation and one changed row, the run detail
+also shows **Supplied asset-version lineage**. The input is the stock landing
+asset binding and coordinate in the retained workspace, at the exact supplied
+materialization. The output is the observed orders-table identity and version
+in the confirmed destination scope. The native confirmation and historical
+destination receipt bind this pair. Without that output evidence the edge is
+**Unknown**. Pending or held deliveries and the separately reported JobEvent
+do not contribute edges to this view.
+
+To check namespace isolation, run the scheduled sensor fixture twice with
+fresh output directories. Identical fixture rows produce equal output version
+digests for two independent destinations. Use the current browser reader with
+both detached catalogs:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/native_consumption_browser_test.py \
+  --published-asset-edges "$first/catalog" "$second/catalog"
+```
+
+The test keeps both sealed publications unchanged. It checks the two exact
+pairs over GET and refuses crossed asset or destination evidence in modified
+copies.
+
 To exercise recency on the same fixture, pass `--capture-recency-static
 "$installed_flow" "$detached"` instead of `--cross-run-sensor-static` (use
 the wheel's public `flow` console here). Browse with
