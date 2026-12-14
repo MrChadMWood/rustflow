@@ -315,6 +315,36 @@ source-free equivalents are `inspect_placement_domain`,
 to the last function to request a fresh registration instead of an existing
 incarnation.
 
+### Inspect an inactive owned-domain copy
+
+The passive copy route supports a settled, closed owned scalar graph with
+one-attempt prepared and accepted results, epoch-zero cancellations, or
+original holds without a prepared outcome. It refuses live or queued work,
+retry history, and held prepared outcomes. A hold remains unresolved; the
+copy does not confirm a result or show that a worker or external effect stopped.
+
+Use `flow recovery-status --postgres` to obtain the source incarnation and
+`flow recovery-deactivate --postgres --expect-incarnation "$source"` to fence
+the settled source. Take the complete offline PostgreSQL dump and load it
+into a quarantined dedicated database. Point the existing socket configuration
+at the loaded copy, then run:
+
+```sh
+flow recovery-validate --postgres --expect-incarnation "$source"
+flow recovery-copy --postgres --expect-incarnation "$source"
+flow recovery-validate --postgres --expect-incarnation "$fresh"
+flow inspect --postgres
+flow placement-domain inspect pipeline --postgres
+```
+
+`$fresh` is the new inactive incarnation returned by `recovery-copy`. The
+validator checks the pinned graph, domain members and eligibility, recorded
+generation and roster changes, and original task fences, predecessor
+receipts and results. Both inspection commands work without source or
+placement files. Domain inspection labels the copy inactive and returns no
+operator token. The copied owner and generation are historical evidence.
+Resume, claims, domain mutations and activation are refused.
+
 ## Place built-in JSON objects on the same host
 
 An ordinary required-success Python or YAML DAG can combine `--postgres`,

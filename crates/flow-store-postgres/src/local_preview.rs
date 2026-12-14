@@ -44,13 +44,21 @@ impl PostgresTasks {
         require_preview_server(&mut tx)?;
         let (deployment, active) = preview_identity(&mut tx)?;
         let objects = ordinary_object::read(&mut tx, &deployment)?;
+        let owned = !active && placement::read_head_state(&mut tx)?.owned_domains;
         #[cfg(target_os = "linux")]
         let named = !active && stock_named::present(&mut tx)?;
         #[cfg(target_os = "linux")]
         let checkpoint = !active && !named && ordinary_deferral::has_evidence(&mut tx)?;
         #[cfg(not(target_os = "linux"))]
         let (named, checkpoint) = (false, false);
-        let tasks = if named {
+        let tasks = if owned {
+            #[cfg(target_os = "linux")]
+            {
+                recovery::read_owned_history(&mut tx, &deployment, active)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(Error::UnsupportedFormat);
+        } else if named {
             #[cfg(target_os = "linux")]
             {
                 recovery::read_named_history(&mut tx, &deployment)?
@@ -104,6 +112,23 @@ impl PostgresTasks {
             client: RefCell::new(client),
             deployment,
         })
+    }
+
+    /// Inspect applied domain ownership, or validated historical ownership on
+    /// an inactive copy. This read never attaches a command owner.
+    #[cfg(target_os = "linux")]
+    pub fn inspect_local_preview_owned(
+        client: &mut Client,
+    ) -> Result<(Deployment, bool, OwnedPlacement), Error> {
+        let mut tx = read_transaction(client)?;
+        require_preview_server(&mut tx)?;
+        let (deployment, active) = preview_identity(&mut tx)?;
+        if !active {
+            recovery::read_owned_history(&mut tx, &deployment, active)?;
+        }
+        let placement = owned_domain::read_placement(&mut tx)?;
+        tx.commit()?;
+        Ok((deployment, active, placement))
     }
 
     /// Register an entire ordinary DAG in an empty preview. No task is

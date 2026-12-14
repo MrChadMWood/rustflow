@@ -122,8 +122,16 @@ uses that incarnation. Old registrations and policy revisions remain readable
 for admitted attempts. The initial policy revision pins the authored profiles
 and their original online/offline declarations; exact reopen checks that pin
 before using the current applied roster. Capabilities, routes, membership, and
-domain eligibility are fixed. Shared policy replacement and preview restore
+domain eligibility are fixed. Shared policy replacement and restore activation
 refuse owned graphs.
+
+The owned plan pins each domain's immutable executable members and eligibility.
+Every handoff retains its applied generation and roster revision; every owned
+admission records its generation and pins the original fence and predecessor
+evidence in the admission transaction. The installed passive restore validates
+those pins and the settled scalar receipt/hold history before and after assigning
+a fresh inactive incarnation. It does not rewrite worker or attempt history or
+issue copy-side admission authority.
 
 ## Prebound SQLite and PostgreSQL commands
 

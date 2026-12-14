@@ -140,16 +140,36 @@ pub(super) fn install(
 ) -> Result<(), Error> {
     for domain in domains {
         let owner = workers.get(domain.initial_slot);
+        let digest = plan_digest(
+            tx,
+            domain.name,
+            domain.initial_slot,
+            &domain.eligible_slots,
+            &domain
+                .members
+                .iter()
+                .map(|id| id.task.as_str())
+                .collect::<Vec<_>>(),
+        )?;
         tx.execute(
-            "INSERT INTO flow_native_v1.scheduling_domain (domain, initial_slot, eligible_slots, owner, draining)
-             VALUES ($1,$2,$3,$4,$5)",
+            "INSERT INTO flow_native_v1.scheduling_domain (domain, initial_slot, eligible_slots, owner, draining, plan_digest)
+             VALUES ($1,$2,$3,$4,$5,$6)",
             &[
                 &domain.name,
                 &domain.initial_slot,
                 &domain.eligible_slots,
                 &owner,
                 &owner.is_none(),
+                &digest,
             ],
+        )?;
+        record_generation(
+            tx,
+            domain.name,
+            INITIAL_REVISION,
+            1,
+            owner.map(String::as_str),
+            false,
         )?;
         for id in &domain.members {
             tx.execute(
@@ -162,6 +182,86 @@ pub(super) fn install(
     tx.execute(
         "UPDATE flow_native_v1.placement_head SET owned_domains = true WHERE singleton",
         &[],
+    )?;
+    Ok(())
+}
+
+pub(super) fn plan_digest(
+    tx: &mut impl TransactionSql,
+    domain: &str,
+    initial_slot: &str,
+    eligibility: &[String],
+    members: &[&str],
+) -> Result<String, Error> {
+    #[derive(serde::Serialize)]
+    struct Member {
+        invocation: InvocationId,
+        definition: String,
+        inputs: String,
+        output_contract: String,
+        placement: Vec<u8>,
+        predecessors: Vec<String>,
+        retry_safe: bool,
+        retry_delay_ms: Option<i32>,
+    }
+    let rows = tx.query(
+        "SELECT run, revision, task, definition, inputs, output_contract,
+                placement, predecessors, retry_safe, ordinary_retry_delay_ms
+         FROM flow_native_v1.invocation
+         WHERE task = ANY($1) ORDER BY run, revision, task",
+        &[&members],
+    )?;
+    validate(rows.len() == members.len())?;
+    let members = rows
+        .into_iter()
+        .map(|row| {
+            Ok(Member {
+                invocation: InvocationId {
+                    run: row.try_get(0)?,
+                    revision: row.try_get(1)?,
+                    task: row.try_get(2)?,
+                },
+                definition: row.try_get(3)?,
+                inputs: row.try_get(4)?,
+                output_contract: row.try_get(5)?,
+                placement: row.try_get(6)?,
+                predecessors: row.try_get(7)?,
+                retry_safe: row.try_get(8)?,
+                retry_delay_ms: row.try_get(9)?,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let bytes = serde_json::to_vec(&(
+        "owned-scalar-domain-v1",
+        domain,
+        initial_slot,
+        eligibility,
+        members,
+    ))
+    .map_err(|_| Error::Invariant)?;
+    Ok(flow_model::identity::blob_digest(&bytes))
+}
+
+fn record_generation(
+    tx: &mut impl TransactionSql,
+    domain: &str,
+    revision: i64,
+    generation: i64,
+    owner: Option<&str>,
+    registered: bool,
+) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO flow_native_v1.scheduling_domain_generation
+            (domain, generation, placement_revision, owner, draining, registered)
+         VALUES ($1,$2,$3,$4,$5,$6)",
+        &[
+            &domain,
+            &generation,
+            &revision,
+            &owner,
+            &owner.is_none(),
+            &registered,
+        ],
     )?;
     Ok(())
 }
@@ -254,8 +354,17 @@ fn assign(
     tx: &mut Transaction<'_>,
     grant: DomainGrant<'_>,
     replacement: &str,
+    revision: i64,
 ) -> Result<DomainState, Error> {
     let next = grant.generation.checked_add(1).ok_or(Error::Invariant)?;
+    record_generation(
+        tx,
+        grant.domain,
+        revision,
+        next,
+        Some(replacement),
+        revision != grant.placement_revision,
+    )?;
     state(tx.query_one(
         "UPDATE flow_native_v1.scheduling_domain SET generation = $2, owner = $3, draining = false
          WHERE domain = $1 RETURNING generation, owner, draining, eligible_slots",
@@ -323,15 +432,19 @@ pub(super) fn verify_domains(
 }
 
 impl PostgresTasks {
-    /// Inspect the applied domain grants and accepted incarnations without source.
+    /// Inspect active domain grants and accepted incarnations without source.
     pub fn owned_placement(&self) -> Result<OwnedPlacement, Error> {
-        self.inspect(|tx| read_placement(tx))
+        self.inspect(|tx| {
+            require_active_snapshot(tx)?;
+            read_placement(tx)
+        })
     }
 
     /// Read the applied owner, including an offline or draining domain.
     pub fn owned_domain(&self, domain: &str) -> Result<Option<DomainState>, Error> {
         validate(valid_key(domain))?;
         self.inspect(|tx| {
+            require_active_snapshot(tx)?;
             if !placement::read_head_state(tx)?.owned_domains {
                 return Ok(None);
             }
@@ -356,6 +469,14 @@ impl PostgresTasks {
                     "UPDATE flow_native_v1.scheduling_domain SET draining = true WHERE domain = $1",
                     &[&grant.domain],
                 )?;
+                if tx.execute(
+                    "UPDATE flow_native_v1.scheduling_domain_generation SET draining = true
+                     WHERE domain = $1 AND generation = $2 AND NOT draining",
+                    &[&grant.domain, &grant.generation],
+                )? != 1
+                {
+                    return Err(Error::Invariant);
+                }
                 current.draining = true;
             }
             Ok(current)
@@ -388,7 +509,7 @@ impl PostgresTasks {
             {
                 return Err(Rejection::Conflict.into());
             }
-            assign(tx, grant, replacement)
+            assign(tx, grant, replacement, grant.placement_revision)
         })
     }
 
@@ -453,7 +574,7 @@ impl PostgresTasks {
                 &bytes,
                 true,
             )?;
-            Ok((revision, assign(tx, grant, &replacement)?))
+            Ok((revision, assign(tx, grant, &replacement, revision)?))
         })
     }
 
@@ -466,8 +587,43 @@ impl PostgresTasks {
         grant: DomainGrant<'_>,
     ) -> Result<Option<Admission>, Error> {
         let request = claim_request(id, worker, lease_ms, grant)?;
-        self.command(|tx| request.decide(tx, &self.deployment))
+        self.command(|tx| admit_in(tx, &self.deployment, request, grant))
     }
+}
+
+pub(super) fn admit_in(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    request: protected::ClaimRequest<'_>,
+    grant: DomainGrant<'_>,
+) -> Result<Option<Admission>, Error> {
+    let admission = request.decide(tx, deployment)?;
+    if let Some(admission) = &admission {
+        let digest = grant_digest(grant, &admission.fence, &admission.predecessors)?;
+        tx.execute(
+            "INSERT INTO flow_native_v1.scheduling_domain_admission (attempt, domain, generation, grant_digest)
+             VALUES ($1,$2,$3,$4)",
+            &[&admission.fence.attempt, &grant.domain, &grant.generation, &digest],
+        )?;
+    }
+    Ok(admission)
+}
+
+pub(super) fn grant_digest(
+    grant: DomainGrant<'_>,
+    fence: &Fence,
+    predecessors: &[PredecessorEvidence],
+) -> Result<String, Error> {
+    let bytes = serde_json::to_vec(&(
+        "owned-scalar-domain-admission-v1",
+        grant.domain,
+        grant.generation,
+        grant.placement_revision,
+        fence,
+        predecessors,
+    ))
+    .map_err(|_| Error::Invariant)?;
+    Ok(flow_model::identity::blob_digest(&bytes))
 }
 
 pub(super) fn claim_request<'a>(

@@ -437,4 +437,87 @@ fn owned_scalar_domains_arbitrate_drain_and_preserve_attempt_fences() {
         call(readback.lookup_preview_inline(&completion, Some(&bundle), deadline())),
         Some(receipt)
     );
+
+    assert!(PostgresTasks::deactivate_local_preview(&mut admin, &deployment.incarnation).is_err());
+    for invocation in [&archive, &queued] {
+        assert_eq!(
+            call(store.cancel(&invocation.id)),
+            Cancellation::HeldForRecovery
+        );
+    }
+    assert_eq!(
+        call(PostgresTasks::deactivate_local_preview(
+            &mut admin,
+            &deployment.incarnation
+        )),
+        deployment
+    );
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET outcome = 'sha256:' || repeat('0', 64)
+         WHERE commit_id = $1",
+            &[&completion.commit],
+        )
+        .unwrap();
+    assert!(PostgresTasks::inspect_local_preview_owned(&mut admin).is_err());
+    assert!(
+        PostgresTasks::validate_local_preview_restore(&mut admin, &deployment.incarnation, None)
+            .is_err()
+    );
+    admin
+        .execute(
+            "UPDATE flow_native_v1.acceptance SET outcome = $2 WHERE commit_id = $1",
+            &[&completion.commit, &completion.outcome],
+        )
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE flow_native_v1.scheduling_domain_admission SET generation = 2
+         WHERE attempt = (SELECT id FROM flow_native_v1.attempt WHERE task = 'queued')",
+            &[],
+        )
+        .unwrap();
+    assert!(
+        PostgresTasks::stage_local_preview_copy(&mut admin, &deployment.incarnation, None).is_err()
+    );
+    admin
+        .execute(
+            "UPDATE flow_native_v1.scheduling_domain_admission SET generation = 3
+         WHERE attempt = (SELECT id FROM flow_native_v1.attempt WHERE task = 'queued')",
+            &[],
+        )
+        .unwrap();
+    let fresh = call(PostgresTasks::stage_local_preview_copy(
+        &mut admin,
+        &deployment.incarnation,
+        None,
+    ));
+    assert_ne!(fresh, deployment);
+    assert_eq!(
+        call(PostgresTasks::validate_local_preview_restore(
+            &mut admin,
+            &fresh.incarnation,
+            None
+        )),
+        fresh
+    );
+    let (identity, active, copied) = call(PostgresTasks::inspect_local_preview_owned(&mut admin));
+    assert_eq!(identity, fresh);
+    assert!(!active);
+    assert_eq!(copied.revision, fresh_revision);
+    assert_eq!(
+        copied.domains["pipeline"].state.owner.as_deref(),
+        Some(fresh_worker)
+    );
+    assert_eq!(copied.domains["pipeline"].state.generation, 3);
+    assert_eq!(
+        call(PostgresTasks::inspect_local_preview(&mut admin))
+            .tasks
+            .len(),
+        plan.len()
+    );
+    assert!(matches!(
+        PostgresTasks::activate_local_preview_restore(&mut admin, &fresh.incarnation, None),
+        Err(Error::UnsupportedFormat)
+    ));
 }
