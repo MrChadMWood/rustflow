@@ -27,11 +27,8 @@ fn main() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
     {
         let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() == Some(std::ffi::OsStr::new("--receipt")) {
-            if let Some(path) = args.next()
-                && args.next().is_none()
-                && runner::operator_shared_receipt::run(std::path::Path::new(&path)).is_ok()
-            {
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--receipt-stdio")) {
+            if args.next().is_none() && runner::operator_shared_receipt::run().is_ok() {
                 return std::process::ExitCode::SUCCESS;
             }
             eprintln!("shared receipt: original acceptance unconfirmed");

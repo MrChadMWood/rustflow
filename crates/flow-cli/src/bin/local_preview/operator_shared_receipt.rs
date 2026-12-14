@@ -9,14 +9,14 @@ use flow_store_postgres::owned_control::{
     Acceptance, FixtureEndpoint, ProvisionedTls, StartupAllowance,
 };
 use rustix::{
+    fs::{FileType, OFlags, fcntl_getfl, fstat},
     process::geteuid,
     time::{ClockId, clock_gettime},
 };
 use serde::Deserialize;
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     net::SocketAddr,
-    path::Path,
     time::{Duration, Instant},
 };
 
@@ -56,13 +56,40 @@ impl Assignment {
     }
 }
 
-pub(crate) fn run(path: &Path) -> Result<(), ()> {
+const MAX_ASSIGNMENT: u64 = 80 * 1024;
+
+fn read_assignment() -> Result<Assignment, ()> {
+    let stdin = io::stdin();
+    let info = fstat(&stdin).map_err(|_| ())?;
+    let flags = fcntl_getfl(&stdin).map_err(|_| ())?;
     let uid = geteuid().as_raw();
-    if uid == 0 {
+    // The deployment launcher gives the dedicated caller one read-only
+    // descriptor, after unlinking the private configuration. No path lookup,
+    // ambient credentials, or supplied socket can authorize this read.
+    if uid == 0
+        || info.st_uid != uid
+        || info.st_mode & 0o7777 != 0o400
+        || info.st_nlink != 0
+        || FileType::from_raw_mode(info.st_mode) != FileType::RegularFile
+        || flags & OFlags::ACCMODE != OFlags::RDONLY
+        || !(1..=MAX_ASSIGNMENT as i64).contains(&info.st_size)
+    {
         return Err(());
     }
-    let a: Assignment = crate::private_operator_config::read_private_config(path, uid, 80 * 1024)
+    let mut bytes = Vec::new();
+    stdin
+        .lock()
+        .take(MAX_ASSIGNMENT + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| ())?;
+    if bytes.len() as u64 > MAX_ASSIGNMENT {
+        return Err(());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| ())
+}
+
+pub(crate) fn run() -> Result<(), ()> {
+    let a = read_assignment()?;
     if !a.invocation.is_valid()
         || ![
             &a.deployment.namespace,

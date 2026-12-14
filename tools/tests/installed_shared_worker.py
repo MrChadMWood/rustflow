@@ -12,6 +12,8 @@ from hashlib import sha256
 from pathlib import Path
 from time import monotonic, monotonic_ns
 
+from tools.cross_host_restart import installed_receipt_snapshot
+from tools.deployment_maintenance import ServiceRun
 from tools.provider_provisioning import AttemptProviderOwner, ProviderLaunch
 from tools.tests.publication_ssh_postgres import installed_scope, probe_spent_publisher, start_broker
 from tools.tests.versioned_https_fixture import BUCKET, CONSUMED, PRODUCED, key, versions
@@ -218,6 +220,7 @@ def refuse_missing(value):
     recovery = AssignmentStore(root / "installed-recovery-assignments", AssignmentPlan(
         workspace, identity["incarnation"], "installed-replay", 3, 2, 1, 32))
     recovery.initialize()
+    local_run = ServiceRun("mapped-fixture", cluster, "mapped-replacement")
 
     def replay(slot, task, commit, version, *, reserve_case=None):
         grant = recovery.debit(slot, cutoff_ns=monotonic_ns() + 8_000_000_000)
@@ -249,11 +252,12 @@ def refuse_missing(value):
             "replay": {"role": ROLES[4], "password": recovery_passwords[ROLES[4]]},
         })
         os.chown(config, 32, 32)
-        result = debit.start_caller(lambda: subprocess.run(
-            [binary, "--receipt", config], user=32, group=32, extra_groups=(),
-            stdin=subprocess.DEVNULL, cwd="/", env={}, capture_output=True, timeout=6,
-        ))
-        config.unlink()
+        with config.open("rb") as private:
+            config.unlink()
+            result = debit.start_caller(lambda: subprocess.run(
+                [binary, "--receipt-stdio"], user=32, group=32, extra_groups=(),
+                stdin=private, cwd="/", env={}, capture_output=True, timeout=6,
+            ))
         if wrong_attempt:
             assert result.returncode == 2 and not result.stdout
             return
@@ -265,11 +269,13 @@ def refuse_missing(value):
             "deployment": identity, "invocation": bound[task]["invocation"],
             "worker_incarnation": bound[task]["worker"], "attempt": attempt, "epoch": 1,
         }
-        reference = value["artifact"]
-        assert reference["backend"] == "s3" and reference["workspace_id"] == namespace
-        assert (reference["bucket"], reference["version_id"], reference["byte_count"], reference["blob_digest"]) == (
-            BUCKET, version, str(len(payload)), "sha256:" + sha256(payload).hexdigest(),
+        snapshot = installed_receipt_snapshot(
+            result.stdout, durable_binding=(namespace, incarnation, attempt, commit), service_run=local_run,
         )
+        assert snapshot["object"] == {
+            "bucket": BUCKET, "key": key(namespace, payload), "version": version,
+            "bytes": len(payload), "sha256": "sha256:" + sha256(payload).hexdigest(),
+        }
 
     producer, put, get = execute(0, "replacement-producer", "produce", "rf_publisher")
     [pinned] = versions(admin, workspace, PRODUCED)
