@@ -20,6 +20,8 @@ use std::{
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 const INACTIVE_LINKED: &str = "--inactive-linked-incarnation";
 const INACTIVE_PLACED_NAMED: &str = "--inactive-placed-named-incarnation";
+#[cfg(target_os = "linux")]
+const INACTIVE_ATTESTED_CAPTURE: &str = "--inactive-attested-capture";
 
 fn has_ordinary_ancestry(args: &[OsString]) -> bool {
     args.iter().any(|arg| {
@@ -199,6 +201,10 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
+    #[cfg(target_os = "linux")]
+    if installed && rest.iter().any(|arg| arg == INACTIVE_ATTESTED_CAPTURE) {
+        return export_inactive_attested_capture(db, destination, run, rest);
+    }
     if has_ordinary_ancestry(rest) {
         let [flag, revision, task, attempt, inactive @ ..] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));
@@ -349,6 +355,67 @@ fn export_sqlite(
     )
 }
 
+#[cfg(target_os = "linux")]
+fn export_inactive_attested_capture(
+    db: &Path,
+    destination: &Path,
+    run: &OsString,
+    args: &[OsString],
+) -> Result<Value, Error> {
+    use flow_model::native_task::{Deployment, valid_digest};
+    use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
+    use flow_store::native_task::capture_event_time::{CatalogAttestedCaptureSelection, RUN};
+
+    const INVALID: Error = Error("INVALID_ATTESTED_CAPTURE_PINS");
+    let [scope, namespace, incarnation, archive, batch, flag, pins] = args else {
+        return Err(INVALID);
+    };
+    if scope != INACTIVE_ATTESTED_CAPTURE || run != RUN || flag != "--attested-capture-pins" {
+        return Err(INVALID);
+    }
+    let expected = Deployment {
+        namespace: namespace.to_str().ok_or(INVALID)?.into(),
+        incarnation: incarnation.to_str().ok_or(INVALID)?.into(),
+    };
+    let batch = batch
+        .to_str()
+        .filter(|id| valid_digest(id))
+        .ok_or(INVALID)?;
+    let uid = rustix::process::geteuid().as_raw();
+    let archive = Path::new(archive);
+    trusted_parents(&archive.join("manifest"), uid).map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    trusted_parents(&destination.join("catalog-v1.json"), uid).map_err(|_| IO)?;
+    let destination = fs::canonicalize(destination).map_err(|_| IO)?;
+    let copy_root = db.parent().ok_or(INVALID)?;
+    if [copy_root, archive]
+        .into_iter()
+        .any(|path| path.starts_with(&destination) || destination.starts_with(path))
+    {
+        return Err(IO);
+    }
+    let pins: CatalogAttestedCaptureSelection =
+        crate::private_operator_config::read_private_config(Path::new(pins), uid, 4096)
+            .map_err(|_| INVALID)?;
+    let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    let (read, point) = store
+        .read_inactive_attested_capture_catalog(&expected, &pins, batch)
+        .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+    drop(store);
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        &destination,
+        RUN,
+        read,
+        Some(archive),
+        None,
+        Details {
+            attested_capture: Some(point),
+            inactive_attested_capture: true,
+            ..Details::default()
+        },
+    )
+}
+
 /// Installed entry point for the exact joined delivery publication.
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
@@ -382,6 +449,7 @@ pub(crate) struct Details {
     supplied_inputs: Option<CatalogSuppliedInputs>,
     ordinary_ancestry: Option<OrdinaryAncestry>,
     attested_capture: Option<Value>,
+    inactive_attested_capture: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -589,8 +657,13 @@ fn project_with_invocations(
     }
     let exact_attested_capture = details.attested_capture.is_some();
     if let Some(point) = details.attested_capture {
-        run_detail["status"] =
-            json!("One original attested acceptance; overall run state not evaluated");
+        run_detail["status"] = if details.inactive_attested_capture {
+            json!(
+                "Original attested acceptance from an inactive SQLite deployment; overall run state not evaluated"
+            )
+        } else {
+            json!("One original attested acceptance; overall run state not evaluated")
+        };
         run_detail["attested_capture"] = point;
     }
     let exact_ancestry = details.ordinary_ancestry.is_some();

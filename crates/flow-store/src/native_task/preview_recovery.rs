@@ -249,6 +249,16 @@ pub(super) fn validate_inactive_named_link_metadata(
     Ok(())
 }
 
+pub(super) fn validate_inactive_attested_capture_metadata(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    require_inactive(conn, deployment, &deployment.incarnation)?;
+    validate_preview_schema(conn)?;
+    super::capture_event_time::read_recovery_history(conn, deployment)?;
+    Ok(())
+}
+
 fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
     validate_preview_schema(conn)?;
     if super::manual_orders_capture::present(conn)? {

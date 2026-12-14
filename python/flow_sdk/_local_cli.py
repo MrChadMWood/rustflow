@@ -205,6 +205,15 @@ def main(argv=None):
         "--inactive-placed-named-incarnation", action="append", metavar="INCARNATION",
         help="with --ordinary-ancestry, pin the inactive configured named graph's original incarnation",
     )
+    inactive_ancestry.add_argument(
+        "--inactive-attested-capture", action="append", nargs=4,
+        metavar=("NAMESPACE", "INCARNATION", "ARCHIVE_DIR", "BATCH_ID"),
+        help="select one original ACKed attested capture from an explicitly inactive SQLite deployment",
+    )
+    export_sqlite.add_argument(
+        "--attested-capture-pins", action="append", metavar="PROFILE",
+        help="with --inactive-attested-capture, pin the original capture and evaluation",
+    )
     export_postgres = catalog_commands.add_parser(
         "export-postgres", help="publish a retained run from a dedicated PostgreSQL reader",
         allow_abbrev=False,
@@ -1112,13 +1121,24 @@ def main(argv=None):
             # argparse's '--' must not turn into a section the caller did not select.
             if any(asset in ("--archive", "--invocations", "--observation",
                              "--supplied-inputs", "--ordinary-ancestry", "--inactive-linked-incarnation",
-                             "--inactive-placed-named-incarnation")
+                             "--inactive-placed-named-incarnation", "--inactive-attested-capture",
+                             "--attested-capture-pins")
                    for asset in options.assets):
                 export_sqlite.error("expected asset keys")
             args = [
                 "__catalog_export_sqlite", os.path.abspath(options.db),
                 os.path.abspath(options.directory), options.run, *options.assets,
             ]
+            if options.inactive_attested_capture is not None or options.attested_capture_pins is not None:
+                if (options.inactive_attested_capture is None or len(options.inactive_attested_capture) != 1
+                        or options.attested_capture_pins is None or len(options.attested_capture_pins) != 1
+                        or options.assets or options.observation or options.invocations
+                        or options.ordinary_ancestry or options.supplied_inputs):
+                    export_sqlite.error("--inactive-attested-capture and --attested-capture-pins require one exact selection without other selectors")
+                [(namespace, incarnation, archive, batch)] = options.inactive_attested_capture
+                [pins] = options.attested_capture_pins
+                args.extend(("--inactive-attested-capture", namespace, incarnation, os.path.abspath(archive), batch,
+                             "--attested-capture-pins", os.path.abspath(pins)))
             if options.invocations is not None:
                 if len(options.invocations) != 1:
                     export_sqlite.error("select invocation points in one --invocations section")

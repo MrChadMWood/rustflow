@@ -23,6 +23,26 @@ impl SqliteTaskStore {
         selection: &CatalogAttestedCaptureSelection,
         batch_id: &str,
     ) -> Result<(CatalogAcceptedRun, Value)> {
+        self.read_attested_capture_catalog_cut(selection, batch_id, None)
+    }
+
+    /// Read the original capture, clock and SQL ACK from a settled inactive
+    /// deployment. The copy's own holds are required; landing CAS is not.
+    pub fn read_inactive_attested_capture_catalog(
+        &self,
+        expected: &flow_model::native_task::Deployment,
+        selection: &CatalogAttestedCaptureSelection,
+        batch_id: &str,
+    ) -> Result<(CatalogAcceptedRun, Value)> {
+        self.read_attested_capture_catalog_cut(selection, batch_id, Some(expected))
+    }
+
+    fn read_attested_capture_catalog_cut(
+        &self,
+        selection: &CatalogAttestedCaptureSelection,
+        batch_id: &str,
+        inactive: Option<&flow_model::native_task::Deployment>,
+    ) -> Result<(CatalogAcceptedRun, Value)> {
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
                 && selection.source == SOURCE
@@ -32,7 +52,14 @@ impl SqliteTaskStore {
                     .is_ok(),
         )?;
         let tx = self.conn.unchecked_transaction()?;
-        require_active(&tx, &self.deployment)?;
+        if let Some(expected) = inactive {
+            require(expected == &self.deployment)?;
+            super::super::preview_recovery::validate_inactive_attested_capture_metadata(
+                &tx, expected,
+            )?;
+        } else {
+            require_active(&tx, &self.deployment)?;
+        }
         let captured_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| CommandError::Format)?
@@ -57,7 +84,9 @@ impl SqliteTaskStore {
         let attempts = vec![(fence.attempt.clone(), "accepted success".into())];
         let batch =
             load_batch(&tx, &self.deployment.namespace, batch_id)?.ok_or(Rejection::Conflict)?;
-        require(batch.events.len() == 1)?;
+        require(
+            batch.events.len() == 1 && inactive.is_none_or(|expected| expected == &batch.source),
+        )?;
         let mut read = CatalogAcceptedRun {
             deployment: self.deployment.clone(),
             captured_at,

@@ -541,7 +541,7 @@ def detach(destination, output, raw, selected, manifests, *, attempts=2):
     return root, pages
 
 
-def browse(browser, base, root, pages, attested=None):
+def browse(browser, base, root, pages, attested=None, inactive=False):
     page = browser.new_page()
     requests = []
     manifest_paths = [ref["path"] for ref in root["archives"]]
@@ -570,6 +570,8 @@ def browse(browser, base, root, pages, attested=None):
             expect(page.locator("#detail")).to_contain_text("accepted success (task second)")
         else:
             view = page.get_by_role("region", name="Original owner-attested capture")
+            if inactive:
+                expect(page.locator("#detail")).to_contain_text("from an inactive SQLite deployment")
             report = attested["event_time"]
             evidence = report["evidence"]
             for label, value in (
@@ -648,7 +650,7 @@ def browse(browser, base, root, pages, attested=None):
         page.close()
 
 
-def browse_attested(destination):
+def browse_attested(destination, inactive=False):
     assert destination.name == "catalog"
     assert not any(p.suffix in (".sqlite", ".parquet") for p in destination.rglob("*"))
     root = json.loads((destination / HEAD).read_bytes())
@@ -659,15 +661,15 @@ def browse_attested(destination):
         browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         try:
             browse(browser, base, root, [index["ref"]["path"], row["detail"]["path"]],
-                   detail["attested_capture"])
+                   detail["attested_capture"], inactive=inactive)
         finally:
             browser.close()
     print("Original attested capture: exact evidence and separate acceptance clock over stopped GET-only catalog passed.")
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--attested-catalog":
-        browse_attested(Path(sys.argv[2]).resolve(strict=True))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--attested-catalog", "--inactive-attested-catalog"):
+        browse_attested(Path(sys.argv[2]).resolve(strict=True), inactive=sys.argv[1] == "--inactive-attested-catalog")
         return
     flow = Path(sys.argv[1]).resolve(strict=True)
     observe = sys.argv[2:] == ["--observed"]

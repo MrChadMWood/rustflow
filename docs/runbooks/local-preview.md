@@ -1013,6 +1013,33 @@ incarnation, cut, and verdict. The copy cannot be activated, accept work,
 or release either hold. Unsettled capture, unrelated invocations and mixed
 scheduled history are outside this copy route.
 
+To export the validated inactive copy, keep its two private holds and a trusted
+retained archive directory containing the original singleton ACK's manifest
+and exact Parquet file. Use the same attested pins file as for the active
+export. Prepare a separate, existing dedicated static directory with no
+managed history enrollment:
+
+```sh
+flow catalog export-sqlite "$restored/native.sqlite" "$static_dir" \
+  local-preview-inbox-capture-v1 \
+  --inactive-attested-capture "$namespace" "$old" "$retained_archive" "$batch_id" \
+  --attested-capture-pins "$capture_pins"
+```
+
+The export verifies the explicit inactive deployment, settled attested history,
+original receipt and SQL ACK from one read-only SQLite snapshot. It checks both
+copy-local holds and the exact archived bytes. The original database, original
+input files and landing CAS may be offline at export; retain the archive inputs
+until export completes. The selected file's inactive identity does not certify
+how the file was created: use the target from `recovery-copy` and
+`recovery-validate`. This metadata-only export grants no activation,
+acknowledgement, or archive retention authority.
+
+Use the same static browser to open the run with the copy database, holds and
+archive offline. The run labels the source as inactive and retains the original
+assessment and separate acceptance clock. A crossed selection or missing or
+corrupt proof leaves the previously served catalog head in place.
+
 The Linux preview creates a new owner-private directory with `native.sqlite`
 and `cas/` under a trusted parent on persistent local storage. Each directory
 has an independent workspace identity. Keep the
