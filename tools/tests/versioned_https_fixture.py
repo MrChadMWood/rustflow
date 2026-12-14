@@ -2,6 +2,7 @@
 
 import json
 import os
+import os
 import secrets
 import subprocess
 from contextlib import contextmanager
@@ -54,7 +55,10 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
     openssl("x509", "-req", "-days", "1", "-in", "leaf.csr", "-CA", "CAs/root.crt", "-CAkey", "ca.key",
             "-CAcreateserial", "-extfile", "extensions", "-out", "public.crt")
     standalone = observation_payload is not None
-    for name in (("root", "provider", "reader") if standalone else ("root", "provider")):
+    principals = ("root", "provider", "reader") if standalone else ("root", "provider")
+    if os.environ.get("RF_M201_INSTALLED_RESTART") == "1":
+        principals += ("provider-next",)
+    for name in principals:
         path = directory / f"{name}.secret"
         path.write_text(secrets.token_hex(24))
         path.chmod(0o400)
@@ -95,6 +99,10 @@ def server(journey, tls_directory, workspace, *, observation_payload=None):
             mc admin user add fixture fixture-provider "$(cat /fixture/provider.secret)"
             mc admin policy create fixture fixture-provider /fixture/provider.json
             mc admin policy attach fixture fixture-provider --user fixture-provider
+            if test -f /fixture/provider-next.secret; then
+                mc admin user add fixture fixture-provider-next "$(cat /fixture/provider-next.secret)"
+                mc admin policy attach fixture fixture-provider --user fixture-provider-next
+            fi
             if test -f /fixture/reader.json; then
                 mc admin user add fixture fixture-reader "$(cat /fixture/reader.secret)"
                 mc admin policy create fixture fixture-reader /fixture/reader.json
