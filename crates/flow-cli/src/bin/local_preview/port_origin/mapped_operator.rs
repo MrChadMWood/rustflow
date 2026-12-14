@@ -70,7 +70,10 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return Err(REFUSED);
     }
     if let [verb, operands @ ..] = args
-        && let Some(verb @ ("bind-window" | "run-window" | "inspect-window")) = verb.to_str()
+        && let Some(
+            verb @ ("bind-window" | "run-window" | "inspect-window" | "init-partitions"
+            | "register-partition"),
+        ) = verb.to_str()
     {
         return super::ordinary_window::execute(verb, operands, uid);
     }

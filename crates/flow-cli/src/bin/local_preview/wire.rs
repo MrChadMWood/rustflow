@@ -349,7 +349,17 @@ pub(super) struct MonthlyWindowProfile {
     pub(super) preceding_months: i64,
     pub(super) members: Vec<MonthlyWindowMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) registered_source: Option<MonthlyRegisteredSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) exact_input: Option<MonthlyExactInput>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyRegisteredSource {
+    pub(super) registry: String,
+    pub(super) workspace_id: String,
+    pub(super) space_revision: String,
 }
 
 #[derive(Deserialize, Serialize)]

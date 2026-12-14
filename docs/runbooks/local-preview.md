@@ -1507,6 +1507,49 @@ successful output. Each mapping can change without changing the other mapping's
 pin, but any change requires a new run. Profiles without `exact_input` retain
 their original commands, pins, and revisions.
 
+##### Bind a month to registered dynamic membership
+
+Use an owner-private local partition registry when the sparse source membership
+can change. The registry uses the existing native metadata store and its SQLite
+build and filesystem requirements; the DAG still uses the ordinary SQLite task
+database. Initialize the registry and retain the returned `workspace_id`:
+
+```sh
+flow mapped init-partitions "$registry" "$INIT_INTENT"
+flow mapped register-partition "$registry" "$membership_declaration" "$MEMBERSHIP_INTENT"
+flow mapped register-partition "$registry" "$space_declaration" "$SPACE_INTENT"
+```
+
+Each intent is a distinct native `command:r128:` ID. Each declaration is an
+owner-private JSON file with `kind` and `payload`. First register a
+`partition_membership` payload with `axis: "utc_seconds"`, `value_type: "INT"`,
+`previous_revision_id` (initially `null`), and canonical `active_values` and
+`retired_values` arrays of `{"tag":"int","decimal":"1709182800"}`-style values.
+Then register a `partition_space` with `axes: ["utc_seconds"]`, an explicit
+`members` array of objects keyed by `utc_seconds`, and:
+
+```json
+{"axis_definitions":{"utc_seconds":{"kind":"DYNAMIC","membership_revision_id":"<membership record_id>"}}}
+```
+
+Add this field to the monthly window profile:
+
+```json
+{"registered_source":{"registry":"/absolute/private/partitions","workspace_id":"<workspace_id>","space_revision":"<space record_id>"}}
+```
+
+The profile's `members` must match the registered sparse coordinates exactly,
+and still declare each coordinate's ordinary producer and input names. An
+active axis value without a tuple in the space does not create an input.
+`bind-window`, dispatch, resume, and stopped inspection verify the exact
+registered space and its membership chain. Retain the registry and the original
+profile for stopped inspection; the graph file can be offline.
+
+To add a coordinate, register a successor membership referring to its original
+`record_id`, then register a new sparse space for the successor. Bind the new
+profile and graph and start a fresh task database. A stopped run continues to
+use its original revision and receipts even after the successor is registered.
+
 #### Run a fixed UTC daily backfill campaign
 
 `flow backfill` operates one durable SQLite campaign with a compact UTC

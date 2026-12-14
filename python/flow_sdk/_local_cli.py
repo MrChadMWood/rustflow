@@ -737,6 +737,15 @@ def main(argv=None):
     for flag in ("db", "window-pin", "graph-revision", "incarnation"):
         inspect_window.add_argument(f"--{flag}", required=True)
     inspect_window.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
+    for verb, help_text in (
+        ("init-partitions", "initialize an owner-private partition registry"),
+        ("register-partition", "register one immutable partition membership or sparse space"),
+    ):
+        command = mapped_commands.add_parser(verb, help=help_text, allow_abbrev=False)
+        command.add_argument("registry", metavar="REGISTRY")
+        if verb == "register-partition":
+            command.add_argument("declaration", metavar="DECLARATION")
+        command.add_argument("intent", metavar="INTENT")
     check = commands.add_parser(
         "check", help="run one owner-approved SQLite text check", allow_abbrev=False
     )
@@ -1090,6 +1099,11 @@ def main(argv=None):
             if options.exact_input_pin is not None:
                 args.append(options.exact_input_pin)
             request = args, None
+        elif options.command == "mapped" and options.operation in ("init-partitions", "register-partition"):
+            args = ["mapped", options.operation, os.path.abspath(options.registry)]
+            if options.operation == "register-partition":
+                args.append(os.path.abspath(options.declaration))
+            request = [*args, options.intent], None
         elif options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
         elif options.command == "history" and options.operation == "inspect-batch":

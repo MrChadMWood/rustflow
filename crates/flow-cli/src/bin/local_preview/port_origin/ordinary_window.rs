@@ -15,6 +15,7 @@ use flow_model::{
     native_task::valid_digest,
     partition::{
         MappingRelation, PartitionSubset, PinnedSpace,
+        membership::AxisDefinition,
         time::TimeAxisFields,
         window::{LocalGrain, LocalWindow},
     },
@@ -26,6 +27,9 @@ use std::{
     ffi::OsString,
     path::Path,
 };
+
+#[path = "ordinary_registry.rs"]
+mod registry;
 
 const INVALID: Error = Error("INVALID_ORDINARY_MONTHLY_WINDOW");
 const BINDING: Error = Error("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH");
@@ -68,6 +72,9 @@ impl BoundWindow {
 }
 
 pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, Error> {
+    if matches!(verb, "init-partitions" | "register-partition") {
+        return registry::execute(verb, args, uid);
+    }
     let [path, operands @ ..] = args else {
         return Err(INVALID);
     };
@@ -219,12 +226,39 @@ impl Profile {
             .iter()
             .map(|member| (member.utc_seconds.to_string(), member))
             .collect();
-        let source = space(
+        let mut source_definition = space_definition(
             "utc_seconds",
             indexed
                 .keys()
                 .map(|decimal| json!({"tag": "int", "decimal": decimal})),
-        )?;
+        );
+        let membership_revision = if let Some(registered) = &self.registered_source {
+            let source = registry::read_space(
+                Path::new(&registered.registry),
+                &registered.workspace_id,
+                &registered.space_revision,
+            )?;
+            let Some(AxisDefinition::Dynamic {
+                membership_revision_id,
+            }) = source.axis_definitions.get("utc_seconds")
+            else {
+                return Err(BINDING);
+            };
+            let membership_revision_id = membership_revision_id.clone();
+            source_definition.axis_definitions.insert(
+                "utc_seconds".into(),
+                AxisDefinition::Dynamic {
+                    membership_revision_id: membership_revision_id.clone(),
+                },
+            );
+            if source_definition != source {
+                return Err(BINDING);
+            }
+            Some(membership_revision_id)
+        } else {
+            None
+        };
+        let source = pin_space(source_definition)?;
         let target = space(
             "month_start_local",
             [json!({"tag": "int", "decimal": month.start().to_string()})],
@@ -278,6 +312,9 @@ impl Profile {
             "mapping_relation_revision": relation_revision,
             "required_inputs": required,
         });
+        if let Some(membership_revision) = membership_revision {
+            report["membership_revision"] = json!(membership_revision);
+        }
         // Keep the original window pin stable when a separate input is added.
         let mut window_profile = serde_json::to_value(self).map_err(|_| INVALID)?;
         window_profile
@@ -362,15 +399,22 @@ fn relation_revision(relation: &MappingRelation) -> Result<String, Error> {
 }
 
 fn space(axis: &str, coordinates: impl IntoIterator<Item = Value>) -> Result<PinnedSpace, Error> {
+    pin_space(space_definition(axis, coordinates))
+}
+
+fn space_definition(axis: &str, coordinates: impl IntoIterator<Item = Value>) -> PartitionSpace {
     let members = coordinates
         .into_iter()
         .map(|coordinate| BTreeMap::from([(axis.into(), coordinate)]))
         .collect();
-    let record = AssetPayload::Partitions(PartitionSpace {
+    PartitionSpace {
         axes: vec![axis.into()],
         members,
         axis_definitions: BTreeMap::new(),
-    })
-    .record(LIMITS)?;
+    }
+}
+
+fn pin_space(definition: PartitionSpace) -> Result<PinnedSpace, Error> {
+    let record = AssetPayload::Partitions(definition).record(LIMITS)?;
     PinnedSpace::from_record(&record, LIMITS)
 }
