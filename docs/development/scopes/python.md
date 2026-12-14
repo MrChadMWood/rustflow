@@ -503,7 +503,7 @@ The reviewed Definition constructor is separate from installed dispatch. The
 uses `tasks.NAME` for undecorated functions in one source file. Its passive
 ordinary projection carries normalized codec descriptors and exact slot
 bindings. The SDK lowers them into the same static declarations and stock
-format-88 plan used for Python-authored pairs with independent JSON and trusted
+SQLite plan used for Python-authored pairs with independent JSON and trusted
 pickle v1 slots. It pins the exact manifest
 digest in the lowered source alongside the original Python bytes.
 The ordinary single `result`

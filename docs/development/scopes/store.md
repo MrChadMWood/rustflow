@@ -74,7 +74,7 @@ still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits, configured placement and shared storage are outside it.
 
-Stock Linux SQLite format 88 and dedicated Unix-socket PostgreSQL support a
+Stock Linux SQLite and dedicated Unix-socket PostgreSQL support a
 fresh configured named JSON graph.
 Its policy, real worker incarnations, exact invocation placement bindings,
 named contract and sealed slot selections publish in one transaction. The
@@ -497,7 +497,7 @@ neither stock capture route declares that deadline.
 The [source-built `asset freshness` candidate](../../formats/local-event-time-freshness-v1-candidate.md#passive-assessment)
 authenticates a genesis grant, an exact publication acceptance and member,
 and the retained prepared-Python producer. The stock wheel runs `flow-local`
-against the native task store. Stock format 88 admits the bounded
+against the native task store. Stock SQLite admits the bounded
 [`timestamped-sample-orders-v1` first-window route](../../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
 with both independent owner pins. The source snapshot and attestation go to a
 source hold; the pinned policy goes to a separate hold. Both use the normal
