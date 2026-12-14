@@ -80,7 +80,7 @@ class BlueprintBoundaries(unittest.TestCase):
         registry = Registry([manifests("sha256:" + "1" * 64)[1]])
         with (
             DAG("work") as graph,
-            prepared_permission({}, budget={"depth": "1", "work": "47"}),
+            prepared_permission({}, budget={"depth": "1", "work": "49"}),
         ):
             before = state(graph)
             with patch.object(Registry, "_function", return_value=lambda *args: {}):
@@ -221,10 +221,10 @@ class BlueprintBoundaries(unittest.TestCase):
 
     def test_aggregate_input_exact_fit_one_over_and_caught_failure(self):
         registry = self.input_registry(["left", "right"])
-        # 37 preparation units (20 fields, 14 containers, two map entries,
+        # 39 preparation units (21 fields, 15 containers, two map entries,
         # one state allocation) and one retained group handle, in addition to
         # the original 27 literal units. No task handle is built in this case.
-        for work in (65, 64):
+        for work in (67, 66):
             with (
                 self.subTest(work=work),
                 DAG("budget") as graph,
@@ -235,7 +235,7 @@ class BlueprintBoundaries(unittest.TestCase):
                     with self.assertRaisesRegex(
                         AuthoringError,
                         "BLUEPRINT_OUTPUT_MISMATCH"
-                        if work == 65
+                        if work == 67
                         else "AUTHORING_RESOURCE_LIMIT",
                     ):
                         registry.instantiate(

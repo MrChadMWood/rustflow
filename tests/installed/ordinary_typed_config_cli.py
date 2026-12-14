@@ -97,7 +97,7 @@ def preflight(cwd, flow, env):
     config.write_bytes(encoded())
     for verb in ("run", "resume"):
         refuse(flow, cwd, env, [verb, checkpoint, *sqlite, *use_config],
-               b"deferral requires scalar Python")
+               b"deferral requires a supported scalar run or resume")
         require(set(cwd.iterdir()) == original_paths | {checkpoint} and not list(cas.iterdir()),
                 "checkpoint route refusal changed local state")
     print("Ambiguous, malformed, unsupported and nonregular inputs refused before effects.", flush=True)
