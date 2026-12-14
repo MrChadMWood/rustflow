@@ -2715,6 +2715,36 @@ input back to its supplying receipt. This view describes supplied values,
 without proving actual reads, declared asset relationships, confirmed
 consumption or scheduling authority.
 
+#### Follow a supplied input into an exact retained publication
+
+On the capture-linked SQLite route, publish an upstream task's accepted
+ancestry first. Retain a private `{path, sha256, size}` JSON pin for its
+exact `generations/GENERATION/root.json` in the same catalog directory.
+Use the SHA-256 of the exact root bytes, prefixed with `sha256:`, and the
+byte count. For the downstream accepted attempt, add:
+
+```sh
+flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
+  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT" \
+  --retained-upstream "$INPUT_PARAMETER" "$ROOT_PIN"
+```
+
+The pinned root must publish the exact same namespaced receipt supplying
+that parameter, with the same original capture pin and graph revision.
+The exporter reads one root, one run index page and one run detail page.
+It refuses a crossed parameter, a control-only predecessor, or unavailable
+evidence before switching the head. The same option can be used at each
+downstream publication to build a chain of exact links.
+
+In the stopped browser, **Follow retained publication** opens the linked
+cut on demand. The browser verifies the retained root and index pages
+and matches the original supplied receipt. It does not reload the serving
+head, substitute a newer publication, or search all generations. Keep the
+linked pages available. Declared control-only task predecessors are shown
+separately. They establish neither supplied data nor declared asset
+lineage. This route does not join external transform declarations to
+ordinary task receipts.
+
 #### Publish one exact SQLite named-output consumer's ancestry
 
 From the original stock SQLite named pair or fanout, use

@@ -60,6 +60,9 @@ function showOrdinaryAncestry(parent, ancestry) {
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
     if (capture) {
         add(parent, "p", "Capture and task receipts identify supplied versions at this cut. They do not establish declared asset relationships, confirmed consumption, or permission to schedule or replay.");
+        if (ancestry.nodes.some(node => node.control_only.length || node.retained_control_only?.length)) {
+            add(parent, "p", "Control-only predecessors come from the retained task declarations. They are not supplied DATA inputs.");
+        }
     }
     if (ancestry.nodes[0].placement_revision) {
         add(parent, "p", "Placement revisions identify historical admissions. They do not establish current worker liveness or permission to replay.");
@@ -525,6 +528,29 @@ async function start() {
 
     let trail = [];
     let current;
+    const showAncestry = (parent, source, detail, depth = 0) => {
+        const ancestry = detail.ordinary_ancestry;
+        showOrdinaryAncestry(parent, ancestry);
+        const link = ancestry.retained_upstream;
+        if (!link) return;
+        if (depth >= 16) {
+            add(parent, "p", "Retained lineage view depth limit reached.");
+            return;
+        }
+        const view = add(parent, "section", "");
+        button(parent, `Follow retained publication for ${link.input}`, () => action(async () => {
+            view.replaceChildren();
+            const prior = await source.retainedUpstream(detail);
+            const pins = add(view, "dl", "");
+            const {generation, native} = prior.catalog.root;
+            view.setAttribute("aria-label", `Retained publication ${generation}`);
+            field(pins, "Retained generation", generation);
+            field(pins, "Retained native cut", `${native.workspace} / ${native.incarnation} / ${native.read_cut}`);
+            field(pins, "Retained capture time", new Date(prior.catalog.root.freshness.captured_at * 1000).toISOString());
+            showAncestry(view, prior.catalog, prior.detail, depth + 1);
+            status(`Retained lineage from ${generation}`);
+        }));
+    };
     const rangeFor = (kind, id) => root.indexes[kind].findIndex(r => r.first <= id && id <= r.last);
     function discoveryQuery(kind, mode, query = "") {
         const ranges = root.indexes[kind];
@@ -584,7 +610,7 @@ async function start() {
             else {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);
-                if (v.ordinary_ancestry) showOrdinaryAncestry(detail, v.ordinary_ancestry);
+                if (v.ordinary_ancestry) showAncestry(detail, catalog, v);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 if (v.ordered_pass) showOrderedPass(detail, v.ordered_pass);
                 if (v.independent_delivery) showIndependentDelivery(detail, v.independent_delivery);

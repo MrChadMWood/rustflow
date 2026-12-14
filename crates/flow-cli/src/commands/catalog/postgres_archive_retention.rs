@@ -37,7 +37,7 @@ struct Root {
     link: Link,
 }
 
-fn root_path(generation: &str) -> Option<String> {
+pub(super) fn root_path(generation: &str) -> Option<String> {
     let nonce = generation.strip_prefix("native-")?;
     (nonce.len() == 32
         && nonce
@@ -46,7 +46,7 @@ fn root_path(generation: &str) -> Option<String> {
     .then(|| format!("generations/{generation}/root.json"))
 }
 
-fn open(path: &Path) -> Result<(File, Metadata), Error> {
+pub(super) fn open(path: &Path) -> Result<(File, Metadata), Error> {
     let uid = rustix::process::geteuid().as_raw();
     trusted_parents(path, uid).map_err(|_| UNAVAILABLE)?;
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;

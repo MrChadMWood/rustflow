@@ -20,12 +20,16 @@ use std::{
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
 const INACTIVE_LINKED: &str = "--inactive-linked-incarnation";
 const INACTIVE_PLACED_NAMED: &str = "--inactive-placed-named-incarnation";
+const RETAINED_UPSTREAM: &str = "--retained-upstream";
 #[cfg(target_os = "linux")]
 const INACTIVE_ATTESTED_CAPTURE: &str = "--inactive-attested-capture";
 
 fn has_ordinary_ancestry(args: &[OsString]) -> bool {
     args.iter().any(|arg| {
-        arg == "--ordinary-ancestry" || arg == INACTIVE_LINKED || arg == INACTIVE_PLACED_NAMED
+        arg == "--ordinary-ancestry"
+            || arg == INACTIVE_LINKED
+            || arg == INACTIVE_PLACED_NAMED
+            || arg == RETAINED_UPSTREAM
     })
 }
 
@@ -64,6 +68,8 @@ mod postgres_fixture;
     feature = "sqlite-reconciled-sensor-static-fixture"
 ))]
 mod reconciled_sensor;
+#[cfg(target_os = "linux")]
+mod retained_ancestry;
 
 #[derive(Clone, Copy)]
 enum NativeBackend {
@@ -284,16 +290,28 @@ fn export_sqlite(
         }
         let [run, revision, task, attempt] = [run, revision, task, attempt]
             .map(|word| word.to_str().ok_or(Error("INVALID_ARGUMENTS")));
-        let scope = match inactive {
-            [] => CatalogAncestryScope::Active,
-            [flag, incarnation] if flag == INACTIVE_LINKED => CatalogAncestryScope::InactiveLinked(
-                incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+        let (scope, retained) = match inactive {
+            [] => (CatalogAncestryScope::Active, None),
+            #[cfg(target_os = "linux")]
+            [flag, input, pin] if flag == RETAINED_UPSTREAM => (
+                CatalogAncestryScope::Active,
+                Some((
+                    input.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+                    Path::new(pin),
+                )),
             ),
-            [flag, incarnation] if flag == INACTIVE_PLACED_NAMED => {
+            [flag, incarnation] if flag == INACTIVE_LINKED => (
+                CatalogAncestryScope::InactiveLinked(
+                    incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+                ),
+                None,
+            ),
+            [flag, incarnation] if flag == INACTIVE_PLACED_NAMED => (
                 CatalogAncestryScope::InactivePlacedNamed(
                     incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
-                )
-            }
+                ),
+                None,
+            ),
             _ => return Err(Error("INVALID_ARGUMENTS")),
         };
         let root = InvocationId {
@@ -307,6 +325,21 @@ fn export_sqlite(
             .read_catalog_export_with_ordinary_ancestry(&root, attempt?, scope)
             .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
         drop(store);
+        let retained_upstream = retained
+            .map(|(input, pin)| {
+                #[cfg(target_os = "linux")]
+                {
+                    let current = serde_json::to_value(&ancestry)
+                        .map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+                    retained_ancestry::link(destination, pin, input, &current)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let (_input, _pin): (&str, &Path) = (input, pin);
+                    Err(Error("INVALID_ARGUMENTS"))
+                }
+            })
+            .transpose()?;
         return export_selected_with_invocations(
             NativeBackend::Sqlite,
             destination,
@@ -316,6 +349,7 @@ fn export_sqlite(
             None,
             Details {
                 ordinary_ancestry: Some(ancestry),
+                retained_upstream,
                 ..Details::default()
             },
         );
@@ -518,6 +552,7 @@ pub(crate) struct Details {
     capture_lineage: Option<Value>,
     supplied_inputs: Option<CatalogSuppliedInputs>,
     ordinary_ancestry: Option<OrdinaryAncestry>,
+    retained_upstream: Option<Value>,
     attested_capture: Option<Value>,
     inactive_attested_capture: bool,
 }
@@ -738,8 +773,12 @@ fn project_with_invocations(
     }
     let exact_ancestry = details.ordinary_ancestry.is_some();
     if let Some(ancestry) = details.ordinary_ancestry {
-        run_detail["ordinary_ancestry"] =
+        let mut ancestry =
             serde_json::to_value(ancestry).map_err(|_| Error("INVALID_CATALOG_PAGE"))?;
+        if let Some(link) = details.retained_upstream {
+            ancestry["retained_upstream"] = link;
+        }
+        run_detail["ordinary_ancestry"] = ancestry;
     }
     let exact_capture_window = run_detail.get("capture_window").is_some();
     // Hash the exact detail we will seal, including selected misses, holds,
