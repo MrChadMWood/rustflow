@@ -210,7 +210,7 @@ pub(super) fn pin(
     )
 }
 
-fn write(tx: &Connection, plan: &impl Serialize) -> Result<()> {
+pub(super) fn write(tx: &Connection, plan: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec(plan).map_err(|_| CommandError::Format)?;
     require(bytes.len() <= MAX_BYTES)?;
     require(
@@ -224,7 +224,7 @@ fn write(tx: &Connection, plan: &impl Serialize) -> Result<()> {
 
 /// Read and validate the whole retained map from the same SQLite cut as its
 /// invocations. A missing plan is allowed for other submission routes only.
-fn read_bytes(tx: &Connection) -> Result<Option<Vec<u8>>> {
+pub(super) fn read_bytes(tx: &Connection) -> Result<Option<Vec<u8>>> {
     let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != ORDINARY_FORMAT_VERSION {
         return Ok(None);

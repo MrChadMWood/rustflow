@@ -1,8 +1,42 @@
-# SQLite mapped-window publication (proposed next slice)
+# SQLite mapped-window publication
 
-This is a design for the first R32-D publication slice, not an installed API.
-The existing mapped-window commands run and inspect scalar DATA edges only.
-`flow materialize` is not a substitute for a civil output coordinate.
+The native store can retain one mapped sink declaration. There is no installed
+publication API yet: the existing mapped-window commands run and inspect scalar
+DATA edges only. `flow materialize` is not a substitute for a civil output
+coordinate.
+
+## Implemented native preparation
+
+`SqliteTaskStore::submit_mapped_window_sink` accepts a trusted planner
+declaration in a fresh ordinary Linux SQLite deployment. It builds a closed
+graph consisting of one sink and its exact named scalar roots (one root per
+input, no other tasks or control edges). The transaction inserts the roots,
+sink, sink predecessor list, and sliced required-output and write declaration,
+then seals the versioned request in the ordinary input-plan field. A failure
+sealing or revalidating the graph rolls back all writes. This does not reserve
+a live generation. Subsequent generic graph submissions or placement changes
+cannot extend the sealed graph.
+
+The retained request includes the graph revision, both input mapping pins,
+named DATA bindings, asset, selected day, anchor and TZif proof inputs. Its
+canonical digest is the native plan revision. The store checks the day in the
+anchor month, resolves both midnights with the exact TZif, and derives the
+coordinate from a singleton output space with `calendar_digest` and
+`day_start_local` axes. The stable write-slice key is `civil-day:<local start>`
+under the canonical asset key, independent of request revision and the
+calendar horizon. `read_mapped_window_sink_pin` rechecks the sealed request,
+invocation rows, contract and write declaration in one read-only cut for the
+exact incarnation and revision. This returns a **requested slot**, not an
+accepted materialization. It never reads the CAS.
+
+The existing sliced-output gate still denies the sink a fence even after all
+scalar inputs succeed. Generic ordinary plan reading does not consume this
+envelope, and inactive restore and activation refuse it. The next consumer
+must bind the owner profile's actual mapped edges and calendar proof to this
+native declaration, explicitly verify the sealed sink at claim and acceptance,
+then run the bounded bytes sink and project its accepted receipt. Giving an
+unmodified scalar worker this plan, or reporting its requested slot as
+accepted, is not an integration.
 
 ## Current limiter
 
@@ -36,7 +70,7 @@ The existing mapped-window commands run and inspect scalar DATA edges only.
    selected sparse input slots and the independent unpartitioned side edge.
    A day outside the anchor month, a non-midnight, or an unproven or ambiguous
    day boundary is refused before creating the run.
-2. **Resolve identity, then pin.** Construct `AssetCoordinate` with the
+2. **Resolve identity, then pin.** Native preparation constructs `AssetCoordinate` with the
    canonical asset-key ID, preview deployment scope and a `PartitionCoordinate`
    with exact output space revision and tagged `day_start_local` integer.
    This is an output space, not the input-window source or the mapping's
@@ -48,14 +82,10 @@ The existing mapped-window commands run and inspect scalar DATA edges only.
    must conflict. In this slice, accept only one approved calendar definition
    and daily grain per output asset; do not accept repartitioning or overlapping
    calendars for that asset. Derive the binding from the asset coordinate,
-   mapped plan revision and consumer slot. Hash the canonical requested
-   coordinate and its calendar proof into the window pin; derive the output
-   binding after the effective plan revision to avoid a digest cycle.
-3. **Add one native admission and validation branch, not a bypass.** In one
-   fresh SQLite transaction, install the ordinary inputs, exact consumer DATA
-   predecessors, retained canonical publication pin and the consumer's
-   `MaterializedOutputContract::new_scoped`/`WriteSet`. Keep producers ordinary,
-   with no output scopes. Claim the sink only after all exact predecessors
+   native plan revision and consumer slot. Bind the requested coordinate and
+   calendar proof via the canonical native request, without a digest cycle.
+3. **Consume only the new native admission, not a bypass.** Claim the sink
+   only after all exact predecessors
    have accepted successfully; verify that one sink's retained publication pin
    and write declaration before acquiring the generation. Use the same
    mapped-pin validation at resume, claim, acceptance, and retained-history
