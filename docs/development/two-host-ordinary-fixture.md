@@ -6,6 +6,28 @@ DB-host owner verified at `9c305aee`. The checked `06922758` ordinary named
 Definition change and the single-host native reserve fixture are not evidence
 of independent-host recovery. The two-host journey has not run.
 
+## Boundary decision: trusted ordinary workers
+
+Use one operator-managed active deployment with compatible, protocol-following
+Linux workers, authenticated PostgreSQL, and an HTTPS versioned bucket. Install
+the stock SDK wheel in each task environment and the opt-in `flow-shared-worker`
+in each launcher environment. Run `flow-publication-owner` on the PostgreSQL
+operator side. The launcher owns preselected native claims, renewal and bounded
+process/FD/staging capacity; the provider owns scoped credentials and exact-version
+GET/PUT. Task code receives neither set of credentials. Native fences determine
+acceptance and the accepted reference pins the original immutable version.
+
+Keep the mediated publication channel for this implementation: it durably binds
+the exact fenced prepared envelope before the worker can send acceptance, and
+keeps issuer rights off worker hosts. On uncertainty, an independently provisioned
+metadata-only `flow-shared-worker --receipt PRIVATE_CONFIG` reopens the original
+operation and replays the receipt; a miss grants no retry or teardown authority.
+The operator retains unresolved references and charges, retires old credentials
+and channels, accounts for processes and sessions, and keeps restores inactive.
+This boundary assumes trusted native participants; it provides no hostile native
+worker isolation. Per-fixture start counts, patch versions, role UIDs, payload
+sizes and the loopback service layout are witness constraints, not product policy.
+
 Run from the fixture checkout:
 
 ```sh
