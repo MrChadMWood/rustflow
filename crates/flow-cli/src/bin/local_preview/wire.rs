@@ -292,7 +292,7 @@ pub struct Plan {
     // The ordinary graph digest keeps its existing encoding. A validated
     // monthly envelope commits to that digest and its window pin separately.
     #[serde(default, skip_serializing, deserialize_with = "present_monthly_window")]
-    pub monthly_window: Option<super::mapped::ordinary_window::BoundWindow>,
+    pub monthly_window: Option<BoundWindow>,
     #[serde(
         default,
         deserialize_with = "present_string",
@@ -325,9 +325,46 @@ pub struct Plan {
     pub empty_asset: Option<String>,
 }
 
+/// The monthly selection is parsed by the shared wire; only the SQLite
+/// execution route can admit it and validate its mapping.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BoundWindow {
+    pub(super) profile: MonthlyWindowProfile,
+    pub(super) window_pin: String,
+    pub(super) plan_revision: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyWindowProfile {
+    pub(super) version: u8,
+    pub(super) consumer: String,
+    pub(super) tzif_hex: String,
+    pub(super) horizon_start_utc: i64,
+    pub(super) horizon_end_utc: i64,
+    pub(super) anchor_local_seconds: i64,
+    pub(super) preceding_months: i64,
+    pub(super) members: Vec<MonthlyWindowMember>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyWindowMember {
+    pub(super) utc_seconds: i64,
+    pub(super) producer: String,
+    pub(super) input: String,
+}
+
+pub(super) fn monthly_window_revision(graph_revision: &str, window_pin: &str) -> String {
+    blob_digest(
+        format!("rustflow/ordinary-monthly-plan/v1\0{graph_revision}\0{window_pin}").as_bytes(),
+    )
+}
+
 fn present_monthly_window<'de, D: Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<super::mapped::ordinary_window::BoundWindow>, D::Error> {
+) -> std::result::Result<Option<BoundWindow>, D::Error> {
     Object::deserialize(d).map(|Object(window)| Some(window))
 }
 
@@ -734,7 +771,7 @@ impl Plan {
     pub fn digest(&self) -> Result<String> {
         let graph_revision = self.graph_revision()?;
         Ok(match &self.monthly_window {
-            Some(window) => window.revision(&graph_revision),
+            Some(window) => monthly_window_revision(&graph_revision, &window.window_pin),
             None => graph_revision,
         })
     }

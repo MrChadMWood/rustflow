@@ -2,7 +2,9 @@
 use super::Plan;
 use crate::{
     private_operator_config::{read_private_config, validate_private_database},
-    runner::wire::identifier,
+    runner::wire::{
+        BoundWindow, MonthlyWindowProfile as Profile, identifier, monthly_window_revision,
+    },
 };
 use flow_core::partition::{inverse_with_meter, window};
 use flow_model::{
@@ -17,7 +19,6 @@ use flow_model::{
     },
 };
 use flow_store::native_task::{CommandError, SqliteTaskStore, local_preview::MAX_TASKS};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,48 +37,7 @@ const LIMITS: Limits = Limits {
 };
 const MAX_MEMBERS: usize = MAX_TASKS as usize - 1;
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Profile {
-    version: u8,
-    consumer: String,
-    tzif_hex: String,
-    horizon_start_utc: i64,
-    horizon_end_utc: i64,
-    anchor_local_seconds: i64,
-    preceding_months: i64,
-    members: Vec<Member>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Member {
-    utc_seconds: i64,
-    producer: String,
-    input: String,
-}
-
-/// This envelope travels only on the ordinary SQLite execution wire. The
-/// runner validates it before deriving the durable invocation revision.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::runner) struct BoundWindow {
-    profile: Profile,
-    window_pin: String,
-    plan_revision: String,
-}
-
-fn revision(graph_revision: &str, window_pin: &str) -> String {
-    blob_digest(
-        format!("rustflow/ordinary-monthly-plan/v1\0{graph_revision}\0{window_pin}").as_bytes(),
-    )
-}
-
 impl BoundWindow {
-    pub(in crate::runner) fn revision(&self, graph_revision: &str) -> String {
-        revision(graph_revision, &self.window_pin)
-    }
-
     pub(in crate::runner) fn validate(&self, plan: &Plan) -> Result<(), Error> {
         let (pin, expected, _) = self.profile.prepare()?;
         self.profile.verify_inputs(plan, &expected)?;
@@ -99,7 +59,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             let plan = Plan::read(std::io::stdin().lock()).map_err(|_| INVALID)?;
             profile.verify_inputs(&plan, &expected)?;
             let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
-            let plan_revision = revision(&graph_revision, &pin);
+            let plan_revision = monthly_window_revision(&graph_revision, &pin);
             match (verb, operands) {
                 ("bind-window", []) => {}
                 ("run-window", [expected_pin, expected_revision])
@@ -125,7 +85,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
                 .to_str()
                 .filter(|v| valid_digest(v))
                 .ok_or(INVALID)?;
-            let plan_revision = revision(graph_revision, &pin);
+            let plan_revision = monthly_window_revision(graph_revision, &pin);
             let incarnation = incarnation.to_str().ok_or(INVALID)?;
             let db = Path::new(db);
             validate_private_database(db, uid)?;

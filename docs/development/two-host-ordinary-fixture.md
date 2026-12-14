@@ -422,6 +422,10 @@ envelope decoder, without the execution runner, publication inventory or
 remote TLS startup. Deploy only the approved executable under the scoped
 DB-host peer principal.
 
+The maintained qualifier checks this feature with default features disabled.
+The shared plan parser can decode the monthly-window envelope, but only the
+ordinary SQLite runner admits and validates it; the registrar refuses it.
+
 On the DB host, have the service owner confirm the successor, then use
 `tools.db_host_owner.stage_native_retained_registration` with the existing
 admission root, independently pinned registration target/role OID, actual

@@ -120,6 +120,13 @@ NATIVE = (
                     "cargo clippy --workspace --all-targets --offline --locked -- -D warnings"
                 ),
             ),
+            Check(
+                "retained-registrar-feature",
+                words(
+                    "cargo check --offline --locked -p flow-cli --no-default-features "
+                    "--features operator-db-host-registration --bin flow-db-host-registration"
+                ),
+            ),
             cargo_test(
                 "preview-materialization",
                 "-p flow-store --lib native_task::preview_materialization::tests -- --test-threads=2",
