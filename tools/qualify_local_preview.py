@@ -1140,6 +1140,19 @@ class Gate:
                     self.command(("bash", INSTALLED / "postgres_history.sh"), log, extra=env)
                     self.command(("bash", catalog / "postgres_operator_fixture.sh"), log, extra=env)
                     if minor == "3.14":
+                        asset_catalogs = []
+                        for label in ("asset-edge-first", "asset-edge-second"):
+                            detached_path = lane / label
+                            self.command(
+                                (*ordered, "--cross-run-sensor-static", flow, detached_path),
+                                log,
+                            )
+                            asset_catalogs.append(detached_path / "catalog")
+                        self.command(
+                            (browser, "-B", catalog / "native_consumption_browser_test.py",
+                             "--published-asset-edges", *asset_catalogs),
+                            log,
+                        )
                         self.command(
                             (browser, "-B", catalog / "postgres_pack_pages_browser_test.py", wheel),
                             log,
