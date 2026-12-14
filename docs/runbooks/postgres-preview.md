@@ -800,6 +800,7 @@ python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel" --lifetime
 python3 -B tests/installed/ordinary_placement.py "$wheel" --postgres --prepared
 python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance-ack
+python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --configured-acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
 ```
@@ -826,6 +827,10 @@ the credential check covers data handling, not password authentication.
 The renewal case waits beyond the first lease, withholds committed renewal
 and acceptance replies through the actual Unix-socket transport, and verifies
 that connection exhaustion prevents dispatch before any task body runs.
+The configured named acknowledgment witness runs a producer past its initial
+lease, withholds the final acknowledgment, and checks replacement consumption
+of the exact named bundle. It also checks that an unconfirmed final write
+leaves the original prepared attempt held after expiry.
 
 ## Limits
 

@@ -4,8 +4,11 @@ import argparse
 from functools import partial
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
+import subprocess
 import tempfile
 from time import monotonic
 
@@ -13,10 +16,12 @@ from ordinary_named_outputs import DAG, MANIFEST, SOURCE
 from ordinary_named_fanout import SDK_PLACEMENT, check_placed_named_cancel, fanout_sources, repair_placed_slot
 from ordinary_linked_json import corrupt as corrupt_blob, stage_source
 from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retained_rows
+from ordinary_postgres_placed_json_renewal import wait_past
 from ordinary_recovery import copy_postgres
+from ordinary_resume import wait_for
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
-from postgres_preview import DSN, Journey, _hold_worker_commit_ready
+from postgres_preview import DSN, Journey, _hold_worker_commit_ready, require
 
 
 SDK = """\
@@ -958,12 +963,142 @@ def check_acknowledgment(case, *, prepared_only):
     assert pg.sql(case.pg, evidence) == pin
 
 
+def check_configured_acknowledgment(case, *, commits):
+    pg = case.journey
+    config = case.cwd / "placement.json"
+    config.write_text(json.dumps({"profiles": {"original": {}}}), encoding="utf-8")
+    release = case.cwd / "release"
+    offline = case.cwd / "cas-offline"
+    case.source.write_text(DAG.replace(
+        '    record("producer")\n',
+        '''    record("producer")
+    from time import monotonic, sleep
+    Path("producer-ready").write_bytes(b"once\\n")
+    until = monotonic() + 50
+    while not Path("release").exists():
+        assert monotonic() < until
+        sleep(0.02)
+''',
+    ), encoding="utf-8")
+    execution = [*case.execution, "--placement", config]
+
+    def attempt():
+        return json.loads(pg.sql(case.pg, """
+            SELECT json_build_array(id, worker, epoch, placement_revision, deadline_ms,
+                                    state, convert_from(preview_completion, 'UTF8'))
+            FROM flow_native_v1.attempt WHERE task = 'producer'
+        """))
+
+    def cut():
+        if commits:
+            # A readback of the retained named envelope needs no artifact I/O.
+            case.cas.rename(offline)
+        else:
+            # Prove that final acceptance started but cannot commit late.
+            # The sequence increment survives rollback as fixture-only evidence.
+            pg.sql(case.pg, """
+                CREATE SEQUENCE public.final_acceptance_started;
+                CREATE FUNCTION public.reject_final() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('public.final_acceptance_started');
+                    PERFORM pg_sleep(3);
+                    RAISE EXCEPTION 'fixture rollback';
+                END $$;
+                CREATE TRIGGER reject_final BEFORE INSERT ON flow_native_v1.acceptance
+                FOR EACH ROW EXECUTE FUNCTION public.reject_final();
+            """)
+
+    with _hold_worker_commit_ready(
+        pg, "acceptance", route="named", commit_number=4 if commits else 3,
+        before_reply=cut, withhold=commits, idle_timeout=65,
+    ) as (directory, ready, retired):
+        proxy = pg.flow_env(case.pg, address=f"host='{directory}'")
+        with subprocess.Popen(
+            [pg.flow, "run", *execution], cwd=case.cwd, env=proxy,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,
+        ) as original:
+            try:
+                wait_for(case.cwd / "producer-ready", original)
+                first = attempt()
+                assert first[2:4] == [1, 1] and first[5:] == ["active", None]
+                if commits:
+                    wait_past(first[4])
+                    renewed = attempt()
+                    assert original.poll() is None and renewed[:4] == first[:4]
+                    assert renewed[4] > first[4] and renewed[5:] == first[5:]
+                started = monotonic()
+                release.touch()
+                stdout, stderr = original.communicate(timeout=10)
+                require(not any(token in stdout or token in stderr for token in pg.sentinels),
+                        "configured named acceptance leaked a sentinel")
+                require(original.returncode == (1 if commits else 2),
+                        f"configured named acceptance exited {original.returncode}\n{stdout}\n{stderr}")
+            finally:
+                if original.poll() is None:
+                    os.killpg(original.pid, signal.SIGKILL)
+                    original.communicate(timeout=5)
+        assert ready.is_set() and retired.wait(1) and monotonic() - started < 8
+
+    retained = attempt()
+    assert retained[:4] == first[:4] and retained[6]
+    record = json.loads(retained[6])
+    completion = record["completion"]
+    assert record["format"] == "local-preview-completion-v1"
+    assert completion["commit"] == f"local:{first[0]}"
+    assert completion["fence"]["worker_incarnation"] == first[1]
+    assert set(json.loads(record["canonical_bundle"])["returned"]["slots"]) == {"left", "right"}
+
+    config.write_text(json.dumps({
+        "expected_revision": 1, "profiles": {"replacement": {}},
+    }), encoding="utf-8")
+    before = case.receipts()
+    if commits:
+        observed = json.loads(stdout)
+        assert observed["placement_revision"] == 1 and offline.is_dir()
+        assert observed["tasks"]["producer"]["status"] == "succeeded"
+        assert observed["tasks"]["consumer"] == {"status": "pending"}
+        [original_receipt] = before
+        fields = original_receipt.split("|")
+        assert fields[:4] == ["producer", completion["commit"], "1", "1"]
+        assert bytes.fromhex(fields[4]).decode() == record["canonical_bundle"]
+        assert fields[8:11] == [first[0], "1", first[1]] and fields[12] == completion["outcome"]
+        offline.rename(case.cas)
+        final = case.report("resume", *execution)
+        assert final["placement_revision"] == 2
+        assert final["tasks"]["producer"] == observed["tasks"]["producer"]
+        assert final["tasks"]["consumer"]["value"] == 42
+        picked = pg.sql(case.pg, """
+            SELECT concat_ws('|', a.epoch, a.placement_revision, w.logical_id)
+            FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
+            WHERE a.task = 'consumer'
+        """).strip()
+        assert picked == "1|2|replacement"
+        assert original_receipt in case.receipts() and attempt() == retained
+        check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    else:
+        assert not stdout and "completion not confirmed" in stderr and not before
+        assert pg.sql(case.pg, "SELECT last_value, is_called FROM public.final_acceptance_started").strip() == "1|t"
+        assert retained[5] == "active"
+        wait_past(retained[4])
+        final = case.report("resume", *execution, code=1)
+        assert final["placement_revision"] == 2
+        assert final["tasks"] == {"producer": {"status": "held"}, "consumer": {"status": "blocked"}}
+        assert attempt() == [*retained[:5], "held", retained[6]] and not case.receipts()
+        assert pg.sql(case.pg, "SELECT count(*) FROM flow_native_v1.attempt").strip() == "1"
+        check_effects(case.cwd, {"producer": 1})
+    assert case.report("inspect", "--postgres") == final
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, nargs="?")
     parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
     parser.add_argument("--image", default="postgres:16.4")
-    parser.add_argument("--acceptance-ack", action="store_true", help="only run prepared and final acknowledgment loss cases")
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument("--acceptance-ack", action="store_true", help="only run prepared and final acknowledgment loss cases")
+    focus.add_argument("--configured-acceptance-ack", action="store_true",
+                       help="only run configured named final acceptance and replacement cases")
     args = parser.parse_args()
     if (args.wheel is None) == (args.source_native is None):
         parser.error("provide a wheel or a source-built executable")
@@ -977,6 +1112,11 @@ def main():
         else:
             stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
+            if args.configured_acceptance_ack:
+                check_configured_acknowledgment(NamedCase(journey, "named_placed_committed"), commits=True)
+                check_configured_acknowledgment(NamedCase(journey, "named_placed_unconfirmed"), commits=False)
+                print("PASS configured named final ACK loss and original prepared hold")
+                return
             if args.acceptance_ack:
                 check_acknowledgment(NamedCase(journey, "named_prepared_ack"), prepared_only=True)
                 check_acknowledgment(NamedCase(journey, "named_final_ack"), prepared_only=False)
