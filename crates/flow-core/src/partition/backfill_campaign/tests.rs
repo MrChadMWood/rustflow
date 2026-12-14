@@ -22,7 +22,106 @@ fn spec() -> DailyCampaignSpec {
             max_stage_bytes_per_day: 1_000,
             max_unsettled_stage_bytes: 4_999,
         },
+        registered_selection: None,
     }
+}
+
+fn registered() -> DailyCampaignSpec {
+    let mut spec = spec();
+    spec.version = 2;
+    spec.ordering = ApplyOrdering::PreviousSelectedDayFromScopeOrigin;
+    spec.first_day = -3;
+    spec.last_day = 1_000_000_000;
+    spec.registered_selection = Some(RegisteredDaySelection {
+        workspace_id: format!("workspace:r128:{:032x}", 1),
+        space_revision: format!("partition_space:{}", blob_digest(b"registered days")),
+        membership_revision: format!("partition_membership:{}", blob_digest(b"active days")),
+        spans: vec![
+            DaySpan {
+                first_day: -3,
+                last_day: -2,
+            },
+            DaySpan {
+                first_day: 4,
+                last_day: 1_000_000_000,
+            },
+        ],
+    });
+    spec
+}
+
+#[test]
+fn registered_spans_use_selected_ordinals_and_bounded_pages() {
+    let campaign = DailyCampaign::prepare(registered()).unwrap();
+    assert_eq!(campaign.requested_days(), 999_999_999);
+    let mut short = registered();
+    short.last_day = 9;
+    short.registered_selection.as_mut().unwrap().spans[1].last_day = 9;
+    let short = DailyCampaign::prepare(short).unwrap();
+    assert_eq!(
+        campaign.canonical_bytes().len() - short.canonical_bytes().len(),
+        18
+    );
+    assert_eq!(campaign.member(1).unwrap().day, -2);
+    assert_eq!(campaign.member(2).unwrap().day, 4);
+    assert_eq!(campaign.member(999_999_998).unwrap().day, 1_000_000_000);
+    let first = campaign
+        .prepare_page(&TriggerCursor::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.requests.len(), 31);
+    assert_eq!(first.requests[1].key, "stage-day-v1:-2");
+    assert_eq!(first.requests[2].key, "stage-day-v1:4");
+    let reopened =
+        DailyCampaign::prepare(serde_json::from_slice(campaign.canonical_bytes()).unwrap())
+            .unwrap();
+    assert_eq!(reopened.pin(), campaign.pin());
+    let next = TriggerCursor {
+        revision: 1,
+        value: first.next_cursor,
+    };
+    let mut changed = registered();
+    changed
+        .registered_selection
+        .as_mut()
+        .unwrap()
+        .membership_revision = format!("partition_membership:{}", blob_digest(b"reactivated days"));
+    let changed = DailyCampaign::prepare(changed).unwrap();
+    assert_eq!(changed.member(2), reopened.member(2));
+    assert_eq!(changed.prepare_page(&next), Err(INVALID));
+}
+
+#[test]
+fn registered_spans_reject_adjacent_overlapping_and_crossed_contracts() {
+    for first_day in [-3, -2, -1] {
+        let mut spec = registered();
+        spec.registered_selection.as_mut().unwrap().spans[1].first_day = first_day;
+        assert_eq!(DailyCampaign::prepare(spec).unwrap_err(), INVALID);
+    }
+    let mut crossed = registered();
+    crossed.ordering = ApplyOrdering::PreviousDayFromScopeOrigin;
+    assert_eq!(DailyCampaign::prepare(crossed).unwrap_err(), INVALID);
+    let selection = registered().registered_selection.unwrap();
+    let coalesced = RegisteredDaySelection::from_days(
+        selection.workspace_id,
+        selection.space_revision,
+        selection.membership_revision,
+        vec![10, -2, 9, -3, 11],
+    )
+    .unwrap();
+    assert_eq!(
+        coalesced.spans,
+        [
+            DaySpan {
+                first_day: -3,
+                last_day: -2,
+            },
+            DaySpan {
+                first_day: 9,
+                last_day: 11,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -66,6 +165,42 @@ fn one_thousand_days_use_compact_membership_and_replay_bounded_pages() {
     assert_eq!(reopened.pin(), campaign.pin());
     assert_eq!(reopened.prepare_page(&original).unwrap(), Some(first));
     assert_eq!(reopened.prepare_page(&cursor).unwrap(), None);
+}
+
+#[test]
+fn empty_registered_selection_has_no_admissible_campaign() {
+    let mut spec = registered();
+    let selection = spec.registered_selection.as_mut().unwrap();
+    selection.spans.clear();
+    assert_eq!(
+        RegisteredDaySelection::from_days(
+            selection.workspace_id.clone(),
+            selection.space_revision.clone(),
+            selection.membership_revision.clone(),
+            vec![],
+        ),
+        Err(INVALID)
+    );
+    assert_eq!(DailyCampaign::prepare(spec).unwrap_err(), INVALID);
+}
+
+#[test]
+fn registered_declaration_byte_budget_is_an_admission_bound() {
+    let mut spec = registered();
+    spec.first_day = 1_000_000;
+    spec.last_day = 1_079_998;
+    spec.registered_selection.as_mut().unwrap().spans = (spec.first_day..=spec.last_day)
+        .step_by(2)
+        .map(|day| DaySpan {
+            first_day: day,
+            last_day: day,
+        })
+        .collect();
+    assert!(serde_json::to_vec(&spec).unwrap().len() > MAX_DECLARATION_BYTES);
+    assert_eq!(
+        DailyCampaign::prepare(spec).unwrap_err(),
+        Error("RESOURCE_LIMIT")
+    );
 }
 
 #[test]

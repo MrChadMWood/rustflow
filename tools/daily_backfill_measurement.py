@@ -68,7 +68,7 @@ def make_dataset(path, days, rows_per_day):
             final_rows.update(rows)
             yield rows
 
-    snapshot = write_source(path, FIRST_DAY, slices())
+    snapshot = write_source(path, range(FIRST_DAY, FIRST_DAY + days), slices())
     files = [path / f"{index}.json" for index in range(days)]
     return Dataset(
         path, snapshot, row_counts, changed_counts, final_rows,

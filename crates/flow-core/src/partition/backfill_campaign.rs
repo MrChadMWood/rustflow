@@ -1,9 +1,10 @@
-//! Compact membership and native request preparation for a fixed UTC daily campaign.
+//! Compact selection and native request preparation for UTC daily campaigns.
 //! A prepared page is neither accepted work nor permission to claim a task.
 
 use flow_model::{
     Error,
-    identity::{blob_digest, sha256_bytes},
+    asset::content_ref,
+    identity::{blob_digest, is_event_id, sha256_bytes},
     native_consumption::{ConsumptionConfirmation, ProtectedConsumptionIntent},
     native_task::{valid_digest, valid_key},
     native_trigger::{MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest},
@@ -22,6 +23,9 @@ pub const LOCAL_STAGE_DEFINITION: &[u8] = b"rustflow/utc-local-snapshot-fetch/v2
 pub const LOCAL_STAGE_OUTPUT: &[u8] = b"rustflow/utc-key-value-stage/v1";
 pub const LOCAL_APPLY_DEFINITION: &[u8] = b"rustflow/utc-key-value-local-apply/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_CAMPAIGN");
+/// Bound the retained declaration by the local registry document byte budget.
+/// A span can represent any number of days in the checked UTC domain.
+pub const MAX_DECLARATION_BYTES: usize = 1_048_576;
 
 /// Exact receipt framing shared by the local destination and passive history
 /// validation. Constructing this envelope is not evidence of a destination write.
@@ -51,7 +55,7 @@ pub fn reserves_stage_request(request: &TriggerRequest) -> bool {
 pub struct DailyCampaignSpec {
     pub version: u8,
     pub campaign: String,
-    /// Inclusive epoch days in the v1 fixed UTC domain, with identity mapping.
+    /// Inclusive endpoints, including every selected UTC day.
     pub first_day: i64,
     pub last_day: i64,
     pub producer: StageProducer,
@@ -60,6 +64,91 @@ pub struct DailyCampaignSpec {
     pub reprocessing: Reprocessing,
     pub ordering: ApplyOrdering,
     pub admission: AdmissionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_selection: Option<RegisteredDaySelection>,
+}
+
+/// Native registry identity and the canonical selection admitted from it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredDaySelection {
+    pub workspace_id: String,
+    pub space_revision: String,
+    pub membership_revision: String,
+    pub spans: Vec<DaySpan>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaySpan {
+    pub first_day: i64,
+    pub last_day: i64,
+}
+
+impl RegisteredDaySelection {
+    /// Registry coordinate order is canonical wire order, not numeric day order.
+    pub fn from_days(
+        workspace_id: String,
+        space_revision: String,
+        membership_revision: String,
+        mut days: Vec<i64>,
+    ) -> Result<Self, Error> {
+        if days.is_empty() {
+            return Err(INVALID);
+        }
+        days.sort_unstable();
+        let mut spans: Vec<DaySpan> = Vec::new();
+        for day in days {
+            match spans.last_mut() {
+                Some(span) if span.last_day >= day => return Err(INVALID),
+                Some(span) if span.last_day.checked_add(1) == Some(day) => span.last_day = day,
+                _ => spans.push(DaySpan {
+                    first_day: day,
+                    last_day: day,
+                }),
+            }
+        }
+        Ok(Self {
+            workspace_id,
+            space_revision,
+            membership_revision,
+            spans,
+        })
+    }
+
+    fn span_ends(&self, first_day: i64, last_day: i64) -> Result<Vec<i64>, Error> {
+        if !is_event_id("workspace", &self.workspace_id)
+            || self.spans.first().map(|span| span.first_day) != Some(first_day)
+            || self.spans.last().map(|span| span.last_day) != Some(last_day)
+        {
+            return Err(INVALID);
+        }
+        content_ref(&self.space_revision, "partition_space")?;
+        content_ref(&self.membership_revision, "partition_membership")?;
+        let mut ends = Vec::with_capacity(self.spans.len());
+        let mut prior = None::<i64>;
+        let mut count = 0_i64;
+        for span in &self.spans {
+            if span.first_day > span.last_day
+                || prior.is_some_and(|day| span.first_day.saturating_sub(1) <= day)
+            {
+                return Err(INVALID);
+            }
+            count = count
+                .checked_add(day_count(span.first_day, span.last_day)?)
+                .ok_or(INVALID)?;
+            ends.push(count);
+            prior = Some(span.last_day);
+        }
+        Ok(ends)
+    }
+}
+
+fn day_count(first: i64, last: i64) -> Result<i64, Error> {
+    last.checked_sub(first)
+        .and_then(|difference| difference.checked_add(1))
+        .filter(|count| *count > 0)
+        .ok_or(INVALID)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -87,6 +176,9 @@ pub enum ApplyOrdering {
     /// confirmed application or exact completed-empty coverage. An empty
     /// day cannot advance the prefix past an earlier unresolved apply.
     PreviousDayFromScopeOrigin,
+    /// Advance only after every earlier selected day has settled. A calendar
+    /// gap is outside the scope and has no settlement or empty evidence.
+    PreviousSelectedDayFromScopeOrigin,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -110,8 +202,7 @@ impl AdmissionPolicy {
     }
 }
 
-/// A selection of contiguous fixed UTC days. Its in-memory size is independent
-/// of the number of selected days.
+/// A compact selection of fixed UTC days, with an ordinal index over spans.
 #[derive(Debug)]
 pub struct DailyCampaign {
     spec: DailyCampaignSpec,
@@ -119,6 +210,7 @@ pub struct DailyCampaign {
     pin: [u8; 32],
     trigger: String,
     count: i64,
+    span_ends: Vec<i64>,
     stage_capacity: u32,
 }
 
@@ -131,15 +223,9 @@ pub struct Member {
 impl DailyCampaign {
     pub fn prepare(spec: DailyCampaignSpec) -> Result<Self, Error> {
         let day_seconds = LocalGrain::Day.fixed_seconds().ok_or(INVALID)?;
-        let count = spec
-            .last_day
-            .checked_sub(spec.first_day)
-            .and_then(|difference| difference.checked_add(1))
-            .filter(|count| *count > 0)
-            .ok_or(INVALID)?;
+        let extent = day_count(spec.first_day, spec.last_day)?;
         let stage_capacity = spec.admission.stage_capacity().ok_or(INVALID)?;
-        if spec.version != 1
-            || !valid_key(&spec.campaign)
+        if !valid_key(&spec.campaign)
             || !valid_key(&spec.producer.task)
             || ![
                 &spec.producer.definition,
@@ -161,15 +247,32 @@ impl DailyCampaign {
         {
             return Err(INVALID);
         }
+        let span_ends = match (spec.version, spec.ordering, &spec.registered_selection) {
+            (1, ApplyOrdering::PreviousDayFromScopeOrigin, None) => Vec::new(),
+            (2, ApplyOrdering::PreviousSelectedDayFromScopeOrigin, Some(selection)) => {
+                selection.span_ends(spec.first_day, spec.last_day)?
+            }
+            _ => return Err(INVALID),
+        };
+        let count = span_ends.last().copied().unwrap_or(extent);
         let bytes = serde_json::to_vec(&spec).map_err(|_| INVALID)?;
-        let mut material = b"rustflow/daily-backfill-campaign/v1\0".to_vec();
+        if bytes.len() > MAX_DECLARATION_BYTES {
+            return Err(Error("RESOURCE_LIMIT"));
+        }
+        let domain = if spec.version == 1 {
+            b"rustflow/daily-backfill-campaign/v1\0"
+        } else {
+            b"rustflow/daily-backfill-campaign/v2\0"
+        };
+        let mut material = domain.to_vec();
         material.extend_from_slice(&bytes);
         Ok(Self {
-            trigger: format!("{TRIGGER_PREFIX}{}", blob_digest(spec.campaign.as_bytes())),
+            trigger: Self::trigger_for(&spec.campaign)?,
             pin: sha256_bytes(&material),
             spec,
             bytes,
             count,
+            span_ends,
             stage_capacity,
         })
     }
@@ -190,6 +293,13 @@ impl DailyCampaign {
         &self.trigger
     }
 
+    pub fn trigger_for(name: &str) -> Result<String, Error> {
+        if !valid_key(name) {
+            return Err(INVALID);
+        }
+        Ok(format!("{TRIGGER_PREFIX}{}", blob_digest(name.as_bytes())))
+    }
+
     pub fn requested_days(&self) -> i64 {
         self.count
     }
@@ -199,10 +309,21 @@ impl DailyCampaign {
     }
 
     pub fn member(&self, index: i64) -> Option<Member> {
-        (0..self.count).contains(&index).then(|| Member {
-            index,
-            day: self.spec.first_day + index,
-        })
+        if !(0..self.count).contains(&index) {
+            return None;
+        }
+        let day = if let Some(selection) = &self.spec.registered_selection {
+            let span_index = self.span_ends.partition_point(|end| *end <= index);
+            let start = if span_index == 0 {
+                0
+            } else {
+                self.span_ends[span_index - 1]
+            };
+            selection.spans[span_index].first_day + (index - start)
+        } else {
+            self.spec.first_day + index
+        };
+        Some(Member { index, day })
     }
 
     /// Rebuild the requested member's exact stage intent without walking prior

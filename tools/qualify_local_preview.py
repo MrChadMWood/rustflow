@@ -43,7 +43,7 @@ OBSERVATION_MODULES = (
 DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 PAIRED_RESUME_ARGS = (
-    "--sqlite-format", "89", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+    "--sqlite-format", "90", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
 )
 
 
@@ -335,6 +335,7 @@ JOURNEYS = (
             journey("ordinary_monthly_window"),
             journey("ordinary_dynamic_membership"),
             journey("daily_backfill_campaign", "--restore"),
+            journey("daily_backfill_registered_membership"),
             journey("ordinary_capture_declaration"),
             journey("ordinary_capture_link"),
             journey("control_all_done", name="ordinary_tolerant_join"),

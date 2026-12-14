@@ -2,8 +2,8 @@
 
 use flow_core::partition::backfill_campaign::{
     AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
-    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
-    local_apply_confirmation,
+    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, MAX_DECLARATION_BYTES, RegisteredDaySelection,
+    Reprocessing, StageProducer, local_apply_confirmation,
 };
 use flow_model::{
     identity::blob_digest,
@@ -17,7 +17,7 @@ use flow_model::{
 use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{
-        SqliteTaskStore,
+        CommandError, SqliteTaskStore,
         backfill_campaign::{CampaignApplyTarget, StagedDay},
     },
 };
@@ -63,6 +63,7 @@ fn campaign(target: &CampaignApplyTarget) -> DailyCampaign {
         apply_scope: target.pin().unwrap(),
         reprocessing: Reprocessing::AllSelected,
         ordering: ApplyOrdering::PreviousDayFromScopeOrigin,
+        registered_selection: None,
         admission: AdmissionPolicy {
             request_page_days: 2,
             max_active_fetches: 2,
@@ -75,8 +76,103 @@ fn campaign(target: &CampaignApplyTarget) -> DailyCampaign {
 }
 
 #[test]
+fn durable_registered_declaration_exceeds_old_limit_and_refuses_oversized_retained_bytes() {
+    let scratch = Scratch::new("sparse-declaration");
+    let db = scratch.0.join("campaign.sqlite");
+    let workspace = "workspace:r128:f408e4db11eeed42cbbef7db64882fba";
+    let mut store = SqliteTaskStore::initialize(&db, workspace).unwrap();
+    let target = CampaignApplyTarget {
+        scope: ConsumptionScope::new(workspace, "merge", "orders", "origin", NonZeroU64::MIN)
+            .unwrap(),
+        definition: blob_digest(LOCAL_APPLY_DEFINITION),
+        destination_identity: blob_digest(b"local destination"),
+    };
+    let mut spec = campaign(&target).spec().clone();
+    spec.version = 2;
+    spec.ordering = ApplyOrdering::PreviousSelectedDayFromScopeOrigin;
+    let days: Vec<_> = (20_000..=20_998).step_by(2).collect();
+    spec.last_day = *days.last().unwrap();
+    spec.registered_selection = Some(
+        RegisteredDaySelection::from_days(
+            workspace.into(),
+            format!(
+                "partition_space:{}",
+                blob_digest(b"fragmented sparse space")
+            ),
+            format!(
+                "partition_membership:{}",
+                blob_digest(b"registered membership")
+            ),
+            days,
+        )
+        .unwrap(),
+    );
+    let campaign = DailyCampaign::prepare(spec).unwrap();
+    assert!(campaign.canonical_bytes().len() > 2_048);
+    store.register_daily_campaign(&campaign, &target).unwrap();
+    let key = campaign.trigger();
+    store
+        .queue_daily_campaign_page(key, &store.trigger_cursor(key).unwrap())
+        .unwrap();
+    drop(store);
+
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let (retained, position, members, next) =
+        reader.inspect_daily_campaign_members(key, 0).unwrap();
+    assert_eq!(retained.canonical_bytes(), campaign.canonical_bytes());
+    assert_eq!(position.requested, 500);
+    assert_eq!(position.queued_through, 2);
+    assert_eq!(members[0].day, 20_000);
+    assert_eq!(members[1].day, 20_002);
+    assert_eq!(next, Some(2));
+    drop(reader);
+
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    let too_large = MAX_DECLARATION_BYTES as i64 + 1;
+    let replace = "UPDATE daily_campaign SET declaration = zeroblob(?1)";
+    assert!(raw.execute(replace, [too_large]).is_err());
+    raw.pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
+    raw.execute(replace, [too_large]).unwrap();
+    drop(raw);
+    let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    assert!(matches!(
+        reader.inspect_daily_campaign(key),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
+fn campaign_store_refuses_previous_ordinary_sqlite_format() {
+    let scratch = Scratch::new("old-format");
+    let db = scratch.0.join("campaign.sqlite");
+    let store = SqliteTaskStore::initialize(&db, "workspace").unwrap();
+    drop(store);
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.pragma_update(None, "user_version", 89).unwrap();
+    drop(raw);
+    assert!(matches!(
+        SqliteTaskStore::open_read_only(&db),
+        Err(CommandError::Format)
+    ));
+    assert!(matches!(
+        SqliteTaskStore::open(&db),
+        Err(CommandError::Format)
+    ));
+}
+
+#[test]
 fn passive_campaign_copy_validates_exact_pages_ordered_receipts_and_artifacts() {
-    let scratch = Scratch::new("passive-copy");
+    check_passive_campaign_copy("passive-copy", [20_000, 20_001, 20_002], false);
+}
+
+#[test]
+fn passive_registered_campaign_copy_preserves_selected_days_and_receipts() {
+    check_passive_campaign_copy("registered-copy", [20_000, 20_002, 20_005], true);
+}
+
+fn check_passive_campaign_copy(name: &str, days: [i64; 3], registered: bool) {
+    let scratch = Scratch::new(name);
     let db = scratch.0.join("campaign.sqlite");
     let copy = scratch.0.join("copy.sqlite");
     let mut store =
@@ -99,7 +195,26 @@ fn passive_campaign_copy_validates_exact_pages_ordered_receipts_and_artifacts() 
         destination_identity: blob_digest(b"local destination"),
     };
     let mut spec = campaign(&target).spec().clone();
-    spec.last_day = spec.first_day + 2;
+    spec.last_day = days[2];
+    if registered {
+        spec.version = 2;
+        spec.ordering = ApplyOrdering::PreviousSelectedDayFromScopeOrigin;
+        spec.registered_selection = Some(
+            RegisteredDaySelection::from_days(
+                original.namespace.clone(),
+                format!(
+                    "partition_space:{}",
+                    blob_digest(b"registered sparse space")
+                ),
+                format!(
+                    "partition_membership:{}",
+                    blob_digest(b"registered membership")
+                ),
+                days.into(),
+            )
+            .unwrap(),
+        );
+    }
     let campaign = DailyCampaign::prepare(spec).unwrap();
     let key = campaign.trigger();
     store.register_daily_campaign(&campaign, &target).unwrap();
@@ -254,9 +369,15 @@ fn passive_campaign_copy_validates_exact_pages_ordered_receipts_and_artifacts() 
             .unwrap(),
         restored
     );
-    let (_, position, members, next) = reader.inspect_daily_campaign_members(key, 1).unwrap();
+    let (retained, position, members, next) =
+        reader.inspect_daily_campaign_members(key, 1).unwrap();
+    assert_eq!(retained.canonical_bytes(), campaign.canonical_bytes());
     assert_eq!(position.settled_through, 3);
     assert_eq!(next, None);
+    assert_eq!(
+        members.iter().map(|member| member.day).collect::<Vec<_>>(),
+        days[1..]
+    );
     let empty = members[0].settled_evidence.as_ref().unwrap();
     assert_eq!(empty.stage, StagedDay::CompletedEmpty);
     assert!(empty.destination_receipt.is_none() && empty.confirmation.is_none());

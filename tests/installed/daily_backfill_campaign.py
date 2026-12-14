@@ -26,10 +26,10 @@ def private(path, data):
         stream.write(data)
 
 
-def write_source(path, first, daily_rows, *, pad_first=0):
+def write_source(path, days, daily_rows, *, pad_first=0):
     path.mkdir(mode=0o700)
     leaves = []
-    for index, rows in enumerate(daily_rows):
+    for index, (day, rows) in enumerate(zip(days, daily_rows, strict=True)):
         data = rows if isinstance(rows, bytes) else json.dumps(
             [{"key": key, "value": value} for key, value in rows],
             separators=(",", ":"),
@@ -37,7 +37,7 @@ def write_source(path, first, daily_rows, *, pad_first=0):
         if index == 0:
             data += b" " * pad_first
         private(path / f"{index}.json", data)
-        leaves.append(digest(f"rustflow/utc-snapshot-leaf/v1\0{first + index}\0{digest(data)}".encode()))
+        leaves.append(digest(f"rustflow/utc-snapshot-leaf/v1\0{day}\0{digest(data)}".encode()))
     width = 1 << (len(leaves) - 1).bit_length()
     levels = [leaves + [digest(b"unused")] * (width - len(leaves))]
     while len(levels[-1]) > 1:
@@ -76,7 +76,10 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
     ] + [[] for _ in range(count - 5)]
     if stage_restart:
         daily_rows.append(b'{"not":"the pinned row array"}')
-    snapshot = write_source(source, first, daily_rows, pad_first=32 * 1024 * 1024 if stage_restart else 0)
+    snapshot = write_source(
+        source, range(first, first + len(daily_rows)), daily_rows,
+        pad_first=32 * 1024 * 1024 if stage_restart else 0,
+    )
     requested = len(daily_rows)
     stage_bytes = (64 if stage_restart else 1) * 1024 * 1024
 

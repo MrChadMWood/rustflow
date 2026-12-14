@@ -1,6 +1,7 @@
 //! Owner-pinned monthly selection over the stock ordinary SQLite DAG.
 use super::Plan;
 use crate::{
+    partition_registry,
     private_operator_config::{read_private_config, validate_private_database},
     runner::wire::{
         BoundWindow, MonthlyExactInput, MonthlyWindowProfile as Profile, identifier,
@@ -27,9 +28,6 @@ use std::{
     ffi::OsString,
     path::Path,
 };
-
-#[path = "ordinary_registry.rs"]
-mod registry;
 
 const INVALID: Error = Error("INVALID_ORDINARY_MONTHLY_WINDOW");
 const BINDING: Error = Error("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH");
@@ -73,7 +71,7 @@ impl BoundWindow {
 
 pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, Error> {
     if matches!(verb, "init-partitions" | "register-partition") {
-        return registry::execute(verb, args, uid);
+        return partition_registry::execute(verb, args, uid);
     }
     let [path, operands @ ..] = args else {
         return Err(INVALID);
@@ -233,7 +231,7 @@ impl Profile {
                 .map(|decimal| json!({"tag": "int", "decimal": decimal})),
         );
         let membership_revision = if let Some(registered) = &self.registered_source {
-            let source = registry::read_space(
+            let source = partition_registry::read_space(
                 Path::new(&registered.registry),
                 &registered.workspace_id,
                 &registered.space_revision,
