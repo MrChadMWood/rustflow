@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -47,14 +48,36 @@ def main(binary, workspace, mode="fenced"):
     # installed-preview tests or passing a caller-supplied DB address.
     root = Path(__file__).resolve().parents[2]
     from tools.tests import native_recovery_reserve as reserve
+    from tools.tests import installed_shared_restart as restart
 
     native_reserve = reserve.enabled()
+    restart_case = os.environ.get(restart.FLAG)
+    if restart_case is not None:
+        assert restart_case == "1" and os.environ.get("RF_M201_INSTALLED_WORKER") and not native_reserve
     if os.environ.get("RF_M201_INSTALLED_WORKER"):
         from tools.tests.installed_shared_preflight import preflight
         import json
 
         assert mode == "replacement-ssh-tls-https"
-        print("Successor fixture inputs: " + json.dumps(preflight(root, binary), sort_keys=True), flush=True)
+        build_source = root
+        composed = os.environ.get("RF_M201_COMPOSED_BUILD_SOURCE")
+        if composed is not None:
+            assert restart_case
+            build_source = Path(composed).resolve(strict=True)
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            assert os.environ["RF_M201_RESTART_DRIVER_SOURCE"] == commit
+            assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=root)
+            changes = subprocess.check_output(["git", "diff", "--name-only", os.environ["RF_M201_SOURCE"], commit],
+                                              cwd=root, text=True).splitlines()
+            fixture_drivers = {
+                "tools/tests/installed_shared_restart.py", "tools/tests/installed_shared_worker.py",
+                "tools/tests/native_provider_fenced.py", "tools/tests/native_provider_supervised.py",
+                "tools/tests/versioned_https_fixture.py",
+            }
+            assert all(path in fixture_drivers | {"README.md", "tools/public_docs.py"}
+                       or path.startswith("docs/") for path in changes)
+            print(f"Composed installed restart driver: {commit}", flush=True)
+        print("Successor fixture inputs: " + json.dumps(preflight(build_source, binary), sort_keys=True), flush=True)
     if native_reserve:
         reserve.psql_path()
         if not shutil.which("stdbuf"):
@@ -80,12 +103,15 @@ def main(binary, workspace, mode="fenced"):
                     args = [*args[:-1], reserve.server_script(args[-1])]
                 return super().command(label, args, **kwargs)
         Journey = ReserveJourney
+    if restart_case:
+        Journey = restart.supervised_journey(Journey)
     with TemporaryDirectory(prefix="rf-fenced-") as directory:
         journey = Journey(Path(directory).resolve(), Path(docker).resolve())
         namespace = ("unshare", "--user", "--map-root-user", "--map-auto", "--net")
         ssh = mode.startswith("replacement-ssh")
         tls = mode.startswith("replacement-ssh-tls")
-        with journey.server(POSTGRES_IMAGE, expected_major=16, namespace_loopback=tls) as version:
+        with journey.server(POSTGRES_IMAGE, expected_major=16, namespace_loopback=tls,
+                            persistent=bool(restart_case)) as version:
             if version != "160004":
                 raise RuntimeError(f"expected PostgreSQL 16.4, got {version}")
             for index in range(databases):
@@ -111,16 +137,28 @@ def main(binary, workspace, mode="fenced"):
 
                         https = stack.enter_context(server(journey, tls_directory, workspace))
                         https_env["RF_M201_HTTPS_DIRECTORY"] = str(https)
-                    subprocess.run(
-                        [
+                    command = [
                             *namespace, *(["--mount", "--pid", "--fork", "--kill-child"] if ssh else []),
                             sys.executable, "-B", "-m", "tools.tests.native_provider_read_subprocess",
                             binary, mode, workspace, str(fd),
-                        ],
-                        cwd=root, pass_fds=(fd,), check=True, timeout=55,
-                        env={**os.environ, **https_env, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {}),
-                             **({"RF_M201_TLS_DIRECTORY": str(tls_directory)} if tls else {})},
-                    )
+                    ]
+                    env = {**os.environ, **https_env, **({"RF_M201_SSH_SOCKET": str(journey.socket)} if ssh else {}),
+                           **({"RF_M201_TLS_DIRECTORY": str(tls_directory)} if tls else {})}
+                    if not restart_case:
+                        subprocess.run(command, cwd=root, pass_fds=(fd,), check=True, timeout=55, env=env)
+                    else:
+                        host, operator = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                        with host, operator:
+                            env["RF_M201_RESTART_FD"] = str(operator.fileno())
+                            with subprocess.Popen(command, cwd=root, pass_fds=(fd, operator.fileno()), env=env) as child:
+                                operator.close()
+                                try:
+                                    restart.Supervisor(journey, tls_directory, https).serve(host)
+                                    if child.wait(timeout=55):
+                                        raise RuntimeError("installed restart journey failed")
+                                finally:
+                                    if child.poll() is None:
+                                        child.kill()
             finally:
                 os.close(fd)
 
