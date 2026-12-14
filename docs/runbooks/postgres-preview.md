@@ -190,8 +190,8 @@ exited.
 After any required artifact verification, the runner commits the exact
 completion envelope on the live original attempt before sending the final
 acceptance transaction. The envelope includes its fence, stable commit key,
-outcome and canonical result metadata. No task code or object payload is
-stored in this envelope. If the preparation acknowledgment is missing,
+outcome and canonical result metadata. The envelope does not store task code
+or the bytes of externally stored objects. If the preparation acknowledgment is missing,
 the runner does not send final acceptance.
 
 If acceptance's reply is lost, the worker may confirm the exact original
