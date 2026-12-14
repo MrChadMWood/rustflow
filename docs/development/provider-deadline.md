@@ -741,8 +741,11 @@ final commit response and `ReadyForQuery`. The existing synchronous commands
 and this adapter share the same `TransactionSql` submission and worker
 registration decisions; the adapter does not open a second client.
 
-**Owner binding decision.** Keep the DB-host Python launcher as the sole debit
-owner. The private `tools/db_host_owner.py` binding checks the live assignment's
+**Fresh-plan binding decision.** The proposed fresh-plan join keeps the DB-host
+Python launcher as the sole debit owner. For retained registration, the
+[installed native owner](two-host-ordinary-fixture.md#installed-db-host-retained-registrar)
+uses the alternative below and owns a distinct native debit. The private
+`tools/db_host_owner.py` callback binding checks the live assignment's
 target against independently provisioned service-run, deployment, cluster,
 database, socket and role pins before calling native code. It translates only
 the exact live reply into `RegistrationAck(pins, acknowledged_worker)`. The

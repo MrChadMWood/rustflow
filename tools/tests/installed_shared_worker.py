@@ -362,7 +362,7 @@ def refuse_missing(value):
     if transition is not None:
         original_worker = bound["consume"]["worker"]
         decoder = approved_json_identity(runtimes[1] / "task-env/bin/python", sdk_wheel, approved_sdk_sha256)
-        selected = transition.register(barrier, root / "client", raw.encode(),
+        selected = transition.register(barrier, raw.encode(),
                                        "sha256:" + sha256(raw.encode()).hexdigest(),
                                        bound["consume"]["invocation"], decoder, time_ns() // 1_000_000 + 30_000)
         assert selected["worker"] != original_worker
