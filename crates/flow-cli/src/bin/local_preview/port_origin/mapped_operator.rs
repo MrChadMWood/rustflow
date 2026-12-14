@@ -32,6 +32,8 @@ const NATIVE: Error = Error("MAPPED_OPERATOR_NATIVE_UNCONFIRMED");
 const LOADER_REFUSED: Error = Error("MAPPED_NATIVE_LOADER_REFUSED");
 const PROFILE: &[u8] =
     include_bytes!("../../../../../../profiles/candidates/builder-linux-dx008.json");
+const MONTHLY_PROFILE: &[u8] =
+    include_bytes!("../../../../../../profiles/candidates/prepared-python-linux-dx008.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,20 +53,33 @@ struct Reference {
     loader_digest: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MonthlyExplanation {
+    version: u8,
+    workspace: PathBuf,
+    workspace_id: String,
+    workflow_id: String,
+    task: String,
+    window: String,
+}
+
 pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, name] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
+    let uid = rustix::process::getuid().as_raw();
+    if uid != rustix::process::geteuid().as_raw() {
+        return Err(REFUSED);
+    }
     let action = match verb.to_str() {
         Some("project") => true,
         Some("inspect") => false,
+        Some("explain") => return explain(Path::new(name), uid),
         _ => return Err(Error("INVALID_ARGUMENTS")),
     };
     let name = name.to_str().ok_or(REFUSED)?;
-    let uid = rustix::process::getuid().as_raw();
-    if uid != rustix::process::geteuid().as_raw()
-        || !crate::named_operator::valid_retained_name(name)
-    {
+    if !crate::named_operator::valid_retained_name(name) {
         return Err(REFUSED);
     }
     let image = std::env::current_exe().map_err(|_| REFUSED)?;
@@ -158,6 +173,21 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         state = binding.inspect(&store).map_err(|_| NATIVE)?;
     }
     report(&store, name, &operation, Some(state))
+}
+
+fn explain(path: &Path, uid: u32) -> Result<Value, Error> {
+    let request: MonthlyExplanation = read_private_config(path, uid, 4096).map_err(|_| REFUSED)?;
+    if request.version != 1 {
+        return Err(REFUSED);
+    }
+    private_directory(&request.workspace, uid)?;
+    let profile = profile::parse(MONTHLY_PROFILE, true)?;
+    Snapshot::open(&request.workspace, &profile)?.explain_monthly_input_window(
+        &request.workspace_id,
+        &request.workflow_id,
+        &request.task,
+        &request.window,
+    )
 }
 
 fn private_directory(path: &Path, uid: u32) -> Result<(), Error> {

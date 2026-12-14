@@ -262,6 +262,130 @@ pub(super) fn resolve_window(
 }
 
 impl Snapshot<'_> {
+    /// Explain one admitted required input window, including its exact DATA
+    /// mappings and the outputs observed in this snapshot. An output receipt
+    /// is execution evidence, not asset materialization or launch authority.
+    pub fn explain_monthly_input_window(
+        &self,
+        workspace: &str,
+        workflow_id: &str,
+        task_path: &str,
+        window: &str,
+    ) -> Result<Value, Error> {
+        use flow_model::workflow::partitions::{
+            MappedDataInput, effective_partition_from_validated,
+        };
+
+        let operation = self.read_operation()?;
+        let result = (|| {
+            self.asset_reader_live()?;
+            if self.restored {
+                return Err(Error("MONTHLY_MAPPING_RESTORED_UNSUPPORTED"));
+            }
+            let c = &self.connection;
+            let limits = self.profile.limits;
+            let mut charge = |n| read_operation::step(c, n);
+            let initial = self.monthly_workflow(workflow_id)?;
+            let command = &initial["command"];
+            if command["workspace"] != workspace {
+                return Err(Error("MONTHLY_MAPPING_WORKSPACE_MISMATCH"));
+            }
+            let definition = &initial["construction"]["definition"];
+            let tasks = definition["payload"]["tasks"]
+                .as_array()
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let mut consumer = None;
+            for task in tasks {
+                let path = task["path"].as_str().ok_or(Error("CORRUPT_STORE"))?;
+                charge(path.len() + task_path.len() + 1)?;
+                if path == task_path {
+                    consumer = Some(task);
+                    break;
+                }
+            }
+            let pin = initial["monthly_windows"][task_path]
+                .get(window)
+                .ok_or(Error("MONTHLY_WINDOW_NOT_FOUND"))?;
+            let consumer = consumer.ok_or(Error("CORRUPT_STORE"))?;
+            let names = consumer["input_windows"][window]["input_names"]
+                .as_array()
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let arguments = &command["arguments"];
+            let target = effective_partition_from_validated(arguments, task_path, &mut charge)?
+                .ok_or(Error("CORRUPT_STORE"))?;
+            let admit_copy = |value| {
+                let (bytes, shape) = read_operation::admit_logical_bounds(c, value)?;
+                read_operation::step(c, bytes)?;
+                // Bound the cloned Value nodes and owned text, without
+                // repeatedly constructing an encoded copy of the pin.
+                let memory = shape
+                    .nodes
+                    .checked_mul(256)
+                    .and_then(|nodes| bytes.checked_mul(4)?.checked_add(nodes))
+                    .ok_or(Error("RESOURCE_LIMIT"))?;
+                read_operation::native_owned_memory(c, memory)
+            };
+            for value in [pin, target] {
+                admit_copy(value)?;
+            }
+            let mut inputs = Vec::new();
+            for name in names {
+                let name = name.as_str().ok_or(Error("CORRUPT_STORE"))?;
+                let mapping = MappedDataInput::parse_admitted(
+                    &consumer["bindings"][name],
+                    limits,
+                    &mut charge,
+                )?;
+                let producer = mapping.producer_task_path();
+                let source = effective_partition_from_validated(arguments, producer, &mut charge)?
+                    .ok_or(Error("CORRUPT_STORE"))?;
+                let producer_command = initial["task_commands"][producer]
+                    .as_str()
+                    .ok_or(Error("CORRUPT_STORE"))?;
+                let output = mapping.output_name();
+                admit_copy(source)?;
+                let text_bytes = name.len()
+                    + producer.len()
+                    + output.len()
+                    + producer_command.len()
+                    + mapping.mapping_relation_id().len();
+                charge(text_bytes + 512)?;
+                // Admit the input row and its bounded command/output IDs.
+                read_operation::native_owned_memory(c, 4096 + 4 * text_bytes)?;
+                let completion =
+                    self.task_completion_proof_at_cut(producer_command, Some(&initial))?;
+                let result_id = completion.as_ref().and_then(|receipt| {
+                    let selected = &receipt["outputs"][output];
+                    selected["result"]["record_id"].as_str().filter(|_| {
+                        receipt["execution"] == "SUCCEEDED" && selected["presence"] == "PRESENT"
+                    })
+                });
+                let execution = completion
+                    .as_ref()
+                    .and_then(|receipt| receipt["execution"].as_str());
+                inputs.push(object!({
+                    "input": name, "producer_task": producer, "producer_output": output,
+                    "mapping_relation_id": mapping.mapping_relation_id(),
+                    "source_partition": source, "producer_command_id": producer_command,
+                    "output": {"state": if result_id.is_some() {"present"} else {"missing"},
+                        "execution": execution, "result_id": result_id}
+                }));
+            }
+            let definition_id = &definition["record_id"];
+            let reply = object!({
+                "version": 1, "workspace_id": workspace, "workflow_id": workflow_id,
+                "workflow_sequence": &initial["committed_sequence"],
+                "definition_id": definition_id, "task": task_path, "window": window,
+                "target_partition": target, "window_pin": pin, "required_inputs": inputs,
+                "execution_authorized": false
+            });
+            self.asset_reader_live()?;
+            read_operation::response(self.profile, &reply)?;
+            Ok(reply)
+        })();
+        operation.finish(&self.connection, result)
+    }
+
     /// Passive authenticated monthly boundary facts, without task/validator code.
     pub fn monthly_calendar_windows(&self, input: &Value) -> Result<Value, Error> {
         let operation = self.read_operation()?;
@@ -276,56 +400,10 @@ impl Snapshot<'_> {
             let id = input["workflow_id"]
                 .as_str()
                 .ok_or(Error("INVALID_TIME_WINDOW_QUERY"))?;
-            valid_intent(id)?;
-            let initial = workflows::initial(&self.connection, self.profile, id)?
-                .ok_or(Error("WORKFLOW_NOT_FOUND"))?;
-            if initial["committed_sequence"]
-                .as_str()
-                .and_then(|n| n.parse::<i64>().ok())
-                .is_none_or(|seq| seq > self.cut)
-            {
-                return Err(Error("CONTEXT_NOT_AT_CUT"));
-            }
+            let initial = self.monthly_workflow(id)?;
             let pins = initial
                 .get("monthly_windows")
-                .ok_or(Error("MONTHLY_WINDOWS_NOT_FOUND"))?;
-            let owner = OwnerStamp {
-                incarnation: initial["incarnation"]
-                    .as_str()
-                    .ok_or(Error("CORRUPT_STORE"))?
-                    .to_owned(),
-                generation: initial["owner_generation"]
-                    .as_str()
-                    .and_then(|n| n.parse().ok())
-                    .ok_or(Error("CORRUPT_STORE"))?,
-            };
-            let source = context_records::read(
-                &self.connection,
-                self.profile,
-                &owner,
-                self.cut,
-                initial["construction"]["bindings"]["source_id"]
-                    .as_str()
-                    .ok_or(Error("CORRUPT_STORE"))?,
-                context_records::Kind::SourceSnapshot,
-            )?;
-            let source_bytes = source["payload"]["byte_count"]
-                .as_str()
-                .and_then(|n| n.parse::<usize>().ok())
-                .ok_or(Error("CORRUPT_STORE"))?;
-            read_operation::step(
-                &self.connection,
-                source_bytes
-                    .checked_mul(4)
-                    .and_then(|n| n.checked_add(512))
-                    .ok_or(Error("RESOURCE_LIMIT"))?,
-            )?;
-            source_capture::read_bytes(
-                &self._root,
-                source.into_owned(&self.connection)?,
-                self.profile,
-                source_capture_budget(self.profile)?,
-            )?;
+                .expect("validated monthly workflow");
             read_operation::copy_value(&self.connection, self.profile, pins, 0)?;
             let reply = object!({"workflow_id":id,"monthly_windows":pins,"authority":"RETAINED_NATIVE_MONTHLY_WINDOWS",
                 "execution_authorized":false});
@@ -333,6 +411,60 @@ impl Snapshot<'_> {
             Ok(reply)
         })();
         operation.finish(&self.connection, result)
+    }
+
+    fn monthly_workflow(&self, id: &str) -> Result<workflows::WorkflowInitialView, Error> {
+        valid_intent(id)?;
+        let initial = workflows::initial(&self.connection, self.profile, id)?
+            .ok_or(Error("WORKFLOW_NOT_FOUND"))?;
+        if initial["committed_sequence"]
+            .as_str()
+            .and_then(|n| n.parse::<i64>().ok())
+            .is_none_or(|seq| seq > self.cut)
+        {
+            return Err(Error("CONTEXT_NOT_AT_CUT"));
+        }
+        if initial.get("monthly_windows").is_none() {
+            return Err(Error("MONTHLY_WINDOWS_NOT_FOUND"));
+        }
+        let owner = OwnerStamp {
+            incarnation: initial["incarnation"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?
+                .to_owned(),
+            generation: initial["owner_generation"]
+                .as_str()
+                .and_then(|n| n.parse().ok())
+                .ok_or(Error("CORRUPT_STORE"))?,
+        };
+        let source = context_records::read(
+            &self.connection,
+            self.profile,
+            &owner,
+            self.cut,
+            initial["construction"]["bindings"]["source_id"]
+                .as_str()
+                .ok_or(Error("CORRUPT_STORE"))?,
+            context_records::Kind::SourceSnapshot,
+        )?;
+        let source_bytes = source["payload"]["byte_count"]
+            .as_str()
+            .and_then(|n| n.parse::<usize>().ok())
+            .ok_or(Error("CORRUPT_STORE"))?;
+        read_operation::step(
+            &self.connection,
+            source_bytes
+                .checked_mul(4)
+                .and_then(|n| n.checked_add(512))
+                .ok_or(Error("RESOURCE_LIMIT"))?,
+        )?;
+        source_capture::read_bytes(
+            &self._root,
+            source.into_owned(&self.connection)?,
+            self.profile,
+            source_capture_budget(self.profile)?,
+        )?;
+        Ok(initial)
     }
 
     pub fn partition_time_window(&self, input: &Value) -> Result<Value, Error> {

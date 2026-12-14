@@ -1185,16 +1185,26 @@ impl Snapshot<'_> {
     pub fn task_completion(&self, id: &str) -> Result<Option<Value>, Error> {
         valid_intent(id)?;
         let operation = self.read_operation()?;
-        let result = self.task_completion_at_cut(id).and_then(|completion| {
+        let result = (|| {
+            let completion = self
+                .task_completion_proof_at_cut(id, None)?
+                .map(|receipt| receipt.into_owned(&self.connection))
+                .transpose()?;
             if let Some(receipt) = &completion {
                 read_operation::response(self.profile, receipt)?;
             }
             Ok(completion)
-        });
+        })();
         operation.finish(&self.connection, result)
     }
 
-    fn task_completion_at_cut(&self, id: &str) -> Result<Option<Value>, Error> {
+    /// Read a validated receipt within the caller's operation and snapshot cut.
+    /// A typed initial can share the proof already read for this workflow.
+    pub(super) fn task_completion_proof_at_cut(
+        &self,
+        id: &str,
+        initial: Option<&workflows::WorkflowInitialView>,
+    ) -> Result<Option<read_operation::ReadValue>, Error> {
         read_operation::bind_root(&self.connection, self.profile, &self._root)?;
         let sequence:Option<i64>=self.connection.query_row("SELECT sequence FROM facts WHERE entity_id=?1 AND kind='TASK_COMPLETED' AND sequence<=?2 ORDER BY sequence DESC LIMIT 1",params![id,self.cut],|r|r.get(0)).optional().map_err(db_error)?;
         let Some(sequence) = sequence else {
@@ -1214,7 +1224,8 @@ impl Snapshot<'_> {
         if length < 0 || length as u64 > self.profile.query_bytes as u64 {
             return Err(Error("RESOURCE_LIMIT"));
         }
-        let receipt = read(&self.connection, self.profile, id)?.ok_or(Error("CORRUPT_STORE"))?;
+        let receipt = read_with_initial_inputs(&self.connection, self.profile, id, initial, None)?
+            .ok_or(Error("CORRUPT_STORE"))?;
         let summary = self.summary_fields()?;
         let generation = receipt["owner_generation"]
             .as_str()
@@ -1227,7 +1238,7 @@ impl Snapshot<'_> {
         if generation > cut_generation {
             return Err(Error("CORRUPT_STORE"));
         }
-        Ok(Some(receipt.into_owned(&self.connection)?))
+        Ok(Some(receipt))
     }
 }
 

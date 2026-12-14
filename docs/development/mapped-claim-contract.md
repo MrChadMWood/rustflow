@@ -81,6 +81,57 @@ only transition to its original hold.
 The route is SQLite-only. It does not expose generic mapped Python execution,
 a PostgreSQL mapped path, or caller-specified bindings.
 
+### Explain a retained monthly input window
+
+The stock Linux console can read a named monthly `RequiredInputWindow` from
+an admitted ordinary mapped DATA workflow in a local prepared Python workspace.
+Use the existing [prepared mapped DATA setup](../runbooks/mapped-data-invocation-candidate.md)
+with monthly-calendar windows enabled (`flow init --monthly-calendar-windows`
+on the development console).
+Declare the window over named inputs and use the exact registered sparse space,
+TIME bindings and directed `partition_mapping` revisions in those inputs and
+their task assignments. SQLite admission checks that the mapped input tasks
+cover the window's declared membership exactly.
+
+With the scheduler and workers stopped, run:
+
+```sh
+flow mapped explain /absolute/private/monthly-explanation.json
+```
+
+Use an owner-private JSON file (mode `0600`) naming the original workspace and
+workflow command, the downstream Definition task path, and its window label:
+
+```json
+{
+  "version": 1,
+  "workspace": "/absolute/private/workspace",
+  "workspace_id": "<workspace ID>",
+  "workflow_id": "<workflow command ID>",
+  "task": "day_total",
+  "window": "month"
+}
+```
+
+Use the `workspace` and `command_id` values from the run's
+`data.workflow.command` for `workspace_id` and `workflow_id`.
+
+The response includes the retained month pin and UTC intervals, the exact
+target partition, and each required input's source partition, mapping revision,
+producer command and observed output. A declared input without a present
+successful output reports `missing`. Sparse dates outside the registered
+membership have no input row. A different membership revision cannot add rows
+to the admitted window. A `present` output names an exact execution result;
+it does not establish asset materialization or check coverage.
+
+The reader uses the original local `prepared-python-linux-dx008` workspace,
+including its retained source capture for integrity verification. The
+workspace reader requires the existing
+[prepared workspace SQLite build and filesystem contract](../../contracts/sqlite-build.json).
+It works with the original authoring files and ambient timezone data absent.
+It does not load project code or admit work. Restored workspaces and
+PostgreSQL are outside this route.
+
 ## Native lifecycle
 
 - **Admission:** In the native immediate transaction, check active deployment,
@@ -154,3 +205,19 @@ source check, stage `flow-local` and the SDK together using the
 and run the same fixture. The database parent must be owner-only. The test
 checks the stock console's owner reference, lost response, same-receipt
 readback, and absence of a second native attempt.
+
+To exercise the monthly read on an exact wheel, set `RF_MONTHLY_MAPPING_FLOW`
+to its installed `bin/flow`, `RUSTFLOW_MONTHLY_FLOW` to the matching source
+build's development `flow` for ordinary prepared workspace provisioning and
+execution, and `FLOW_MONTHLY_EVIDENCE_ROOT` to a fresh private scratch directory.
+From the checkout, with the fixture's Python test dependencies:
+
+```sh
+PYTHONPATH=tools/tests python -B -m unittest \
+  test_monthly_calendars.MonthlyCalendars.test_installed_stopped_mapping_keeps_exact_requirements
+```
+
+The fixture joins leap February and the March DST transition. It distinguishes
+a missing required output from dates absent in sparse membership, refuses an
+incomplete assignment before execution, and reads the original pins after a
+new membership and relation are registered.
