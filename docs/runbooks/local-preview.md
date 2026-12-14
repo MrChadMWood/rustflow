@@ -1393,7 +1393,26 @@ flow backfill apply "$profile" 0
 Advance the request frontier with `queue` when it reaches the staging
 window. Read selected membership in bounded pages using `inspect` and its
 `next` index. Distinct `stage` invocations may run concurrently within the
-reported policy. Apply can only advance the first unsettled day. A
+reported policy. Reopen an interrupted fetch with the same `stage PROFILE
+INDEX` command. A missing or substituted slice, unavailable proof, or
+storage error returns the attempt's fence when the read has stopped and
+acceptance has not started. If the process was lost, its successor waits
+for the original 60-second stage lease to expire. It claims the same
+reserved day under a new epoch; the old epoch cannot accept. After
+acceptance, `stage` reopens the original receipt with the source and CAS
+offline. Authenticated bytes that fail row validation instead record an
+immutable failed stage, release the active fetch slot, and block apply at
+that day.
+
+The active limit counts reserved fetch days, including a day waiting to
+recover, and allows one live fence per reserved day. The staged budget
+continues to reserve one allowance per unsettled window position.
+Lease expiry does not kill an old process. In particular, the budgets are
+not a hard bound on stale-process memory, temporary CAS writes, or
+retained CAS history. A stale process has only the same immutable input
+and content-addressed CAS write; it cannot accept the stage or apply.
+
+Apply can only advance the first unsettled day. A
 nonempty accepted no-change update still requires a durable destination
 receipt; completed empty has separate stage evidence and no apply.
 After an uncertain dispatch use `hold` and `recover` with the original
@@ -1402,6 +1421,14 @@ does not reapply the input. `cancel PROFILE REASON` closes fresh admissions;
 it does not stop an already authorized process or erase its evidence.
 Stock scheduled catch-up and retained-occurrence selection remain available
 for their original schedule-owned decisions; they are not campaign paging.
+
+For a public-command workload driver, `inspect`, `queue`, `stage`, and `apply`
+are sufficient to drive the complete local campaign. This adapter has no
+public remote source or controlled source-latency option, bulk stage/apply
+command, or import of pre-staged receipts from a separate run. A driver can
+time those commands, but cannot isolate network prefetch or reuse a full
+pre-staged range for the merge-only benchmark without a separately supported
+adapter and workload setup.
 
 #### Run an ordinary daily task
 

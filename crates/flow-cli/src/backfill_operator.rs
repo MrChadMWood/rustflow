@@ -3,7 +3,8 @@ use crate::private_operator_config::{
     read_private_config, read_private_file, validate_private_database,
 };
 use flow_core::partition::backfill_campaign::{
-    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, Reprocessing, StageProducer,
+    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_STAGE_DEFINITION,
+    LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
 };
 use flow_model::{
     Error,
@@ -34,8 +35,6 @@ use std::{
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_PROFILE");
 const NATIVE: Error = Error("DAILY_BACKFILL_NATIVE_UNCONFIRMED");
 const SOURCE: Error = Error("DAILY_BACKFILL_SOURCE_UNCONFIRMED");
-const STAGE_DEFINITION: &[u8] = b"rustflow/utc-local-snapshot-fetch/v1";
-const STAGE_OUTPUT: &[u8] = b"rustflow/utc-key-value-stage/v1";
 const APPLY_DEFINITION: &[u8] = b"rustflow/utc-key-value-local-apply/v1";
 const LEASE_MS: u32 = 60_000;
 
@@ -101,8 +100,8 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         last_day: campaign.last_day,
         producer: StageProducer {
             task: "fetch-local-day".into(),
-            definition: blob_digest(STAGE_DEFINITION),
-            output_contract: blob_digest(STAGE_OUTPUT),
+            definition: blob_digest(LOCAL_STAGE_DEFINITION),
+            output_contract: blob_digest(LOCAL_STAGE_OUTPUT),
             source_snapshot: campaign.source_snapshot,
         },
         apply_scope: native(target.pin())?,
@@ -161,17 +160,35 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
             if let Some((receipt, value)) = native(store.daily_campaign_stage_result(key, index))? {
                 return Ok(staged(&receipt, &value));
             }
+            if let Some(receipt) = native(store.daily_campaign_stage_failure(key, index))? {
+                return Ok(stage_failure(&receipt));
+            }
             let Some(invocation) = native(store.issue_daily_campaign_stage(key, index))? else {
                 return Ok(json!({"status":"waiting"}));
             };
+            native(store.recover_expired(&invocation.id))?;
             let worker = native(store.register_worker("daily-backfill-fetch"))?;
             let Some(admission) =
                 native(store.claim_daily_campaign_stage(&invocation.id, &worker, LEASE_MS))?
             else {
                 return Ok(json!({"status":"unsettled","invocation":invocation.id}));
             };
-            let artifacts = LocalArtifacts::open(&workspace.join("cas"), &namespace)?;
-            let value = read_stage(&source, &campaign, index, uid, &artifacts)?;
+            let fetched = (|| {
+                let artifacts = LocalArtifacts::open(&workspace.join("cas"), &namespace)?;
+                let value = read_stage(&source, &campaign, index, uid, &artifacts)?;
+                Ok((artifacts, value))
+            })();
+            let (artifacts, value) = match fetched {
+                Ok(pair) => pair,
+                Err(FetchError::Unavailable(error)) => {
+                    native(store.abandon_daily_campaign_fetch(&admission.fence))?;
+                    return Err(error);
+                }
+                Err(FetchError::InvalidPinnedRows) => {
+                    let receipt = native(store.reject_daily_campaign_stage_rows(&admission.fence))?;
+                    return Ok(stage_failure(&receipt));
+                }
+            };
             let receipt = native(store.complete_daily_campaign_stage(
                 &admission.fence,
                 &value,
@@ -337,20 +354,31 @@ fn apply(
     )
 }
 
+enum FetchError {
+    Unavailable(Error),
+    InvalidPinnedRows,
+}
+
+impl From<Error> for FetchError {
+    fn from(error: Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
 fn read_stage(
     source: &Path,
     campaign: &DailyCampaign,
     index: i64,
     uid: u32,
     artifacts: &LocalArtifacts,
-) -> Result<StagedDay, Error> {
+) -> Result<StagedDay, FetchError> {
     let member = campaign.member(index).ok_or(INVALID)?;
     let bits = (campaign.requested_days() as u64)
         .next_power_of_two()
         .trailing_zeros() as usize;
     let proof: Proof = read_private_config(&source.join(format!("{index}.proof.json")), uid, 4096)?;
     if proof.siblings.len() != bits || !proof.siblings.iter().all(|item| valid_digest(item)) {
-        return Err(SOURCE);
+        return Err(SOURCE.into());
     }
     let limit = campaign.spec().admission.max_stage_bytes_per_day;
     let bytes = read_private_file(&source.join(format!("{index}.json")), uid, limit)?;
@@ -371,14 +399,21 @@ fn read_stage(
         node = blob_digest(format!("rustflow/utc-snapshot-node/v1\0{left}\0{right}").as_bytes());
     }
     if node != campaign.spec().producer.source_snapshot {
-        return Err(SOURCE);
+        return Err(SOURCE.into());
     }
-    if rows(&bytes)?.is_empty() {
+    if rows(&bytes)
+        .map_err(|_| FetchError::InvalidPinnedRows)?
+        .is_empty()
+    {
         return Ok(StagedDay::CompletedEmpty);
     }
     Ok(StagedDay::Artifact {
         reference: artifacts.install(bytes.as_slice(), limit, deadline())?,
     })
+}
+
+fn stage_failure(receipt: &flow_model::native_task::Receipt) -> Value {
+    json!({"status":"failed","reason":"invalid_pinned_rows","receipt":receipt})
 }
 
 fn staged(receipt: &flow_model::native_task::Receipt, value: &StagedDay) -> Value {

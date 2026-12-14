@@ -9,7 +9,7 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 
 from local_preview import require
 from ordinary_retry import install_sqlite_venv
@@ -25,14 +25,16 @@ def private(path, data):
         stream.write(data)
 
 
-def write_source(path, first, daily_rows):
+def write_source(path, first, daily_rows, *, pad_first=0):
     path.mkdir(mode=0o700)
     leaves = []
     for index, rows in enumerate(daily_rows):
-        data = json.dumps(
+        data = rows if isinstance(rows, bytes) else json.dumps(
             [{"key": key, "value": value} for key, value in rows],
             separators=(",", ":"),
         ).encode()
+        if index == 0:
+            data += b" " * pad_first
         private(path / f"{index}.json", data)
         leaves.append(digest(f"rustflow/utc-snapshot-leaf/v1\0{first + index}\0{digest(data)}".encode()))
     width = 1 << (len(leaves) - 1).bit_length()
@@ -58,7 +60,7 @@ def wait_for(query, description):
     raise AssertionError(description)
 
 
-def installed_journey(flow, env, root, count):
+def installed_journey(flow, env, root, count, *, stage_restart=False):
     workspace = root / "campaign"
     destination = root / "target.sqlite"
     profile = root / "profile.json"
@@ -71,7 +73,11 @@ def installed_journey(flow, env, root, count):
         [("order:0", 10), ("order:1", 11)],
         [("order:0", 30), ("new", 40)],
     ] + [[] for _ in range(count - 5)]
-    snapshot = write_source(source, first, daily_rows)
+    if stage_restart:
+        daily_rows.append(b'{"not":"the pinned row array"}')
+    snapshot = write_source(source, first, daily_rows, pad_first=32 * 1024 * 1024 if stage_restart else 0)
+    requested = len(daily_rows)
+    stage_bytes = (64 if stage_restart else 1) * 1024 * 1024
 
     def run(*args):
         result = subprocess.run(
@@ -95,18 +101,18 @@ def installed_journey(flow, env, root, count):
             "target_incarnation": "original", "generation": 1,
         },
         "campaign": {
-            "version": 1, "name": "orders-history", "first_day": first, "last_day": first + count - 1,
+            "version": 1, "name": "orders-history", "first_day": first, "last_day": first + requested - 1,
             "source_snapshot": snapshot, "reprocessing": "all_selected",
             "ordering": "previous_day_from_scope_origin",
             "admission": {
                 "request_page_days": 17, "max_active_fetches": 2, "max_unsettled_stage_days": 3,
-                "max_stage_bytes_per_day": 1024 * 1024,
-                "max_unsettled_stage_bytes": 3 * 1024 * 1024,
+                "max_stage_bytes_per_day": stage_bytes,
+                "max_unsettled_stage_bytes": 3 * stage_bytes,
             },
         },
     }).encode())
     campaign = call("provision")
-    require(campaign["requested"] == count, campaign)
+    require(campaign["requested"] == requested, campaign)
     db_path = workspace / "native.sqlite"
     with sqlite3.connect(db_path) as native:
         require(native.execute("SELECT count(*) FROM trigger_request_intent").fetchone() == (0,),
@@ -114,7 +120,27 @@ def installed_journey(flow, env, root, count):
     position = call("inspect")["position"]
     require(position["queued_through"] == 0 and position["stage_capacity"] == 3, position)
     queued = call("queue")["queued_through"]
-    require(queued == min(count, 17), queued)
+    require(queued == min(requested, 17), queued)
+
+    if stage_restart:
+        proof = source / "1.proof.json"
+        away = source / "offline-proof.json"
+        proof.rename(away)
+        unavailable = subprocess.run(
+            [flow, "backfill", "stage", profile, "1"], cwd=root, env=env, capture_output=True,
+        )
+        require(unavailable.returncode != 0, "missing proof was accepted")
+        failed_read = call("inspect")["members"][1]
+        require(failed_read["stage_state"] == "ready" and failed_read["stage_commit"] is None,
+                "finished source error did not return the same reservation")
+        away.rename(proof)
+        deadline_ms = interrupt_stage(flow, env, root, profile, db_path)
+        require(call("stage", 0)["status"] == "unsettled", "live lease was bypassed")
+        require(call("stage", 1)["receipt"]["completion"]["fence"]["epoch"] == 2,
+                "source repair did not reuse the original logical stage")
+        require(call("inspect")["position"]["active_fetch_reservations"] == 1,
+                "lost worker duplicated or released the day reservation")
+        sleep(max(0, (deadline_ms - time_ns() // 1_000_000) / 1000) + 0.03)
 
     fetchers = [
         subprocess.Popen([flow, "backfill", "stage", profile, str(index)], cwd=root,
@@ -126,6 +152,9 @@ def installed_journey(flow, env, root, count):
         out, err = fetcher.communicate(timeout=30)
         require(fetcher.returncode == 0, err.decode())
         staged.append(json.loads(out))
+    if stage_restart:
+        require(staged[0]["receipt"]["completion"]["fence"]["epoch"] == 2,
+                "replacement stage did not accept under a fresh fence")
     require(staged[0]["artifact"]["bytes"] > 4096, "unexpected stock snapshot cap")
     require(call("apply", 1)["status"] == "waiting", "later day bypassed the first")
 
@@ -168,8 +197,14 @@ def installed_journey(flow, env, root, count):
     require(call("apply", 2)["status"] == "waiting", "empty day advanced the ordered prefix")
     source_offline = root / "offline-source"
     source.rename(source_offline)
+    cas = workspace / "cas"
+    offline_cas = workspace / "offline-cas"
+    if stage_restart:
+        cas.rename(offline_cas)
     require(call("stage", 0) == staged[0] and call("stage", 1) == staged[1],
             "reopened stage refetched or changed its exact result")
+    if stage_restart:
+        offline_cas.rename(cas)
     recovered = call("recover", 0)
     require(recovered["status"] == "settled" and recovered["receipt"]["completion"]["fence"]["attempt"]
             == hold["attempt"], recovered)
@@ -187,6 +222,15 @@ def installed_journey(flow, env, root, count):
         if index == 3:
             require(settled["confirmation"]["changed_rows"] == 0,
                     "nonempty no-change input did not receive exact confirmation")
+    if stage_restart:
+        rejected = call("stage", count)
+        require(rejected["status"] == "failed" and rejected["reason"] == "invalid_pinned_rows",
+                rejected)
+        require(call("inspect", count)["members"][0]["stage_succeeded"] is False,
+                "inspection did not distinguish the accepted stage failure")
+        (source / f"{count}.json").unlink()
+        require(call("stage", count) == rejected and call("apply", count)["status"] == "waiting",
+                "a definitive pinned-data rejection did not replay or permitted an apply")
     final = call("inspect", count - 1)
     require(final["position"]["settled_through"] == count and final["next"] is None, final)
     call("cancel", "work-finished")
@@ -199,16 +243,42 @@ def installed_journey(flow, env, root, count):
     print(f"installed campaign settled {count} days; original hold and receipts verified")
 
 
+def interrupt_stage(flow, env, root, profile, db_path):
+    process = subprocess.Popen(
+        [flow, "backfill", "stage", profile, "0"], cwd=root, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    with sqlite3.connect(db_path) as guard:
+        query = """SELECT a.deadline FROM daily_campaign_stage s JOIN attempt a USING(run, revision, task)
+            WHERE s.member_index=0 AND s.stage_commit IS NULL AND a.state='dispatch'"""
+        try:
+            wait_for(lambda: guard.execute(query).fetchone(), "fetch did not reach its native lease")
+            guard.execute("BEGIN IMMEDIATE")
+            row = guard.execute(query).fetchone()
+            require(row is not None, "fetch settled before the pre-acceptance interruption")
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate(timeout=10)
+            return row[0]
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=10)
+            guard.rollback()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--large", action="store_true", help="settle one 1,000-day campaign")
+    parser.add_argument("--stage-restart", action="store_true", help="kill a fetch and wait for its real lease")
     args = parser.parse_args()
+    if args.large and args.stage_restart:
+        parser.error("select the scale check or stage interruption check")
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-daily-campaign-") as directory:
         root = Path(directory)
         flow, env = install_sqlite_venv(root, wheel)
-        installed_journey(flow, env, root, 1_000 if args.large else 5)
+        installed_journey(flow, env, root, 1_000 if args.large else 5, stage_restart=args.stage_restart)
 
 
 if __name__ == "__main__":

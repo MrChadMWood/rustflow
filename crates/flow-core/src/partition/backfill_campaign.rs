@@ -16,6 +16,9 @@ pub const TRIGGER_PREFIX: &str = "daily-backfill-v1:";
 const CURSOR: &[u8] = b"rustflow/daily-backfill-cursor/v1\0";
 const REQUEST: &[u8] = b"rustflow/daily-backfill-stage/v1\0";
 pub const STAGE_REQUEST_PREFIX: &str = "stage-day-v1:";
+/// The installed read-only, Merkle-pinned local source and idempotent CAS.
+pub const LOCAL_STAGE_DEFINITION: &[u8] = b"rustflow/utc-local-snapshot-fetch/v2";
+pub const LOCAL_STAGE_OUTPUT: &[u8] = b"rustflow/utc-key-value-stage/v1";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_CAMPAIGN");
 
 pub fn reserves_stage_request(request: &TriggerRequest) -> bool {

@@ -32,8 +32,14 @@ the original native trigger run and submits one ordinary task. Generic trigger
 acceptance and delivery refuse the campaign domain; generic claim cannot claim
 campaign tasks. The successful ordinary acceptance records one local verified
 artifact or exactly one typed completed-empty output. Consuming either always
-names the original immutable stage commit. Unknown and held fetch attempts
-retain their reservation.
+names the original immutable stage commit. Only the pinned local snapshot
+reader and content-addressed output route uses `RetrySafe`. A reader that
+has stopped without sending acceptance can return its fence immediately;
+otherwise normal lease expiry retires it. Neither path allocates another
+logical day reservation. A stale fence cannot accept and does not get
+destination authority. Definitively invalid authenticated rows retain a
+failed receipt that blocks ordered apply; a missing or mismatched export
+does not record definitive failure.
 
 The next unsettled nonempty day gets a separately gated protected operation.
 Its identity is derived from destination scope and civil day; its input
@@ -49,6 +55,7 @@ restore verifier; standalone noncampaign restore uses its existing route.
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
 python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
 ```
 
 ### Stock named-slot selection (R32-M3-02)

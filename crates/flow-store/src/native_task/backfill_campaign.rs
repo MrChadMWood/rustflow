@@ -1,7 +1,9 @@
 //! Native SQLite admission for fixed UTC backfill campaigns.
 use super::{trigger, *};
 use crate::native_artifacts::LocalArtifacts;
-use flow_core::partition::backfill_campaign::{DailyCampaign, DailyCampaignSpec, Member};
+use flow_core::partition::backfill_campaign::{
+    DailyCampaign, DailyCampaignSpec, LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, Member,
+};
 use flow_model::{
     artifact_ref::ArtifactRef,
     identity::blob_digest,
@@ -21,6 +23,7 @@ mod apply;
 pub use apply::CampaignApply;
 pub(super) use apply::{apply_allowed, validate_history};
 pub(super) const APPLY_RUN_PREFIX: &str = "daily-backfill-apply-v1:";
+const INVALID_PINNED_ROWS: &[u8] = b"rustflow/daily-campaign-invalid-pinned-rows/v1";
 
 #[derive(Debug, Serialize)]
 pub struct CampaignPosition {
@@ -40,6 +43,7 @@ pub struct CampaignMemberProgress {
     pub settled: bool,
     pub stage_state: Option<String>,
     pub stage_commit: Option<String>,
+    pub stage_succeeded: Option<bool>,
     pub apply_state: Option<String>,
     pub apply_commit: Option<String>,
 }
@@ -98,7 +102,8 @@ impl SqliteTaskStore {
         require(
             matches!(self.schema, NativeSchema::Configured)
                 && target.pin()? == campaign.spec().apply_scope
-                && target.scope.is_in_namespace(&self.deployment.namespace),
+                && target.scope.is_in_namespace(&self.deployment.namespace)
+                && retry_safe_source(campaign),
         )?;
         let target_bytes = serde_json::to_vec(target).map_err(|_| CommandError::Format)?;
         self.write(|tx, deployment| {
@@ -182,9 +187,10 @@ impl SqliteTaskStore {
             .min(position.requested);
         let members = {
             let mut query = tx.prepare(
-                "SELECT s.member_index, si.state, s.stage_commit, ai.state, ca.commit_id
+                "SELECT s.member_index, si.state, s.stage_commit, cs.succeeded, ai.state, ca.commit_id
                  FROM daily_campaign_stage s
                  JOIN invocation si ON (si.run,si.revision,si.task) = (s.run,s.revision,s.task)
+                 LEFT JOIN accepted cs ON cs.commit_id = s.stage_commit
                  LEFT JOIN daily_campaign_apply a USING(trigger_key,member_index)
                  LEFT JOIN invocation ai ON (ai.run,ai.revision,ai.task) = (a.run,a.revision,a.task)
                  LEFT JOIN accepted ca ON (ca.run,ca.revision,ca.task) = (a.run,a.revision,a.task)
@@ -202,6 +208,7 @@ impl SqliteTaskStore {
                     settled: index < position.settled_through,
                     stage_state: None,
                     stage_commit: None,
+                    stage_succeeded: None,
                     apply_state: None,
                     apply_commit: None,
                 };
@@ -210,8 +217,9 @@ impl SqliteTaskStore {
                 {
                     member.stage_state = Some(row.get(1)?);
                     member.stage_commit = row.get(2)?;
-                    member.apply_state = row.get(3)?;
-                    member.apply_commit = row.get(4)?;
+                    member.stage_succeeded = row.get(3)?;
+                    member.apply_state = row.get(4)?;
+                    member.apply_commit = row.get(5)?;
                     next = retained.next()?;
                 }
                 members.push(member);
@@ -295,6 +303,47 @@ impl SqliteTaskStore {
         )
     }
 
+    /// The trusted read-only worker has stopped using this attempt, without
+    /// sending an acceptance command. Return its fence, not its day reservation.
+    pub fn abandon_daily_campaign_fetch(&mut self, fence: &Fence) -> Result<()> {
+        require(matches!(self.schema, NativeSchema::Configured) && valid_fence(fence))?;
+        self.write(|tx, deployment| {
+            let (id, key, index) =
+                stage_binding(tx, &fence.invocation.run)?.ok_or(Rejection::Stale)?;
+            let campaign = registration(tx, &key)?
+                .ok_or(CommandError::Format)?
+                .campaign;
+            let expected = stage_invocation(&campaign, index, id.run.clone());
+            require(
+                id == fence.invocation
+                    && expected.loss_policy == LossPolicy::RetrySafe
+                    && read_invocation(tx, &id)?
+                        .is_some_and(|stored| stored.invocation == expected),
+            )?;
+            active_deadline(tx, deployment, fence, now(tx)?)?;
+            retire_lost_attempt(tx, &id, fence.epoch, LossPolicy::RetrySafe)?;
+            Ok(())
+        })
+    }
+
+    /// Only a definitive format failure of authenticated immutable bytes is a
+    /// terminal stage outcome. A missing or crossed source is not this outcome.
+    pub fn reject_daily_campaign_stage_rows(&mut self, fence: &Fence) -> Result<Receipt> {
+        require(matches!(self.schema, NativeSchema::Configured) && valid_fence(fence))?;
+        let (id, key, _) =
+            stage_binding(&self.conn, &fence.invocation.run)?.ok_or(Rejection::Stale)?;
+        let campaign = registration(&self.conn, &key)?
+            .ok_or(CommandError::Format)?
+            .campaign;
+        require(id == fence.invocation && retry_safe_source(&campaign))?;
+        self.complete(&Completion {
+            fence: fence.clone(),
+            commit: stage_commit(fence),
+            status: OutcomeStatus::Failed,
+            outcome: blob_digest(INVALID_PINNED_ROWS),
+        })
+    }
+
     /// Submit an explicit typed stage result through the ordinary acceptance
     /// transaction. A retained exact replay needs no live source or CAS read.
     pub fn complete_daily_campaign_stage(
@@ -314,7 +363,7 @@ impl SqliteTaskStore {
         let proposal = stage_bundle(&self.deployment.namespace, &campaign, index, stage)?;
         let completion = Completion {
             fence: fence.clone(),
-            commit: format!("campaign-stage:{}", fence.attempt),
+            commit: stage_commit(fence),
             status: OutcomeStatus::Succeeded,
             outcome: proposal.outcome_digest(),
         };
@@ -451,8 +500,22 @@ fn stage_invocation(campaign: &DailyCampaign, index: i64, run: String) -> Invoca
         definition: producer.definition.clone(),
         inputs,
         output_contract: producer.output_contract.clone(),
-        loss_policy: LossPolicy::Hold,
+        loss_policy: if retry_safe_source(campaign) {
+            LossPolicy::RetrySafe
+        } else {
+            LossPolicy::Hold
+        },
     }
+}
+
+fn retry_safe_source(campaign: &DailyCampaign) -> bool {
+    let producer = &campaign.spec().producer;
+    producer.definition == blob_digest(LOCAL_STAGE_DEFINITION)
+        && producer.output_contract == blob_digest(LOCAL_STAGE_OUTPUT)
+}
+
+fn stage_commit(fence: &Fence) -> String {
+    format!("campaign-stage:{}", fence.attempt)
 }
 
 fn stage_slot(campaign: &DailyCampaign, member: Member) -> (String, String) {
@@ -544,7 +607,12 @@ pub(super) fn validate_stage_completion(
         .ok_or(CommandError::Format)?
         .campaign;
     if completion.status == OutcomeStatus::Failed {
-        require(bundle.is_none())?;
+        require(
+            bundle.is_none()
+                && retry_safe_source(&campaign)
+                && completion.commit == stage_commit(&completion.fence)
+                && completion.outcome == blob_digest(INVALID_PINNED_ROWS),
+        )?;
         return Ok(true);
     }
     let bundle = bundle.ok_or(Rejection::Conflict)?;

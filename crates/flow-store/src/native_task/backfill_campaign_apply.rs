@@ -76,6 +76,21 @@ impl SqliteTaskStore {
         Ok(result)
     }
 
+    pub fn daily_campaign_stage_failure(&self, key: &str, index: i64) -> Result<Option<Receipt>> {
+        require(matches!(self.schema, NativeSchema::Configured) && valid_key(key))?;
+        let tx = self.conn.unchecked_transaction()?;
+        let registration = registration(&tx, key)?.ok_or(Rejection::Stale)?;
+        let receipt = accepted_stage_receipt(
+            &tx,
+            &self.deployment.namespace,
+            &registration.campaign,
+            index,
+        )?
+        .filter(|receipt| receipt.completion.status == OutcomeStatus::Failed);
+        tx.commit()?;
+        Ok(receipt)
+    }
+
     /// Bind the exact stage and destination operations. A later day cannot
     /// submit an apply, even if its fetch has already accepted.
     pub fn prepare_daily_campaign_apply(
@@ -241,6 +256,34 @@ fn stage_result(
     index: i64,
 ) -> Result<Option<(Receipt, StagedDay, Option<NativeMaterialization>)>> {
     let campaign = &registration.campaign;
+    let Some(receipt) = accepted_stage_receipt(tx, namespace, campaign, index)?
+        .filter(|receipt| receipt.completion.status == OutcomeStatus::Succeeded)
+    else {
+        return Ok(None);
+    };
+    let commit = &receipt.completion.commit;
+    let bundle =
+        SqliteTaskStore::read_bundle_at(tx, namespace, commit)?.ok_or(CommandError::Format)?;
+    let value = read_stage_value(&bundle)?;
+    require(stage_bundle(namespace, campaign, index, &value)? == bundle)?;
+    let materialization = match &value {
+        StagedDay::Artifact { .. } => {
+            let [single] = NativeMaterialization::from_accepted_bundle(commit, &bundle)
+                .try_into()
+                .map_err(|_| CommandError::Format)?;
+            Some(single)
+        }
+        StagedDay::CompletedEmpty => None,
+    };
+    Ok(Some((receipt, value, materialization)))
+}
+
+fn accepted_stage_receipt(
+    tx: &Connection,
+    namespace: &str,
+    campaign: &DailyCampaign,
+    index: i64,
+) -> Result<Option<Receipt>> {
     let record = tx
         .query_row(
             "SELECT run,revision,task,stage_commit FROM daily_campaign_stage
@@ -258,23 +301,7 @@ fn stage_result(
         receipt.completion.fence.invocation == id
             && stage_invocation(campaign, index, id.run.clone()).id == id,
     )?;
-    if receipt.completion.status != OutcomeStatus::Succeeded {
-        return Ok(None);
-    }
-    let bundle =
-        SqliteTaskStore::read_bundle_at(tx, namespace, &commit)?.ok_or(CommandError::Format)?;
-    let value = read_stage_value(&bundle)?;
-    require(stage_bundle(namespace, campaign, index, &value)? == bundle)?;
-    let materialization = match &value {
-        StagedDay::Artifact { .. } => {
-            let [single] = NativeMaterialization::from_accepted_bundle(&commit, &bundle)
-                .try_into()
-                .map_err(|_| CommandError::Format)?;
-            Some(single)
-        }
-        StagedDay::CompletedEmpty => None,
-    };
-    Ok(Some((receipt, value, materialization)))
+    Ok(Some(receipt))
 }
 
 fn apply_plan(

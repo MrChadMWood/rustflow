@@ -846,15 +846,7 @@ impl TaskCommands for SqliteTaskStore {
             let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
                 params![id.run, id.revision, id.task, epoch], |r| r.get(0))?;
             if deadline > now(tx)? { return Ok(Recovery::NotExpired); }
-            let (task_state, attempt_state, result) = match invocation.loss_policy {
-                LossPolicy::Hold => ("held", "held", Recovery::Held),
-                LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
-            };
-            tx.execute("UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)",
-                params![id.run, id.revision, id.task, epoch, attempt_state])?;
-            tx.execute("UPDATE invocation SET state = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task, task_state])?;
-            Ok(result)
+            retire_lost_attempt(tx, id, epoch, invocation.loss_policy)
         })
     }
 
@@ -892,6 +884,33 @@ fn register_worker_in_transaction(
         params![deployment.incarnation, worker],
         |r| r.get(0),
     )?)
+}
+
+fn retire_lost_attempt(
+    tx: &Connection,
+    id: &InvocationId,
+    epoch: i64,
+    policy: LossPolicy,
+) -> Result<Recovery> {
+    let (task_state, attempt_state, result) = match policy {
+        LossPolicy::Hold => ("held", "held", Recovery::Held),
+        LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
+    };
+    require(
+        tx.execute(
+            "UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)
+         AND state = 'dispatch'",
+            params![id.run, id.revision, id.task, epoch, attempt_state],
+        )? == 1,
+    )?;
+    require(
+        tx.execute(
+            "UPDATE invocation SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)
+         AND state = 'claimed'",
+            params![id.run, id.revision, id.task, epoch, task_state],
+        )? == 1,
+    )?;
+    Ok(result)
 }
 
 fn cancel_in_transaction(
