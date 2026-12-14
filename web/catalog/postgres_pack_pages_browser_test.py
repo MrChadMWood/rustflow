@@ -74,6 +74,7 @@ def publish(journey, row_limits):
     owner = private_json(root / "owner.json", dict(endpoint, owner_role="postgres",
                                                   incarnation=incarnation, archive=str(archive)))
     run_cli(journey, "history", "enroll-postgres", owner)
+    journey.sql(DB, f"GRANT SELECT ON flow_native_v1.history_local_archive TO {READER}")
 
     def export(limit):
         result = run_cli(journey, "history", "export-next-postgres", owner, "--limit", str(limit))
