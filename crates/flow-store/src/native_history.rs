@@ -83,6 +83,24 @@ pub struct BatchArchiveReferences {
     pub parquet: ObjectPin,
 }
 
+/// Failures while checking an immutable batch, with the expected object pin
+/// when the failure occurred while reading that object.
+#[derive(Debug)]
+pub enum PinnedBatchReadError {
+    Evidence(io::Error),
+    Object { pin: ObjectPin, error: io::Error },
+}
+
+impl From<PinnedBatchReadError> for io::Error {
+    fn from(failure: PinnedBatchReadError) -> Self {
+        match failure {
+            PinnedBatchReadError::Evidence(error) | PinnedBatchReadError::Object { error, .. } => {
+                error
+            }
+        }
+    }
+}
+
 /// This directory must already be provisioned durably and writable only by
 /// trusted operators. All exporters for a store must share this archive root.
 /// The directory handle pins it for this exporter. No file is opened by a path
@@ -249,14 +267,22 @@ impl HistoryArchive {
     pub(crate) fn read_pinned_batch_bytes(
         &self,
         expected: &ObjectPin,
-    ) -> io::Result<(Vec<u8>, BatchManifest, Vec<OutcomeEvent>)> {
-        manifest_batch_id(expected)?;
-        let bytes = self.read_pinned(expected)?;
-        let manifest = BatchManifest::decode_pinned(expected, &bytes).ok_or_else(invalid)?;
-        let parquet = self.read_pinned(&manifest.parquet)?;
-        let events =
-            read_rows(Bytes::from(parquet), manifest.member_ids.len()).map_err(|_| invalid())?;
-        verify_manifest_rows(&manifest, &events)?;
+    ) -> Result<(Vec<u8>, BatchManifest, Vec<OutcomeEvent>), PinnedBatchReadError> {
+        use PinnedBatchReadError::{Evidence, Object};
+        let read = |pin: &ObjectPin| {
+            self.read_pinned(pin).map_err(|error| Object {
+                pin: pin.clone(),
+                error,
+            })
+        };
+        manifest_batch_id(expected).map_err(Evidence)?;
+        let bytes = read(expected)?;
+        let manifest =
+            BatchManifest::decode_pinned(expected, &bytes).ok_or_else(|| Evidence(invalid()))?;
+        let parquet = read(&manifest.parquet)?;
+        let events = read_rows(Bytes::from(parquet), manifest.member_ids.len())
+            .map_err(|_| Evidence(invalid()))?;
+        verify_manifest_rows(&manifest, &events).map_err(Evidence)?;
         Ok((bytes, manifest, events))
     }
 
@@ -296,7 +322,7 @@ impl HistoryArchive {
     fn read_pinned(&self, expected: &ObjectPin) -> io::Result<Vec<u8>> {
         let (_, bytes) = self
             .read_file(&expected.path, expected.size)?
-            .ok_or_else(invalid)?;
+            .ok_or(io::ErrorKind::NotFound)?;
         if pin(&expected.path, &bytes) != *expected {
             return Err(invalid());
         }

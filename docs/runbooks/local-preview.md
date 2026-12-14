@@ -2958,6 +2958,14 @@ and `archive.manifest` and `archive.parquet` pins for each selected batch.
 Root and catalog-copy paths are relative to the catalog destination; archive
 paths are relative to the enrolled archive.
 
+`required_archive_objects` lists the verified original manifest and Parquet
+pins under `archive_binding`. Each row gives the object kind, exact pin, and
+`required_by` list of sealed root pins. When two inspected generations depend
+on the same original object, the object appears once with both roots. The
+generation-local manifest copies are distinct and stay in the per-generation
+report. `removal_authority` is always `false`: an object absent from this
+bounded answer can still be required elsewhere.
+
 Add `--include-older` to verify one more retained generation. This requires
 three consecutive qualifying publications. The inspector follows the exact
 previous-root pin sealed inside `previous`, verifies all three selections in
@@ -2969,7 +2977,11 @@ root argument for substituting an older generation.
 `HISTORY_POSTGRES_RETENTION_UNAVAILABLE` includes a first publication, a head
 without a qualifying immediate predecessor, crossed or damaged evidence, or
 an unavailable archive or PostgreSQL login. Inspection leaves the serving head
-unchanged. A changed serving head during inspection also refuses. RustFlow
+unchanged. If an original archive object cannot be read, stderr additionally
+identifies its ACKed batch, expected pin, and `missing`,
+`wrong_version_or_corrupt`, or `unreadable` status. The command exits nonzero
+without a partial report. A changed serving head during inspection also
+refuses. RustFlow
 workers and publishers can be stopped; PostgreSQL must
 still be available for this ACK check. A detached static view can verify its
 sealed manifest bytes. A detached `inspect-batch` can verify a separately
@@ -2979,7 +2991,9 @@ This is evidence for the selected acknowledged archive objects in the pair
 or bounded three-generation chain.
 It does not verify catalog pages, pending exports, actual reader access,
 complete archive coverage, a reader lease or a retention window, and grants
-no deletion authority.
+no deletion authority. PostgreSQL publishes individual native batches on this
+route. For pre- and post-compaction identity on the supported SQLite route,
+see [Serve packed history in the managed catalog](#serve-packed-history-in-the-managed-catalog).
 
 ### Inspect one detached history batch
 

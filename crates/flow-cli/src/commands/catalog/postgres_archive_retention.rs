@@ -8,9 +8,10 @@ use flow_model::{
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::native_task::MAX_CATALOG_BATCHES;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     fs::{self, File, Metadata, OpenOptions},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -133,6 +134,42 @@ pub(crate) struct Generation {
     copies: Vec<ObjectPin>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct RequiredArchiveObject {
+    kind: &'static str,
+    pin: ObjectPin,
+    required_by: Vec<ObjectPin>,
+}
+
+pub(crate) type RequiredArchiveObjects = BTreeMap<String, RequiredArchiveObject>;
+
+fn record_required_object(
+    objects: &mut RequiredArchiveObjects,
+    kind: &'static str,
+    pin: &ObjectPin,
+    root: &ObjectPin,
+) -> Result<(), Error> {
+    match objects.entry(pin.path.clone()) {
+        Entry::Vacant(entry) => {
+            entry.insert(RequiredArchiveObject {
+                kind,
+                pin: pin.clone(),
+                required_by: vec![root.clone()],
+            });
+        }
+        Entry::Occupied(mut entry) => {
+            let object = entry.get_mut();
+            if object.pin != *pin || object.kind != kind {
+                return Err(UNAVAILABLE);
+            }
+            if !object.required_by.contains(root) {
+                object.required_by.push(root.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Generation {
     fn read(
         destination: &Path,
@@ -194,6 +231,7 @@ impl Generation {
         &self,
         batches: &[OutcomeBatch],
         verify: impl Fn(&OutcomeBatch) -> Result<Vec<u8>, Error>,
+        required: &mut RequiredArchiveObjects,
     ) -> Result<Value, Error> {
         if batches.len() != self.copies.len() {
             return Err(UNAVAILABLE);
@@ -205,6 +243,8 @@ impl Generation {
                 let bytes = verify(batch)?;
                 let manifest = batch.manifest.as_ref().ok_or(UNAVAILABLE)?;
                 let decoded = BatchManifest::decode_pinned(manifest, &bytes).ok_or(UNAVAILABLE)?;
+                record_required_object(required, "manifest", manifest, &self.root)?;
+                record_required_object(required, "parquet", &decoded.parquet, &self.root)?;
                 Ok(json!({
                     "batch_id":batch.batch_id,
                     "catalog_copy":copy,

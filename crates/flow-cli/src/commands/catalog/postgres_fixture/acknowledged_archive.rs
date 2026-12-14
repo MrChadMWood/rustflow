@@ -503,6 +503,30 @@ fn postgres_static_acknowledged_archive() {
         chain["head"]["archives"][0]["archive"],
         json!({"manifest":third_pin,"parquet":third_manifest.parquet})
     );
+    assert_eq!(chain["removal_authority"], false);
+    assert_eq!(
+        chain["archive_binding"],
+        third_root["postgres_archive_retention"]["binding"]
+    );
+    assert_required_objects(
+        &chain,
+        &[
+            (&pin, &manifest.parquet, &["older"]),
+            (
+                &second_pin,
+                &second_manifest.parquet,
+                &["previous", "older"],
+            ),
+            (&third_pin, &third_manifest.parquet, &["head"]),
+        ],
+    );
+    assert_required_objects(
+        &pair,
+        &[
+            (&second_pin, &second_manifest.parquet, &["previous"]),
+            (&third_pin, &third_manifest.parquet, &["head"]),
+        ],
+    );
     for only_older in chain["older"]["archives"].as_array().unwrap() {
         assert_ne!(
             only_older["archive"]["parquet"],
@@ -530,6 +554,34 @@ fn postgres_static_acknowledged_archive() {
         refused_chain(&profile, &third_head);
         assert_eq!(checked(&mut inspect(&profile)), pair);
         fs::rename(&saved, path).unwrap();
+    }
+    // The second batch is shared by two committed roots. Both original
+    // objects are required even though every catalog copy remains intact.
+    for (required, other) in [
+        (&second_pin, &third_pin),
+        (&second_manifest.parquet, &third_manifest.parquet),
+    ] {
+        let path = archive.join(&required.path);
+        fs::rename(&path, &saved).unwrap();
+        for status in ["missing", "wrong_version_or_corrupt"] {
+            if status == "wrong_version_or_corrupt" {
+                fs::copy(archive.join(&other.path), &path).unwrap();
+            }
+            let stderr = assert_refused_retention(inspect_with(&profile, true).output().unwrap());
+            let diagnostic = stderr
+                .lines()
+                .find_map(|line| line.strip_prefix("HISTORY_POSTGRES_RETENTION_OBJECT "))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(diagnostic).unwrap(),
+                json!({
+                    "status":status,"batch_id":second_manifest.batch_id,"expected":required,
+                })
+            );
+            assert_eq!(fs::read(&head_path).unwrap(), third_head);
+        }
+        fs::rename(&saved, path).unwrap();
+        assert_eq!(checked(&mut inspect_with(&profile, true)), chain);
     }
     for role in [LIMITED, "postgres"] {
         let mut invalid = profile.clone();
@@ -604,12 +656,38 @@ fn postgres_static_acknowledged_archive() {
     );
 }
 
-fn assert_refused_retention(output: std::process::Output) {
+fn assert_required_objects(report: &Value, batches: &[(&ObjectPin, &ObjectPin, &[&str])]) {
+    let mut expected = Vec::new();
+    for (manifest, parquet, sides) in batches {
+        let roots: Vec<_> = sides.iter().map(|side| &report[*side]["root"]).collect();
+        expected.extend(
+            [("manifest", manifest), ("parquet", parquet)].map(|(kind, pin)| {
+                (
+                    &pin.path,
+                    json!({"kind":kind,"pin":pin,"required_by":roots}),
+                )
+            }),
+        );
+    }
+    expected.sort_by_key(|(path, _)| *path);
+    assert_eq!(
+        report["required_archive_objects"],
+        json!(
+            expected
+                .into_iter()
+                .map(|(_, object)| object)
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+fn assert_refused_retention(output: std::process::Output) -> String {
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
     assert!(
         !output.status.success()
             && output.stdout.is_empty()
-            && String::from_utf8_lossy(&output.stderr)
-                .contains("HISTORY_POSTGRES_RETENTION_UNAVAILABLE"),
+            && stderr.contains("HISTORY_POSTGRES_RETENTION_UNAVAILABLE"),
         "{output:?}",
     );
+    stderr
 }

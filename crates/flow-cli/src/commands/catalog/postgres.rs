@@ -1,7 +1,7 @@
 //! One-shot export using an owner-provisioned Unix-socket reader.
 use super::catalog::{
     Details,
-    postgres_archive_retention::{UNAVAILABLE, read_chain, verify_head},
+    postgres_archive_retention::{RequiredArchiveObjects, UNAVAILABLE, read_chain, verify_head},
     publish_postgres_installed,
 };
 use crate::{private_operator_config::read_private_config, private_postgres_reader::SocketReader};
@@ -11,12 +11,15 @@ use flow_model::{
     native_task::{Deployment, InvocationId, valid_digest, valid_key},
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
-use flow_store::native_task::{
-    CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputSelection, MAX_CATALOG_BATCHES,
-    MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
-    history_scope::{LocalHistoryArchive, UnregisteredGuard},
-    local_preview::valid_preview_asset_key,
-    preview_materialization,
+use flow_store::{
+    native_history::PinnedBatchReadError,
+    native_task::{
+        CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputSelection,
+        MAX_CATALOG_BATCHES, MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
+        history_scope::{LocalHistoryArchive, UnregisteredGuard},
+        local_preview::valid_preview_asset_key,
+        preview_materialization,
+    },
 };
 use flow_store_postgres::PostgresTasks;
 use serde::Deserialize;
@@ -410,17 +413,35 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
     .map_err(|_| UNAVAILABLE)?;
     let verify = |batch: &OutcomeBatch| {
         archive
-            .read_acknowledged_manifest(batch)
-            .map_err(|_| UNAVAILABLE)
+            .inspect_acknowledged_manifest(batch)
+            .map_err(|failure| {
+                if let PinnedBatchReadError::Object { pin, error } = failure {
+                    let reason = match error.kind() {
+                        std::io::ErrorKind::NotFound => "missing",
+                        std::io::ErrorKind::InvalidData => "wrong_version_or_corrupt",
+                        _ => "unreadable",
+                    };
+                    // Only report the authenticated expected pin, never paths
+                    // or data from the unexpected object or the OS error.
+                    eprintln!(
+                        "HISTORY_POSTGRES_RETENTION_OBJECT {}",
+                        json!({"status":reason,"batch_id":batch.batch_id,"expected":pin})
+                    );
+                }
+                UNAVAILABLE
+            })
     };
     let mut reports = chain.iter().zip(&batches);
+    let mut required = RequiredArchiveObjects::new();
     let mut report = json!({
         "format":"rustflow.postgres-catalog-archive-retention/1",
         "verification":"selected_acknowledged_archive_objects",
+        "archive_binding":binding,
+        "removal_authority":false,
     });
     for side in ["head", "previous", "older"] {
         if let Some((generation, batches)) = reports.next() {
-            report[side] = generation.report(batches, verify)?;
+            report[side] = generation.report(batches, verify, &mut required)?;
         }
     }
     guard.verify().map_err(|_| UNAVAILABLE)?;
@@ -428,5 +449,6 @@ pub(crate) fn inspect_retention(args: &[OsString]) -> Result<Value, Error> {
         return Err(UNAVAILABLE);
     }
     verify_head(destination, head)?;
+    report["required_archive_objects"] = json!(required.into_values().collect::<Vec<_>>());
     Ok(report)
 }
