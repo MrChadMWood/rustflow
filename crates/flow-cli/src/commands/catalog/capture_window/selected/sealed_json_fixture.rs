@@ -1,8 +1,6 @@
 use super::*;
-use crate::commands::catalog::export_capture;
 use flow_core::capture_order::InitialBoundary;
 use flow_model::{
-    identity::blob_digest,
     native_selection::ExactCaptureRequest,
     native_task::{Deployment, Receipt},
 };
@@ -11,7 +9,7 @@ use flow_store::native_task::{
     sealed_json_schedule_trigger,
 };
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::OpenOptionsExt;
 
 #[test]
 #[ignore = "requires the stopped native snapshots from the installed sealed JSON journeys"]
@@ -183,9 +181,6 @@ fn sealed_json_stopped_inbox_projection() {
         drop(reader);
 
         assert_eq!(run.deployment, deployment);
-        let destination = path.join("published");
-        let profile_file = path.join("sealed-json-pins.json");
-        fs::create_dir(&destination).unwrap();
         let profile = json!({
             "format": "rustflow.catalog-sealed-json-inbox-pins/1",
             "workspace": deployment.namespace, "incarnation": deployment.incarnation,
@@ -204,61 +199,18 @@ fn sealed_json_stopped_inbox_projection() {
                 "selection_digest": pins["ordered_pending"]["digest"],
             },
         });
-        let export = |file: &Path, profile: &Value| {
-            fs::write(file, serde_json::to_vec_pretty(profile).unwrap()).unwrap();
-            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
-            export_capture(&[
-                db.clone().into_os_string(),
-                destination.clone().into_os_string(),
-                confirm.consumer_invocation.run.clone().into(),
-                "--pins".into(),
-                file.as_os_str().to_owned(),
-            ])
-        };
-        let result = export(&profile_file, &profile).unwrap();
-        let head = destination.join("catalog-v1.json");
-        let published = fs::read(&head).unwrap();
-        let root: Value = serde_json::from_slice(&published).unwrap();
-        assert_eq!(root["generation"], result["generation"]);
-        let crossed_file = path.join("refused-sealed-json-pins.json");
-        for (pin, value, error) in [
-            ("/empty_commit", json!(batch.completion.commit), UNAVAILABLE),
-            (
-                "/empty_window",
-                pins["batch"]["window"].clone(),
-                UNAVAILABLE,
-            ),
-            (
-                "/confirmed/recipe",
-                pins["pending_selection"].clone(),
-                UNAVAILABLE,
-            ),
-            (
-                "/pending/selection_digest",
-                json!(blob_digest(b"other pending page")),
-                UNAVAILABLE,
-            ),
-        ] {
-            let mut crossed = profile.clone();
-            *crossed.pointer_mut(pin).unwrap() = value;
-            assert_eq!(export(&crossed_file, &crossed), Err(error));
-            assert_eq!(fs::read(&head).unwrap(), published);
-        }
-        let mut asserted = profile;
-        asserted["confirmed"]["occurrence"] = occurrences["batch"].clone();
-        assert!(export(&crossed_file, &asserted).is_err());
-        assert_eq!(fs::read(&head).unwrap(), published);
-        assert_eq!(
-            fs::read_dir(destination.join("generations"))
-                .unwrap()
-                .count(),
-            1
-        );
         assert_eq!(before, ["", "-wal", "-journal"].map(durable));
-        fs::write(
-            path.join("expected-occurrences.json"),
-            serde_json::to_vec_pretty(&occurrences).unwrap(),
-        )
-        .unwrap();
+        for (file, data) in [
+            ("sealed-json-pins.json", profile),
+            ("expected-occurrences.json", occurrences),
+        ] {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path.join(file))
+                .unwrap();
+            serde_json::to_writer_pretty(file, &data).unwrap();
+        }
     }
 }

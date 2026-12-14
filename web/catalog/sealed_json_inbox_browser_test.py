@@ -4,9 +4,13 @@ import argparse
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import sqlite3
+import subprocess
 import tempfile
+from contextlib import closing
 
 from browser_test import UNAVAILABLE, server
 from fixture import publish_root, write_member
@@ -14,6 +18,78 @@ from playwright.sync_api import expect, sync_playwright
 
 
 FRONTEND = ("index.html", "catalog.js", "source.js", "catalog.css")
+
+
+def publish(flow, source, pins, occurrences):
+    database = source / "workspace/native.sqlite"
+    assert {path.name for path in database.parent.iterdir()} <= {
+        "native.sqlite", "native.sqlite-wal", "native.sqlite-shm", "native.sqlite-journal",
+    }
+    durable = [database.with_name(database.name + suffix) for suffix in ("", "-wal", "-journal")]
+    before = {path: path.read_bytes() for path in durable if path.exists()}
+    profile = source / "sealed-json-pins.json"
+    selection = json.loads(profile.read_bytes())
+    destination = source / "published"
+    destination.mkdir(mode=0o700)
+
+    def export(db, profile, *, error=None):
+        result = subprocess.run(
+            [flow, "catalog", "export-capture", db, destination, selection["run"], "--pins", profile],
+            capture_output=True, text=True, timeout=30,
+        )
+        if error is not None:
+            assert result.returncode == 2 and not result.stdout and error in result.stderr, result
+        else:
+            assert result.returncode == 0 and not result.stderr, result
+            return json.loads(result.stdout)
+
+    published = export(database, profile)
+    head = destination / "catalog-v1.json"
+    committed = head.read_bytes()
+    generation = published["generation"]
+    assert json.loads(committed)["generation"] == generation
+    unavailable = "CATALOG_CAPTURE_WINDOW_UNAVAILABLE"
+    refused = source / "refused-sealed-json-pins.json"
+    wrong_selection = "sha256:" + hashlib.sha256(b"other pending page").hexdigest()
+    variants = (
+        (dict(selection, empty_commit=pins["batch"]["commit"]), unavailable),
+        (dict(selection, empty_window=pins["batch"]["window"]), unavailable),
+        (dict(selection, confirmation_commit=pins["batch"]["commit"]), unavailable),
+        (dict(selection, confirmed=dict(selection["confirmed"], recipe=pins["pending_selection"])), unavailable),
+        (dict(selection, pending=dict(selection["pending"], selection_digest=wrong_selection)), unavailable),
+        (dict(selection, pending=dict(selection["pending"],
+                                     selection_digest=pins["independent_pending"]["digest"])), unavailable),
+        (dict(selection, confirmed=dict(selection["confirmed"], occurrence=occurrences["batch"])),
+         "INVALID_CATALOG_CAPTURE_WINDOW_PINS"),
+    )
+    refused.touch(mode=0o600, exist_ok=False)
+    for crossed, error in variants:
+        refused.write_text(json.dumps(crossed), encoding="utf-8")
+        export(database, refused, error=error)
+        assert head.read_bytes() == committed
+    if occurrences["batch"] is not None:
+        wrong = source / "substituted-admission"
+        wrong.mkdir(mode=0o700)
+        for path in before:
+            shutil.copy2(path, wrong / path.name)
+        bad_database = wrong / database.name
+        batch, empty = occurrences["batch"], occurrences["empty"]
+        with closing(sqlite3.connect(bad_database)) as conn, conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            [proof] = conn.execute(
+                "SELECT evidence FROM daily_schedule_admission WHERE (trigger_key, request_key) = (?, ?)",
+                (empty["trigger"], empty["request"]),
+            ).fetchone()
+            assert "sha256:" + proof.hex() == empty["admission_pin"]
+            assert conn.execute(
+                "UPDATE daily_schedule_admission SET evidence = ? WHERE (trigger_key, request_key) = (?, ?)",
+                (proof, batch["trigger"], batch["request"]),
+            ).rowcount == 1
+        export(bad_database, profile, error=unavailable)
+        assert head.read_bytes() == committed
+    assert [path.name for path in (destination / "generations").iterdir()] == [generation]
+    assert (destination / "generations" / generation / "root.json").read_bytes() == committed
+    assert {path: path.read_bytes() for path in durable if path.exists()} == before
 
 
 def detach(source, destination):
@@ -174,15 +250,20 @@ def rejects_resealed(browser, base, static, name, root, row, detail):
     assert (good / "catalog-v1.json").read_bytes() == head
 
 
-def main(fixture):
+def main(fixture, flow):
+    cases = {}
+    for mode in ("manual", "scheduled"):
+        source = fixture / mode
+        pins = json.loads((source / "pins.json").read_bytes())
+        occurrences = json.loads((source / "expected-occurrences.json").read_bytes())
+        publish(flow, source, pins, occurrences)
+        cases[mode] = (source, pins, occurrences)
+
     with tempfile.TemporaryDirectory(prefix="rf-sealed-json-browser-") as directory:
         static = Path(directory)
         with server(directory) as base, sync_playwright() as playwright:
             browser = playwright.chromium.launch()
-            for mode in ("manual", "scheduled"):
-                source = fixture / mode
-                pins = json.loads((source / "pins.json").read_bytes())
-                occurrences = json.loads((source / "expected-occurrences.json").read_bytes())
+            for mode, (source, pins, occurrences) in cases.items():
                 for role in ("installed-batch", "installed-empty", "installed-confirmation", "published"):
                     name = f"{mode}-{role}"
                     root, row, detail, pages = detach(source / role, static / name)
@@ -208,4 +289,8 @@ def main(fixture):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
-    main(parser.parse_args().fixture.resolve(strict=True))
+    parser.add_argument("--installed-flow", type=Path, default=os.environ.get("RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW"))
+    args = parser.parse_args()
+    if args.installed_flow is None:
+        parser.error("supply --installed-flow or RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW")
+    main(args.fixture.resolve(strict=True), args.installed_flow.resolve(strict=True))

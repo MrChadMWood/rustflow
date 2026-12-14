@@ -445,6 +445,34 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from the maintained lane"):
             qualify.verify_lane_hashes(wheel, archive, hashes)
 
+    def test_stopped_sealed_json_routes_the_same_installed_wheel_to_capture_and_browser(self):
+        fixture = self.root / "sealed-json"
+        log = self.root / "local-hij.log"
+        flow = self.root / "venv/bin/flow"
+        engine = self.root / "venv/lib/flow_sdk/_bin/flow-local"
+        browser = self.root / "browser"
+        with patch.object(self.gate, "command") as command:
+            self.gate.sealed_json_stopped(fixture, flow, engine, browser, log)
+            capture, proofs, chromium = command.call_args_list
+            self.assertIn("wheel_installed_sealed_json_capture_feeds_exact_inbox", capture.args[0])
+            self.assertIn("wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox", capture.args[0])
+            self.assertIn("sealed_json_stopped_inbox_projection", proofs.args[0])
+            stopped = {"RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE": str(fixture)}
+            self.assertEqual(capture.kwargs["extra"], stopped | {
+                "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": str(flow),
+                "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+            })
+            self.assertEqual(proofs.kwargs["extra"], stopped)
+            self.assertEqual(chromium.args, (
+                (browser, "-B", qualify.ROOT / "web/catalog/sealed_json_inbox_browser_test.py",
+                 fixture, "--installed-flow", flow),
+                log,
+            ))
+            command.reset_mock()
+            with self.assertRaises(FileExistsError):
+                self.gate.sealed_json_stopped(fixture, flow, engine, browser, log)
+            command.assert_not_called()
+
     def fake_build(self, argv, log):
         lane = argv[-1]
         archive = lane / f"rustflow-source-{self.cut}.tar.gz"

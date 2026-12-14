@@ -1031,6 +1031,32 @@ class Gate:
             }
             Gate(self.args, self.out, env).wheel_lane(minor, interpreter)
 
+    def sealed_json_stopped(self, fixture, flow, engine, browser, log):
+        fixture.mkdir(mode=0o700)
+        stopped = {"RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE": str(fixture)}
+        self.command(
+            ("cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-cli",
+             "--test", "local_capture_inbox", "--",
+             "wheel_installed_sealed_json_capture_feeds_exact_inbox",
+             "wheel_installed_scheduled_sealed_json_capture_feeds_exact_inbox",
+             "--ignored", "--test-threads=1"),
+            log,
+            extra=stopped | {
+                "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": str(flow),
+                "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+            },
+        )
+        self.command(
+            ("cargo", "test", "--offline", "--locked", "-j", "1", "-p", "flow-cli",
+             "--bin", "flow", "--", "sealed_json_stopped_inbox_projection", "--ignored"),
+            log, extra=stopped,
+        )
+        self.command(
+            (browser, "-B", ROOT / "web/catalog/sealed_json_inbox_browser_test.py",
+             fixture, "--installed-flow", flow),
+            log,
+        )
+
     def local_hij(self, interpreters):
         """Run the stopped inspection and ordered recovery journey on the built wheels."""
         log = self.out / "local-hij-build.log"
@@ -1095,6 +1121,7 @@ class Gate:
                         log, capture=True,
                     ).stdout.strip()).resolve(strict=True)
                     require(engine.is_relative_to(work), "expected the wheel-installed flow-local")
+                    self.sealed_json_stopped(work / "sealed-json", flow, engine, browser, log)
                     mapped = (*MAPPED_ROLES, interpreter, "-B", "-m")
                     ordered = (*mapped, "tools.tests.orders_merge_split_roles", fixture, sidecar)
                     self.command((*ordered, "--two-ordered-consumers", engine), log)
