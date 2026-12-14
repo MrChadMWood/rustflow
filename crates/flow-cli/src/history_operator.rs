@@ -17,6 +17,8 @@ const CONFIG: Error = Error("INVALID_HISTORY_PROFILE");
 
 #[path = "history_operator/detached_batch.rs"]
 mod detached_batch;
+#[path = "history_operator/pack_page.rs"]
+mod pack_page;
 #[path = "history_operator/packed.rs"]
 mod packed;
 #[path = "history_operator/postgres.rs"]
@@ -84,7 +86,11 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         && matches!(
             mode.to_str(),
             Some(
-                "enroll-postgres" | "export-next-postgres" | "read-ack-postgres" | "pack-postgres"
+                "enroll-postgres"
+                    | "export-next-postgres"
+                    | "read-ack-postgres"
+                    | "pack-postgres"
+                    | "pack-postgres-page"
             )
         )
     {

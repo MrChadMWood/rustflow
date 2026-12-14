@@ -2922,6 +2922,45 @@ installs the same immutable layout and packed Parquet format used by
 Retry with the same pins to identify the same layout; a later ACK does not
 enter an existing pack.
 
+#### Compact a larger frozen ACK selection over multiple pages
+
+Freeze the exact original manifest pins for the selection. Sort them by
+their `batch-<digest>.json` paths and split into groups of two to four.
+Avoid a singleton at the end by splitting a final group of five into two
+and three. Build the pages from last to first in a private directory. Each
+mode-`0600` JSON page has the shape
+`{"version":1,"manifests":[…],"next":null}`. Set `next` to the `sha256:`
+digest of the following page's exact bytes, or `null` for the last page.
+Name each file `page-<its-byte-digest-without-sha256-prefix>.json`.
+
+```sh
+flow history pack-postgres-page /srv/rustflow/pg-history.json \
+  /srv/rustflow/frozen-plan "$PAGE_SHA256"
+```
+
+Retain the starting digest and each completed reply. The reply names the
+current `page`, exact `manifests`, the `layout` and packed `parquet` pins,
+and the next digest (or `null`). Resume by passing the last reply's `next`.
+After a lost reply, pass the same current page again. This reproduces the
+same pack identity and does not advance anything implicitly. The reader
+checks the current page and its immediate successor by digest and refuses
+overlapping or out-of-order ACK sets across the link. It does not search
+for new ACKs or read the rest of the chain. A late ACK requires a separately
+selected plan; it cannot change this one. `removal_authority` is always
+`false`.
+
+Each call reads at most two 2 KiB plan pages and packs one 2–4 batch
+selection (at most 1,024 original outcome rows). Each original manifest
+and Parquet object is limited to 64 KiB and 1 MiB respectively; the final
+layout and packed Parquet are limited to 256 KiB and 1 MiB. If the encoded
+pack exceeds a bound, split the selected ACKs into smaller groups where
+possible and keep the original ACKs. The archive lock covers one pack,
+while the SQL evidence snapshot and fenced file-link transactions cover only
+its indexed ACK members. These are per-operation limits, not a limit on the
+total number of selected ACKs.
+
+#### Publish and reopen a selected pack
+
 To publish a compact view, first export an original archive-bearing catalog
 using the installed wheel's reader. In the same SELECT-only catalog profile,
 set `archive.packed_layout` to the returned `layout` pin. Set

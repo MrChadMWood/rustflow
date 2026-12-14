@@ -23,6 +23,7 @@ enum Operation<'a> {
     Export(u32),
     ReadAck(AckSelector<'a>),
     Pack(&'a Path),
+    PackPage(&'a Path, &'a str),
 }
 
 enum AckSelector<'a> {
@@ -34,6 +35,10 @@ pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value
     let (profile, operation) = match (mode.to_str(), args) {
         (Some("enroll-postgres"), [profile]) => (profile, Operation::Enroll),
         (Some("pack-postgres"), [profile, acks]) => (profile, Operation::Pack(Path::new(acks))),
+        (Some("pack-postgres-page"), [profile, directory, page]) => (
+            profile,
+            Operation::PackPage(Path::new(directory), page.to_str().ok_or(CONFIG)?),
+        ),
         (Some("export-next-postgres"), [profile, flag, limit]) if flag == "--limit" => {
             let limit = limit
                 .to_str()
@@ -100,6 +105,16 @@ pub(super) fn execute(mode: &std::ffi::OsStr, args: &[OsString]) -> Result<Value
                 .pack_local_history(&profile.archive, &acks)
                 .map_err(|_| Error("HISTORY_PACK_UNCONFIRMED"))?;
             Ok(json!({"status":"packed","layout":pack.layout,"parquet":pack.parquet}))
+        }
+        Operation::PackPage(directory, id) => {
+            let page = pack_page::PackPage::open(directory, id, uid)?;
+            let pack = store
+                .pack_local_history(&profile.archive, &page.manifests)
+                .map_err(|_| Error("HISTORY_PACK_UNCONFIRMED"))?;
+            Ok(
+                json!({"status":"packed","layout":pack.layout,"parquet":pack.parquet,
+                "page":id,"next":page.next,"manifests":page.manifests,"removal_authority":false}),
+            )
         }
         Operation::ReadAck(selector) => {
             let (id, manifest) = match selector {
