@@ -14,7 +14,7 @@ use flow_model::{
 use std::collections::BTreeMap;
 
 #[cfg(target_os = "linux")]
-mod declared_json;
+pub(super) mod declared_json;
 #[cfg(target_os = "linux")]
 pub use declared_json::{
     SEALED_JSON_SOURCE_PREFIX, SealedJsonCaptureState, sealed_json_capture_invocation,

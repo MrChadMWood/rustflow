@@ -1067,6 +1067,35 @@ empty capture does not clear the previous backlog. An existing exact inbox
 can confirm a selected landing in its own scope. `run-linked` continues
 to accept only the stock orders capture contract.
 
+#### Schedule one sealed JSON capture
+
+In a fresh Linux SQLite format-92 workspace, add `scheduled_day` to the
+private sealed JSON plan. It is the UTC day number since the Unix epoch. It
+pins one midnight occurrence with a one-day wake window. Run these as separate
+owner operations:
+
+```sh
+flow capture scheduled-register DIRECTORY --plan PLAN
+flow capture scheduled-wake DIRECTORY --plan PLAN --observed-utc UNIX_SECONDS
+flow capture scheduled-poll DIRECTORY --plan PLAN --evaluation EVALUATION \
+    --snapshot FILE --declaration DECLARATION.py
+```
+
+Enrollment binds the exact day and plan to one source/predecessor position.
+Enrollment and explicit wake do not read the snapshot, claim a task, or advance
+the source. An exact repeated wake returns the original evaluation. A different
+day or plan cannot replace an enrolled position. A manual submission and a
+scheduled admission compete for that position; the first admission owns it,
+including while it is held. Only a fresh typed scheduled admission can read the
+source. A claimed read failure leaves a hold and cannot be repeated.
+
+To resolve an original receipt after a restart or lost acknowledgement, repeat
+`scheduled-poll` with the same evaluation, plan, and literal snapshot path,
+omitting `--declaration`. This is a read-only lookup; the snapshot, declaration,
+and CAS can be offline. Empty coverage still requires verified empty JSON and
+preserves earlier inbox backlog. The existing PostgreSQL stock orders commands
+use their stock plans. No background timer or retry is started by these commands.
+
 #### Supply an accepted landing to an ordinary DAG
 
 On SQLite, identify a nonempty stock orders landing by its original owner plan

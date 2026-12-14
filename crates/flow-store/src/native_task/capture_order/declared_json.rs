@@ -3,6 +3,7 @@ use super::*;
 use flow_model::result_bundle::{NativeMaterialization, ResultBundle};
 
 pub const SEALED_JSON_SOURCE_PREFIX: &str = "sealed-json:";
+pub(in crate::native_task) const MANUAL_RUN_PREFIX: &str = "ordinary-json-capture-v1:";
 
 /// Stable per source and predecessor, even when a replacement proposes
 /// different bytes, a different declaration, or another coverage kind.
@@ -18,7 +19,7 @@ pub fn sealed_json_capture_invocation(
     }
     let position = blob_digest(format!("{source}\0{expected_revision}").as_bytes());
     Some(InvocationId {
-        run: format!("ordinary-json-capture-v1:{position}"),
+        run: format!("{MANUAL_RUN_PREFIX}{position}"),
         revision: blob_digest(b"rustflow/ordinary-sealed-json-capture-v1"),
         task: "capture-rows".into(),
     })
@@ -53,18 +54,19 @@ impl SqliteTaskStore {
         )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let state = read_state(&tx, &self.deployment, invocation, capture, bundle)?;
+        let state = read_state(&tx, &self.deployment, invocation, capture, bundle, None)?;
         tx.commit()?;
         Ok(state)
     }
 }
 
-fn read_state(
+pub(in crate::native_task) fn read_state(
     tx: &Connection,
     deployment: &Deployment,
     invocation: &Invocation,
     capture: &EmptyCapture,
     bundle: Option<&ResultBundle>,
+    placement: Option<&[u8]>,
 ) -> Result<SealedJsonCaptureState> {
     let commit = format!("{}:accepted", invocation.id.run);
     let retained = lookup(tx, &deployment.namespace, &commit)?;
@@ -74,7 +76,7 @@ fn read_state(
     };
     require(
         stored.invocation == *invocation
-            && stored.placement.is_none()
+            && stored.placement.as_deref() == placement
             && stored.predecessors == "[]"
             && stored.retry.is_none()
             && !stored.all_done

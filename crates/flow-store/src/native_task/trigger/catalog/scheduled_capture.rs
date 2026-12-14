@@ -106,6 +106,7 @@ impl SqliteTaskStore {
         capture: &ScheduledEmptyCapture<'_>,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<ScheduleAdmission> {
+        require(!sealed_json_cut(schedule.target()))?;
         self.admit_occurrence(
             schedule,
             &occurrence.evaluation_id,
@@ -165,6 +166,7 @@ pub(super) fn validate_settled(
     task: &Invocation,
     registration: &Registration,
     admission: &RetainedAdmission,
+    trigger: &str,
 ) -> Result<Receipt> {
     if admission.ordinal != 1 || registration.latest.as_ref() != Some(&admission.key) {
         return Err(CommandError::Format);
@@ -182,6 +184,10 @@ pub(super) fn validate_settled(
     let receipt = lookup(tx, namespace, &commit)?.ok_or(CommandError::Format)?;
     let completion = &receipt.completion;
     let capture = checkpoint::lookup_capture(tx, &commit)?.ok_or(CommandError::Format)?;
+    if task.definition == super::scheduled_sealed_json::definition() {
+        super::scheduled_sealed_json::require_position(tx, trigger, &capture)?;
+        require(commit == format!("{}:accepted", id.run))?;
+    }
     let predecessor = Checkpoint {
         revision: capture.expected_revision,
         cursor: tx
@@ -196,7 +202,10 @@ pub(super) fn validate_settled(
     if !valid_key(&commit) || completion.fence.epoch != 1 {
         return Err(CommandError::Format);
     }
-    if task.definition == checkpoint::scheduled_batch_definition() {
+    if task.definition == checkpoint::scheduled_batch_definition()
+        || (task.definition == super::scheduled_sealed_json::definition()
+            && !checkpoint::scheduled_empty_contract(&task.output_contract))
+    {
         let bundle =
             SqliteTaskStore::read_bundle_at(tx, namespace, &commit)?.ok_or(CommandError::Format)?;
         let outputs = coverage::read_contract(tx, id)?.ok_or(CommandError::Format)?;
@@ -275,7 +284,7 @@ pub(in crate::native_task) fn read_stock_batch_asset(
         return Err(CommandError::Format);
     }
     check_planned(tx, &root, &placement)?;
-    if &validate_settled(tx, namespace, &root, &registration, &admission)? != receipt {
+    if &validate_settled(tx, namespace, &root, &registration, &admission, &trigger)? != receipt {
         return Err(Rejection::Conflict.into());
     }
     let asset = tx
@@ -313,10 +322,15 @@ pub(in crate::native_task) fn matches_capture_completion(
     outcome: &str,
 ) -> Result<bool> {
     let id = &task.id;
-    let domain = if task.definition == checkpoint::scheduled_batch_definition() {
-        BATCH_INPUTS
-    } else {
-        EMPTY_INPUTS
+    let domain = match task.definition.as_str() {
+        definition if definition == checkpoint::scheduled_batch_definition() => BATCH_INPUTS,
+        definition
+            if definition == super::scheduled_sealed_json::definition()
+                && !checkpoint::scheduled_empty_contract(&task.output_contract) =>
+        {
+            super::scheduled_sealed_json::BATCH_INPUTS
+        }
+        _ => EMPTY_INPUTS,
     };
     if task.inputs != input_pin(domain, deployment, &id.run, &id.task, predecessor, outcome)? {
         return Ok(false);

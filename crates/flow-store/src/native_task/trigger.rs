@@ -210,6 +210,11 @@ fn accept_in_transaction(
     #[cfg(not(target_os = "linux"))]
     let campaign = false;
     require(trigger.starts_with(TRIGGER_PREFIX) == campaign)?;
+    #[cfg(target_os = "linux")]
+    require(
+        !trigger.starts_with(catalog::scheduled_sealed_json::TRIGGER_PREFIX)
+            || matches!(kind, EvaluationKind::Schedule(_)),
+    )?;
     require(campaign || !evaluation.requests.iter().any(reserves_stage_request))?;
     let (original, allow_replay) = match kind {
         EvaluationKind::Detached | EvaluationKind::OrderedCapture => (None, true),

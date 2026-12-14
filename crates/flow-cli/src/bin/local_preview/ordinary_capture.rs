@@ -23,6 +23,7 @@ use std::{
 pub(super) mod postgres;
 #[path = "ordinary_capture/sealed_json.rs"]
 mod sealed_json;
+pub(super) use sealed_json::scheduled;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -371,6 +372,17 @@ fn execute_sqlite(
         .claim(&invocation.id, &worker, 60_000)?
         .ok_or(Error::CompletionUnknown)?;
     check_admission(invocation, &admitted, writer.deployment())?;
+    complete_sqlite_claim(writer, capture, predecessor, commit, admitted, prepare)
+}
+
+fn complete_sqlite_claim(
+    writer: &mut SqliteTaskStore,
+    capture: &EmptyCapture,
+    predecessor: &Checkpoint,
+    commit: &str,
+    admitted: Admission,
+    prepare: impl FnOnce(Instant) -> Result<Option<(LocalArtifacts, ResultBundle)>>,
+) -> Result<Receipt> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let prepare = || {
         if writer.checkpoint(&capture.source)? != *predecessor {
@@ -383,7 +395,7 @@ fn execute_sqlite(
         Err(error) => {
             // No completion was sent; retain the claimed attempt, without
             // releasing its exclusion or authorizing another source read.
-            if writer.cancel(&invocation.id)? != Cancellation::HeldForRecovery {
+            if writer.cancel(&admitted.invocation.id)? != Cancellation::HeldForRecovery {
                 return Err(Error::CompletionUnknown);
             }
             return Err(error);

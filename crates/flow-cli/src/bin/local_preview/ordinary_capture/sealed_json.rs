@@ -12,6 +12,8 @@ use serde_json::Value;
 use std::path::{Component, PathBuf};
 
 const MODE: &str = "sealed-json-rows-v1";
+#[path = "sealed_json_schedule.rs"]
+pub(in crate::runner) mod scheduled;
 const SCHEMA: &str = "rustflow/sealed-json-rows-schema/v1";
 const FILE_POLICY: &str = "owner-private-regular-no-follow-v1";
 const LIMIT: u64 = orders_snapshot::LIMIT;
@@ -34,6 +36,8 @@ pub(super) struct Plan {
     snapshot: PathBuf,
     snapshot_sha256: String,
     snapshot_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scheduled_day: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -145,6 +149,9 @@ impl Issued {
     }
 
     pub(super) fn inspect(&self, reader: &SqliteTaskStore) -> Result<u8> {
+        if self.plan.scheduled_day.is_some() {
+            return Err(Error::CaptureConfig);
+        }
         let status = match self.state(reader)? {
             SealedJsonCaptureState::Accepted(receipt, records) => {
                 return report_receipt(&self.capture, &receipt, &records);
@@ -165,17 +172,10 @@ impl Issued {
         uid: u32,
         declaration: Option<Declaration>,
     ) -> Result<u8> {
-        if snapshot.as_os_str() != self.plan.snapshot.as_os_str()
-            || !match &declaration {
-                None => true,
-                Some(Declaration::SealedJson(bytes)) => {
-                    blob_digest(bytes) == self.plan.declaration_sha256
-                }
-                Some(Declaration::Orders(_)) => false,
-            }
-        {
+        if self.plan.scheduled_day.is_some() {
             return Err(Error::CaptureConfig);
         }
+        self.check_request(snapshot, declaration.as_ref())?;
         match self.state(&reader)? {
             SealedJsonCaptureState::Accepted(receipt, records) => {
                 return report_receipt(&self.capture, &receipt, &records);
@@ -210,6 +210,21 @@ impl Issued {
             return Err(Error::CompletionUnknown);
         }
         report_receipt(&self.capture, &original, &records)
+    }
+
+    fn check_request(&self, snapshot: &Path, declaration: Option<&Declaration>) -> Result<()> {
+        if snapshot.as_os_str() != self.plan.snapshot.as_os_str()
+            || !match declaration {
+                None => true,
+                Some(Declaration::SealedJson(bytes)) => {
+                    blob_digest(bytes) == self.plan.declaration_sha256
+                }
+                Some(Declaration::Orders(_)) => false,
+            }
+        {
+            return Err(Error::CaptureConfig);
+        }
+        Ok(())
     }
 
     fn prepare(

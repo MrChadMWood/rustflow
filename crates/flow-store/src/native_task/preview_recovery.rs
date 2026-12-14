@@ -539,6 +539,9 @@ fn validate_capture_preview(
                                 WHERE i.trigger_key = s.trigger_key AND i.skip_evaluation_id IS NOT NULL)
                 ))
             AND EXISTS (SELECT 1 FROM daily_schedule_registration)
+            AND NOT EXISTS (SELECT 1 FROM catalog_task_cut c
+                JOIN daily_schedule_registration s ON s.target_digest = c.digest
+                WHERE c.definition = ?9)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
             AND NOT EXISTS (SELECT 1 FROM invocation i
                 LEFT JOIN accepted a USING (run, revision, task)
@@ -556,6 +559,7 @@ fn validate_capture_preview(
             held.as_ref().map(|id| &id.run),
             held.as_ref().map(|id| &id.revision),
             held.as_ref().map(|id| &id.task),
+            trigger::catalog::scheduled_sealed_json::definition(),
         ],
         |row| row.get(0),
     )?;

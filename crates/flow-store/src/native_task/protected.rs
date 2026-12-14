@@ -42,6 +42,8 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 pub(super) enum ClaimRoute<'a> {
     Regular,
     #[cfg(target_os = "linux")]
+    ScheduledSealedJson(&'a Invocation),
+    #[cfg(target_os = "linux")]
     CampaignStage,
     #[cfg(target_os = "linux")]
     CampaignApply,
@@ -212,6 +214,15 @@ impl SqliteTaskStore {
                 return Ok(None);
             }
             #[cfg(target_os = "linux")]
+            match &route {
+                ClaimRoute::ScheduledSealedJson(expected)
+                    if stored.epoch == 0 && &stored.invocation == *expected => (),
+                ClaimRoute::ScheduledSealedJson(_) => return Ok(None),
+                _ if stored.invocation.definition
+                    == super::trigger::catalog::scheduled_sealed_json::definition() => return Ok(None),
+                _ => (),
+            }
+            #[cfg(target_os = "linux")]
             let deferral_enabled = super::ordinary_deferral::enabled(tx)?;
             #[cfg(target_os = "linux")]
             let (deferred, continuation_wake) = if deferral_enabled {
@@ -265,7 +276,7 @@ impl SqliteTaskStore {
             } = stored;
             let ordinary = matches!(route, ClaimRoute::Regular);
             #[cfg(target_os = "linux")]
-            let ordinary = ordinary || deferred.is_some();
+            let ordinary = ordinary || deferred.is_some() || matches!(route, ClaimRoute::ScheduledSealedJson(_));
             let origin = match &route {
                 #[cfg(target_os = "linux")]
                 ClaimRoute::Mapped(binding) => Some(AttemptOrigin::Mapped(binding)),

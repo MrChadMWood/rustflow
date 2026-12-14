@@ -533,6 +533,10 @@ impl SqliteTaskStore {
             &invocation.output_contract,
         ))?;
         require(invocation.definition != checkpoint::scheduled_batch_definition())?;
+        #[cfg(target_os = "linux")]
+        require(
+            invocation.definition != super::trigger::catalog::scheduled_sealed_json::definition(),
+        )?;
         if late {
             require(
                 coverage::standalone_output_id(&invocation.id)
@@ -698,6 +702,8 @@ impl SqliteTaskStore {
                 )?;
             }
             let id = &invocation.id;
+            #[cfg(target_os = "linux")]
+            super::trigger::catalog::scheduled_sealed_json::require_manual_slot(tx, id)?;
             if let Some(stored) = read_invocation(tx, id)? {
                 return if !super::executable_origin::guarded(tx, id)?
                     && &stored.invocation == invocation

@@ -33,7 +33,7 @@ pub(in crate::runner) fn execute(
     mut args: impl Iterator<Item = OsString>,
     input: impl Read,
 ) -> Result<u8> {
-    let operation = args.next().ok_or(Error::Usage)?;
+    let mut operation = args.next().ok_or(Error::Usage)?;
     let root = PathBuf::from(args.next().ok_or(Error::Usage)?);
     let file = if operation == "poll" || operation == "repair-landing" {
         Some(PathBuf::from(args.next().ok_or(Error::Usage)?))
@@ -44,11 +44,17 @@ pub(in crate::runner) fn execute(
         .map(|arg| arg.into_string().map_err(|_| Error::Usage))
         .collect::<Result<Vec<_>>>()?;
     let uid = rustix::process::geteuid().as_raw();
-    if let Some(operation) = operation
+    if let Some(postgres) = operation
         .to_str()
         .and_then(|operation| operation.strip_prefix("pg-"))
     {
-        return ordinary::postgres::execute(operation, &root, &operands, input, uid);
+        if postgres.starts_with("scheduled-")
+            && ordinary::scheduled::selects_sqlite(&operands, uid)?
+        {
+            operation = OsString::from(postgres);
+        } else {
+            return ordinary::postgres::execute(postgres, &root, &operands, input, uid);
+        }
     }
     trusted_parents(&root, uid).map_err(|_| Error::InboxConfig)?;
     let db = root.join("native.sqlite");
@@ -98,6 +104,9 @@ pub(in crate::runner) fn execute(
         return Err(Error::InboxConfig);
     }
     match (operation.to_str(), operands.as_slice()) {
+        (Some(operation), _) if operation.starts_with("scheduled-") => {
+            ordinary::scheduled::execute(operation, &root, &operands, input, uid, reader)
+        }
         (Some("run-linked"), [plan, materialization, producer, target, cas, python, stop]) => {
             let pin = ordinary::read_input(&reader, plan.as_ref(), materialization, uid)?;
             drop(reader);

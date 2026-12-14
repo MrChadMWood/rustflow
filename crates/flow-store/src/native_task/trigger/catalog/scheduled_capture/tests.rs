@@ -122,6 +122,121 @@ fn conflict<T>(result: Result<T>) {
 }
 
 #[test]
+fn sealed_json_lost_admission_is_neither_ordinary_ready_nor_repeatable() {
+    use super::super::scheduled_sealed_json::{SealedJsonSchedule, sealed_json_schedule_trigger};
+    use crate::{
+        native_task::capture_order::{SealedJsonCaptureState, sealed_json_capture_invocation},
+        schedule_wake::DailyWakeStore,
+    };
+
+    let scratch = Scratch::new("sealed-json-lost-admission");
+    let path = scratch.path().join("store");
+    let mut store = SqliteTaskStore::initialize(&path, NAMESPACE).unwrap();
+    let deployment = store.deployment().clone();
+    let capture = EmptyCapture {
+        source: "sealed-json:inventory".into(),
+        ..capture(0)
+    };
+    let operands = SealedJsonSchedule {
+        predecessor: &Checkpoint::default(),
+        capture: &capture,
+        batch: None,
+    };
+    let trigger = sealed_json_schedule_trigger(&capture.source, 0).unwrap();
+    let cut = operands.cut(&deployment, &trigger, KEY).unwrap();
+    let calendar = calendar();
+    let schedule = DailyCivilSchedule::new(
+        &trigger,
+        DailyCivilSpec {
+            first_day: 1,
+            last_day: 1,
+            second_of_day: 0,
+            max_lateness_seconds: 60,
+        },
+        &calendar,
+        &cut,
+        LIMITS,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let mut meter = |_| Ok(());
+    store
+        .provision_sealed_json_schedule(&schedule, KEY, &operands)
+        .unwrap();
+    let cursor = TriggerCursor::default();
+    let ScheduleWake::Prepared(page) = schedule.prepare(&cursor, 86_400, 1, &mut meter).unwrap()
+    else {
+        panic!("expected one due tick")
+    };
+    let wake = prepare_wake(
+        &deployment,
+        &schedule,
+        WakeInput {
+            original_cursor: &cursor,
+            observed_utc: 86_400,
+            page_days: 1,
+            evaluation_id: Some(&page.evaluation.id),
+        },
+        &mut meter,
+    )
+    .unwrap();
+    let WakeProgress::Discovery {
+        selected: Some(command),
+        ..
+    } = wake.wake(&mut store, &schedule, 0, 1, &mut meter).unwrap()
+    else {
+        panic!("expected one pending request")
+    };
+    let occurrence = command.occurrence();
+    conflict(store.admit_daily(&schedule, occurrence, &mut meter));
+    let empty = ScheduledEmptyCapture {
+        predecessor: operands.predecessor,
+        capture: &capture,
+    };
+    let ScheduleAdmission::Admitted(id) = store
+        .admit_occurrence(
+            &schedule,
+            &occurrence.evaluation_id,
+            KEY,
+            OccurrenceRoot::Empty {
+                deployment: &deployment,
+                request: &occurrence.request,
+                capture: &empty,
+            },
+            &mut meter,
+        )
+        .unwrap()
+    else {
+        panic!("expected one new admission")
+    };
+    drop(store); // Lose the admission before the typed claim.
+
+    let reader = SqliteTaskStore::open_read_only(&path).unwrap();
+    assert!(matches!(
+        reader
+            .read_sealed_json_occurrence(&schedule, occurrence, &operands)
+            .unwrap(),
+        SealedJsonCaptureState::Unsettled
+    ));
+    assert!(!reader.ready(None, 4).unwrap().ready.contains(&id));
+    let mut store = SqliteTaskStore::open(&path).unwrap();
+    let worker = store.register_worker("ordinary").unwrap();
+    assert!(store.claim(&id, &worker, 60_000).unwrap().is_none());
+    conflict(store.claim_sealed_json_occurrence(&schedule, occurrence, &operands));
+    conflict(store.submit(&Invocation {
+        id: sealed_json_capture_invocation(&capture.source, 0).unwrap(),
+        definition: capture.window.clone(),
+        inputs: capture.outcome_digest().unwrap(),
+        output_contract: capture.contract_digest().unwrap(),
+        loss_policy: flow_model::native_task::LossPolicy::Hold,
+    }));
+    assert_eq!(
+        reader.checkpoint(&capture.source).unwrap(),
+        Checkpoint::default()
+    );
+}
+
+#[test]
 fn provisioning_cannot_adopt_an_ordinary_trigger_or_leave_its_cut_published() {
     let scratch = Scratch::new("typed-empty-provision");
     let mut store = SqliteTaskStore::initialize(&scratch.path().join("store"), NAMESPACE).unwrap();

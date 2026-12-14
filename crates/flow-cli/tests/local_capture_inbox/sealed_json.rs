@@ -11,6 +11,17 @@ fn sealed_json_capture_reopens_and_feeds_exact_inbox() {
     journey(
         Path::new(env!("CARGO_BIN_EXE_flow-local")),
         console.as_deref(),
+        false,
+    );
+}
+
+#[test]
+fn scheduled_sealed_json_capture_reopens_and_feeds_exact_inbox() {
+    let console = std::env::var_os("RUSTFLOW_TEST_SEALED_JSON_FLOW").map(PathBuf::from);
+    journey(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        console.as_deref(),
+        true,
     );
 }
 
@@ -23,7 +34,7 @@ fn wheel_installed_sealed_json_capture_feeds_exact_inbox() {
     );
     assert!(console.is_absolute() && console.ends_with("bin/flow"));
     assert_eq!(console.ancestors().nth(2), engine.ancestors().nth(6));
-    journey(&engine, Some(&console));
+    journey(&engine, Some(&console), false);
 }
 
 fn private(path: &Path, bytes: &[u8]) {
@@ -31,10 +42,40 @@ fn private(path: &Path, bytes: &[u8]) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+fn watch_source(path: &Path) -> std::os::fd::OwnedFd {
+    use rustix::fs::inotify::{CreateFlags, WatchFlags, add_watch, init};
+    let watch = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    add_watch(&watch, path, WatchFlags::OPEN).unwrap();
+    watch
+}
+
+fn assert_source_unopened(watch: std::os::fd::OwnedFd) {
+    assert_eq!(
+        rustix::io::read(&watch, &mut [0; 256]),
+        Err(rustix::io::Errno::AGAIN)
+    );
+}
+
 fn start(
-    mut command: Command,
+    command: Command,
     bytes: Option<&[u8]>,
     code: i32,
+    read_stdout: bool,
+) -> std::process::Output {
+    let description = format!("{command:?}");
+    let output = run_process(command, bytes, read_stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{description}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn run_process(
+    mut command: Command,
+    bytes: Option<&[u8]>,
     read_stdout: bool,
 ) -> std::process::Output {
     let mut child = command
@@ -54,14 +95,7 @@ fn start(
     if let Some(bytes) = bytes {
         child.stdin.take().unwrap().write_all(bytes).unwrap();
     }
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(code),
-        "{command:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
+    child.wait_with_output().unwrap()
 }
 
 fn run(command: Command, bytes: Option<&[u8]>, code: i32) -> Value {
@@ -73,9 +107,9 @@ fn run(command: Command, bytes: Option<&[u8]>, code: i32) -> Value {
     }
 }
 
-fn journey(engine: &Path, console: Option<&Path>) {
+fn journey(engine: &Path, console: Option<&Path>, scheduled: bool) {
     let root = Scratch(std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "rf-sealed-json-cli-{}-{}",
+        "rf-sealed-json-cli-{}-{}-{scheduled}",
         std::process::id(),
         console.is_some()
     )));
@@ -146,6 +180,60 @@ fn journey(engine: &Path, console: Option<&Path>) {
             code,
         )
     };
+    let configure = |path: &Path, details: &Value, day: i64| {
+        let mut scheduled_plan = details.clone();
+        scheduled_plan["scheduled_day"] = json!(day);
+        put_plan(path, &scheduled_plan);
+        scheduled_plan
+    };
+    let register = |path: &Path, code| {
+        capture(
+            "scheduled-register",
+            &[Path::new("--plan"), path],
+            false,
+            code,
+        )
+    };
+    let wake = |path: &Path, day: i64| {
+        capture(
+            "scheduled-wake",
+            &[
+                Path::new("--plan"),
+                path,
+                Path::new("--observed-utc"),
+                Path::new(&(day * 86400).to_string()),
+            ],
+            false,
+            0,
+        )
+    };
+    let scheduled_command = |path: &Path, evaluation: &str, declare| {
+        capture_command(
+            "scheduled-poll",
+            &[
+                Path::new("--plan"),
+                path,
+                Path::new("--evaluation"),
+                Path::new(evaluation),
+                Path::new("--snapshot"),
+                &snapshot,
+            ],
+            declare,
+        )
+    };
+    let scheduled_poll = |path: &Path, evaluation: &str, declare, code| {
+        let (cmd, input) = scheduled_command(path, evaluation, declare);
+        run(cmd, input, code)
+    };
+    let enroll = |path: &Path, details: &Value, day| {
+        configure(path, details, day);
+        assert_eq!(register(path, 0)["status"], "registered");
+        let evaluation = wake(path, day);
+        assert_eq!(evaluation["status"], "evaluated");
+        assert_eq!(evaluation["requests"], 1);
+        evaluation["evaluation"].as_str().unwrap().to_owned()
+    };
+    let day = 21_000;
     let bytes = b"[ { \"sku\": \"A-17\", \"available\": 2 } ]\n";
     let first_plan = issue(SOURCE, 0, "batch", bytes);
     put_plan(&passed, &first_plan);
@@ -179,16 +267,50 @@ fn journey(engine: &Path, console: Option<&Path>) {
         private(&declaration, DECLARATION);
     }
     assert_eq!(receipt(&passed, 0)["status"], "unissued");
-    let (cmd, input) = capture_command(
-        "ordinary-poll",
-        &[
-            Path::new("--plan"),
-            &passed,
-            Path::new("--snapshot"),
-            &snapshot,
-        ],
-        true,
-    );
+    let first_eval = scheduled.then(|| {
+        let watch = watch_source(&snapshot);
+        let evaluation = enroll(&passed, &first_plan, day);
+        poll(&passed, &snapshot, true, 2);
+        receipt(&passed, 2);
+        assert_eq!(wake(&passed, day)["status"], "evaluation-replay");
+        assert_eq!(wake(&passed, day)["evaluation"], evaluation);
+        let another_day = configure(&plan, &first_plan, day + 1);
+        assert!(register(&plan, 2).is_null());
+        let mut another_plan = another_day;
+        another_plan["scheduled_day"] = json!(day);
+        another_plan["window"] = json!(blob_digest(b"another plan for this day"));
+        put_plan(&plan, &another_plan);
+        assert!(register(&plan, 2).is_null());
+        assert!(scheduled_poll(&plan, &evaluation, true, 2).is_null());
+        assert!(scheduled_poll(&passed, "crossed-evaluation", true, 2).is_null());
+        assert_eq!(
+            scheduled_poll(&passed, &evaluation, false, 0)["status"],
+            "unissued"
+        );
+        assert_eq!(
+            SqliteTaskStore::open_read_only(&db)
+                .unwrap()
+                .checkpoint(SOURCE)
+                .unwrap(),
+            Checkpoint::default()
+        );
+        assert_source_unopened(watch);
+        evaluation
+    });
+    let (cmd, input) = if let Some(evaluation) = &first_eval {
+        scheduled_command(&passed, evaluation, true)
+    } else {
+        capture_command(
+            "ordinary-poll",
+            &[
+                Path::new("--plan"),
+                &passed,
+                Path::new("--snapshot"),
+                &snapshot,
+            ],
+            true,
+        )
+    };
     start(cmd, input, 0, false); // Discard the original acknowledgement.
     // Each command is a fresh process. Original acceptance reopens without
     // the source file, declaration or source CAS.
@@ -196,26 +318,56 @@ fn journey(engine: &Path, console: Option<&Path>) {
     fs::rename(&declaration, root.0.join("offline-declaration")).unwrap();
     let offline = root.0.join("offline-cas");
     fs::rename(&cas, &offline).unwrap();
-    let first = receipt(&passed, 0);
-    assert_eq!(poll(&passed, &snapshot, false, 0), first);
+    let original = || match &first_eval {
+        Some(evaluation) => scheduled_poll(&passed, evaluation, false, 0),
+        None => receipt(&passed, 0),
+    };
+    let first = original();
+    if first_eval.is_none() {
+        assert_eq!(poll(&passed, &snapshot, false, 0), first);
+    }
     let mut crossed = first_plan.clone();
     crossed["window"] = json!(blob_digest(b"crossed-window"));
     put_plan(&plan, &crossed);
-    assert!(receipt(&plan, 2).is_null());
+    if let Some(evaluation) = &first_eval {
+        configure(&plan, &crossed, day);
+        assert!(scheduled_poll(&plan, evaluation, false, 2).is_null());
+    } else {
+        assert!(receipt(&plan, 2).is_null());
+    }
     fs::rename(&offline, &cas).unwrap();
     fs::rename(root.0.join("offline-declaration"), &declaration).unwrap();
     let first_id = first["materializations"][0].as_str().unwrap().to_owned();
 
     let empty = b" [ ]\n";
-    put_plan(&plan, &issue(SOURCE, 1, "empty", empty));
+    let empty_plan = issue(SOURCE, 1, "empty", empty);
+    put_plan(&plan, &empty_plan);
     private(&snapshot, empty);
-    let empty = poll(&plan, &snapshot, true, 0);
+    let empty = if scheduled {
+        let evaluation = enroll(&plan, &empty_plan, day + 1);
+        let empty = scheduled_poll(&plan, &evaluation, true, 0);
+        let offline_empty = root.0.join("offline-empty");
+        fs::rename(&snapshot, &offline_empty).unwrap();
+        fs::rename(&cas, &offline).unwrap();
+        assert_eq!(scheduled_poll(&plan, &evaluation, false, 0), empty);
+        assert_eq!(original(), first);
+        fs::rename(&offline, &cas).unwrap();
+        empty
+    } else {
+        poll(&plan, &snapshot, true, 0)
+    };
     assert_eq!(empty["revision"], 2);
     assert_eq!(empty["materializations"], json!([]));
     let later_bytes = b"[{\"sku\":\"B-19\",\"available\":3}]";
-    put_plan(&plan, &issue(SOURCE, 2, "batch", later_bytes));
+    let later_plan = issue(SOURCE, 2, "batch", later_bytes);
+    put_plan(&plan, &later_plan);
     private(&snapshot, later_bytes);
-    let later = poll(&plan, &snapshot, true, 0);
+    let later = if scheduled {
+        let evaluation = enroll(&plan, &later_plan, day + 2);
+        scheduled_poll(&plan, &evaluation, true, 0)
+    } else {
+        poll(&plan, &snapshot, true, 0)
+    };
     let later_id = later["materializations"][0].as_str().unwrap().to_owned();
     let readers = BTreeMap::from([(schema.clone(), blob_digest(b"inventory reader"))]);
 
@@ -311,6 +463,105 @@ fn journey(engine: &Path, console: Option<&Path>) {
     assert_eq!(operator("run", &successor, 0)["status"], "accepted");
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
 
+    if scheduled {
+        let manual = root.0.join("manual.json");
+        for (coverage, rows) in [("empty", b" [] \n".as_slice()), ("batch", bytes.as_slice())] {
+            // A failed read deliberately leaves the winner held with an unchanged
+            // checkpoint. A valid snapshot would otherwise let the loser read.
+            for manual_first in [true, false] {
+                let source = format!("sealed-json:{coverage}-hold-{manual_first}");
+                let details = issue(&source, 0, coverage, rows);
+                let evaluation = enroll(&plan, &details, day);
+                put_plan(&manual, &details);
+                private(&snapshot, b"bad snapshot");
+                if manual_first {
+                    poll(&manual, &snapshot, true, 2);
+                } else {
+                    scheduled_poll(&plan, &evaluation, true, 2);
+                }
+                private(&snapshot, rows);
+                let watch = watch_source(&snapshot);
+                poll(&manual, &snapshot, true, 2);
+                scheduled_poll(&plan, &evaluation, true, 2);
+                assert_source_unopened(watch);
+                assert_eq!(
+                    receipt(&manual, 0)["status"],
+                    if manual_first { "held" } else { "unissued" }
+                );
+                assert_eq!(
+                    scheduled_poll(&plan, &evaluation, false, 0)["status"],
+                    if manual_first { "unissued" } else { "held" }
+                );
+                assert_eq!(store.checkpoint(&source).unwrap(), Checkpoint::default());
+            }
+
+            let source = format!("sealed-json:{coverage}-stale");
+            let details = issue(&source, 0, coverage, rows);
+            let evaluation = enroll(&plan, &details, day);
+            put_plan(&manual, &details);
+            private(&snapshot, rows);
+            assert_eq!(poll(&manual, &snapshot, true, 0)["status"], "accepted");
+            scheduled_poll(&plan, &evaluation, true, 2);
+            assert_eq!(
+                scheduled_poll(&plan, &evaluation, false, 0)["status"],
+                "unissued"
+            );
+            assert_eq!(store.checkpoint(&source).unwrap().revision, 1);
+
+            let source = format!("sealed-json:{coverage}-race");
+            let details = issue(&source, 0, coverage, rows);
+            let evaluation = enroll(&plan, &details, day);
+            let mut competing = details;
+            competing["window"] = json!(blob_digest(b"manual race plan"));
+            put_plan(&manual, &competing);
+            private(&snapshot, rows);
+            let (manual_cmd, manual_input) = capture_command(
+                "ordinary-poll",
+                &[
+                    Path::new("--plan"),
+                    &manual,
+                    Path::new("--snapshot"),
+                    &snapshot,
+                ],
+                true,
+            );
+            let (schedule_cmd, schedule_input) = scheduled_command(&plan, &evaluation, true);
+            let barrier = std::sync::Barrier::new(2);
+            let (manual_result, schedule_result) = std::thread::scope(|scope| {
+                let manual = scope.spawn(|| {
+                    barrier.wait();
+                    run_process(manual_cmd, manual_input, true)
+                });
+                barrier.wait();
+                let scheduled = run_process(schedule_cmd, schedule_input, true);
+                (manual.join().unwrap(), scheduled)
+            });
+            let mut exits = [manual_result.status.code(), schedule_result.status.code()];
+            exits.sort();
+            assert_eq!(
+                exits,
+                [Some(0), Some(2)],
+                "manual: {}; scheduled: {}",
+                String::from_utf8_lossy(&manual_result.stderr),
+                String::from_utf8_lossy(&schedule_result.stderr)
+            );
+            assert_eq!(store.checkpoint(&source).unwrap().revision, 1);
+            let manual_receipt = receipt(&manual, 0);
+            let scheduled_receipt = scheduled_poll(&plan, &evaluation, false, 0);
+            let (winner, loser) = if manual_result.status.success() {
+                (manual_receipt, scheduled_receipt)
+            } else {
+                (scheduled_receipt, manual_receipt)
+            };
+            assert_eq!(winner["status"], "accepted");
+            assert_eq!(loser["status"], "unissued");
+            assert_eq!(
+                winner["materializations"].as_array().unwrap().len(),
+                usize::from(coverage == "batch")
+            );
+        }
+    }
+
     let mut stale = issue(SOURCE, 3, "batch", bytes);
     stale["expected_cursor"] = json!(blob_digest(b"crossed predecessor"));
     put_plan(&plan, &stale);
@@ -327,7 +578,7 @@ fn journey(engine: &Path, console: Option<&Path>) {
     private(&snapshot, bytes);
     poll(&plan, &snapshot, true, 2);
     assert_eq!(store.checkpoint(SOURCE).unwrap().revision, 3);
-    assert_eq!(receipt(&passed, 0), first);
+    assert_eq!(original(), first);
 
     put_plan(&plan, &issue("sealed-json:damaged", 0, "batch", bytes));
     let mut damaged = bytes.to_vec();

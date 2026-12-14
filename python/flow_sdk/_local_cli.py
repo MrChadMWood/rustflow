@@ -255,11 +255,11 @@ def main(argv=None):
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
         ("poll", "observe and accept an exact sealed orders snapshot window"),
-        ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
+        ("ordinary-poll", "run an owner-issued poll as an ordinary task"),
         ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
-        ("scheduled-register", "register one owner-issued PostgreSQL stock window"),
-        ("scheduled-wake", "accept one explicit PostgreSQL wake for the registered window"),
-        ("scheduled-poll", "hand off an exact retained occurrence to stock capture"),
+        ("scheduled-register", "register one owner-issued capture occurrence"),
+        ("scheduled-wake", "accept one explicit wake for the registered occurrence"),
+        ("scheduled-poll", "hand off or resolve one exact retained capture occurrence"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
         ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
@@ -289,7 +289,7 @@ def main(argv=None):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
             if verb in ("ordinary-poll", "scheduled-poll"):
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
-                operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
+                operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by the owner plan")
             if verb == "scheduled-wake":
                 operation.add_argument("--observed-utc", type=int, required=True, help="explicit wake time as Unix seconds")
             if verb == "scheduled-poll":

@@ -28,12 +28,26 @@ fn reserved_capture_cut(cut: &CatalogTaskCut) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) fn stock_capture_cut(cut: &CatalogTaskCut) -> bool {
-    reserved_capture_cut(cut) && !private_batch_cut(cut)
+    reserved_capture_cut(cut) && !private_batch_cut(cut) && !sealed_json_cut(cut)
 }
 
 fn batch_cut(cut: &CatalogTaskCut) -> bool {
     private_batch_cut(cut)
         || cut.definition == super::super::checkpoint::scheduled_batch_definition()
+        || (sealed_json_cut(cut)
+            && !super::super::checkpoint::scheduled_empty_contract(&cut.output_contract))
+}
+
+fn sealed_json_cut(cut: &CatalogTaskCut) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        cut.definition == scheduled_sealed_json::definition()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cut;
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +71,8 @@ pub(in crate::native_task) mod disposition;
 mod scheduled_batch;
 #[cfg(target_os = "linux")]
 pub(super) mod scheduled_capture;
+#[cfg(target_os = "linux")]
+pub(in crate::native_task) mod scheduled_sealed_json;
 
 impl SqliteTaskStore {
     /// Resolve one exact member by civil epoch day or UTC epoch hour, as
@@ -269,6 +285,7 @@ impl SqliteTaskStore {
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<()> {
         let target = schedule.target();
+        require(!sealed_json_cut(target))?;
         let expected = capture.cut(
             &self.deployment,
             schedule.trigger(),
@@ -306,6 +323,14 @@ impl SqliteTaskStore {
                 && !schedule
                     .trigger()
                     .starts_with(flow_core::partition::backfill_campaign::TRIGGER_PREFIX),
+        )?;
+        #[cfg(target_os = "linux")]
+        require(
+            schedule
+                .trigger()
+                .starts_with(scheduled_sealed_json::TRIGGER_PREFIX)
+                == sealed_json_cut(schedule.target())
+                && (!sealed_json_cut(schedule.target()) || publish.is_some()),
         )?;
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
@@ -478,7 +503,7 @@ impl SqliteTaskStore {
             let oldest_first = matches!(root, OccurrenceRoot::Ordinary(_))
                 && disposition::ordinary_scalar(schedule.target());
             #[cfg(target_os = "linux")]
-            let oldest_first = oldest_first || stock_capture_cut(schedule.target());
+            let oldest_first = oldest_first || stock_capture_cut(schedule.target()) || sealed_json_cut(schedule.target());
             if oldest_first {
                 let revision = evaluation.validated_next_revision().ok_or(CommandError::Format)?;
                 let ordinal = i64::try_from(request_ordinal).map_err(|_| CommandError::Format)?;
@@ -521,6 +546,15 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             if let OccurrenceRoot::Empty { capture, .. } = root {
                 capture.check_predecessor(tx)?;
+            }
+            #[cfg(target_os = "linux")]
+            if sealed_json_cut(schedule.target()) {
+                let capture = match root {
+                    OccurrenceRoot::Empty { capture, .. } => capture.capture,
+                    OccurrenceRoot::Batch { binding, .. } => binding.capture,
+                    OccurrenceRoot::Ordinary(_) => return Err(Rejection::Conflict.into()),
+                };
+                scheduled_sealed_json::require_position(tx, trigger, capture)?;
             }
             insert_run(tx, &id, trigger, request_key)?;
             match root {
@@ -921,6 +955,8 @@ pub(super) fn require_generic_delivery(
     trigger: &str,
     request: &TriggerRequest,
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    require(!trigger.starts_with(scheduled_sealed_json::TRIGGER_PREFIX))?;
     #[cfg(all(test, target_os = "linux"))]
     if super::sensor_fixture::gated_root::reserves(request)
         && Some(tx.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?)
@@ -1074,6 +1110,7 @@ pub(in crate::native_task) fn validate_schedule_history_with_passive_exception(
                     &root,
                     &registration,
                     &retained,
+                    &trigger,
                 )?;
             } else {
                 if !tx.query_row("SELECT scope_count = 0 AND named_only = 0 AND retry_delay_ms IS NULL AND epoch <= 1

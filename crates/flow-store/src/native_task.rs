@@ -164,6 +164,10 @@ pub use placement::{
 };
 #[cfg(target_os = "linux")]
 pub use trigger::ScheduledEmptyCapture;
+#[cfg(target_os = "linux")]
+pub use trigger::catalog::scheduled_sealed_json::{
+    SealedJsonSchedule, sealed_json_schedule_trigger,
+};
 pub use trigger::{
     DiscoveredTriggerRequest, MAX_TRIGGER_CURSOR_BYTES, MAX_TRIGGER_REQUEST_BYTES,
     MAX_TRIGGER_REQUESTS, TriggerCursor, TriggerEvaluation, TriggerRequest, TriggerRun,
@@ -176,7 +180,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 91;
+const ORDINARY_FORMAT_VERSION: i32 = 92;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -541,6 +545,7 @@ fn ready_page_scoped(
         if eligible
             && sql == ORDINARY_READY_SQL
             && (id.run == materialization::local_text_check::PREVIEW_CHECK_RUN
+                || trigger::catalog::scheduled_sealed_json::is_root(conn, &id)?
                 || ordinary_deferral::bound(conn, &id)?)
         {
             continue;

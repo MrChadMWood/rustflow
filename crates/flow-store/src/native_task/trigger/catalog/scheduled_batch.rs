@@ -26,7 +26,11 @@ impl BatchOperands<'_> {
         let cut = CatalogTaskCut {
             task: task.into(),
             definition: checkpoint::scheduled_batch_definition().into(),
-            inputs: self.bind(deployment).pin_for(&run, task, true)?,
+            inputs: self.bind(deployment).pin_for(
+                &run,
+                task,
+                checkpoint::scheduled_batch_definition(),
+            )?,
             output_contract: self.outputs.digest(),
         };
         let root = cut.invocation(&run).ok_or(Rejection::Invalid)?;
@@ -34,7 +38,7 @@ impl BatchOperands<'_> {
         Ok(cut)
     }
 
-    fn bind<'a>(&'a self, deployment: &'a Deployment) -> Binding<'a> {
+    pub(super) fn bind<'a>(&'a self, deployment: &'a Deployment) -> Binding<'a> {
         Binding {
             deployment,
             predecessor: self.predecessor,
@@ -200,13 +204,15 @@ impl Binding<'_> {
     // that window, source/revision, schema, cursor and exact local CAS proposal.
     #[cfg(test)]
     fn input_pin(&self, run: &str, task: &str) -> Result<String> {
-        self.pin_for(run, task, false)
+        self.pin_for(run, task, "")
     }
 
-    fn pin_for(&self, run: &str, task: &str, stock: bool) -> Result<String> {
+    pub(super) fn pin_for(&self, run: &str, task: &str, definition: &str) -> Result<String> {
         scheduled_capture::input_pin(
-            if stock {
+            if definition == checkpoint::scheduled_batch_definition() {
                 scheduled_capture::BATCH_INPUTS
+            } else if definition == super::scheduled_sealed_json::definition() {
+                super::scheduled_sealed_json::BATCH_INPUTS
             } else {
                 "rustflow/private-scheduled-batch-inputs/v1"
             },
@@ -229,12 +235,7 @@ impl Binding<'_> {
             || self.outputs.is_sliced()
             || !self.outputs.matches(self.bundle)
             || task.output_contract != self.outputs.digest()
-            || task.inputs
-                != self.pin_for(
-                    &task.id.run,
-                    &task.id.task,
-                    task.definition == checkpoint::scheduled_batch_definition(),
-                )?
+            || task.inputs != self.pin_for(&task.id.run, &task.id.task, &task.definition)?
         {
             return Err(Rejection::Conflict.into());
         }

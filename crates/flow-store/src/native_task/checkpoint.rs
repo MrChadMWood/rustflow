@@ -288,6 +288,11 @@ pub(super) fn validate_advance(
     )?;
     let scheduled_empty = scheduled_empty_contract(&output);
     let scheduled_batch = definition == scheduled_batch_definition();
+    #[cfg(target_os = "linux")]
+    let sealed_json = definition == super::trigger::catalog::scheduled_sealed_json::definition();
+    #[cfg(not(target_os = "linux"))]
+    let sealed_json = false;
+    let scheduled_batch = scheduled_batch || (!scheduled_empty && sealed_json);
     let ordinary_orders = is_ordinary_orders(id, &definition);
     let Some(capture) = capture else {
         if scheduled_empty
@@ -315,6 +320,28 @@ pub(super) fn validate_advance(
     };
     if !matches_route {
         return Err(Rejection::Conflict.into());
+    }
+    let declared_json = capture
+        .source
+        .starts_with(super::capture_order::SEALED_JSON_SOURCE_PREFIX);
+    if declared_json || sealed_json {
+        require(
+            completion.commit == format!("{}:accepted", id.run) && completion.fence.epoch == 1,
+        )?;
+        if !sealed_json {
+            require(
+                super::capture_order::sealed_json_capture_invocation(
+                    &capture.source,
+                    capture.expected_revision,
+                )
+                .as_ref()
+                    == Some(id)
+                    && definition == capture.window
+                    && capture.outcome_digest().as_deref() == Some(inputs.as_str())
+                    && !scheduled_empty
+                    && !scheduled_batch,
+            )?;
+        }
     }
     if ordinary_orders {
         require(
