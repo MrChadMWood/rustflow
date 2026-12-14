@@ -105,7 +105,14 @@ def browse(directory, cuts):
     assert original["input"] == dict(confirmed["input"], retained_confirmation=None)
     assert old_run["postgres_ordered"]["audit"] == new_run["postgres_ordered"]["audit"]
     assert old_run["postgres_ordered"]["changed"] is None
-    active.write_bytes((directory / "generations" / first / "root.json").read_bytes())
+    held_head = (directory / "generations" / first / "root.json").read_bytes()
+
+    def serve_head(body):
+        staged = directory.parent / "next-root.json"
+        staged.write_bytes(body)
+        staged.replace(active)
+
+    serve_head(held_head)
 
     with server(directory.parent) as url, sync_playwright() as pw:
         with pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")) as browser:
@@ -126,9 +133,7 @@ def browse(directory, cuts):
                 page.goto(url)
                 expect(page.locator("#snapshot")).to_contain_text(root["native"]["read_cut"])
                 if root is old_root:
-                    staged = directory.parent / "confirmed-root.json"
-                    staged.write_bytes(confirmed_head)
-                    staged.replace(active)
+                    serve_head(confirmed_head)
                 page.get_by_label("Collection").select_option("run")
                 page.get_by_label("Exact ID").fill(MERGE)
                 page.get_by_role("button", name="Find").click()
@@ -165,6 +170,8 @@ def browse(directory, cuts):
                 assert all(method == "GET" and uri in {url + path for path in allowed} for method, uri in requests)
                 assert all(("GET", url + path) in requests for path in paths)
                 page.close()
+    assert (directory / "generations" / first / "root.json").read_bytes() == held_head
+    assert (directory / "generations" / second / "root.json").read_bytes() == confirmed_head
 
 
 def main():
