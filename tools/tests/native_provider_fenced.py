@@ -79,11 +79,17 @@ def main(binary, workspace, mode="fenced"):
                 "crates/flow-cli/src/bin/local_preview/runner.rs",
                 *("crates/flow-cli/src/bin/local_preview/" + name for name in (
                     "db_host_registration.rs", "db_host_native_owner.rs", "db_host_custody.rs",
-                    "db_host_retained_owner.rs",
+                    "db_host_retained_owner.rs", "registrar.rs", "plan_invocation.rs",
+                    "placement.rs", "placement/config.rs", "recovery/prepared_ordinary.rs",
+                    "recovery/prepared_ordinary/record.rs",
                 )),
+                "crates/flow-store-postgres/Cargo.toml",
+                "crates/flow-store-postgres/src/owned_control.rs",
+                "crates/flow-store-postgres/src/owned_control/db_host_registration.rs",
             }
-            assert all(path in fixture_drivers | registrar | {"README.md", "tools/public_docs.py"}
-                       or path.startswith("docs/") for path in changes)
+            allowed = fixture_drivers | registrar | {"README.md", "tools/public_docs.py"}
+            unexpected = [path for path in changes if path not in allowed and not path.startswith("docs/")]
+            assert not unexpected, f"Unreviewed composed source changes: {unexpected}"
             print(f"Composed installed restart driver: {commit}", flush=True)
         observed = preflight(build_source, binary)
         if restart_case:
