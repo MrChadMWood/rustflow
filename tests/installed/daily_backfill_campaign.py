@@ -277,6 +277,7 @@ def restore_and_inspect(run, root, options, count, applied):
     run(*copy, refused=True)
     require(not restored.exists(), "refused copy published a database")
     inactive = run(*copy, *artifacts)
+    require(inactive.pop("source_incarnation") == active["incarnation"], inactive)
     require(not inactive["active"] and inactive["incarnation"] != active["incarnation"]
             and inactive["namespace"] == active["namespace"], inactive)
     restored_args = ["--db", restored, "--expect-incarnation", inactive["incarnation"]]
