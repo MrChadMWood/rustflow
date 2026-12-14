@@ -44,6 +44,16 @@ impl PostgresTasks {
         order: &AuthorizedOrder<'_>,
         suffix: Option<CaptureOrderSuffix<'_>>,
     ) -> Result<CaptureOrderRead, Error> {
+        let (page, confirmed) = Self::read_order_evidence(tx, order, suffix)?;
+        CaptureOrderRead::from_verified_read(order, page, suffix, confirmed)
+            .map_err(Error::Selection)
+    }
+
+    pub(super) fn read_order_evidence(
+        tx: &mut impl TransactionSql,
+        order: &AuthorizedOrder<'_>,
+        suffix: Option<CaptureOrderSuffix<'_>>,
+    ) -> Result<(CaptureBatchPage, BTreeMap<String, String>), Error> {
         let after = coverage_after(order.cut, suffix).map_err(Error::Selection)?;
         let local = ordered_consumption::local_orders_kind(
             order.scope.target(),
@@ -79,8 +89,7 @@ impl PostgresTasks {
         .map_err(Error::Selection)?;
         check_empty_coverage(tx, order, after, local)?;
         let confirmed = confirmations(tx, order, &page)?;
-        CaptureOrderRead::from_verified_read(order, page, suffix, confirmed)
-            .map_err(Error::Selection)
+        Ok((page, confirmed))
     }
 }
 

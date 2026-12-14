@@ -261,6 +261,7 @@ def main(argv=None):
         ("scheduled-wake", "accept one explicit PostgreSQL wake for the registered window"),
         ("scheduled-poll", "hand off an exact retained occurrence to stock capture"),
         ("ordered-init", "bind a fixed local inbox to the first PostgreSQL orders landing"),
+        ("ordered-sensor-wake", "retain one explicit sensor decision for the bound PostgreSQL orders merge"),
         ("ordered-deliver", "deliver one exact PostgreSQL orders landing to the bound inbox"),
         ("ordered-status", "read the original ordered PostgreSQL delivery receipt or hold"),
         ("ordered-recover", "hold an expired ordered PostgreSQL delivery without reapplying it"),
@@ -293,6 +294,12 @@ def main(argv=None):
                 operation.add_argument("--observed-utc", type=int, required=True, help="explicit wake time as Unix seconds")
             if verb == "scheduled-poll":
                 operation.add_argument("--evaluation", required=True, help="exact retained wake evaluation")
+        elif verb == "ordered-sensor-wake":
+            operation.add_argument("--plan", metavar="FILE", required=True, help="initial bound owner capture plan")
+            operation.add_argument("--target-incarnation", required=True)
+            operation.add_argument("--cut", type=int, required=True, help="exact accepted source revision")
+            operation.add_argument("--expected-revision", type=int, required=True, help="original sensor cursor revision")
+            operation.add_argument("--reader", choices=("orders-v1", "orders-v2"), required=True)
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
             destination_mode = operation.add_mutually_exclusive_group()
@@ -308,6 +315,7 @@ def main(argv=None):
                 operation.add_argument("--prior-plan", metavar="FILE")
                 operation.add_argument("--reader", metavar="VERSION",
                                        help="exact historical reader: orders-v1 or orders-v2")
+                operation.add_argument("--sensor-evaluation", help="require this retained merge sensor handoff")
             if verb == "ordered-reconcile":
                 operation.add_argument("--attempt", required=True)
                 operation.add_argument("--hold-generation", type=int, required=True)
@@ -1389,6 +1397,9 @@ def main(argv=None):
 
                         frame = _read_declaration(options.declaration)
                         args.append("python-declaration")
+            elif options.operation == "ordered-sensor-wake":
+                args.extend(("merge-orders", options.reader, os.path.abspath(options.plan),
+                             options.target_incarnation, str(options.cut), str(options.expected_revision)))
             elif options.operation.startswith("ordered-"):
                 reader = getattr(options, "reader", None)
                 if options.normalize_orders or options.merge_orders:
@@ -1397,6 +1408,10 @@ def main(argv=None):
                     args.extend(("merge-orders" if options.merge_orders else "normalize-orders", reader or ""))
                 elif reader is not None:
                     raise ValueError("--reader requires --normalize-orders or --merge-orders")
+                if evaluation := getattr(options, "sensor_evaluation", None):
+                    if not options.merge_orders:
+                        raise ValueError("--sensor-evaluation requires --merge-orders")
+                    args.extend(("sensor-handoff", evaluation))
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),

@@ -17,10 +17,12 @@ impl PostgresTasks {
                 WHERE pending
                   AND NOT starts_with(request_key, $2)
                   AND substring(payload FOR octet_length($3::bytea)) <> $3
+                  AND NOT starts_with(trigger_key, $4)
                   AND NOT EXISTS (SELECT 1 FROM flow_native_v1.daily_schedule_registration s
                                   WHERE s.trigger_key = i.trigger_key)
                 ORDER BY trigger_key, request_key LIMIT $1",
-                &[&i64::from(limit), &SCHEDULE_TICK_KEY_PREFIX, &SCHEDULE_REQUEST_PREFIX])?
+                &[&i64::from(limit), &SCHEDULE_TICK_KEY_PREFIX, &SCHEDULE_REQUEST_PREFIX,
+                    &ordered_consumption::MERGE_SENSOR_TRIGGER_PREFIX])?
                 .into_iter().map(|row| {
                     let trigger: String = row.try_get(0)?;
                     let request = TriggerRequest { key: row.try_get(1)?, payload: row.try_get(2)? };

@@ -733,6 +733,34 @@ successor until destination confirmation. This is an explicit local
 operator handoff; scheduled capture restore and autonomous wake delivery
 are outside this route.
 
+#### Wake the fixed merge from accepted capture history
+
+After `ordered-init --merge-orders`, use the same initial owner plan and
+target incarnation to evaluate one explicit accepted source cut. Start
+with sensor revision zero and retain the returned evaluation and revision.
+
+```sh
+flow capture ordered-sensor-wake capture --plan first-window.json \
+  --target-incarnation "$target" --cut 2 --expected-revision 0 --reader orders-v1
+```
+
+The wake considers only the oldest unconfirmed landing in this merge scope.
+A completed-empty window has no landing, but a wake at that cut can still
+hand off an earlier nonempty input. `awaiting_confirmation` means the earlier
+input already has a handoff or unresolved execution; a later landing cannot
+pass it. If the existing bounded history reader cannot prove the oldest
+input, the wake refuses without advancing its cursor.
+
+A request acknowledges the durable merge declaration only. To apply it,
+use `ordered-deliver --merge-orders --sensor-evaluation "$evaluation"` with
+the selected capture's owner plan, its retained historical `--reader`, and
+`--cut` equal to the request's `capture_revision`. Supply the immediately
+preceding nonempty capture as `--prior-plan` when the request has a
+`prior_commit`. The same selector works for `ordered-status`,
+`ordered-recover`, and `ordered-reconcile`. Replay returns the original
+request or outcome; it does not grant a second dispatch. Audit retains its
+own scope and can progress while the merge is held.
+
 ## Record completed-empty coverage
 
 Reuse the [standalone no-input producer](local-preview.md#record-completed-empty-coverage)

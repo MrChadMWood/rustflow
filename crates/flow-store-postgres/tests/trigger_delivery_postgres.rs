@@ -109,6 +109,28 @@ fn trigger_delivery_races_and_recovers_after_dispatcher_exit() {
     let admin_pid = backend_pid(&mut admin);
     let mut observer = session();
     let (_, store) = dispatcher();
+    let sensor_trigger = "ordered-merge-sensor-v1:fixture";
+    let reserved = TriggerRequest {
+        key: "ordered-merge-input-v1:fixture".into(),
+        payload: b"typed handoff".to_vec(),
+    };
+    for (trigger, intent) in [(sensor_trigger, high_request()), (HIGH, reserved)] {
+        assert!(matches!(
+            store.accept_trigger_evaluation(&evaluation(trigger, 0, &intent)),
+            Err(Error::Rejected(Rejection::Invalid))
+        ));
+        assert!(matches!(
+            store.create_or_get_trigger_run(trigger, &intent),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        assert_eq!(store.trigger_cursor(trigger).unwrap().revision, 0);
+        assert!(
+            store
+                .lookup_trigger_run(trigger, &intent.key)
+                .unwrap()
+                .is_none()
+        );
+    }
     let high = TriggerRun {
         id:
             "trigger-run-v1:sha256:6ead320e885d6a25675a5ad2116bda8ed2b3254653d84045c3d32db5a9b202fe"
