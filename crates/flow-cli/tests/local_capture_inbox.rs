@@ -39,13 +39,23 @@ impl Drop for Scratch {
 fn installed_entry_uses_existing_pins_and_metadata_only_resolution() {
     let engine = std::env::var_os("RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_flow-local").into());
-    inbox_journey(Path::new(&engine), None);
+    inbox_journey(Path::new(&engine), None, "orders", "{}");
+}
+
+#[test]
+fn existing_recorder_and_exact_inbox_accept_non_orders_rows() {
+    inbox_journey(
+        Path::new(env!("CARGO_BIN_EXE_flow-local")),
+        None,
+        "inventory-feed",
+        r#"[{"sku":"A-17","available":2}]"#,
+    );
 }
 
 #[test]
 #[ignore = "requires the independently verified wheel-installed flow-local executable"]
 fn wheel_installed_ordered_capture_and_read_only_resolution() {
-    inbox_journey(&installed_engine(), None);
+    inbox_journey(&installed_engine(), None, "orders", "{}");
 }
 
 #[test]
@@ -68,7 +78,7 @@ fn wheel_installed_ordered_capture_and_stopped_catalog() {
         assert_eq!(digest.strip_prefix("sha256:"), Some(expected.as_str()));
         println!("{pin}={expected}");
     }
-    inbox_journey(&engine, Some(&flow));
+    inbox_journey(&engine, Some(&flow), "orders", "{}");
 }
 
 fn installed_engine() -> PathBuf {
@@ -102,9 +112,9 @@ fn durable_database_bytes(path: &Path) -> [Option<Vec<u8>>; 3] {
     })
 }
 
-fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
+fn inbox_journey(engine: &Path, exporter: Option<&Path>, source: &str, payload: &str) {
     let parent = std::env::temp_dir().canonicalize().unwrap();
-    let root = Scratch(parent.join(format!("rf-inbox-cli-{}", std::process::id())));
+    let root = Scratch(parent.join(format!("rf-inbox-cli-{}-{source}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
     let db = root.0.join("native.sqlite");
     let cas_path = root.0.join("cas");
@@ -116,15 +126,15 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     // This trusted fixture writes an evaluation, not an installed trigger invocation.
     let trigger = store
         .accept_trigger_evaluation(&TriggerEvaluation {
-            trigger: "orders".into(),
-            id: "evaluate-orders".into(),
+            trigger: source.into(),
+            id: format!("evaluate-{source}"),
             expected_revision: 0,
-            next_cursor: b"observed orders".to_vec(),
+            next_cursor: format!("observed {source}").into_bytes(),
             requests: vec![],
         })
         .unwrap();
     assert_eq!(trigger.revision, 1);
-    assert_eq!(store.checkpoint("orders").unwrap(), Checkpoint::default());
+    assert_eq!(store.checkpoint(source).unwrap(), Checkpoint::default());
     let config = root.0.join("operation.json");
     let call = |descriptor: &serde_json::Value, mode: &str, expected: i32| {
         fs::write(&config, serde_json::to_vec(descriptor).unwrap()).unwrap();
@@ -151,14 +161,14 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     };
     let poll = |expected: i64, batch, schema: &str| {
         let capture = EmptyCapture {
-            source: "orders".into(),
+            source: source.into(),
             expected_revision: expected,
             next_cursor: blob_digest(&expected.to_le_bytes()),
             window: blob_digest(b"window"),
             schema: schema.into(),
         };
         let result = if batch {
-            json!({"kind":"batch","artifact_root":cas_path,"utf8":"{}"})
+            json!({"kind":"batch","artifact_root":cas_path,"utf8":payload})
         } else {
             json!({"kind":"empty"})
         };
@@ -184,14 +194,17 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
             json!(retained.iter().map(|m| m.id.as_str()).collect::<Vec<_>>())
         );
         if batch {
-            assert_eq!(retained[0].artifact.blob_digest(), blob_digest(b"{}"));
+            assert_eq!(
+                retained[0].artifact.blob_digest(),
+                blob_digest(payload.as_bytes())
+            );
         } else {
             assert_eq!(
                 receipt.completion.outcome,
                 capture.outcome_digest().unwrap()
             );
         }
-        let head = store.checkpoint("orders").unwrap();
+        let head = store.checkpoint(source).unwrap();
         assert_eq!(head.revision, expected + 1);
         assert_eq!(head.cursor.as_deref(), Some(capture.next_cursor.as_str()));
         (commit, response, capture)
@@ -203,7 +216,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     let (producer_commit, producer_response, producer_capture) =
         accept_capture(&store, 2, true, &second_schema);
     let (last_commit, _, _) = accept_capture(&store, 3, true, &second_schema);
-    let cut = store.checkpoint("orders").unwrap().revision;
+    let cut = store.checkpoint(source).unwrap().revision;
     assert_eq!(cut, 4);
     let policy = blob_digest(b"policy");
     let readers: std::collections::BTreeMap<_, _> = [
@@ -217,7 +230,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
         target_incarnation: "warehouse-v1",
         generation: NonZeroU64::MIN,
         policy: &policy,
-        source: "orders",
+        source,
         cut,
         after,
         limit: 1,
@@ -236,7 +249,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     let pending_config = |cut, after, limit, consumer| {
         json!({
             "version":1, "native_db":db, "namespace":NAMESPACE, "incarnation":deployment.incarnation,
-            "source":"orders", "cut":cut, "after":after, "limit":limit,
+            "source":source, "cut":cut, "after":after, "limit":limit,
             "consumer":consumer, "target":"warehouse", "target_incarnation":"warehouse-v1",
             "generation":1, "policy":policy,
             "readers":readers.iter().map(|(schema, reader)| json!({"schema":schema,"reader":reader})).collect::<Vec<_>>(),
@@ -258,18 +271,18 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     call(&wrong_deployment, "capture", 2);
     let (skips_revision, _) = poll(cut + 1, false, &empty_schema);
     call(&skips_revision, "capture", 2);
-    assert_eq!(store.checkpoint("orders").unwrap().revision, cut);
+    assert_eq!(store.checkpoint(source).unwrap().revision, cut);
     let (empty_commit, empty_response, empty_capture) =
         accept_capture(&store, cut, false, &empty_schema);
     drop(store);
     let store = SqliteTaskStore::open(&db).unwrap();
-    let head = store.checkpoint("orders").unwrap();
+    let head = store.checkpoint(source).unwrap();
     assert_eq!(head.revision, cut + 1);
     assert_eq!(
         head.cursor.as_deref(),
         Some(empty_capture.next_cursor.as_str())
     );
-    assert_eq!(store.trigger_cursor("orders").unwrap(), trigger);
+    assert_eq!(store.trigger_cursor(source).unwrap(), trigger);
     assert!(store.pending_trigger_requests(4).unwrap().is_empty());
     // Reopen and replay the actual empty acknowledgement, including its window
     // and schema evidence. The newer schema deliberately has no landing reader.
@@ -288,7 +301,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     changed_schema["schema"] = json!(schema);
     call(&changed_schema, "capture", 2);
     assert_eq!(call(&producer_descriptor, "capture", 0), producer_response);
-    assert_eq!(store.checkpoint("orders").unwrap(), head);
+    assert_eq!(store.checkpoint(source).unwrap(), head);
     let retained_pending = pending_at(&store, cut, 0, "ordered");
     let current_pending = pending_at(&store, head.revision, 0, "ordered");
     assert_eq!(retained_pending.digest(), pending_before.digest());
@@ -306,7 +319,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     let fixed_page = call(&fixed_config, "pending", 0);
     assert_eq!(fixed_page, installed_before);
     assert_eq!(fixed_page["status"], "pending_page");
-    assert_eq!(fixed_page["source"], "orders");
+    assert_eq!(fixed_page["source"], source);
     assert_eq!(fixed_page["cut"], cut);
     assert_eq!(fixed_page["digest"], retained_pending.digest());
     assert_eq!(fixed_page["scope"], retained_pending.scope().digest());
@@ -338,7 +351,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     call(&invalid, "pending", 2); // ambiguous pin must not collapse to a map entry
     let mut invalid = fixed_config.clone();
     invalid["source"] = json!("another-source");
-    call(&invalid, "pending", 2); // the positive cut belongs to orders
+    call(&invalid, "pending", 2); // the positive cut belongs to the original source
     let mut invalid = fixed_config.clone();
     invalid["cut"] = json!(head.revision + 1);
     call(&invalid, "pending", 2);
@@ -353,7 +366,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
     assert_eq!(durable_database_bytes(&db), native_bytes);
     fs::rename(&parked_cas, &cas_path).unwrap();
 
-    let batches = store.capture_batches("orders", cut, 0, 3).unwrap().batches;
+    let batches = store.capture_batches(source, cut, 0, 3).unwrap().batches;
     assert_eq!(batches[0].commit, first_commit);
     assert_eq!(batches[1].commit, producer_commit);
     assert_eq!(batches[1].capture, producer_capture);
@@ -582,7 +595,7 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
         .unwrap();
     assert_eq!(retained.completion.fence.epoch, 1); // waiting spent no attempt or repeat key
     assert_eq!(ordered_inbox.effect_count().unwrap(), 2);
-    assert_eq!(store.checkpoint("orders").unwrap(), head);
+    assert_eq!(store.checkpoint(source).unwrap(), head);
     drop(ordered_inbox);
     drop(store);
     let mut store = SqliteTaskStore::open(&db).unwrap();
@@ -734,8 +747,8 @@ fn inbox_journey(engine: &Path, exporter: Option<&Path>) {
         store.inspect_hold(&id).unwrap().as_ref(),
         Some(&original_hold)
     );
-    assert_eq!(store.checkpoint("orders").unwrap(), head);
-    assert_eq!(store.trigger_cursor("orders").unwrap(), trigger);
+    assert_eq!(store.checkpoint(source).unwrap(), head);
+    assert_eq!(store.trigger_cursor(source).unwrap(), trigger);
     assert_eq!(ordered_inbox.effect_count().unwrap(), 3);
 
     let Some(exporter) = exporter else { return };
