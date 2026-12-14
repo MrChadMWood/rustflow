@@ -28,6 +28,20 @@ fn require_placed_scalar(
 }
 
 impl Control {
+    /// Claim from an explicitly owned ordinary domain with a bounded exchange.
+    /// A stale or draining grant is a miss and does not hand out a task fence.
+    pub fn claim_owned_ordinary(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        grant: DomainGrant<'_>,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        let request = owned_domain::claim_request(id, worker, lease_ms, grant)?;
+        self.command(until, |tx, deployment| request.decide(tx, deployment))
+    }
+
     /// Bind a launcher owner before any worker can claim. Fresh schema and
     /// plan commit together; resume verifies the supplied exact graph and the
     /// active incarnation in one read-only snapshot.

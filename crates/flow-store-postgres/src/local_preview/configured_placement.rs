@@ -15,12 +15,28 @@ struct PlacedJson<'a, 'plan> {
 
 enum PlacedGraph<'a, 'plan> {
     Scalar(Option<&'a InvocationId>),
+    Owned(Vec<owned_domain::BoundDomain<'a>>),
     Json(PlacedJson<'a, 'plan>),
     #[cfg(target_os = "linux")]
     Named(NamedSubmission<'a>),
 }
 
 impl PostgresTasks {
+    /// Install a fresh, closed scalar graph in owned mode. Every invocation
+    /// must be selected by exactly one domain. Shared policy replacement cannot
+    /// convert this graph or replace its accepted profile roster.
+    pub fn configure_owned_local_preview(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        snapshot: &PolicySnapshot,
+        domains: &BTreeMap<String, DomainSpec>,
+    ) -> Result<(i64, BTreeMap<String, String>), Error> {
+        validate_scalar_preview_plan(tasks)?;
+        let bound = owned_domain::bind(tasks, bindings, snapshot, domains)?;
+        self.configure_preview(tasks, bindings, None, snapshot, PlacedGraph::Owned(bound))
+    }
+
     /// Atomically install a fresh bound DAG and policy, or replace the policy
     /// of the exact retained DAG by CAS. Worker keys in the proposal are
     /// logical slots; the accepted snapshot uses freshly registered process
@@ -147,7 +163,7 @@ impl PostgresTasks {
         let named = matches!(graph, PlacedGraph::Named(_));
         #[cfg(not(target_os = "linux"))]
         let named = false;
-        if matches!(graph, PlacedGraph::Scalar(_)) {
+        if matches!(graph, PlacedGraph::Scalar(_) | PlacedGraph::Owned(_)) {
             validate_scalar_preview_plan(tasks)?;
             let first = tasks[0].invocation;
             validate(first.id.run == RUN && first.output_contract == output_contract())?;
@@ -246,13 +262,18 @@ impl PostgresTasks {
                         stock_named::insert(tx, &self.deployment, *submission, Some(&bindings))?;
                         snapshot_in(tx, &self.deployment)?;
                     }
-                    PlacedGraph::Scalar(_) => insert_plan_with(tx, tasks, &bindings, |task| {
-                        if checkpoint == Some(&task.invocation.id) {
-                            placement::CompletionPin::PreviewDeferral(None)
-                        } else {
-                            placement::CompletionPin::PreviewRetry(task.retry)
+                    PlacedGraph::Scalar(_) | PlacedGraph::Owned(_) => {
+                        insert_plan_with(tx, tasks, &bindings, |task| {
+                            if checkpoint == Some(&task.invocation.id) {
+                                placement::CompletionPin::PreviewDeferral(None)
+                            } else {
+                                placement::CompletionPin::PreviewRetry(task.retry)
+                            }
+                        })?;
+                        if let PlacedGraph::Owned(domains) = &graph {
+                            owned_domain::install(tx, domains, &incarnations)?;
                         }
-                    })?,
+                    }
                 }
             }
             Ok((revision, incarnations))
@@ -288,7 +309,8 @@ fn check_route(
     objects: bool,
     named: bool,
 ) -> Result<(), Error> {
-    if head.revision != expected
+    if head.owned_domains
+        || head.revision != expected
         || head.installed_preview != expected.is_some()
         || rerun_target::read_link(tx)?.is_some()
         || ordinary_object::exists(tx)? != (expected.is_some() && objects)

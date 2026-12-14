@@ -286,7 +286,8 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     let cutoff = has_cutoff_evidence(tx)?;
     let checkpoint = ordinary_deferral::has_evidence(tx)?;
     let named_json = stock_named::present(tx)?;
-    if outbox::local_history_bound(tx)?
+    if head.owned_domains
+        || outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
         || predecessors::has_controls(tx)?
