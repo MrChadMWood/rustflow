@@ -694,9 +694,23 @@ produce all four capture windows, then reuses the existing two ordered
 consumers and detached static inspection. The initial and corrected landings
 retain exact inputs across empty polls, producer restart and independent
 consumer progress. The existing scheduled variant remains a separate control.
-General Python capture declarations, shared workers, restore/activation of
-this deployment, and independent target-schema observations are outside this
-installed route.
+For the [standalone Python declaration](../../runbooks/local-preview.md#declare-the-owner-issued-poll-in-python),
+the installed CLI lowers exactly the stock reader marker. The version-2
+private plan binds the declaration bytes into the native definition while
+retaining the original source-position invocation identity and capture inputs.
+The native claim and completion have the same authority in both plan
+versions. Stopped receipt resolution needs only the original owner plan.
+The separate installed check drops the acknowledgement and reopens from a
+fresh installation without Python, source, or CAS; it also checks a held
+source and refuses declaration replacement or a version-1 downgrade.
+
+```sh
+python3 -B tests/installed/ordinary_capture_declaration.py "$wheel"
+```
+
+General Python extraction bodies, graph integration, shared workers,
+restore/activation of this deployment, and independent target-schema
+observations are outside this installed route.
 
 With the same-cut `local_merge_binding` fixture, `orders_merge_operator` and
 wheel-installed `flow`, run:

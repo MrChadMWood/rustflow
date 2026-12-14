@@ -401,10 +401,8 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
         schema: schema(&V2),
     };
     let empty_task = Invocation {
-        id: InvocationId {
-            task: "next-poll".into(),
-            ..task.id.clone()
-        },
+        id: InvocationId::stock_ordinary_orders(1),
+        definition: blob_digest(b"exact Python declaration bound to the reader"),
         output_contract: empty.contract_digest().unwrap(),
         inputs: empty.outcome_digest().unwrap(),
         ..task
