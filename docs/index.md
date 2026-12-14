@@ -31,6 +31,7 @@ describes the work still being delivered.
 | Handle a classified failure or rerun selected work | [Retry a task](runbooks/ordinary-retry.md) · [Rerun selected tasks](runbooks/ordinary-rerun.md) |
 | Cancel work or recover the local database | [Cancel one task](runbooks/ordinary-cancel.md) · [Recover a local database](runbooks/ordinary-recovery.md) |
 | Run against a local PostgreSQL database or select eligible workers | [PostgreSQL over a Unix socket](runbooks/postgres-preview.md) · [Configure placement](runbooks/ordinary-placement.md) |
+| See how the read-only catalog displays runs and capture evidence | [Static catalog screenshots](screenshots/README.md) |
 
 The [local preview runbook](runbooks/local-preview.md) covers the supported
 options and operational limits in more detail.

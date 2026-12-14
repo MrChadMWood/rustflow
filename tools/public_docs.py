@@ -30,6 +30,7 @@ PUBLIC_PAGES = {
     "PostgreSQL Unix-socket preview": "runbooks/postgres-preview.md",
     "Configure local task placement": "runbooks/ordinary-placement.md",
     "Local ordinary-task preview": "runbooks/local-preview.md",
+    "Static catalog screenshots": "screenshots/README.md",
     "Current implementation": "reference/current-implementation.md",
     "Acceptance and delivery": "reference/acceptance-overview.md",
     "Build and test from source": "development/build-and-test.md",
@@ -48,6 +49,12 @@ PUBLIC_PAGES = {
     "r3.2 OpenLineage and transforms": "architecture/r3.2/OPENLINEAGE-TRANSFORMS.md",
     "r3.2 source register": "architecture/r3.2/SOURCES.md",
 }
+PUBLIC_ASSETS = (
+    "screenshots/catalog-run-discovery.png",
+    "screenshots/catalog-scheduled-empty.png",
+    "screenshots/catalog-ordered-backlog.png",
+    "screenshots/catalog-native-confirmation.png",
+)
 MEMORY_PROJECT = "rustflow-public-docs"
 
 # Presentation fixes are for these exact installed review pages, not a Markdown
@@ -218,11 +225,12 @@ class Page(HTMLParser):
 
 
 def check_public_source_references(sources):
-    """The retrieval corpus follows the same admitted Markdown page boundary.
+    """Check links against the admitted Markdown pages and site assets.
 
     External citations are not fetched; raw HTML is checked in rendered output
     for publishing, and is not an active page or asset in the retrieval index.
     """
+    targets = sources.keys() | set(PUBLIC_ASSETS)
     inline = re.compile(r"!?\[[^\n\]]*\]\(\s*<?([^\s>)]+)")
     definition = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)")
     for path, data in sources.items():
@@ -255,7 +263,7 @@ def check_public_source_references(sources):
                     or target.netloc
                     or relative.startswith("/")
                     or "\\" in relative
-                    or os.path.normpath(dest).removeprefix("/") not in sources
+                    or os.path.normpath(dest).removeprefix("/") not in targets
                 ):
                     raise ValueError(
                         f"{path}:{line_number}: reference outside public sources: {link}"
@@ -333,6 +341,10 @@ def build_site(root, run):
         target = staged / page
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(stage_review_page(page, data))
+    for asset in PUBLIC_ASSETS:
+        target = staged / asset
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(read_source(root, f"docs/{asset}"))
 
     (staged / "python-api.md").write_text(sdk_reference(root), encoding="utf-8")
     nav = {**PUBLIC_PAGES, "Python SDK exports": "python-api.md"}

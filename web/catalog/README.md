@@ -1,5 +1,7 @@
 # Static catalog v1 (R32-M5-04 / M5-02)
 
+[See screenshots of run discovery and retained capture evidence](../../docs/screenshots/README.md).
+
 ## Find assets and runs
 
 Choose **Assets** or **Runs**. The default **Exact ID or browse** mode looks
