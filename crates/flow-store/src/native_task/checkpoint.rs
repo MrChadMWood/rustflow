@@ -7,9 +7,7 @@ use flow_model::native_task::{
 };
 use flow_model::result_bundle::NativeMaterialization;
 
-#[cfg(target_os = "linux")]
 mod linked_input;
-#[cfg(target_os = "linux")]
 pub use linked_input::OrdinaryCaptureInput;
 
 #[cfg(target_os = "linux")]

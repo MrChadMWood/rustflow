@@ -115,6 +115,7 @@ impl PreviewRerun {
                 outputs: BTreeMap::from([(upstream.clone(), codec.clone())]),
             }),
             supplied_inputs: Some(PreviewLinkedInputs {
+                owned_capture: None,
                 bindings: BTreeMap::from([(
                     task,
                     BTreeMap::from([(parameter.clone(), upstream.clone())]),

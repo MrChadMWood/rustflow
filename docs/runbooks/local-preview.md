@@ -965,6 +965,49 @@ original attempt is unsettled, and no fresh claim is granted. This declaration
 supports the one stock reader and its existing coverage contracts; arbitrary
 Python extraction functions and graph declarations are outside this route.
 
+#### Supply an accepted landing to an ordinary DAG
+
+On SQLite, identify a nonempty stock orders landing by its original owner plan
+and exact materialization ID from `ordinary-receipt`. In the consumer Python
+DAG, declare a JSON input producer as a root, then name it in the downstream
+task's ordinary `inputs`. The root is a placeholder: linked execution supplies
+the accepted landing, and never submits or runs that root.
+
+```python
+from flow_sdk.local import task
+
+@task(output_codec="json")
+def captured():
+    raise RuntimeError("requires linked capture input")
+
+@task(inputs={"rows": captured})
+def count_orders(rows):
+    return len(rows)
+```
+
+```sh
+flow capture run-linked ./orders-capture consumer.py --plan poll.json \
+  --materialization "$MATERIALIZATION" --producer captured \
+  --db consumer.sqlite --artifact-root "$PWD/consumer-cas"
+flow inspect --db consumer.sqlite
+```
+
+Use a fresh target database and a separate private target artifact directory.
+The command reads the original native capture receipt and its exact landing
+from the source workspace, verifies the object, and stages the same bytes in
+the target CAS. The retained link records the original receipt and artifact.
+An empty poll cannot supply rows or replace an earlier accepted landing. The
+downstream task can transform the supplied JSON as ordinary input; its result
+does not attest a source read, advance the source, or confirm a destination.
+
+For a deliberate stop after one attempt, pass `--max-attempts 1`. Inspect
+the target and continue with `flow resume-linked consumer.py --db
+consumer.sqlite --artifact-root "$PWD/consumer-cas"`. The target uses the
+retained exact input and does not need the original source workspace or
+declaration. Missing target bytes refuse dispatch. After an uncertain run,
+inspect the existing target; an absent response does not authorize repeating
+an attempted task.
+
 #### Assess one exact capture landing's recency
 
 Use the same revision, commit and materialization pins for a stock Linux SQLite

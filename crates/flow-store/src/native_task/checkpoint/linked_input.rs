@@ -76,6 +76,7 @@ impl OrdinaryCaptureInput {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl SqliteTaskStore {
     /// Read only the exact requested nonempty owned capture in one source
     /// snapshot. Empty coverage, unaccepted tasks, and crossed keys refuse.

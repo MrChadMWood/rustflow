@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "capture_link.rs"]
+mod linked;
 #[path = "ordinary_capture.rs"]
 mod ordinary;
 
@@ -90,6 +92,21 @@ pub(in crate::runner) fn execute(
         return Err(Error::InboxConfig);
     }
     match (operation.to_str(), operands.as_slice()) {
+        (Some("run-linked"), [plan, materialization, producer, target, cas, python, stop]) => {
+            let pin = ordinary::read_input(&reader, plan.as_ref(), materialization, uid)?;
+            drop(reader);
+            let target = store::rerun_target(&db, target.as_ref())?;
+            linked::run(
+                pin,
+                &artifacts,
+                &target,
+                cas.as_ref(),
+                python.as_ref(),
+                producer,
+                stop,
+                input,
+            )
+        }
         (Some("ordinary-poll"), [plan, snapshot, declaration_mode @ ..]) => {
             let declaration = match declaration_mode {
                 [] => None,
