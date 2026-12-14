@@ -124,7 +124,7 @@ pub(super) fn link(
         []
     ]);
     let bytes = serde_json::to_vec(&selection).map_err(|_| UNAVAILABLE)?;
-    if root["native"]["read_cut"] != &blob_digest(&bytes)[7..] {
+    if root["native"]["read_cut"] != blob_digest(&bytes)[7..] {
         return Err(UNAVAILABLE);
     }
     Ok(json!({"root":pin,"input":input}))

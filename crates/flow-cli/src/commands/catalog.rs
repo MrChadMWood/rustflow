@@ -560,6 +560,7 @@ pub(crate) struct Details {
 
 #[cfg(target_os = "linux")]
 impl Details {
+    #[allow(dead_code, reason = "installed flow-local entry point")]
     pub(crate) fn postgres_ordered(
         read: flow_store_postgres::CatalogOrderedRead,
     ) -> Result<Self, Error> {

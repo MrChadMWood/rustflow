@@ -88,28 +88,6 @@ pub(super) fn local_orders_source(namespace: &str, source: &str) -> bool {
         && source == flow_model::native_task::STOCK_ORDERS_STREAM
 }
 
-#[cfg(test)]
-mod route_tests {
-    use super::*;
-
-    #[test]
-    fn stock_routes_require_matching_consumer_target_and_invocation_kind() {
-        for target in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "warehouse"] {
-            for consumer in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "warehouse"] {
-                for run in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "orders-job"] {
-                    let expected = target == consumer
-                        && (target == run || target == "warehouse" && run == "orders-job");
-                    assert_eq!(
-                        local_orders_kind(target, consumer, Some(run)).is_ok(),
-                        expected,
-                        "{target}, {consumer}, {run}",
-                    );
-                }
-            }
-        }
-    }
-}
-
 impl Recipe {
     fn new(
         exact: &ExactCaptureRequest,
@@ -809,4 +787,26 @@ fn read_recipe(
 ) -> Result<Option<(String, String)>, Error> {
     tx.query_opt("SELECT scope, recipe FROM flow_native_v1.ordered_capture_recipe WHERE (run,revision,task) = ($1,$2,$3)", &params(id))?
         .map(|row| Ok((row.try_get(0)?, row.try_get(1)?))).transpose()
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn stock_routes_require_matching_consumer_target_and_invocation_kind() {
+        for target in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "warehouse"] {
+            for consumer in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "warehouse"] {
+                for run in [LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, "orders-job"] {
+                    let expected = target == consumer
+                        && (target == run || target == "warehouse" && run == "orders-job");
+                    assert_eq!(
+                        local_orders_kind(target, consumer, Some(run)).is_ok(),
+                        expected,
+                        "{target}, {consumer}, {run}",
+                    );
+                }
+            }
+        }
+    }
 }
