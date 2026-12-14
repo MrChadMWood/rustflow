@@ -526,6 +526,49 @@ def exercise(root, flow, environment):
     failed = json.loads(inspect(failed_db, state(failed_db)[0], expected=side_binding).stdout)
     failed_evidence = failed["output_evidence"]
     require(failed_evidence["first"] and failed_evidence["second"] and failed_evidence["reference"] is None, failed)
+
+    # A successful scalar consumer is not an asset publication. Rehearse the
+    # current refusal using the exact same fold inputs and unpartitioned side.
+    # Replace this refusal check with the positive publication case when a
+    # mapped sliced-output contract is admitted natively.
+    source.write_text(UNPARTITIONED_SOURCE, encoding="utf-8")
+    proposed_output = {
+        "asset": "daily:total",
+        "day_start_local_seconds": 1730592000,  # Nov 3, 2024 in the pinned calendar
+    }
+    publication_profile = side_profile | {"selected_publication": proposed_output}
+    absent = root / "must-not-publish.sqlite"
+    saved = state(db), attempts(db)
+    write(publication_profile)
+    for operation in (
+        lambda: call("mapped", "bind-window", profile, source, status=None),
+        lambda: mixed_run("run-window", absent, status=None, expected=side_binding),
+        lambda: mixed_run("resume-window", db, status=None, expected=side_binding),
+        lambda: inspect(db, incarnation, status=None, expected=side_binding),
+    ):
+        refused = operation()
+        require("INVALID_RECOVERY_CONFIG" in refused.stderr and not refused.stdout, refused)
+    require(not absent.exists() and (state(db), attempts(db)) == saved, "refusal changed native state")
+
+    write(side_profile)
+    source.write_text(UNPARTITIONED_SOURCE.replace(
+        '"reference": "side"})', '"reference": "side"}, assets=["daily:total"])',
+    ), encoding="utf-8")
+    refused = call("mapped", "bind-window", profile, source, status=None)
+    require("does not support assets" in refused.stderr and not refused.stdout, refused)
+    for verb, target in (("run-window", absent), ("resume-window", db)):
+        refused = mixed_run(verb, target, status=None, expected=side_binding)
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in refused.stderr and not refused.stdout, refused)
+    require(not absent.exists() and (state(db), attempts(db)) == saved, "asset refusal changed native state")
+
+    source.unlink()
+    require(json.loads(inspect(db, incarnation, expected=side_binding).stdout) == reopened, reopened)
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        contracts = conn.execute(
+            "SELECT required_outputs, scope_count FROM invocation WHERE task = 'total'"
+        ).fetchall()
+    require(contracts == [(None, 0)], contracts)
+    print("mapped civil output refused before admission; scalar consumer has no output contract or scope")
     print("stock SQLite monthly DATA window passed")
 
 
