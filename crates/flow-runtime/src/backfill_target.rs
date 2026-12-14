@@ -1,6 +1,7 @@
 //! Local key/value apply adapter. Destination changes and the exact original
 //! operation receipt commit together, outside the native coordinator.
 use crate::operator_recovery::unix_inbox::trusted_parents;
+use flow_core::partition::backfill_campaign::local_apply_confirmation;
 use flow_model::{
     Error,
     identity::blob_digest,
@@ -163,7 +164,7 @@ impl LocalTarget {
                     .ok_or(TARGET)?;
             }
         }
-        let confirmation = make_confirmation(&self.identity, day, intent, changed_rows)?;
+        let confirmation = local_apply_confirmation(&self.identity, day, intent, changed_rows)?;
         tx.execute(
             "INSERT INTO target_receipt VALUES (?1,?2,?3)",
             params![intent.operation(), day, confirmation.canonical_json()],
@@ -260,28 +261,11 @@ fn read_original(
                 ConsumptionConfirmation::parse_retained(&raw, intent.scope().namespace())?;
             if retained_day != day
                 || confirmation
-                    != make_confirmation(identity, day, intent, confirmation.changed_rows())?
+                    != local_apply_confirmation(identity, day, intent, confirmation.changed_rows())?
             {
                 return Err(TARGET);
             }
             Ok(confirmation)
         })
         .transpose()
-}
-
-fn make_confirmation(
-    identity: &str,
-    day: i64,
-    intent: &ProtectedConsumptionIntent,
-    changed_rows: u64,
-) -> Result<ConsumptionConfirmation, Error> {
-    let digest = blob_digest(
-        format!(
-            "rustflow/key-value-apply-receipt/v1\0{identity}\0{day}\0{}\0{}\0{changed_rows}",
-            intent.operation(),
-            intent.selection_digest()
-        )
-        .as_bytes(),
-    );
-    ConsumptionConfirmation::for_intent(intent, &digest, changed_rows)
 }

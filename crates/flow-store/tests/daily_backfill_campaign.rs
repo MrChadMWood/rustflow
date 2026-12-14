@@ -1,8 +1,9 @@
 #![cfg(target_os = "linux")]
 
 use flow_core::partition::backfill_campaign::{
-    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_STAGE_DEFINITION,
-    LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
+    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
+    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
+    local_apply_confirmation,
 };
 use flow_model::{
     identity::blob_digest,
@@ -71,6 +72,211 @@ fn campaign(target: &CampaignApplyTarget) -> DailyCampaign {
         },
     })
     .unwrap()
+}
+
+#[test]
+fn passive_campaign_copy_validates_exact_pages_ordered_receipts_and_artifacts() {
+    let scratch = Scratch::new("passive-copy");
+    let db = scratch.0.join("campaign.sqlite");
+    let copy = scratch.0.join("copy.sqlite");
+    let mut store =
+        SqliteTaskStore::initialize(&db, "workspace:r128:f408e4db11eeed42cbbef7db64882fba")
+            .unwrap();
+    let original = store.deployment().clone();
+    let cas_path = scratch.0.join("cas");
+    fs::DirBuilder::new().mode(0o700).create(&cas_path).unwrap();
+    let cas = LocalArtifacts::initialize(&cas_path, &original.namespace).unwrap();
+    let target = CampaignApplyTarget {
+        scope: ConsumptionScope::new(
+            &original.namespace,
+            "merge",
+            "orders",
+            "origin",
+            NonZeroU64::MIN,
+        )
+        .unwrap(),
+        definition: blob_digest(LOCAL_APPLY_DEFINITION),
+        destination_identity: blob_digest(b"local destination"),
+    };
+    let mut spec = campaign(&target).spec().clone();
+    spec.last_day = spec.first_day + 2;
+    let campaign = DailyCampaign::prepare(spec).unwrap();
+    let key = campaign.trigger();
+    store.register_daily_campaign(&campaign, &target).unwrap();
+    let cursor = store
+        .queue_daily_campaign_page(key, &store.trigger_cursor(key).unwrap())
+        .unwrap()
+        .unwrap();
+    store
+        .queue_daily_campaign_page(key, &cursor)
+        .unwrap()
+        .unwrap();
+    let worker = store.register_worker("fetch-and-apply").unwrap();
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let mut apply_commits = Vec::new();
+    for index in 0..3 {
+        let stage = store
+            .issue_daily_campaign_stage(key, index)
+            .unwrap()
+            .unwrap();
+        let fence = store
+            .claim_daily_campaign_stage(&stage.id, &worker, 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        let value = if index == 1 {
+            StagedDay::CompletedEmpty
+        } else {
+            StagedDay::Artifact {
+                reference: cas
+                    .install(
+                        br#"[{"key":"order","value":1}]"#.as_slice(),
+                        8192,
+                        deadline(),
+                    )
+                    .unwrap(),
+            }
+        };
+        let receipt = store
+            .complete_daily_campaign_stage(&fence, &value, &cas, deadline())
+            .unwrap();
+        let stage_commit = &receipt.completion.commit;
+        if let Some(plan) = store
+            .prepare_daily_campaign_apply(key, index, stage_commit)
+            .unwrap()
+        {
+            let apply = store
+                .reserve_daily_campaign_apply(&plan, &worker, 60_000)
+                .unwrap()
+                .unwrap();
+            assert!(store.authorize_gated_dispatch(&apply).unwrap());
+            if index == 0 {
+                assert!(
+                    store
+                        .deactivate_local_preview(&original.incarnation)
+                        .is_err()
+                );
+            }
+            let day = campaign.member(index).unwrap().day;
+            let confirmation = local_apply_confirmation(
+                &target.destination_identity,
+                day,
+                &plan.intent,
+                u64::from(index == 0),
+            )
+            .unwrap();
+            let receipt = store
+                .confirm_daily_campaign_apply(&apply, &confirmation, |_| true)
+                .unwrap();
+            let forged = local_apply_confirmation(
+                &blob_digest(b"other destination"),
+                day,
+                &plan.intent,
+                confirmation.changed_rows(),
+            )
+            .unwrap();
+            apply_commits.push((receipt.completion.commit, forged));
+        }
+        assert!(
+            store
+                .settle_daily_campaign_day(key, index, stage_commit)
+                .unwrap()
+        );
+    }
+    assert!(
+        SqliteTaskStore::copy_local_preview(&db, &copy, &original.incarnation, Some(&cas)).is_err()
+    );
+    store
+        .deactivate_local_preview(&original.incarnation)
+        .unwrap();
+    drop(store);
+    assert!(SqliteTaskStore::restore_inactive(&db, &copy).is_err());
+    assert!(SqliteTaskStore::copy_local_preview(&db, &copy, &original.incarnation, None).is_err());
+    let empty_cas_path = scratch.0.join("empty-cas");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&empty_cas_path)
+        .unwrap();
+    let empty_cas = LocalArtifacts::initialize(&empty_cas_path, &original.namespace).unwrap();
+    assert!(
+        SqliteTaskStore::copy_local_preview(&db, &copy, &original.incarnation, Some(&empty_cas))
+            .is_err()
+    );
+    assert!(!copy.exists());
+
+    for (label, edit) in [
+        ("pin", "UPDATE daily_campaign SET pin = zeroblob(32)"),
+        ("cursor", "UPDATE trigger_evaluation SET cursor = X'00' WHERE revision = 2"),
+        ("ordinal", "UPDATE trigger_evaluation_request SET ordinal = 2 WHERE ordinal = 1"),
+        ("payload", "UPDATE trigger_request_intent SET payload = X'00' WHERE position = 2"),
+        ("delivery", "UPDATE trigger_request_intent SET pending = 1 WHERE position = 2"),
+        ("empty", "UPDATE daily_campaign_stage SET stage_commit = NULL WHERE member_index = 1"),
+        ("bundle", "UPDATE accepted SET (bundle,digest) = (SELECT bundle,digest FROM accepted
+                    JOIN daily_campaign_stage ON commit_id = stage_commit WHERE member_index = 0)
+                    WHERE commit_id = (SELECT stage_commit FROM daily_campaign_stage WHERE member_index = 1)"),
+        ("frontier", "UPDATE daily_campaign SET settled_prefix = 2"),
+        ("consumption", "DELETE FROM consumed_input WHERE commit_id IN
+                         (SELECT commit_id FROM accepted JOIN daily_campaign_apply USING (run,revision,task)
+                          WHERE member_index = 2)"),
+        ("order", "UPDATE write_reservation SET generation = 3 WHERE generation = 1;
+                   UPDATE write_reservation SET generation = 1 WHERE generation = 2;
+                   UPDATE write_reservation SET generation = 2 WHERE generation = 3"),
+    ] {
+        let damaged = scratch.0.join(format!("{label}.sqlite"));
+        fs::copy(&db, &damaged).unwrap();
+        rusqlite::Connection::open(&damaged).unwrap().execute_batch(edit).unwrap();
+        assert!(SqliteTaskStore::copy_local_preview(&damaged, &copy, &original.incarnation, Some(&cas)).is_err(), "{label}");
+        assert!(!copy.exists(), "{label}");
+    }
+    let damaged = scratch.0.join("destination-receipt.sqlite");
+    fs::copy(&db, &damaged).unwrap();
+    let (commit, forged) = &apply_commits[1];
+    rusqlite::Connection::open(&damaged)
+        .unwrap()
+        .execute(
+            "UPDATE accepted SET consumption = ?2, digest = ?3 WHERE commit_id = ?1",
+            rusqlite::params![commit, forged.canonical_json(), forged.outcome_digest()],
+        )
+        .unwrap();
+    assert!(
+        SqliteTaskStore::copy_local_preview(&damaged, &copy, &original.incarnation, Some(&cas))
+            .is_err()
+    );
+    assert!(!copy.exists());
+
+    let restored =
+        SqliteTaskStore::copy_local_preview(&db, &copy, &original.incarnation, Some(&cas)).unwrap();
+    assert_ne!(restored.incarnation, original.incarnation);
+    let mut reader = SqliteTaskStore::open(&copy).unwrap();
+    assert_eq!(
+        reader
+            .validate_local_preview_restore(&restored.incarnation, Some(&cas))
+            .unwrap(),
+        restored
+    );
+    let (_, position, members, next) = reader.inspect_daily_campaign_members(key, 1).unwrap();
+    assert_eq!(position.settled_through, 3);
+    assert_eq!(next, None);
+    let empty = members[0].settled_evidence.as_ref().unwrap();
+    assert_eq!(empty.stage, StagedDay::CompletedEmpty);
+    assert!(empty.destination_receipt.is_none() && empty.confirmation.is_none());
+    let no_change = members[1].settled_evidence.as_ref().unwrap();
+    let receipt = no_change.destination_receipt.as_ref().unwrap();
+    assert_eq!(receipt.completion.fence.deployment, original);
+    assert_eq!(receipt.completion.commit, apply_commits[1].0);
+    assert_eq!(no_change.confirmation.as_ref().unwrap().changed_rows(), 0);
+    assert!(reader.register_worker("restored-worker").is_err());
+    assert!(
+        reader
+            .authorize_gated_dispatch(&receipt.completion.fence)
+            .is_err()
+    );
+    assert!(reader.activate_restored().is_err());
+    assert!(
+        reader
+            .activate_local_preview_restore(&restored.incarnation, Some(&cas))
+            .is_err()
+    );
 }
 
 #[test]

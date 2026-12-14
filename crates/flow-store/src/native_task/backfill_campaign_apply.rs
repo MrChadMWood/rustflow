@@ -249,7 +249,7 @@ impl SqliteTaskStore {
     }
 }
 
-fn stage_result(
+pub(super) fn stage_result(
     tx: &Connection,
     namespace: &str,
     registration: &Registration,
@@ -315,6 +315,25 @@ fn apply_plan(
     else {
         return Ok(None);
     };
+    bound_apply(
+        namespace,
+        registration,
+        index,
+        stage_receipt,
+        reference,
+        &input,
+    )
+    .map(Some)
+}
+
+pub(super) fn bound_apply(
+    namespace: &str,
+    registration: &Registration,
+    index: i64,
+    stage_receipt: Receipt,
+    reference: ArtifactRef,
+    input: &NativeMaterialization,
+) -> Result<CampaignApply> {
     let campaign = &registration.campaign;
     let day = campaign.member(index).ok_or(CommandError::Format)?.day;
     let target = &registration.target;
@@ -354,13 +373,13 @@ fn apply_plan(
     let admission = intent
         .admission(target.writes(namespace)?)
         .map_err(CommandError::Selection)?;
-    Ok(Some(CampaignApply {
+    Ok(CampaignApply {
         invocation,
         stage_receipt,
         artifact: reference,
         intent,
         admission,
-    }))
+    })
 }
 
 fn apply_binding(tx: &Connection, run: &str) -> Result<Option<(InvocationId, String, i64)>> {
@@ -370,7 +389,7 @@ fn apply_binding(tx: &Connection, run: &str) -> Result<Option<(InvocationId, Str
     ).optional()?)
 }
 
-fn require_apply_binding(
+pub(super) fn require_apply_binding(
     tx: &Connection,
     key: &str,
     index: i64,
@@ -410,14 +429,4 @@ pub(in crate::native_task) fn apply_allowed(
         apply_plan(tx, &deployment.namespace, &registration, index)?.ok_or(CommandError::Format)?;
     require_apply_binding(tx, &key, index, &plan)?;
     Ok(true)
-}
-
-pub(in crate::native_task) fn validate_history(tx: &Connection) -> Result<()> {
-    // The phased route must not be copied into a newly active incarnation
-    // until the full campaign restore validator is wired.
-    require(
-        !tx.query_row("SELECT EXISTS(SELECT 1 FROM daily_campaign)", [], |row| {
-            row.get::<_, bool>(0)
-        })?,
-    )
 }

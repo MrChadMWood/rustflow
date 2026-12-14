@@ -9,6 +9,7 @@
 //! cannot silently skip inherited references.
 
 use super::{
+    backfill_campaign::history as campaign_history,
     local_preview::{NAMESPACE, TaskState, preview_artifact, preview_value_artifact},
     materialization::local_text_check::{PREVIEW_CHECK_RUN, capture},
     preview_rerun_target::read_validated_link,
@@ -125,6 +126,12 @@ impl SqliteTaskStore {
             if ordinary_deferral::present(copy)? {
                 return checkpoint_history::stage(copy, &source.deployment);
             }
+            if campaign_history::present(copy)? {
+                let tx = copy.unchecked_transaction()?;
+                let deployment = restore::stage_inactive_incarnation(&tx, &source.deployment)?;
+                tx.commit()?;
+                return Ok(deployment);
+            }
             Ok(source.deployment.clone())
         })
     }
@@ -158,7 +165,8 @@ impl SqliteTaskStore {
         ordinary_deferral::refuse_present(&tx)?;
         super::capture_event_time::refuse_restore(&tx)?;
         super::manual_orders_capture::refuse(&tx)?;
-        if super::ordered_consumption::present(&tx)?
+        if campaign_history::present(&tx)?
+            || super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
             || super::preview_placement::mode(&tx)?.is_some()
@@ -261,6 +269,11 @@ pub(super) fn validate_inactive_attested_capture_metadata(
 
 fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
     validate_preview_schema(conn)?;
+    if campaign_history::present(conn)? {
+        let references = campaign_history::validate_history(conn, deployment)?;
+        restore::validate_campaign_preview_history(conn)?;
+        return Ok(PreviewEvidence::Artifacts(references));
+    }
     if super::manual_orders_capture::present(conn)? {
         return super::manual_orders_capture::read(conn, deployment)
             .map(PreviewEvidence::Artifacts);

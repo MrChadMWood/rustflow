@@ -1,6 +1,7 @@
 """Exercise the normal installed UTC campaign and exact destination recovery."""
 
 import argparse
+from contextlib import closing
 from hashlib import sha256
 import json
 import os
@@ -60,7 +61,7 @@ def wait_for(query, description):
     raise AssertionError(description)
 
 
-def installed_journey(flow, env, root, count, *, stage_restart=False):
+def installed_journey(flow, env, root, count, *, stage_restart=False, restore=False):
     workspace = root / "campaign"
     destination = root / "target.sqlite"
     profile = root / "profile.json"
@@ -79,10 +80,13 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
     requested = len(daily_rows)
     stage_bytes = (64 if stage_restart else 1) * 1024 * 1024
 
-    def run(*args):
+    def run(*args, refused=False):
         result = subprocess.run(
             [flow, *map(str, args)], cwd=root, env=env, capture_output=True, check=False,
         )
+        if refused:
+            require(result.returncode != 0 and not result.stdout, (args, result.stdout))
+            return None
         require(result.returncode == 0, result.stderr.decode())
         return json.loads(result.stdout)
 
@@ -91,7 +95,8 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
 
     space = run("capture", "init", workspace)
     identity = run("backfill", "init-target", destination)["identity"]
-    private(profile, json.dumps({
+    request_page = 3 if restore else 17
+    options = {
         "workspace": str(workspace),
         "source": str(source),
         "target_path": str(destination),
@@ -105,22 +110,23 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
             "source_snapshot": snapshot, "reprocessing": "all_selected",
             "ordering": "previous_day_from_scope_origin",
             "admission": {
-                "request_page_days": 17, "max_active_fetches": 2, "max_unsettled_stage_days": 3,
+                "request_page_days": request_page, "max_active_fetches": 2, "max_unsettled_stage_days": 3,
                 "max_stage_bytes_per_day": stage_bytes,
                 "max_unsettled_stage_bytes": 3 * stage_bytes,
             },
         },
-    }).encode())
+    }
+    private(profile, json.dumps(options).encode())
     campaign = call("provision")
     require(campaign["requested"] == requested, campaign)
     db_path = workspace / "native.sqlite"
-    with sqlite3.connect(db_path) as native:
+    with closing(sqlite3.connect(db_path)) as native:
         require(native.execute("SELECT count(*) FROM trigger_request_intent").fetchone() == (0,),
                 "provision eagerly created request intents")
     position = call("inspect")["position"]
     require(position["queued_through"] == 0 and position["stage_capacity"] == 3, position)
     queued = call("queue")["queued_through"]
-    require(queued == min(requested, 17), queued)
+    require(queued == min(requested, request_page), queued)
 
     if stage_restart:
         proof = source / "1.proof.json"
@@ -161,7 +167,7 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
     # Block the destination until native authorization is committed, then
     # block native acknowledgement until the real destination receipt exists.
     # No product hook or clock injection participates.
-    with sqlite3.connect(destination) as target_guard, sqlite3.connect(db_path) as native_guard:
+    with closing(sqlite3.connect(destination)) as target_guard, closing(sqlite3.connect(db_path)) as native_guard:
         target_guard.execute("BEGIN IMMEDIATE")
         apply = subprocess.Popen(
             [flow, "backfill", "apply", profile, "0"], cwd=root, env=env,
@@ -173,7 +179,7 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
             ).fetchone()[0] == 1, "apply never reached the protected destination boundary")
             native_guard.execute("BEGIN IMMEDIATE")
             target_guard.commit()
-            with sqlite3.connect(destination) as observed:
+            with closing(sqlite3.connect(destination)) as observed:
                 wait_for(lambda: observed.execute(
                     "SELECT count(*) FROM target_receipt WHERE day = ?", (first,),
                 ).fetchone()[0] == 1, "destination did not commit the original operation")
@@ -209,9 +215,11 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
     require(recovered["status"] == "settled" and recovered["receipt"]["completion"]["fence"]["attempt"]
             == hold["attempt"], recovered)
     require(call("recover", 0) == recovered, "original recovery did not replay")
-    require(call("apply", 1)["confirmation"]["changed_rows"] == 3, "did not apply later updates")
+    later = call("apply", 1)
+    require(later["confirmation"]["changed_rows"] == 3, "did not apply later updates")
     require("confirmation" not in call("apply", 2), "empty stage claimed a destination receipt")
     source_offline.rename(source)
+    applied = {0: recovered, 1: later}
     for index in range(3, count):
         if queued == index:
             queued = call("queue")["queued_through"]
@@ -219,6 +227,8 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
                 f"stage {index} did not accept")
         settled = call("apply", index)
         require(settled["status"] == "settled", settled)
+        if restore:
+            applied[index] = settled
         if index == 3:
             require(settled["confirmation"]["changed_rows"] == 0,
                     "nonempty no-change input did not receive exact confirmation")
@@ -235,12 +245,91 @@ def installed_journey(flow, env, root, count, *, stage_restart=False):
     require(final["position"]["settled_through"] == count and final["next"] is None, final)
     call("cancel", "work-finished")
     require(call("inspect")["position"]["cancel_reason"] == "work-finished", "cancellation was not retained")
-    with sqlite3.connect(destination) as target:
+    with closing(sqlite3.connect(destination)) as target:
         require(target.execute("SELECT day FROM target_receipt ORDER BY day").fetchall() ==
                 [(first + i,) for i in [0, 1, 3, 4]], "incorrect destination operation set")
         require(target.execute("SELECT value FROM target_rows WHERE key = 'order:0'").fetchone() ==
                 (30,), "destination final state reflects incorrect order")
+    if restore:
+        restore_and_inspect(run, root, options, count, applied)
     print(f"installed campaign settled {count} days; original hold and receipts verified")
+
+
+def restore_and_inspect(run, root, options, count, applied):
+    workspace = Path(options["workspace"])
+    db = workspace / "native.sqlite"
+    cas = workspace / "cas"
+    target = Path(options["target_path"])
+    target_bytes = target.read_bytes()
+    target.rename(root / "offline-target.sqlite")
+    Path(options["source"]).rename(root / "offline-source")
+    backup = root / "restored"
+    backup.mkdir(mode=0o700)
+    restored = backup / "native.sqlite"
+    active = run("recovery-status", "--db", db)
+    require(active["active"], active)
+    expected = ["--expect-incarnation", active["incarnation"]]
+    copy = ["recovery-copy", "--db", db, *expected, "--target-db", restored]
+    artifacts = ["--artifact-root", cas]
+    run(*copy, *artifacts, refused=True)
+    require(run("recovery-deactivate", "--db", db, *expected) == {**active, "active": False},
+            "original authority was not fenced")
+    run(*copy, refused=True)
+    require(not restored.exists(), "refused copy published a database")
+    inactive = run(*copy, *artifacts)
+    require(inactive.pop("source_incarnation") == active["incarnation"], inactive)
+    require(not inactive["active"] and inactive["incarnation"] != active["incarnation"]
+            and inactive["namespace"] == active["namespace"], inactive)
+    restored_args = ["--db", restored, "--expect-incarnation", inactive["incarnation"]]
+    run("recovery-validate", "--db", restored, *expected, *artifacts, refused=True)
+    require(run("recovery-validate", *restored_args, *artifacts) == inactive,
+            "copied history could not be verified under its new identity")
+    run("recovery-activate", *restored_args, *artifacts, refused=True)
+    run("recovery-activate", "--db", db, *expected, *artifacts, refused=True)
+    # Inspection uses only the restored database and original profile pins.
+    # Keep the source, destination and CAS unavailable while exercising it.
+    cas.rename(workspace / "offline-cas")
+    profile = root / "restored-profile.json"
+    private(profile, json.dumps({**options, "workspace": str(backup)}).encode())
+    restored_digest = digest(restored.read_bytes())
+    report = run("backfill", "inspect", profile)
+    members = report["members"]
+    while report["next"] is not None:
+        report = run("backfill", "inspect", profile, report["next"])
+        members.extend(report["members"])
+    require(len(members) == count and report["position"]["settled_through"] == count, report)
+    for index, member in enumerate(members):
+        evidence = member["settled_evidence"]
+        stage = evidence["stage_receipt"]["completion"]
+        require(stage["commit"] == member["stage_commit"]
+                and stage["fence"]["deployment"]["incarnation"] == active["incarnation"], member)
+        if index == 2:
+            require(evidence["stage"] == {"coverage": "completed_empty"}
+                    and evidence["destination_receipt"] is None and evidence["confirmation"] is None, evidence)
+        else:
+            require(evidence["stage"]["coverage"] == "artifact"
+                    and evidence["stage_receipt"] == applied[index]["stage_receipt"]
+                    and evidence["destination_receipt"] == applied[index]["receipt"]
+                    and evidence["confirmation"] == applied[index]["confirmation"], evidence)
+    for operation, operands in [("queue", []), ("stage", [0]), ("apply", [0]), ("recover", [0])]:
+        run("backfill", operation, profile, *operands, refused=True)
+    # Provision against a real unbound destination to exercise the early
+    # inactive refusal before opening or binding it.
+    fresh = root / "unbound.sqlite"
+    identity = run("backfill", "init-target", fresh)["identity"]
+    unbound = root / "unbound-profile.json"
+    private(unbound, json.dumps({
+        **options, "workspace": str(backup), "target_path": str(fresh), "destination_identity": identity,
+    }).encode())
+    run("backfill", "provision", unbound, refused=True)
+    with closing(sqlite3.connect(fresh)) as db_check:
+        require(db_check.execute("SELECT scope FROM target_binding").fetchone() == (None,),
+                "inactive provision bound a destination")
+    require(run("recovery-status", "--db", restored) == inactive
+            and digest(restored.read_bytes()) == restored_digest, "stopped inspection changed history")
+    require((root / "offline-target.sqlite").read_bytes() == target_bytes and not target.exists(),
+            "inactive recovery touched the original destination")
+    print("installed inactive restore: original apply, empty and no-change evidence inspected offline")
 
 
 def interrupt_stage(flow, env, root, profile, db_path):
@@ -269,16 +358,17 @@ def interrupt_stage(flow, env, root, profile, db_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
-    parser.add_argument("--large", action="store_true", help="settle one 1,000-day campaign")
-    parser.add_argument("--stage-restart", action="store_true", help="kill a fetch and wait for its real lease")
+    treatment = parser.add_mutually_exclusive_group()
+    treatment.add_argument("--large", action="store_true", help="settle one 1,000-day campaign")
+    treatment.add_argument("--stage-restart", action="store_true", help="kill a fetch and wait for its real lease")
+    treatment.add_argument("--restore", action="store_true", help="copy and inspect the settled campaign offline")
     args = parser.parse_args()
-    if args.large and args.stage_restart:
-        parser.error("select the scale check or stage interruption check")
     wheel = args.wheel.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="rf-daily-campaign-") as directory:
         root = Path(directory)
         flow, env = install_sqlite_venv(root, wheel)
-        installed_journey(flow, env, root, 1_000 if args.large else 5, stage_restart=args.stage_restart)
+        installed_journey(flow, env, root, 1_000 if args.large else 5,
+                          stage_restart=args.stage_restart, restore=args.restore)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,11 @@ use std::time::Instant;
 
 #[path = "backfill_campaign_apply.rs"]
 mod apply;
+#[path = "backfill_campaign_history.rs"]
+pub(super) mod history;
 pub use apply::CampaignApply;
-pub(super) use apply::{apply_allowed, validate_history};
+pub(super) use apply::apply_allowed;
+pub use history::SettledCampaignEvidence;
 pub(super) const APPLY_RUN_PREFIX: &str = "daily-backfill-apply-v1:";
 const INVALID_PINNED_ROWS: &[u8] = b"rustflow/daily-campaign-invalid-pinned-rows/v1";
 
@@ -46,12 +49,25 @@ pub struct CampaignMemberProgress {
     pub stage_succeeded: Option<bool>,
     pub apply_state: Option<String>,
     pub apply_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled_evidence: Option<SettledCampaignEvidence>,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[serde(tag = "coverage", rename_all = "snake_case")]
 pub enum StagedDay {
-    Artifact { reference: ArtifactRef },
+    Artifact {
+        #[serde(serialize_with = "serialize_stage_artifact")]
+        reference: ArtifactRef,
+    },
     CompletedEmpty,
+}
+
+fn serialize_stage_artifact<S: serde::Serializer>(
+    reference: &ArtifactRef,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    reference.to_value().serialize(serializer)
 }
 
 /// Explicit owner declaration for one destination resource. The destination
@@ -93,6 +109,13 @@ struct Registration {
 }
 
 impl SqliteTaskStore {
+    /// Preflight the operator path before opening source or destination data.
+    /// Native write transactions still check authority at admission.
+    pub fn require_daily_campaign_writer(&self) -> Result<()> {
+        require(matches!(self.schema, NativeSchema::Configured))?;
+        require_active(&self.conn, &self.deployment)
+    }
+
     /// Owner command: retain the complete declaration without expanding it.
     pub fn register_daily_campaign(
         &mut self,
@@ -182,6 +205,16 @@ impl SqliteTaskStore {
         require(matches!(self.schema, NativeSchema::Configured) && valid_key(key))?;
         let tx = self.conn.unchecked_transaction()?;
         let (campaign, position) = position(&tx, key)?;
+        let active: bool = tx.query_row(
+            "SELECT active FROM deployment WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let inactive_registration = if active {
+            None
+        } else {
+            Some(registration(&tx, key)?.ok_or(CommandError::Format)?)
+        };
         require((0..=position.requested).contains(&start))?;
         let end = (start + i64::from(campaign.spec().admission.request_page_days))
             .min(position.requested);
@@ -211,6 +244,7 @@ impl SqliteTaskStore {
                     stage_succeeded: None,
                     apply_state: None,
                     apply_commit: None,
+                    settled_evidence: None,
                 };
                 if let Some(row) = next
                     && row.get::<_, i64>(0)? == index
@@ -221,6 +255,19 @@ impl SqliteTaskStore {
                     member.apply_state = row.get(4)?;
                     member.apply_commit = row.get(5)?;
                     next = retained.next()?;
+                }
+                if member.settled
+                    && let Some(registration) = &inactive_registration
+                {
+                    member.settled_evidence = Some(
+                        history::settled_evidence(
+                            &tx,
+                            &self.deployment.namespace,
+                            registration,
+                            index,
+                        )?
+                        .0,
+                    );
                 }
                 members.push(member);
             }

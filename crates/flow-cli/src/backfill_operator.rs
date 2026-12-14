@@ -3,8 +3,8 @@ use crate::private_operator_config::{
     read_private_config, read_private_file, validate_private_database,
 };
 use flow_core::partition::backfill_campaign::{
-    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_STAGE_DEFINITION,
-    LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
+    AdmissionPolicy, ApplyOrdering, DailyCampaign, DailyCampaignSpec, LOCAL_APPLY_DEFINITION,
+    LOCAL_STAGE_DEFINITION, LOCAL_STAGE_OUTPUT, Reprocessing, StageProducer,
 };
 use flow_model::{
     Error,
@@ -35,7 +35,6 @@ use std::{
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_PROFILE");
 const NATIVE: Error = Error("DAILY_BACKFILL_NATIVE_UNCONFIRMED");
 const SOURCE: Error = Error("DAILY_BACKFILL_SOURCE_UNCONFIRMED");
-const APPLY_DEFINITION: &[u8] = b"rustflow/utc-key-value-local-apply/v1";
 const LEASE_MS: u32 = 60_000;
 
 #[derive(Deserialize)]
@@ -90,7 +89,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
     }
     let target = CampaignApplyTarget {
         scope: target_scope,
-        definition: blob_digest(APPLY_DEFINITION),
+        definition: blob_digest(LOCAL_APPLY_DEFINITION),
         destination_identity,
     };
     let campaign = DailyCampaign::prepare(DailyCampaignSpec {
@@ -125,6 +124,7 @@ pub(crate) fn execute(args: &[OsString]) -> Result<Value, Error> {
         return inspect(&store, &campaign, start);
     }
     let mut store = native(SqliteTaskStore::open(&db))?;
+    native(store.require_daily_campaign_writer())?;
     let namespace = store.deployment().namespace.clone();
     if !target.scope.is_in_namespace(&namespace) {
         return Err(INVALID);
