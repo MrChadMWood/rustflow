@@ -368,8 +368,27 @@ pub struct ConsumptionScope {
 }
 
 impl ConsumptionScope {
+    pub fn is_valid(&self) -> bool {
+        [
+            &self.namespace,
+            &self.consumer,
+            &self.target,
+            &self.target_incarnation,
+        ]
+        .into_iter()
+        .all(|key| valid_key(key))
+    }
+
     pub fn is_in_namespace(&self, namespace: &str) -> bool {
         self.namespace == namespace
+    }
+
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
     }
 
     fn protected_keys<'a>(
@@ -511,6 +530,34 @@ impl ProtectedConsumptionIntent {
         };
         intent.binding_pin()?;
         Ok(intent)
+    }
+
+    /// Build an exact one-input declaration from an accepted materialization.
+    /// The native caller must verify the receipt and authenticate the selection
+    /// and operation before submitting it.
+    pub fn for_staged_materialization(
+        scope: &ConsumptionScope,
+        operation: &str,
+        selection: &str,
+        input: &str,
+    ) -> Result<Self, Error> {
+        if !valid_digest(selection) {
+            return Err(INVALID);
+        }
+        let intent = Self {
+            scope: scope.clone(),
+            operation: operation.into(),
+            selection: selection.into(),
+            inputs: vec![input.into()],
+        };
+        Self::parse_retained(&intent.canonical_json(), &scope.namespace)
+    }
+
+    pub fn admission(&self, writes: WriteSet) -> Result<ProtectedAdmission, Error> {
+        let (operation, applications) = self
+            .scope
+            .protected_keys(&self.operation, self.inputs.iter().map(String::as_str))?;
+        ProtectedAdmission::new(operation, &applications, writes)
     }
 
     pub fn canonical_json(&self) -> String {

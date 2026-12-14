@@ -15,7 +15,12 @@ use std::ops::Range;
 pub const TRIGGER_PREFIX: &str = "daily-backfill-v1:";
 const CURSOR: &[u8] = b"rustflow/daily-backfill-cursor/v1\0";
 const REQUEST: &[u8] = b"rustflow/daily-backfill-stage/v1\0";
+pub const STAGE_REQUEST_PREFIX: &str = "stage-day-v1:";
 const INVALID: Error = Error("INVALID_DAILY_BACKFILL_CAMPAIGN");
+
+pub fn reserves_stage_request(request: &TriggerRequest) -> bool {
+    request.key.starts_with(STAGE_REQUEST_PREFIX) || request.payload.starts_with(REQUEST)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -181,7 +186,7 @@ impl DailyCampaign {
     pub fn stage_request(&self, index: i64) -> Option<TriggerRequest> {
         let member = self.member(index)?;
         Some(TriggerRequest {
-            key: format!("stage-day-v1:{}", member.day),
+            key: format!("{STAGE_REQUEST_PREFIX}{}", member.day),
             payload: self.binding(REQUEST, member.index),
         })
     }
@@ -205,6 +210,10 @@ impl DailyCampaign {
         }
         let end = (confirmed_prefix + i64::from(self.stage_capacity)).min(requested);
         Ok(confirmed_prefix..end)
+    }
+
+    pub fn requested_prefix(&self, accepted: &TriggerCursor) -> Result<i64, Error> {
+        self.cursor_index(accepted)
     }
 
     /// Exactly one fixed-size page (or the tail). The original cursor can

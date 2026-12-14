@@ -18,6 +18,39 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Fixed UTC daily campaign (R32-E)
+
+The SQLite campaign route stores one immutable compact registration plus a
+native trigger cursor. It accepts only the next bounded page, or an exact
+replay of an accepted page. Fresh pages stop once accepted request progress
+reaches the unsettled staging window; at most one page extends beyond that
+window. Registration creates no per-day rows.
+
+Issuing a fetch reservation atomically checks the registered pin, retained
+request, ordered frontier and configured concurrency. It links and acknowledges
+the original native trigger run and submits one ordinary task. Generic trigger
+acceptance and delivery refuse the campaign domain; generic claim cannot claim
+campaign tasks. The successful ordinary acceptance records one local verified
+artifact or exactly one typed completed-empty output. Consuming either always
+names the original immutable stage commit. Unknown and held fetch attempts
+retain their reservation.
+
+The next unsettled nonempty day gets a separately gated protected operation.
+Its identity is derived from destination scope and civil day; its input
+selection binds the complete campaign, stage receipt and artifact. Only its
+original destination confirmation or audited reconciliation settles it. An
+empty day advances the same prefix with its typed stage receipt and no
+destination operation. Cancellation stops fresh admission while preserving
+granted attempts, exact confirmation, reconciliation and receipts. Campaign
+restart here is reopening the original active database. Generic restore into
+a new incarnation refuses a database with campaign history pending a campaign
+restore verifier; standalone noncampaign restore uses its existing route.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
+```
+
 ### Stock named-slot selection (R32-M3-02)
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1

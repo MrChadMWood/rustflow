@@ -9,6 +9,8 @@ use flow_model::ordinary_retry::{RetryBackoff, RetryPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
+#[cfg(target_os = "linux")]
+pub mod backfill_campaign;
 mod bundle;
 mod executable_origin;
 pub use executable_origin::ExecutableOriginPin;
@@ -173,7 +175,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 88;
+const ORDINARY_FORMAT_VERSION: i32 = 89;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -267,6 +269,7 @@ fn install_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(include_str!(
             "native_task/capture_event_time/attachment.sql"
         ))?;
+        conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
     }
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;

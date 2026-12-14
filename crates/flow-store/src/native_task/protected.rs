@@ -42,6 +42,10 @@ pub(super) fn read_binding(tx: &Connection, id: &InvocationId) -> Result<Option<
 pub(super) enum ClaimRoute<'a> {
     Regular,
     #[cfg(target_os = "linux")]
+    CampaignStage,
+    #[cfg(target_os = "linux")]
+    CampaignApply,
+    #[cfg(target_os = "linux")]
     PreviewTextCheck(&'a super::materialization::local_text_check::PreviewCheckAuthority<'a>),
     #[cfg(test)]
     DailyFixture(&'a super::daily_predecessor_fixture::Reservation),
@@ -165,6 +169,8 @@ impl SqliteTaskStore {
                 && valid_key(worker_incarnation)
                 && (1..=MAX_LEASE_MS).contains(&lease_ms),
         )?;
+        #[cfg(target_os = "linux")]
+        let stock = matches!(self.schema, super::NativeSchema::Configured);
         #[cfg(test)]
         let writer = super::daily_predecessor_fixture::ClaimWriter {
             store: self,
@@ -177,6 +183,21 @@ impl SqliteTaskStore {
         #[cfg(not(test))]
         let writer = self;
         writer.write(|tx, deployment| {
+            #[cfg(target_os = "linux")]
+            if stock
+                && !super::backfill_campaign::stage_claim_allowed(tx, id, matches!(route, ClaimRoute::CampaignStage))?
+            {
+                return Ok(None);
+            }
+            #[cfg(target_os = "linux")]
+            if stock {
+                let campaign_apply = matches!(route, ClaimRoute::CampaignApply);
+                if id.run.starts_with(super::backfill_campaign::APPLY_RUN_PREFIX) != campaign_apply
+                    || (campaign_apply && !super::backfill_campaign::apply_allowed(tx, deployment, id, false)?)
+                {
+                    return Ok(None);
+                }
+            }
             #[cfg(target_os = "linux")]
             if (id.run == super::materialization::local_text_check::PREVIEW_CHECK_RUN)
                 != matches!(route, ClaimRoute::PreviewTextCheck(_))
@@ -379,6 +400,8 @@ impl SqliteTaskStore {
                 route,
                 ClaimRoute::Gated | ClaimRoute::OrderedGated | ClaimRoute::GatedOnce | ClaimRoute::Combined { .. }
             );
+            #[cfg(target_os = "linux")]
+            let gated = gated || matches!(route, ClaimRoute::CampaignApply);
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
             if gated_route(tx, id)? != gated || once::route(tx, id)? != write_once {
                 return Ok(None);
