@@ -4,6 +4,9 @@ use flow_model::preview_submission::PreviewSubmission;
 use flow_store_postgres::{PlacementDenial, PolicySnapshot, TaskPlacement};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+mod owned_domain;
+
 fn counts(admin: &mut Client) -> (i64, i64, i64, i64) {
     let row = admin
         .query_one(

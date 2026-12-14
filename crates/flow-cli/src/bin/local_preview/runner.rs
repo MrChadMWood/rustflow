@@ -130,6 +130,7 @@ pub(crate) enum Error {
     Materialization,
     PlacementConfig,
     PlacementConflict,
+    DomainConflict,
     PlacementImpossible(String),
     PlacementOffline(String),
     PlacementRetentionUnsupported,
@@ -189,6 +190,7 @@ impl Error {
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::PlacementConfig => "invalid ordinary placement configuration",
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
+            Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run without checkpoints or assets",
@@ -282,6 +284,7 @@ enum Args {
         backend: Backend,
         task: String,
     },
+    PlacementDomain(placement::domain_operator::Command),
     InspectRetained {
         name: String,
     },
@@ -375,6 +378,9 @@ impl Args {
                         .ok_or(Error::Usage)?,
                 );
                 (None, None)
+            }
+            Some("placement-domain") => {
+                return placement::domain_operator::Command::parse(args).map(Self::PlacementDomain);
             }
             Some("inspect-environment") => {
                 if args.next().as_deref() != Some(std::ffi::OsStr::new("--db")) {
@@ -1131,6 +1137,7 @@ fn command() -> Result<u8> {
             })?;
             Ok(0)
         }
+        Args::PlacementDomain(command) => command.execute(),
         Args::InspectRetained { name } => {
             let evidence = crate::named_operator::inspect_retained(&name)
                 .map_err(Error::RetainedInspection)?;
@@ -1398,6 +1405,19 @@ fn command() -> Result<u8> {
             if plan.repair_source.is_some() {
                 return Err(Error::RepairMismatch);
             }
+            if plan
+                .placement
+                .as_ref()
+                .is_some_and(placement::Config::has_owned_domains)
+                && (!matches!(backend, Backend::Postgres)
+                    || plan.artifacts
+                    || plan.has_objects()
+                    || plan.has_named()
+                    || plan.has_deferral()
+                    || artifact_root.is_some())
+            {
+                return Err(Error::PlacementUnsupported);
+            }
             if plan.has_deferral() {
                 authored_deferral::verify(&python, &plan)?;
             } else {
@@ -1464,6 +1484,10 @@ fn command() -> Result<u8> {
                 }
                 Backend::Postgres => {
                     let endpoint = SocketEndpoint::from_env()?;
+                    if let Some(owned) = prepared.as_ref().filter(|config| config.domains.is_some())
+                    {
+                        return scalar_postgres::run_owned(&endpoint, &python, mode, &graph, owned);
+                    }
                     if let Some(incarnation) = expected_incarnation {
                         let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
                         let store = PostgresTasks::launch_preprovisioned_local_json(

@@ -591,6 +591,15 @@ def main(argv=None):
         "--attempt-epoch", type=int, help="explain the policy recorded on this exact configured attempt",
     )
     _add_backend(inspect_placement, db_help="existing SQLite database")
+    placement_domain = commands.add_parser(
+        "placement-domain", help="inspect, drain or hand off a retained PostgreSQL scheduling domain",
+        allow_abbrev=False,
+    )
+    placement_domain.add_argument("operation", choices=("inspect", "drain", "handoff"))
+    placement_domain.add_argument("domain", metavar="DOMAIN")
+    placement_domain.add_argument("--postgres", action="store_true", required=True)
+    placement_domain.add_argument("--token", help="exact token from placement-domain inspect")
+    placement_domain.add_argument("--worker-incarnation", help="eligible accepted incarnation for handoff")
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task", allow_abbrev=False
     )
@@ -1087,6 +1096,10 @@ def main(argv=None):
             request = local._inspect_placement_request(
                 options.run, options.revision, options.task, options.worker_incarnation, options.db,
                 postgres=options.postgres, attempt_epoch=options.attempt_epoch,
+            )
+        elif options.command == "placement-domain":
+            request = local._placement_domain_request(
+                options.operation, options.domain, options.token, options.worker_incarnation,
             )
         elif options.command == "observation":
             request = [

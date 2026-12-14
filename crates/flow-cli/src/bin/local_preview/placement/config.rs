@@ -27,6 +27,20 @@ pub(in crate::runner) struct Config {
     pub(super) requires: BTreeMap<String, BTreeSet<String>>,
     #[serde(deserialize_with = "object_map")]
     pub(super) profiles: BTreeMap<String, Profile>,
+    #[serde(default, deserialize_with = "domains")]
+    pub(super) domains: Option<BTreeMap<String, Domain>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Domain {
+    #[serde(deserialize_with = "selection")]
+    pub(super) members: TaskSelection,
+    pub(super) owner_slot: String,
+}
+
+fn domains<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BTreeMap<String, Domain>>, D::Error> {
+    object_map(d).map(Some)
 }
 
 fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(

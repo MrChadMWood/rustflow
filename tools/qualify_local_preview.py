@@ -441,6 +441,7 @@ JOURNEYS = (
                     "ordinary_postgres_retry_safe_loss",
                     "ordinary_postgres_deadline",
                     "ordinary_postgres_lifecycle",
+                    "ordinary_postgres_owned_domains",
                     "ordinary_postgres_rerun",
                     "postgres_preview",
                 ),

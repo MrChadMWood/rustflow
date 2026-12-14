@@ -1,0 +1,129 @@
+//! Source-free operator commands for the fixed owned placement route.
+
+use super::super::{Error, Result, SocketEndpoint, write_response};
+use flow_model::native_task::{TaskCommands, valid_key};
+use flow_store_postgres::DomainGrant;
+use std::{collections::BTreeMap, ffi::OsString};
+
+pub(in crate::runner) struct Command {
+    domain: String,
+    mutation: Option<Mutation>,
+}
+
+struct Mutation {
+    incarnation: String,
+    revision: i64,
+    generation: i64,
+    replacement: Option<String>,
+}
+
+impl Command {
+    pub(in crate::runner) fn parse(args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let values = args
+            .map(|arg| arg.into_string().map_err(|_| Error::Usage))
+            .collect::<Result<Vec<_>>>()?;
+        let (domain, mutation) = match values.as_slice() {
+            [op, domain, backend] if op == "inspect" && backend == "--postgres" => (domain, None),
+            [op, domain, token, backend] if op == "drain" && backend == "--postgres" => {
+                (domain, Some(Mutation::parse(domain, token, None)?))
+            }
+            [op, domain, token, worker, backend]
+                if op == "handoff" && backend == "--postgres" && valid_key(worker) =>
+            {
+                (
+                    domain,
+                    Some(Mutation::parse(domain, token, Some(worker.clone()))?),
+                )
+            }
+            _ => return Err(Error::Usage),
+        };
+        if !valid_key(domain) {
+            return Err(Error::Usage);
+        }
+        Ok(Self {
+            domain: domain.clone(),
+            mutation,
+        })
+    }
+
+    pub(in crate::runner) fn execute(self) -> Result<u8> {
+        let endpoint = SocketEndpoint::from_env()?;
+        let reader = endpoint.open_read_only()?;
+        let mut placement = reader
+            .owned_placement()
+            .map_err(|_| Error::DomainConflict)?;
+        let deployment = reader.deployment();
+        let mut domain = placement
+            .domains
+            .remove(&self.domain)
+            .ok_or(Error::DomainConflict)?;
+        if let Some(mutation) = self.mutation {
+            if mutation.incarnation != deployment.incarnation
+                || mutation.revision != placement.revision
+            {
+                return Err(Error::DomainConflict);
+            }
+            let grant = DomainGrant {
+                domain: &self.domain,
+                placement_revision: mutation.revision,
+                generation: mutation.generation,
+            };
+            let mut writer = endpoint.open_worker(deployment)?;
+            domain.state = match mutation.replacement {
+                Some(replacement) => writer.handoff_owned_domain(grant, &replacement),
+                None => writer.drain_owned_domain(grant),
+            }
+            .map_err(|_| Error::DomainConflict)?;
+        }
+        let candidates: BTreeMap<_, _> = domain
+            .state
+            .eligible_slots
+            .iter()
+            .filter_map(|slot| placement.workers.get(slot).map(|worker| (slot, worker)))
+            .collect();
+        let token = format!(
+            "{}/{}/{}/{}",
+            deployment.incarnation, placement.revision, self.domain, domain.state.generation,
+        );
+        write_response(&serde_json::json!({
+            "version": 1,
+            "domain": self.domain,
+            "deployment": deployment,
+            "placement_revision": placement.revision,
+            "members": domain.members,
+            "initial_slot": domain.initial_slot,
+            "owner": domain.state.owner,
+            "generation": domain.state.generation,
+            "draining": domain.state.draining,
+            "eligible_slots": domain.state.eligible_slots,
+            "eligible_registered_workers": candidates,
+            "token": token
+        }))?;
+        Ok(0)
+    }
+}
+
+impl Mutation {
+    fn parse(domain: &str, token: &str, replacement: Option<String>) -> Result<Self> {
+        let fields: Vec<_> = token.split('/').collect();
+        let [incarnation, revision, retained_domain, generation] = fields.as_slice() else {
+            return Err(Error::PlacementConfig);
+        };
+        if !valid_key(incarnation) || *retained_domain != domain {
+            return Err(Error::DomainConflict);
+        }
+        let positive = |value: &str| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|number| *number > 0 && number.to_string() == value)
+                .ok_or(Error::PlacementConfig)
+        };
+        Ok(Self {
+            incarnation: (*incarnation).into(),
+            revision: positive(revision)?,
+            generation: positive(generation)?,
+            replacement,
+        })
+    }
+}

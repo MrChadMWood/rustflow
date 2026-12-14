@@ -32,11 +32,14 @@ __all__ = [
     "cancel",
     "defer",
     "discover_placement",
+    "drain_placement_domain",
     "environment",
     "explain",
+    "handoff_placement_domain",
     "inspect",
     "inspect_materialization",
     "inspect_placement",
+    "inspect_placement_domain",
     "list_tasks",
     "materialize",
     "plan",
@@ -1398,7 +1401,7 @@ def _check_placement(placement, command):
     if not fields(
         placement,
         {"expected_revision", "groups", "group_routes", "requires", "profiles",
-         "retain_offline"},
+         "retain_offline", "domains"},
     ):
         raise ValueError("placement must be an object with only supported fields")
     if type(placement.get("retain_offline", False)) is not bool:
@@ -1432,6 +1435,14 @@ def _check_placement(placement, command):
         lambda value: names(value, _PLACEMENT_FACT_LIMIT),
     ):
         raise ValueError("invalid placement requires")
+    if "domains" in placement and (
+        not placement["domains"] or not mapping(
+            placement["domains"], _TASK_LIMIT, _native_key,
+            lambda value: fields(value, {"members", "owner_slot"})
+            and selection(value.get("members")) and _native_key(value.get("owner_slot")),
+        )
+    ):
+        raise ValueError("invalid placement domains")
 
 
 def _task_entries(tasks):
@@ -1850,6 +1861,8 @@ def _run_request(
         if type(workers) is not int or workers != 1:
             raise ValueError("placement chooses the local workers; omit workers")
         _check_placement(placement, command)
+        if "domains" in placement and (not postgres or artifact_root is not None):
+            raise ValueError("placement domains require dedicated PostgreSQL scalar execution")
     args, frame = _execution_request(
         command,
         source,
@@ -2055,6 +2068,25 @@ def _discover_placement_request(task, db, *, postgres=False):
     if not _native_key(task):
         raise ValueError("expected an exact retained task key")
     return ["discover-placement", task, *_backend_args(db, postgres)], None
+
+
+def _placement_domain_request(operation, domain, token=None, worker_incarnation=None):
+    if not _native_key(domain):
+        raise ValueError("expected an exact placement domain key")
+    arguments = ["placement-domain", operation, domain]
+    if (operation == "inspect" and token is not None
+            or operation != "handoff" and worker_incarnation is not None):
+        raise ValueError("unexpected placement domain selector")
+    if operation != "inspect":
+        parts = token.split("/") if type(token) is str else ()
+        if len(parts) != 4 or not all(map(_native_key, parts)) or parts[2] != domain:
+            raise ValueError("expected a token issued for this placement domain")
+        arguments.append(token)
+    if operation == "handoff":
+        if not _native_key(worker_incarnation):
+            raise ValueError("expected an exact registered worker incarnation")
+        arguments.append(worker_incarnation)
+    return [*arguments, "--postgres"], None
 
 
 def _inspect_placement_request(run, revision, task, worker_incarnation, db, *,
@@ -2743,6 +2775,52 @@ def inspect_placement(run, revision, task, worker_incarnation, db=None, *,
         {"run": run, "revision": revision, "task": task},
         worker_incarnation=worker_incarnation, attempt_epoch=attempt_epoch,
     )
+
+
+def _placement_domain(operation, domain, token=None, worker_incarnation=None):
+    request = _placement_domain_request(operation, domain, token, worker_incarnation)
+    result = _native(request, capture=True)
+    if result.returncode != 0:
+        raise LocalCommandError("placement domain operation not confirmed; inspect the domain")
+    try:
+        report = _decode(result.stdout)
+        if not _version_one(report) or report.get("domain") != domain:
+            raise ValueError
+        incarnation = report["deployment"]["incarnation"]
+        revision = report["placement_revision"]
+        generation = report["generation"]
+        if (
+            not _native_key(incarnation) or not _positive_i64(revision)
+            or not _positive_i64(generation)
+            or report["token"] != f"{incarnation}/{revision}/{domain}/{generation}"
+            or type(report["draining"]) is not bool
+        ):
+            raise ValueError
+        if operation == "drain" and (not report["draining"] or report["token"] != token):
+            raise ValueError
+        if operation == "handoff" and (
+            report["draining"] or report["owner"] != worker_incarnation
+            or token != f"{incarnation}/{revision}/{domain}/{generation - 1}"
+        ):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise LocalCommandError("local engine returned an invalid placement domain report") from None
+    return report
+
+
+def inspect_placement_domain(domain):
+    """Inspect an applied domain on the dedicated PostgreSQL database, without source."""
+    return _placement_domain("inspect", domain)
+
+
+def drain_placement_domain(domain, *, token):
+    """Stop new claims at the inspected generation without revoking admitted tasks."""
+    return _placement_domain("drain", domain, token)
+
+
+def handoff_placement_domain(domain, worker_incarnation, *, token):
+    """Assign a settled draining domain to an eligible accepted incarnation."""
+    return _placement_domain("handoff", domain, token, worker_incarnation)
 
 
 def _check_materialization_evidence(evidence):

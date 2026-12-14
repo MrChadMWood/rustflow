@@ -241,6 +241,60 @@ activation of that copy is refused.
 Configured scalar runs, unconfigured JSON, linked runs, and materialization
 retain their separate execution limits.
 
+## Own fixed scalar scheduling domains
+
+On dedicated socket-only PostgreSQL, add `domains` to a scalar placement
+file to opt in. Assign each task to exactly one domain using tasks or existing
+group selectors. Every domain must have a configured profile compatible with
+all its tasks, and `owner_slot` must name one of those profiles.
+
+```json
+{
+  "groups": {"pipeline": {"tasks": ["extract", "load"]}},
+  "profiles": {"original": {}, "replacement": {}},
+  "domains": {
+    "pipeline": {
+      "members": {"groups": [{"name": "pipeline", "scope": "recursive"}]},
+      "owner_slot": "original"
+    }
+  }
+}
+```
+
+Start with `flow run dag.py --postgres --placement owned.json`. On reopen,
+use the same source, domain declarations and profiles, with the inspected
+`placement_revision` added to the file as `expected_revision`. `flow resume`
+uses the applied ownership it reads at startup. Editing the file cannot change
+the owner, the domain membership, or the eligibility of retained work.
+
+Inspect the domain in a separate process, even with the source and placement
+file offline:
+
+```sh
+flow placement-domain inspect pipeline --postgres
+flow placement-domain drain pipeline --postgres --token "$token"
+flow placement-domain handoff pipeline --postgres --token "$token" \
+  --worker-incarnation "$replacement"
+```
+
+`$token` is the exact `token` from inspection; `$replacement` is an
+incarnation ID from `eligible_registered_workers`. Drain keeps the token
+valid for handoff, stops fresh admission, and lets admitted attempts renew
+and complete on their original fences. After those attempts complete or
+ordinary recovery settles them, handoff advances the generation once. If the
+operator reply is uncertain, inspect again. A task held for recovery stays
+held. Run `flow resume` again to use the replacement grant.
+
+A compatible initial profile declared offline queues its domain without
+dispatch. An operator can hand it to a compatible already accepted worker
+using its inspected token. This route keeps the roster fixed; it does not
+enroll an offline profile or activate an inactive copy. Without `domains`,
+placement is shared as before.
+
+The SDK uses the same placement mapping with `run` and `resume`. The
+source-free equivalents are `inspect_placement_domain`,
+`drain_placement_domain`, and `handoff_placement_domain`.
+
 ## Place built-in JSON objects on the same host
 
 An ordinary required-success Python or YAML DAG can combine `--postgres`,

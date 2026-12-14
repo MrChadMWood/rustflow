@@ -30,9 +30,20 @@ CREATE TABLE flow_native_v1.placement_policy (
 CREATE TABLE flow_native_v1.placement_head (
     singleton boolean PRIMARY KEY CHECK (singleton),
     revision bigint REFERENCES flow_native_v1.placement_policy (revision),
-    installed_preview boolean NOT NULL DEFAULT false CHECK (NOT installed_preview OR revision IS NOT NULL)
+    installed_preview boolean NOT NULL DEFAULT false CHECK (NOT installed_preview OR revision IS NOT NULL),
+    owned_domains boolean NOT NULL DEFAULT false CHECK (NOT owned_domains OR installed_preview)
 );
 INSERT INTO flow_native_v1.placement_head (singleton) VALUES (true);
+
+CREATE TABLE flow_native_v1.scheduling_domain (
+    domain text COLLATE "C" PRIMARY KEY CHECK (domain ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    initial_slot text COLLATE "C" NOT NULL,
+    eligible_slots text[] NOT NULL CHECK (cardinality(eligible_slots) > 0),
+    owner text COLLATE "C" REFERENCES flow_native_v1.worker (incarnation),
+    generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
+    draining boolean NOT NULL CHECK (draining OR owner IS NOT NULL),
+    CHECK (initial_slot = ANY(eligible_slots))
+);
 
 CREATE TABLE flow_native_v1.invocation (
     run text COLLATE "C" NOT NULL,
@@ -112,6 +123,16 @@ CREATE TABLE flow_native_v1.invocation (
     ),
     CONSTRAINT invocation_state_v4 CHECK (state IN ('ready', 'retry_waiting', 'deferral_waiting', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
 );
+
+CREATE TABLE flow_native_v1.scheduling_domain_member (
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    domain text COLLATE "C" NOT NULL REFERENCES flow_native_v1.scheduling_domain,
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
+);
+CREATE INDEX scheduling_domain_members ON flow_native_v1.scheduling_domain_member (domain);
 
 CREATE UNIQUE INDEX invocation_checkpoint_root ON flow_native_v1.invocation (checkpoint_v1) WHERE checkpoint_v1;
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)

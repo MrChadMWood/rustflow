@@ -10,12 +10,15 @@ use flow_core::worker_policy::{
 use flow_store::native_task::{
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
 };
+use flow_store_postgres::DomainSpec;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "placement/config.rs"]
 mod config;
 pub(super) use config::Config;
+#[path = "placement/domain_operator.rs"]
+pub(super) mod domain_operator;
 
 #[path = "placement/runtime_requirement.rs"]
 #[allow(
@@ -30,6 +33,7 @@ pub(super) struct Prepared {
     pub snapshot: PolicySnapshot,
     pub eligible: BTreeMap<String, BTreeSet<String>>,
     pub offline_only: BTreeSet<String>,
+    pub domains: Option<BTreeMap<String, DomainSpec>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,6 +109,10 @@ impl Compiled {
 }
 
 impl Config {
+    pub(super) fn has_owned_domains(&self) -> bool {
+        self.domains.is_some()
+    }
+
     fn compile(&self, graph: &Graph<'_>) -> Result<Compiled> {
         let online_count = self
             .profiles
@@ -311,7 +319,8 @@ impl Config {
             }
             bindings.insert(name.clone(), binding);
         }
-        if !self.retain_offline
+        if self.domains.is_none()
+            && !self.retain_offline
             && let Some(name) = offline_only.first()
         {
             return Err(Error::PlacementOffline(name.clone()));
@@ -332,6 +341,20 @@ impl Config {
             snapshot,
             eligible,
             offline_only,
+            domains: self.domains.as_ref().map(|domains| {
+                domains
+                    .iter()
+                    .map(|(name, spec)| {
+                        (
+                            name.clone(),
+                            DomainSpec {
+                                members: spec.members.clone(),
+                                owner_slot: spec.owner_slot.clone(),
+                            },
+                        )
+                    })
+                    .collect()
+            }),
         })
     }
 }

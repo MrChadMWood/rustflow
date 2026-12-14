@@ -476,6 +476,7 @@ pub(super) fn submit_bound_in(
 pub(super) struct Head {
     pub(super) revision: Option<i64>,
     pub(super) installed_preview: bool,
+    pub(super) owned_domains: bool,
 }
 
 impl Head {
@@ -489,12 +490,13 @@ impl Head {
 
 fn query_head(tx: &mut impl TransactionSql, lock: &str) -> Result<Head, Error> {
     let row = tx.query_opt(
-        &format!("SELECT revision, installed_preview FROM flow_native_v1.placement_head WHERE singleton{lock}"),
+        &format!("SELECT revision, installed_preview, owned_domains FROM flow_native_v1.placement_head WHERE singleton{lock}"),
         &[],
     )?.ok_or(Error::Invariant)?;
     Ok(Head {
         revision: row.try_get(0)?,
         installed_preview: row.try_get(1)?,
+        owned_domains: row.try_get(2)?,
     })
 }
 
@@ -575,7 +577,7 @@ pub(super) fn check_claim(
     })
 }
 
-fn read_policy(tx: &mut impl TransactionSql, revision: i64) -> Result<Vec<u8>, Error> {
+pub(super) fn read_policy(tx: &mut impl TransactionSql, revision: i64) -> Result<Vec<u8>, Error> {
     Ok(tx
         .query_opt(
             "SELECT snapshot FROM flow_native_v1.placement_policy WHERE revision = $1",
