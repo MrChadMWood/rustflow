@@ -1,6 +1,5 @@
-//! Bounded SQLite destination for protected consumption. The destination effect
-//! is an append of exact materialization IDs, not a copy of artifact bytes or
-//! an acknowledgement of work performed elsewhere.
+//! Bounded SQLite destination for protected consumption. The fixed orders
+//! format also appends normalized rows in the original delivery transaction.
 //!
 //! Trust the local database and its directory; use one authoritative file per
 //! pinned scope. Do not replace or roll back that file under the same scope. This
@@ -14,6 +13,8 @@ use flow_model::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
+
+pub mod orders;
 
 const APPLICATION_ID: i32 = 0x5246_4942; // RFIB
 const FORMAT_VERSION: i32 = 2;
@@ -94,10 +95,11 @@ struct Binding {
     scope_digest: String,
     writes: WriteSet,
     encoded_writes: String,
+    orders: bool,
 }
 
 impl Binding {
-    fn new(scope_digest: &str, writes: &WriteSet) -> Result<Self> {
+    fn new(scope_digest: &str, writes: &WriteSet, orders: bool) -> Result<Self> {
         if !valid_digest(scope_digest) || writes.scopes().is_empty() {
             return Err(InboxError::BindingMismatch);
         }
@@ -118,7 +120,16 @@ impl Binding {
             writes: writes.clone(),
             encoded_writes: serde_json::to_string(&(writes.namespace().as_str(), scopes))
                 .expect("bounded write set"),
+            orders,
         })
+    }
+
+    fn format(&self) -> i32 {
+        if self.orders {
+            orders::FORMAT
+        } else {
+            FORMAT_VERSION
+        }
     }
 
     fn check(&self, conn: &Connection) -> Result<()> {
@@ -148,12 +159,31 @@ impl Binding {
         &self,
         intent: &ProtectedConsumptionIntent,
         raw_intent: &str,
+        effect: Option<(&str, u64)>,
     ) -> Result<ConsumptionConfirmation> {
         // The receipt binds the exact intent (including ordered deliveries),
         // fixed destination scope and every configured write scope. It proves
         // nothing by itself; lookup checks the terminal and the delivery rows.
-        let receipt = self.evidence_digest("rustflow/destination-inbox/receipt/v1", raw_intent);
-        ConsumptionConfirmation::for_intent(intent, &receipt, intent.inputs().len() as u64)
+        let (receipt, changed_rows) = match effect {
+            None => (
+                self.evidence_digest("rustflow/destination-inbox/receipt/v1", raw_intent),
+                intent.inputs().len() as u64,
+            ),
+            Some((version, count)) => (
+                blob_digest(
+                    &serde_json::to_vec(&(
+                        "rustflow/destination-inbox/orders-receipt/v1",
+                        &self.scope_digest,
+                        &self.encoded_writes,
+                        raw_intent,
+                        version,
+                    ))
+                    .map_err(|_| InboxError::InvalidIntent)?,
+                ),
+                count,
+            ),
+        };
+        ConsumptionConfirmation::for_intent(intent, &receipt, changed_rows)
             .map_err(|_| InboxError::InvalidIntent)
     }
 
@@ -174,7 +204,14 @@ pub struct Inbox {
 impl Inbox {
     /// Create a new inbox, never adopting or overwriting an existing file.
     pub fn initialize(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        let binding = Binding::new(scope_digest, writes)?;
+        Self::initialize_bound(path, Binding::new(scope_digest, writes, false)?)
+    }
+
+    pub fn initialize_orders(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
+        Self::initialize_bound(path, Binding::new(scope_digest, writes, true)?)
+    }
+
+    fn initialize_bound(path: &Path, binding: Binding) -> Result<Self> {
         if path == Path::new(":memory:") {
             return Err(InboxError::Format);
         }
@@ -192,8 +229,12 @@ impl Inbox {
         })?)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
+        if binding.orders {
+            tx.execute_batch(orders::SCHEMA)?;
+            orders::observe_schema(&tx)?;
+        }
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-        tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
+        tx.pragma_update(None, "user_version", binding.format())?;
         tx.execute(
             "INSERT INTO inbox_config VALUES (1, ?1, ?2)",
             params![binding.scope_digest, binding.encoded_writes],
@@ -208,25 +249,36 @@ impl Inbox {
 
     /// Open an existing, exactly configured inbox for appends and lookups.
     pub fn open_writer(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        Self::open(path, scope_digest, writes, true)
+        Self::open(path, Binding::new(scope_digest, writes, false)?, true)
     }
 
     /// Open an existing, exactly configured inbox with SQLite read-only access.
     /// SQLite can still manage WAL/SHM coordination sidecars.
     pub fn open_reader(path: &Path, scope_digest: &str, writes: &WriteSet) -> Result<Self> {
-        Self::open(path, scope_digest, writes, false)
+        Self::open(path, Binding::new(scope_digest, writes, false)?, false)
     }
 
-    fn open(path: &Path, scope_digest: &str, writes: &WriteSet, writable: bool) -> Result<Self> {
-        let binding = Binding::new(scope_digest, writes)?;
+    pub fn open_orders(
+        path: &Path,
+        scope_digest: &str,
+        writes: &WriteSet,
+        writable: bool,
+    ) -> Result<Self> {
+        Self::open(path, Binding::new(scope_digest, writes, true)?, writable)
+    }
+
+    fn open(path: &Path, binding: Binding, writable: bool) -> Result<Self> {
         let conn = connect(path, writable)?;
         let app: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if (app, version) != (APPLICATION_ID, FORMAT_VERSION) {
+        if (app, version) != (APPLICATION_ID, binding.format()) {
             return Err(InboxError::Format);
         }
         check_wal(&conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?)?;
         binding.check(&conn)?;
+        if binding.orders {
+            orders::observe_schema(&conn)?;
+        }
         Ok(Self {
             conn,
             binding,
@@ -242,10 +294,31 @@ impl Inbox {
         intent: &ProtectedConsumptionIntent,
         writes: &WriteSet,
     ) -> Result<ConsumptionConfirmation> {
+        self.apply_bound(intent, writes, None)
+    }
+
+    pub fn apply_orders(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+        batch: &orders::Batch,
+    ) -> Result<ConsumptionConfirmation> {
+        self.apply_bound(intent, writes, Some(batch))
+    }
+
+    fn apply_bound(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        writes: &WriteSet,
+        batch: Option<&orders::Batch>,
+    ) -> Result<ConsumptionConfirmation> {
         if !self.writable {
             return Err(InboxError::ReadOnly);
         }
-        if *writes != self.binding.writes {
+        if *writes != self.binding.writes
+            || self.binding.orders != batch.is_some()
+            || (self.binding.orders && intent.inputs().len() != 1)
+        {
             return Err(InboxError::BindingMismatch);
         }
         let raw = self.binding.intent_json(intent)?;
@@ -253,19 +326,36 @@ impl Inbox {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.binding.check(&tx)?;
+        let effect = batch
+            .map(|batch| {
+                let schema = orders::observe_schema(&tx)?;
+                let version = batch.version(intent.operation(), &schema)?;
+                Ok::<_, InboxError>((batch, schema, version))
+            })
+            .transpose()?;
+        let confirmation = self.binding.confirmation(
+            intent,
+            &raw,
+            effect
+                .as_ref()
+                .map(|(batch, _, version)| (version.as_str(), batch.rows.len() as u64)),
+        )?;
         if let Some(original) = lookup_terminal(&tx, &self.binding, intent, &raw)? {
             tx.commit()?;
             return match original {
-                InboxTerminal::Delivered(confirmation) => Ok(confirmation),
+                InboxTerminal::Delivered(original) if original == confirmation => Ok(original),
+                InboxTerminal::Delivered(_) => Err(InboxError::OperationConflict),
                 InboxTerminal::Stopped { .. } => Err(InboxError::OperationStopped),
             };
         }
 
-        let confirmation = self.binding.confirmation(intent, &raw)?;
         tx.execute(
             "INSERT INTO inbox_terminal (operation, intent, confirmation) VALUES (?1, ?2, ?3)",
             params![intent.operation(), raw, confirmation.canonical_json()],
         )?;
+        if let Some((batch, schema, version)) = effect {
+            batch.insert(&tx, intent.operation(), &schema, &version)?;
+        }
         {
             let mut insert = tx.prepare(
                 "INSERT INTO inbox_delivery VALUES (?1, ?2, ?3)
@@ -295,7 +385,7 @@ impl Inbox {
         intent: &ProtectedConsumptionIntent,
         writes: &WriteSet,
     ) -> Result<InboxTerminal> {
-        if !self.writable {
+        if !self.writable || self.binding.orders {
             return Err(InboxError::ReadOnly);
         }
         if *writes != self.binding.writes {
@@ -417,7 +507,17 @@ fn lookup_terminal(
         }
         _ => return Err(InboxError::InconsistentTerminal),
     };
-    let expected = binding.confirmation(intent, raw_intent)?;
+    let effect = binding
+        .orders
+        .then(|| orders::verified_version(conn, intent.operation()))
+        .transpose()?;
+    let expected = binding.confirmation(
+        intent,
+        raw_intent,
+        effect
+            .as_ref()
+            .map(|(version, count)| (version.as_str(), *count)),
+    )?;
     if stored_confirmation != expected.canonical_json() {
         return Err(InboxError::InconsistentTerminal);
     }

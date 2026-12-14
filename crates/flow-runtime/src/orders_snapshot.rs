@@ -70,6 +70,57 @@ pub fn schema(columns: &impl Serialize) -> String {
     blob_digest(&serde_json::to_vec(&("fixture-order-columns-v1", columns)).unwrap())
 }
 
+/// Exact compiled reader pin for each historical stock landing schema.
+pub fn inbox_reader(schema_pin: &str) -> Option<(&'static str, String)> {
+    let name = if schema_pin == schema(&V1) {
+        "orders-v1"
+    } else if schema_pin == schema(&V2) {
+        "orders-v2"
+    } else {
+        return None;
+    };
+    Some((
+        name,
+        blob_digest(
+            format!("rustflow/orders-inbox-nullable-currency/v1\0{name}\0{schema_pin}").as_bytes(),
+        ),
+    ))
+}
+
+pub(crate) fn normalize_inbox_landing(
+    bytes: &[u8],
+    schema_pin: &str,
+    reader: &str,
+) -> Option<flow_store::destination_inbox::orders::Batch> {
+    use flow_store::destination_inbox::orders::{Batch, Order};
+    let (name, expected) = inbox_reader(schema_pin)?;
+    if expected != reader {
+        return None;
+    }
+    let changes: Vec<Change> = serde_json::from_slice(bytes).ok()?;
+    if changes.is_empty()
+        || serde_json::to_vec(&changes).ok()? != bytes
+        || changes[0].seq == 0
+        || changes.windows(2).any(|pair| pair[0].seq >= pair[1].seq)
+        || (name == "orders-v1" && changes.iter().any(|change| change.currency.is_some()))
+    {
+        return None;
+    }
+    Some(Batch {
+        source_schema: schema_pin.into(),
+        reader: reader.into(),
+        rows: changes
+            .into_iter()
+            .map(|change| Order {
+                sequence: change.seq,
+                order: change.order,
+                units: change.quantity,
+                currency: change.currency,
+            })
+            .collect(),
+    })
+}
+
 pub fn window(after: u64, through: u64, snapshot_pin: &str) -> String {
     blob_digest(
         &serde_json::to_vec(&(

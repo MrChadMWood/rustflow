@@ -284,12 +284,16 @@ def main(argv=None):
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
+            operation.add_argument("--normalize-orders", action="store_true",
+                                   help="use the fixed nullable-currency orders destination")
             if verb in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
                 operation.add_argument("--destination", metavar="INBOX", required=True)
             if verb != "ordered-init":
                 operation.add_argument("--target-incarnation", required=True)
                 operation.add_argument("--cut", type=int, required=True)
                 operation.add_argument("--prior-plan", metavar="FILE")
+                operation.add_argument("--reader", metavar="VERSION",
+                                       help="exact historical reader: orders-v1 or orders-v2")
             if verb == "ordered-reconcile":
                 operation.add_argument("--attempt", required=True)
                 operation.add_argument("--hold-generation", type=int, required=True)
@@ -1344,6 +1348,13 @@ def main(argv=None):
                         frame = _read_declaration(options.declaration)
                         args.append("python-declaration")
             elif options.operation.startswith("ordered-"):
+                reader = getattr(options, "reader", None)
+                if options.normalize_orders:
+                    if options.operation != "ordered-init" and reader is None:
+                        raise ValueError("--normalize-orders requires the exact historical --reader")
+                    args.extend(("normalize-orders", reader or ""))
+                elif reader is not None:
+                    raise ValueError("--reader requires --normalize-orders")
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),

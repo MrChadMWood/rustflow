@@ -12,7 +12,7 @@ use flow_runtime::{
     protected_consumption::{Dispatch, DispatchResult},
 };
 use flow_store::{
-    destination_inbox::Inbox,
+    destination_inbox::{Inbox, orders},
     native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
 };
 use flow_store_postgres::{LOCAL_ORDERS_INBOX, OrderedConsumptionPins, OrderedConsumptionStatus};
@@ -66,12 +66,26 @@ pub(super) fn execute(
     endpoint: &SocketEndpoint,
     uid: u32,
 ) -> Result<u8> {
+    let (normalized, reader_name, args) = match args {
+        [mode, reader, rest @ ..] if mode == "normalize-orders" => (true, reader.as_str(), rest),
+        _ => (false, "", args),
+    };
     let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
     let issued = load(plan.as_ref(), uid)?;
     let deployment = &issued.plan.deployment;
     let reader = PostgresTasks::attach(endpoint.connect(true)?, deployment.clone())?;
     let landing = Landing::read(&reader, &issued)?;
-    let policy = blob_digest(b"rustflow/local-postgres-stock-orders-inbox-policy/v1");
+    let policy = if normalized {
+        blob_digest(
+            format!(
+                "rustflow/normalize-orders-nullable-currency/v1\0{}",
+                orders::target_schema()
+            )
+            .as_bytes(),
+        )
+    } else {
+        blob_digest(b"rustflow/local-postgres-stock-orders-inbox-policy/v1")
+    };
     let writes = WriteSet::new(
         StableKey::new(&deployment.namespace).map_err(|_| Error::InboxConfig)?,
         &[WriteScope::Resource(
@@ -94,6 +108,9 @@ pub(super) fn execute(
         let [inbox] = rest else {
             return Err(Error::Usage);
         };
+        if !reader_name.is_empty() {
+            return Err(Error::Usage);
+        }
         let inbox = Path::new(inbox);
         super::super::super::trusted_parents(inbox, uid).map_err(|_| Error::InboxConfig)?;
         if !fs::symlink_metadata(inbox)
@@ -115,7 +132,12 @@ pub(super) fn execute(
             &policy,
             landing.boundary(),
         )?;
-        Inbox::initialize(inbox, &scope.digest(), &writes).map_err(|_| Error::InboxConfig)?;
+        if normalized {
+            Inbox::initialize_orders(inbox, &scope.digest(), &writes)
+        } else {
+            Inbox::initialize(inbox, &scope.digest(), &writes)
+        }
+        .map_err(|_| Error::InboxConfig)?;
         write_response(&json!({
             "version": 1, "status": "bound", "target_incarnation": incarnation,
             "capture_receipt": landing.receipt,
@@ -152,10 +174,17 @@ pub(super) fn execute(
             })
     };
     let scope = scope(incarnation)?;
-    let readers = BTreeMap::from([(
-        landing.schema.clone(),
-        blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1"),
-    )]);
+    let reader_pin = if normalized {
+        let (expected, digest) =
+            orders_snapshot::inbox_reader(&landing.schema).ok_or(Error::InboxConfig)?;
+        if expected != reader_name {
+            return Err(Error::InboxConfig);
+        }
+        digest
+    } else {
+        blob_digest(b"rustflow/local-orders-inbox-identity-reader/v1")
+    };
+    let readers = BTreeMap::from([(landing.schema.clone(), reader_pin)]);
     let inputs = std::slice::from_ref(&landing.materialization);
     let request = CaptureSelectionRequest {
         consumer: LOCAL_ORDERS_INBOX,
@@ -179,7 +208,11 @@ pub(super) fn execute(
         revision: blob_digest(incarnation.as_bytes()),
         task: format!("orders-{}", landing.revision),
     };
-    let definition = blob_digest(b"rustflow/local-postgres-stock-orders-inbox-definition/v1");
+    let definition = if normalized {
+        blob_digest(format!("rustflow/normalized-orders-inbox-definition/v1\0{policy}").as_bytes())
+    } else {
+        blob_digest(b"rustflow/local-postgres-stock-orders-inbox-definition/v1")
+    };
     let status = || -> Result<Option<OrderedConsumptionStatus>> {
         Ok(PostgresTasks::resolve_local_orders_status(
             &mut endpoint.connect(true)?,
@@ -209,7 +242,7 @@ pub(super) fn execute(
         if !submitted {
             return Err(Error::InboxUnconfirmed);
         }
-        let selector = reconcile::Selector::new(path, attempt, generation, uid)?;
+        let selector = reconcile::Selector::new(path, attempt, generation, uid, normalized)?;
         let settled = status()?.ok_or(Error::InboxUnconfirmed)?;
         return report(
             &landing.receipt,
@@ -257,6 +290,7 @@ pub(super) fn execute(
         },
         &cas,
         Instant::now() + Duration::from_secs(5),
+        normalized,
         |store, d, admission, intent| {
             store.submit_ordered_gated_consumption(
                 id.clone(),

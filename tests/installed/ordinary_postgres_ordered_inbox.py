@@ -19,6 +19,7 @@ from ordinary_capture_declaration import COLUMNS, ROW, SCHEMA, STREAM, private_f
 from postgres_preview import Journey
 
 DATABASE = "ordered_owner_orders"
+COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
 def wait_for(probe, message, *, seconds=5):
@@ -30,7 +31,7 @@ def wait_for(probe, message, *, seconds=5):
     require(False, message)
 
 
-def journey(root, wheel, pg, *, reconcile=False):
+def journey(root, wheel, pg, *, reconcile=False, mixed=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -50,17 +51,21 @@ def journey(root, wheel, pg, *, reconcile=False):
     initialized = run("init", "--postgres")
     deployment = {name: initialized[name] for name in ("namespace", "incarnation")}
 
-    def poll(revision, coverage):
+    def poll(revision, coverage, *, version=1):
         seq = revision + 1
+        columns = COLUMNS if version == 1 else COLUMNS_V2
+        change = {**ROW, "seq": seq}
+        if version == 2:
+            change["currency"] = "EUR" if seq == 3 else "JPY"
         raw = canonical({
-            "stream": STREAM, "sealed_through": seq, "columns": COLUMNS,
-            "changes": [] if coverage == "empty" else [{**ROW, "seq": seq}],
+            "stream": STREAM, "sealed_through": seq, "columns": columns,
+            "changes": [] if coverage == "empty" else [change],
         })
         snapshot = private_file(root / f"source-{seq}.json", raw)
         plan = private_file(root / f"plan-{seq}.json", canonical({
             "version": 1, "deployment": deployment, "expected_revision": revision,
             "after": revision, "through": seq, "snapshot_sha256": digest(raw),
-            "schema": SCHEMA, "coverage": coverage,
+            "schema": digest(canonical(["fixture-order-columns-v1", columns])), "coverage": coverage,
         }))
         receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", snapshot)
         require(receipt["status"] == "accepted", "owner capture was not accepted")
@@ -68,19 +73,23 @@ def journey(root, wheel, pg, *, reconcile=False):
         return plan, receipt
 
     first, original_first = poll(0, "batch")
-    empty, original_empty = poll(1, "empty")
-    third, original_third = poll(2, "batch")
-    fourth, _ = poll(3, "batch")
-    bound = run("ordered-init", "--plan", first, "--destination", destination)
+    later_version = 2 if mixed else 1
+    empty, original_empty = poll(1, "empty", version=later_version)
+    third, original_third = poll(2, "batch", version=later_version)
+    fourth, _ = poll(3, "batch", version=later_version)
+    normalize = ("--normalize-orders",) if mixed else ()
+    bound = run("ordered-init", "--plan", first, "--destination", destination, *normalize)
     require(bound["capture_receipt"] == original_first["receipt"], "bound a different origin receipt")
     target = bound["target_incarnation"]
     decoy = destination_dir / "decoy.sqlite"
-    other = run("ordered-init", "--plan", first, "--destination", decoy)
+    other = run("ordered-init", "--plan", first, "--destination", decoy, *normalize)
     require(other["target_incarnation"] != target, "destination incarnations were reused")
 
-    def pins(plan, cut, prior=None):
+    def pins(plan, cut, prior=None, reader=None):
+        selected_reader = reader or ("orders-v1" if plan == first else "orders-v2")
         return ("--plan", plan, "--cut", str(cut), "--target-incarnation", target,
-                *(("--prior-plan", prior) if prior else ()))
+                *(("--prior-plan", prior) if prior else ()),
+                *(("--normalize-orders", "--reader", selected_reader) if mixed else ()))
 
     def delivered():
         with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as inbox:
@@ -95,6 +104,18 @@ def journey(root, wheel, pg, *, reconcile=False):
     first_pins = pins(first, 2)
     third_pins = pins(third, 3, prior=first)
     inbox_option = ("--destination", destination)
+    if mixed:
+        require(original_first["schema"] == SCHEMA
+                and original_empty["schema"] == original_third["schema"] != SCHEMA
+                and not original_empty["materializations"], "the captures did not retain two real schemas")
+        run("ordered-deliver", *pins(first, 2, reader="unsupported"), *inbox_option, code=2)
+        run("ordered-deliver", *pins(third, 3, prior=first, reader="orders-v1"), *inbox_option, code=2)
+        crossed = copy_inbox(destination, root / "crossed-target.sqlite",
+                             "ALTER TABLE inbox_orders RENAME COLUMN units TO crossed_units")
+        run("ordered-deliver", *first_pins, "--destination", crossed, code=2)
+        require(not delivered()
+                and native("SELECT count(*) FROM flow_native_v1.invocation WHERE task LIKE 'orders-%'") == "0",
+                "refused reader or target observation advanced delivery")
     run("ordered-deliver", *first_pins, "--destination", decoy, code=2)
     require(native("SELECT count(*) FROM flow_native_v1.invocation WHERE task = 'orders-1'") == "0",
             "a crossed destination submitted an invocation")
@@ -177,7 +198,7 @@ def journey(root, wheel, pg, *, reconcile=False):
     if reconcile:
         reconcile_original(
             root, pg, run, workspace, destination, decoy, third, third_pins,
-            pins(fourth, 4, prior=third), recovered, original_third, delivered,
+            pins(fourth, 4, prior=third), recovered, original_third, delivered, mixed=mixed,
         )
         return
     (workspace / "cas").rename(root / "offline-cas")
@@ -193,14 +214,70 @@ def journey(root, wheel, pg, *, reconcile=False):
     require(delivered() == rows, "readback repeated the destination effect")
 
 
+def copy_inbox(destination, path, statement):
+    with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as original:
+        with closing(sqlite3.connect(path)) as copy:
+            original.backup(copy)
+            copy.execute(statement)
+            copy.commit()
+    path.chmod(0o600)
+    return path
+
+
+def verify_normalized(destination, pg):
+    with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as inbox:
+        columns = inbox.execute("""
+            SELECT name, type, "notnull", pk FROM pragma_table_xinfo('inbox_orders') ORDER BY cid
+        """).fetchall()
+        observed = digest(canonical([
+            "rustflow/inbox-orders-target-schema/v1",
+            [[name, kind, bool(required), index] for name, kind, required, index in columns],
+        ]))
+        retained = inbox.execute("""
+            SELECT r.operation, r.source_sequence, r.order_id, r.units, r.currency,
+                   e.source_schema, e.reader, e.target_schema, e.effect_version,
+                   t.intent, t.confirmation
+            FROM inbox_orders r JOIN inbox_order_effect e USING (operation)
+            JOIN inbox_terminal t USING (operation)
+            ORDER BY r.source_sequence
+        """).fetchall()
+        scope, writes = inbox.execute("SELECT scope_digest, writes FROM inbox_config").fetchone()
+    v2 = digest(canonical(["fixture-order-columns-v1", COLUMNS_V2]))
+    expected = [("1", "A-17", 2, None, SCHEMA), ("3", "A-17", 2, "EUR", v2)]
+    require([row[1:6] for row in retained] == expected, "the destination did not normalize both historical schemas")
+    recipes = pg.sql(DATABASE, """
+        SELECT recipe FROM flow_native_v1.ordered_capture_recipe WHERE task IN ('orders-1','orders-3')
+        ORDER BY task
+    """).splitlines()
+    require(len(recipes) == len(retained), "missing original exact reader pins")
+    for row, recipe in zip(retained, recipes, strict=True):
+        operation, sequence, order, units, currency, source, reader, target, version, intent, confirmation = row
+        [_, exact] = json.loads(json.loads(recipe)[1]["exact"])
+        normalized = {"sequence": int(sequence), "order": order, "units": units, "currency": currency}
+        version_bytes = json.dumps(
+            ["rustflow/inbox-orders-effect/v1", operation, source, reader, observed, [normalized]],
+            separators=(",", ":"), ensure_ascii=False,
+        ).encode()
+        require(exact["readers"] == {source: reader} and target == observed != source
+                and version == digest(version_bytes), "the reader, observation or target effect version was fabricated")
+        confirmed = json.loads(confirmation)
+        require(confirmed["changed_rows"] == 1
+                and confirmed["receipt_digest"] == digest(canonical([
+                    "rustflow/destination-inbox/orders-receipt/v1", scope, writes, intent, version,
+                ])), "the terminal receipt does not bind the original target observation and effect")
+    require(retained[0][6] != retained[1][6], "schema evolution reused a reader pin")
+    return retained
+
+
 def reconcile_original(
     root, pg, run, workspace, destination, decoy, plan, pins, successor,
-    held, capture, delivered,
+    held, capture, delivered, *, mixed,
 ):
     fence = held["fence"]
     attempt, generation = fence["attempt"], held["hold_generation"]
     selector = ("--attempt", attempt, "--hold-generation", str(generation))
     effects = delivered()
+    normalized = verify_normalized(destination, pg) if mixed else None
     cas = (workspace / "cas").rename(root / "offline-cas")
 
     def reconcile(path, *, delivery_pins=pins, hold_pins=selector, code=0, database=DATABASE):
@@ -252,6 +329,11 @@ def reconcile_original(
     require(delivered() == effects and run("ordered-status", *pins) == held, "refused evidence changed the original delivery")
     require(pg.sql(DATABASE, "SELECT count(*) FROM flow_native_v1.consumption_reconciliation").strip() == "0",
             "refused evidence created an audit")
+    if mixed:
+        damaged = copy_inbox(destination, root / "crossed-normalized.sqlite",
+                             "UPDATE inbox_orders SET currency = 'GBP' WHERE source_sequence = '3'")
+        reconcile(damaged, code=2)
+        require(run("ordered-status", *pins) == held, "modified normalized rows settled the hold")
 
     result = reconcile(destination)
     require(result["status"] == "accepted" and result["capture_receipt"] == capture["receipt"]
@@ -264,6 +346,8 @@ def reconcile_original(
     require(result["receipt"]["completion"]["commit"] == expected_commit
             and delivered() == effects and run("ordered-status", *pins) == result,
             "reconciliation changed the original operation key or repeated the effect")
+    if mixed:
+        require(verify_normalized(destination, pg) == normalized, "reconciliation changed original target evidence")
     audit = pg.sql(DATABASE, """
         SELECT a.attempt, x.hold_generation, x.prior_state
         FROM flow_native_v1.consumption_reconciliation x
@@ -290,6 +374,7 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
     parser.add_argument("--reconcile", action="store_true", help="verify original-operation reconciliation")
+    parser.add_argument("--mixed-schemas", action="store_true", help="verify normalized historical readers")
     options = parser.parse_args()
     wheel = options.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -301,11 +386,12 @@ def main():
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
             with pg.server(options.image):
-                journey(root, wheel, pg, reconcile=options.reconcile)
+                journey(root, wheel, pg, reconcile=options.reconcile or options.mixed_schemas,
+                        mixed=options.mixed_schemas)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL inbox: {error}", file=sys.stderr)
         return 1
-    operation = "reconciliation" if options.reconcile else "delivery"
+    operation = "mixed schemas" if options.mixed_schemas else ("reconciliation" if options.reconcile else "delivery")
     print(f"PASS installed ordered PostgreSQL inbox {operation}: {wheel}")
     return 0
 
