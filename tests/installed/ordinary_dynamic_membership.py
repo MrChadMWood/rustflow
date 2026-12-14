@@ -1,4 +1,4 @@
-"""Resume an ordinary SQLite month across an additive native membership revision."""
+"""Resume an ordinary SQLite month across native addition, retirement and reintroduction."""
 
 import argparse
 import json
@@ -17,7 +17,8 @@ from flow_sdk.local import task
 @task
 def a_leap():
     return False
-
+"""
+SPRING = """\
 @task
 def b_spring():
     return None
@@ -39,6 +40,12 @@ def total(leap, spring, added):
     assert leap is False and spring is None and added == 17
     return 2
 """
+RETIRED_CONSUMER = """\
+@task(inputs={"leap": "a_leap", "added": "c_added"})
+def total(leap, added):
+    assert leap is False and added == 17
+    return 3
+"""
 
 
 def exercise(root, flow, environment):
@@ -49,14 +56,14 @@ def exercise(root, flow, environment):
     fresh_graph = root / "expanded.py"
     original_db = root / "original.sqlite"
     fresh_db = root / "fresh.sqlite"
-    graph.write_text(PRODUCERS + CONSUMER, encoding="utf-8")
-    fresh_graph.write_text(PRODUCERS + ADDED + EXPANDED_CONSUMER, encoding="utf-8")
+    graph.write_text(PRODUCERS + SPRING + CONSUMER, encoding="utf-8")
+    fresh_graph.write_text(PRODUCERS + SPRING + ADDED + EXPANDED_CONSUMER, encoding="utf-8")
     old_members = [
         {"utc_seconds": 1709182800, "input": "leap", "producer": "a_leap"},
         {"utc_seconds": 1710046800, "input": "spring", "producer": "b_spring"},
     ]
     new_members = [*old_members, {"utc_seconds": 1710129600, "input": "added", "producer": "c_added"}]
-    # The dynamic axis admits this coordinate, but neither sparse space registers a tuple for it.
+    # The dynamic axis admits this coordinate, but no sparse space registers a tuple for it.
     sparse_gap = 1710216000
 
     def invoke(*args, status=0):
@@ -86,13 +93,13 @@ def exercise(root, flow, environment):
         result = invoke("mapped", "register-partition", registry, declaration, intent(sequence), status=status)
         return json.loads(result.stdout)["record_id"] if status == 0 else result
 
-    def membership(members, previous):
+    def membership(members, previous, *, retired=()):
         return {
             "axis": "utc_seconds", "value_type": "INT", "previous_revision_id": previous,
             "active_values": [scalar(n) for n in sorted(
                 [row["utc_seconds"] for row in members] + [sparse_gap],
             )],
-            "retired_values": [],
+            "retired_values": [scalar(n) for n in retired],
         }
 
     def space(membership_id, members):
@@ -175,32 +182,108 @@ def exercise(root, flow, environment):
     require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
     require(state(original_db) == (identity, initial_attempts, accepted), "successor reached an old run claim")
 
-    write(profile, old_profile)
-    run("resume-window", original_db, graph, original)
-    original_state = state(original_db)
-    require(original_state[0] == identity and original_state[1][:1] == initial_attempts, original_state)
-    require([row[0] for row in original_state[1]] == ["a_leap", "b_spring", "total"], original_state)
-    graph.rename(root / "offline-original")
-    reopened = inspect(original_db, identity, original)
-    require(reopened["output_evidence"]["leap"] == leap, reopened)
-    require(reopened["output_evidence"]["spring"]["commit"] == original_state[2]["b_spring"], reopened)
-    require(reopened["membership_revision"] == old_membership and not reopened["execution_authorized"], reopened)
-
-    write(profile, new_profile)
     run("run-window", fresh_db, fresh_graph, fresh)
-    fresh_identity, fresh_attempts, fresh_accepted = state(fresh_db)
+    fresh_state = state(fresh_db)
+    fresh_identity, fresh_attempts, fresh_accepted = fresh_state
     require(fresh_identity != identity, fresh_identity)
     require([row[0] for row in fresh_attempts] == ["a_leap", "b_spring", "c_added", "total"], fresh_attempts)
     require(all(row[2] == fresh["plan_revision"] for row in fresh_attempts), fresh_attempts)
-    fresh_graph.rename(root / "offline-fresh")
     now = inspect(fresh_db, fresh_identity, fresh)
     require(set(now["output_evidence"]) == {"leap", "spring", "added"}, now)
     require(now["output_evidence"]["added"]["commit"] == fresh_accepted["c_added"], now)
     require(now["output_evidence"]["leap"] != leap, now)
+
+    retired_members = [row for row in new_members if row["input"] != "spring"]
+    spring_coordinate = old_members[1]["utc_seconds"]
+    refused = register("partition_membership", membership(retired_members, new_membership), 7, status=None)
+    require("PARTITION_MEMBERSHIP_HISTORY_LOST" in refused.stderr, refused.stderr)
+    retired_membership = register(
+        "partition_membership", membership(retired_members, new_membership, retired=[spring_coordinate]), 8,
+    )
+    refused = register("partition_space", space(retired_membership, new_members), 9, status=None)
+    require("RETIRED_PARTITION_AXIS_VALUE" in refused.stderr, refused.stderr)
+    retired_space = register("partition_space", space(retired_membership, retired_members), 10)
+    retired_profile = old_profile | {
+        "members": retired_members,
+        "registered_source": old_profile["registered_source"] | {"space_revision": retired_space},
+    }
+    write(profile, retired_profile)
+    retired_graph = root / "retired.py"
+    retired_graph.write_text(PRODUCERS + ADDED + RETIRED_CONSUMER, encoding="utf-8")
+    retired = report("bind-window", profile, retired_graph)
+    require(retired["membership_revision"] == retired_membership and
+            retired["source_space_revision"] == retired_space, retired)
+    require({row["input"] for row in retired["required_inputs"]} == {"leap", "added"}, retired)
+    retired_db = root / "retired.sqlite"
+    run("run-window", retired_db, retired_graph, retired)
+    retired_graph.rename(root / "offline-retired")
+    retired_state = state(retired_db)
+    require([row[0] for row in retired_state[1]] == ["a_leap", "c_added", "total"], retired_state)
+    retired_report = inspect(retired_db, retired_state[0], retired)
+    require(set(retired_report["output_evidence"]) == {"leap", "added"}, retired_report)
+
+    # The original still needs Spring and can accept it under its original revision.
     write(profile, old_profile)
-    require(inspect(original_db, identity, original) == reopened and state(original_db) == original_state,
-            "the fresh run reinterpreted original receipts")
-    print("stock SQLite registered dynamic membership window passed")
+    require(inspect(original_db, identity, original) == stopped and
+            state(original_db) == (identity, initial_attempts, accepted), "retirement changed the stopped run")
+    run("resume-window", original_db, graph, original, "--max-attempts", 1, status=1)
+    partial_state = state(original_db)
+    require([row[0] for row in partial_state[1]] == ["a_leap", "b_spring"], partial_state)
+    partial = inspect(original_db, identity, original)
+    require(partial["output_evidence"]["leap"] == leap, partial)
+    spring = partial["output_evidence"]["spring"]
+    require(spring["commit"] == partial_state[2]["b_spring"] and
+            spring["fence"]["invocation"]["revision"] == original["plan_revision"], partial)
+
+    reintroduced_membership = register("partition_membership", membership(new_members, retired_membership), 11)
+    reintroduced_space = register("partition_space", space(reintroduced_membership, new_members), 12)
+    require(len({old_membership, new_membership, retired_membership, reintroduced_membership}) == 4,
+            "reintroduction reused a membership revision")
+    require(inspect(original_db, identity, original) == partial, "reintroduction changed original stopped evidence")
+    reintroduced_profile = new_profile | {
+        "registered_source": new_profile["registered_source"] | {"space_revision": reintroduced_space},
+    }
+    write(profile, reintroduced_profile)
+    reintroduced = report("bind-window", profile, fresh_graph)
+    require(reintroduced["membership_revision"] == reintroduced_membership and
+            reintroduced["source_space_revision"] == reintroduced_space, reintroduced)
+    require(reintroduced["required_inputs"] == fresh["required_inputs"] and
+            reintroduced["graph_revision"] == fresh["graph_revision"], reintroduced)
+    for field in ("source_space_revision", "mapping_relation_revision", "window_pin", "plan_revision"):
+        require(reintroduced[field] != fresh[field], (field, reintroduced))
+    wrong = run("resume-window", fresh_db, fresh_graph, reintroduced, status=None)
+    require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+    require(state(fresh_db) == fresh_state, "reintroduction reached a claim on the additive run")
+    reintroduced_db = root / "reintroduced.sqlite"
+    run("run-window", reintroduced_db, fresh_graph, reintroduced)
+    fresh_graph.rename(root / "offline-expanded")
+    reintroduced_identity, reintroduced_attempts, reintroduced_accepted = state(reintroduced_db)
+    require([row[0] for row in reintroduced_attempts] == ["a_leap", "b_spring", "c_added", "total"],
+            reintroduced_attempts)
+    require(all(row[2] == reintroduced["plan_revision"] for row in reintroduced_attempts), reintroduced_attempts)
+    reintroduced_report = inspect(reintroduced_db, reintroduced_identity, reintroduced)
+    reintroduced_spring = reintroduced_report["output_evidence"]["spring"]
+    require(reintroduced_spring["commit"] == reintroduced_accepted["b_spring"] and
+            reintroduced_spring["fence"]["invocation"]["revision"] == reintroduced["plan_revision"],
+            reintroduced_report)
+    require(reintroduced_spring not in (spring, now["output_evidence"]["spring"]), reintroduced_report)
+
+    write(profile, retired_profile)
+    require(inspect(retired_db, retired_state[0], retired) == retired_report and state(retired_db) == retired_state,
+            "reintroduction changed the retired run")
+    write(profile, new_profile)
+    require(inspect(fresh_db, fresh_identity, fresh) == now and state(fresh_db) == fresh_state,
+            "reintroduction changed the additive run")
+    write(profile, old_profile)
+    require(state(original_db) == partial_state, "the other runs changed original attempts or receipts")
+    run("resume-window", original_db, graph, original)
+    original_state = state(original_db)
+    require(original_state[0] == identity and original_state[1][:2] == partial_state[1], original_state)
+    require([row[0] for row in original_state[1]] == ["a_leap", "b_spring", "total"], original_state)
+    graph.rename(root / "offline-original")
+    reopened = inspect(original_db, identity, original)
+    require(reopened == partial and not reopened["execution_authorized"], reopened)
+    print("stock SQLite registered membership addition, retirement and reintroduction passed")
 
 
 if __name__ == "__main__":
