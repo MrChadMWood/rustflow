@@ -172,7 +172,7 @@ class QualificationTests(unittest.TestCase):
                     )],
                 )
 
-    def test_timer_checks_pin_both_executables_from_the_same_wheel(self):
+    def test_native_consumers_pin_both_executables_from_the_same_wheel(self):
         lane = self.root / "python3.13"
         lane.mkdir()
         wheel = lane / "preview.whl"
@@ -188,14 +188,18 @@ class QualificationTests(unittest.TestCase):
             patch.object(self.gate, "command", side_effect=command),
             patch.object(self.gate, "check") as check,
         ):
-            self.gate.installed_schedule_timer("/mock/python3.13", lane, wheel)
+            self.gate.installed_native_consumers("/mock/python3.13", lane, wheel)
 
-        self.assertEqual(len(check.call_args_list), 4)
+        self.assertEqual(len(check.call_args_list), 5)
         for call in check.call_args_list:
             _, spec, env = call.args
             self.assertEqual(spec.args[-3:], ("--", "--ignored", "--exact"))
-            flow = Path(env["RF_M405_INSTALLED_FLOW"])
-            engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
+            if spec.name.endswith(qualify.INSTALLED_CAPTURE.name):
+                flow = Path(env["RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW"])
+                engine = Path(env["RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE"])
+            else:
+                flow = Path(env["RF_M405_INSTALLED_FLOW"])
+                engine = Path(env["RF_M405_INSTALLED_FLOW_LOCAL"])
             self.assertEqual(flow.relative_to(flow.parents[1]), Path("bin/flow"))
             self.assertEqual(engine.relative_to(flow.parents[1]),
                              Path("site-packages/flow_sdk/_bin/flow-local"))

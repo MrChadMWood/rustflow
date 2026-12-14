@@ -83,6 +83,11 @@ INSTALLED_TIMER = tuple(
         "installed_empty_capture::wheel_installed_timer_accepts_one_exact_empty_poll",
     )
 )
+INSTALLED_CAPTURE = cargo_test(
+    "wheel_installed_sealed_json_capture_feeds_exact_inbox",
+    "-j 2 -p flow-cli --test local_capture_inbox "
+    "sealed_json::wheel_installed_sealed_json_capture_feeds_exact_inbox -- --ignored --exact",
+)
 
 
 def pg_test(name, selection, *, databases, test_args="", completion_fixture=False):
@@ -903,9 +908,9 @@ class Gate:
                     ok = run(spec) and ok
         return ok
 
-    def installed_schedule_timer(self, interpreter, lane, wheel):
-        log = lane / "schedule-timer-install.log"
-        with tempfile.TemporaryDirectory(prefix="rf-timer-", dir=self.args.tmp_dir) as scratch:
+    def installed_native_consumers(self, interpreter, lane, wheel):
+        log = lane / "native-consumers-install.log"
+        with tempfile.TemporaryDirectory(prefix="rf-native-consumers-", dir=self.args.tmp_dir) as scratch:
             venv = Path(scratch) / "venv"
             python = self.install_wheel(interpreter, venv, wheel, log)
             engine = Path(self.command(
@@ -913,12 +918,19 @@ class Gate:
                 log, capture=True,
             ).stdout.strip()).resolve(strict=True)
             require(engine.is_relative_to(venv), "expected the wheel-installed flow-local")
-            installed = {
-                "RF_M405_INSTALLED_FLOW": str(venv / "bin/flow"),
+            flow = str(venv / "bin/flow")
+            timer = {
+                "RF_M405_INSTALLED_FLOW": flow,
                 "RF_M405_INSTALLED_FLOW_LOCAL": str(engine),
             }
             for spec in INSTALLED_TIMER:
-                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), installed)
+                self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), timer)
+            capture = {
+                "RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW": flow,
+                "RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE": str(engine),
+            }
+            spec = INSTALLED_CAPTURE
+            self.check(lane.name, replace(spec, name=f"{lane.name}-{spec.name}"), capture)
 
     def install_wheel(self, interpreter, venv, wheel, log):
         python = venv / "bin/python"
@@ -996,7 +1008,7 @@ class Gate:
                     self.installed(interpreter, lane, wheel, expected[0][1]),
                     f"installed journeys failed for {lane.name}",
                 )
-                self.installed_schedule_timer(interpreter, lane, wheel)
+                self.installed_native_consumers(interpreter, lane, wheel)
         finally:
             with timed(f"{lane.name}/hash-after"):
                 for path, digest in expected:
@@ -1384,6 +1396,7 @@ def workspace_summary(reports):
 
 def inventory(installed_supplements=False):
     for phase, checks in (*NATIVE, *JOURNEYS, ("installed-timer", INSTALLED_TIMER),
+                          ("installed-capture", (INSTALLED_CAPTURE,)),
                           ("workspace", (WORKSPACE,))):
         for spec in checks:
             bindings = " ".join(
