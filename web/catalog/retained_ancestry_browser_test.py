@@ -94,7 +94,8 @@ def publish(root, wheel):
         view = json.loads(raw)
         path = f'generations/{view["generation"]}/root.json'
         assert (destination / path).read_bytes() == raw
-        pin = private_file(root / f"{label}.json", canonical(dict(path=path, sha256=digest(raw), size=len(raw))))
+        pin = private_file(root / f'{view["generation"]}.json',
+                           canonical(dict(path=path, sha256=digest(raw), size=len(raw))))
         [index] = view["indexes"]["run"]
         [row] = member(destination, index["ref"])
         detail = member(destination, row["detail"])
@@ -132,10 +133,15 @@ def publish(root, wheel):
     assert capture_receipt["commit"] == original["commit"] and capture_receipt["outcome"] == original["outcome"]
 
     sealed = {path: path.read_bytes() for path in destination.rglob("*") if path.is_file()}
-    for parameter, pin in (("total", first[3]), ("z_sink", middle[3]), ("total", other[3])):
+    damaged = json.loads(middle[3].read_text())
+    damaged["sha256"] = "sha256:" + "0" * 64
+    wrong_bytes = private_file(root / "damaged-pin.json", canonical(damaged))
+    for parameter, pin in (("total", first[3]), ("z_sink", middle[3]),
+                           ("total", other[3]), ("total", wrong_bytes)):
         assert export("consume", "--retained-upstream", parameter, pin, code=2) is None
         assert {path: path.read_bytes() for path in destination.rglob("*") if path.is_file()} == sealed
     assert export("z_sink", code=2) is None
+    assert {path: path.read_bytes() for path in destination.rglob("*") if path.is_file()} == sealed
     for path in (db, cas, producer.workspace, graph, source, declaration, root / "independent-input"):
         path.rename(root / f"offline-{path.name}")
     return destination, final, middle, first, landing
