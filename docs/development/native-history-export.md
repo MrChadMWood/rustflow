@@ -118,6 +118,10 @@ after the current root changes. Existing acknowledged SQL batch records keep
 their pins; pending exports keep their own reservations and replay independently
 of the catalog switch.
 
+Managed publication allows up to 128 KiB per bundled frontend file and
+checks existing files against the bundled bytes before reuse. Sealed catalog
+roots, data pages, and manifest copies retain their separate 64 KiB limit.
+
 After preparation and before renaming, the publisher revalidates every
 selected manifest and its Parquet object against the same acknowledged SQL
 selection. `CATALOG_ARCHIVE_UNAVAILABLE` refuses the switch if that proof is

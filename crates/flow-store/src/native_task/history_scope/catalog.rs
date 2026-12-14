@@ -42,6 +42,9 @@ CREATE TABLE catalog_completion (
 
 const HEAD: &str = "catalog-v1.json";
 const MAX_BYTES: usize = 65_536;
+// Trusted, bundled application files have a separate budget from sealed
+// data pages and manifests. They are still checked byte-for-byte on reuse.
+const MAX_FRONTEND_BYTES: usize = 128 * 1024;
 const MAX_PAGES: usize = 16;
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -959,6 +962,10 @@ fn make_subdir(parent: &File, name: &str, existing_ok: bool) -> Result<File> {
 }
 
 fn read_bytes(dir: &File, name: &str) -> Result<Option<Vec<u8>>> {
+    read_bounded_file(dir, name, MAX_BYTES)
+}
+
+fn read_bounded_file(dir: &File, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
     let file = match fs::openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty()) {
         Ok(fd) => File::from(fd),
         Err(Errno::NOENT) if absent(dir, name)? => return Ok(None),
@@ -970,10 +977,10 @@ fn read_bytes(dir: &File, name: &str) -> Result<Option<Vec<u8>>> {
         FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
             && stat.st_uid == rustix::process::geteuid().as_raw()
             && stat.st_mode & 0o022 == 0
-            && (1..=MAX_BYTES as i64).contains(&stat.st_size),
+            && (1..=max_bytes as i64).contains(&stat.st_size),
     )?;
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
     require(bytes.len() == stat.st_size as usize)?;
     Ok(Some(bytes))
 }
@@ -1080,8 +1087,8 @@ fn prepare(
     }
     if let Some(frontend) = rendered.frontend {
         for (name, bytes) in frontend.files() {
-            require(!bytes.is_empty() && bytes.len() <= MAX_BYTES)?;
-            if let Some(existing) = read_bytes(dst, name)? {
+            require(!bytes.is_empty() && bytes.len() <= MAX_FRONTEND_BYTES)?;
+            if let Some(existing) = read_bounded_file(dst, name, MAX_FRONTEND_BYTES)? {
                 require(existing == bytes)?;
             } else {
                 // Sync a private file before making its fixed name visible.
