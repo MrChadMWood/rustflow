@@ -1549,6 +1549,12 @@ To add a coordinate, register a successor membership referring to its original
 `record_id`, then register a new sparse space for the successor. Bind the new
 profile and graph and start a fresh task database. A stopped run continues to
 use its original revision and receipts even after the successor is registered.
+To retire a coordinate, register a successor membership with the value
+inactive and omit its tuple from the new sparse space. A fresh run bound to
+that revision does not claim its producer. To reintroduce it, register another
+successor with the same coordinate active and include the tuple in its sparse
+space. Bind that revision for a fresh run; the prior runs keep their original
+selection and receipts.
 
 #### Run a fixed UTC daily backfill campaign
 

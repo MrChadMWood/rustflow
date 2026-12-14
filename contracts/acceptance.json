@@ -517,7 +517,12 @@
         "R32-M4-05"
       ],
       "verification_status": "NOT_RUN",
-      "current_binding": null
+      "current_binding": {
+        "command": "python3.13 -B tests/installed/ordinary_dynamic_membership.py \"$wheel\"",
+        "inputs": "Linux and a matching CPython 3.13 stock preview wheel; the fixture uses a private SQLite partition registry and ordinary run databases.",
+        "covers": "An admitted monthly run resumes against its original membership after a coordinate is retired and keeps its original receipts through graph-offline inspection. A fresh run selects the retired membership and makes no claim for that coordinate. Reintroduction selects the same coordinate under new membership, mapping and plan revisions and records a new receipt.",
+        "limitations": "Ordinary SQLite monthly run only. Does not cover a multi-window campaign, automatic discovery or a shared deployment."
+      }
     },
     {
       "acceptance_id": "R32-S11",
