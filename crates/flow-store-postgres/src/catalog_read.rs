@@ -10,6 +10,8 @@ use flow_store::native_task::{
 use std::collections::BTreeSet;
 
 mod checked;
+mod ordered;
+pub use ordered::{CatalogOrderedPoint, CatalogOrderedRead, CatalogOrderedSelection};
 
 const MAX: i64 = 64;
 

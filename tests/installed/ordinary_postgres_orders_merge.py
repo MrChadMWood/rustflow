@@ -22,7 +22,7 @@ DATABASE = "orders_merge"
 COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
-def journey(root, wheel, pg, *, late_trigger=False):
+def journey(root, wheel, pg, *, late_trigger=False, publish=None):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -148,11 +148,15 @@ def journey(root, wheel, pg, *, late_trigger=False):
     run("ordered-deliver", *alias_pins, "--destination", destination, code=2)
     require(run("ordered-status", *alias_pins)["status"] == "unissued",
             "a second target declared delivery into the held target's physical database")
-    require(deliver(pins(same, 3, first, target=audit), other)["status"] == "accepted",
+    audit_result = deliver(pins(same, 3, first, target=audit), other)
+    require(audit_result["status"] == "accepted",
             "the merged target hold blocked an independent consumer")
     require(merge_snapshot() == (after, terminal), "another attempt modified the no-op effect")
 
     offline_cas = (workspace / "cas").rename(root / "offline-cas")
+    if publish:
+        publish(deployment, (merge, same_capture, held), (audit, same_capture, audit_result),
+                empty_capture, None, (destination, other))
     selector = ("--attempt", new_attempt, "--hold-generation", str(held["hold_generation"]))
     damaged = copy_inbox(destination, root / "damaged-count.sqlite",
                          "UPDATE inbox_order_merge SET changed_rows = 1 WHERE changed_rows = 0")
@@ -225,6 +229,9 @@ def journey(root, wheel, pg, *, late_trigger=False):
             and run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
             and run("ordinary-receipt", "--postgres", "--plan", same) == same_capture,
             "exact replay did not recover the original no-op with all operands offline")
+    if publish:
+        publish(deployment, (merge, same_capture, reconciled), (audit, same_capture, audit_result),
+                empty_capture, (merge, changed_capture, successor), (other,))
 
 
 def interrupt_confirmation(pg, env, command, committed):

@@ -1849,3 +1849,18 @@ archives or restore. The private owner CAS is excluded from collection by the
 fixture operator; the native receipt alone is not a collection guarantee.
 Retained declaration custody does not replace an authorized historical target
 reader.
+## Stopped PostgreSQL local ordered merge
+
+Run the installed orders fixture and stopped browser with a matching wheel
+and a cached `postgres:16.4` image:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/postgres_ordered_browser_test.py "$WHEEL"
+```
+
+The fixture publishes the original held merge and later its exact
+destination-confirmed no-op, alongside the independently confirmed audit.
+The second cut also includes the changed successor. The source snapshot,
+local CAS and destination files are unavailable during export. PostgreSQL is
+stopped before Chromium opens the two sealed cuts. Crossed pins and missing
+evidence must leave the serving root unchanged.

@@ -478,6 +478,44 @@ function showCaptureAssetEdge(parent, run, root) {
     add(section, "p", "The confirmation binds this supplied landing version to one historical orders-table effect. It does not prove actual reads, current target state, or scheduling authority.");
 }
 
+function showPostgresOrdered(parent, point) {
+    const section = add(parent, "section", "");
+    const title = "Exact PostgreSQL ordered deliveries";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    for (const [label, delivery] of [
+        ["Original merge", point.original],
+        ["Independent audit", point.audit],
+        ["Changed successor", point.changed],
+    ]) {
+        if (delivery === null) continue;
+        const entry = add(section, "section", "");
+        entry.setAttribute("aria-label", label);
+        add(entry, "h4", label);
+        const dl = add(entry, "dl", "");
+        field(dl, "Destination scope", `${delivery.scope.target} / ${delivery.scope.target_incarnation}`);
+        field(dl, "Attempt", delivery.attempt);
+        field(dl, "Epoch", delivery.epoch);
+        const effect = delivery.effect;
+        if (effect === null) {
+            field(dl, "Delivery state", "Held; destination outcome unknown");
+            field(dl, "Hold generation", delivery.hold_generation);
+        } else {
+            field(dl, "Delivery state", effect.changed_rows === 0 ? "Confirmed no-op" : "Confirmed changed effect");
+            field(dl, "Changed rows", effect.changed_rows);
+            field(dl, "Destination receipt digest", effect.receipt_digest);
+            field(dl, "Output materialization", "None recorded");
+        }
+        showConsumption(entry, delivery.input);
+    }
+    if (point.completed_empty) {
+        const dl = add(section, "dl", "");
+        field(dl, "Completed-empty source revision", point.completed_empty.revision);
+        field(dl, "Completed-empty capture commit", point.completed_empty.commit);
+        add(section, "p", "This poll advanced the source checkpoint without producing a landing. It did not consume earlier backlog for either destination.");
+    }
+}
+
 function showBoundCaptureCheck(parent, check, consumption) {
     const section = add(parent, "section", "");
     const title = "Accepted check bound to this scope";
@@ -638,6 +676,7 @@ async function start() {
                 if (v.ordinary_ancestry) showAncestry(detail, catalog, v);
                 if (v.consumption_evidence) showConsumption(detail, v.consumption_evidence);
                 if (v.ordered_pass) showOrderedPass(detail, v.ordered_pass);
+                if (v.postgres_ordered) showPostgresOrdered(detail, v.postgres_ordered);
                 if (v.independent_delivery) showIndependentDelivery(detail, v.independent_delivery);
                 showCaptureWindow(detail, v.capture_window);
                 showCrossRunDelivery(detail, v.cross_run_delivery);
