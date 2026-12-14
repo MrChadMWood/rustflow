@@ -514,9 +514,9 @@ impl SqliteTaskStore {
             .map(|(read, points, _)| (read, points))
     }
 
-    /// Select one stock named-output consumer or its named linked rerun in the
-    /// same read-only snapshot as the run's accepted attempt list. Linked
-    /// parent receipts are read from the validated target pins.
+    /// Select exact ordinary ancestry in the same read-only snapshot as the
+    /// run's accepted attempt list. Linked parent receipts are read from the
+    /// validated target pins.
     #[doc(hidden)]
     pub fn read_catalog_export_with_ordinary_ancestry(
         &self,
@@ -553,7 +553,10 @@ impl SqliteTaskStore {
                 Ok(ancestry)
             }
         })
-        .map(|(read, _, ancestry)| (read, ancestry))
+        .and_then(|(mut read, _, ancestry)| {
+            ancestry.select_capture_tasks(&mut read, root)?;
+            Ok((read, ancestry))
+        })
     }
 
     /// Extend the existing read-only export cut with one exact materialization

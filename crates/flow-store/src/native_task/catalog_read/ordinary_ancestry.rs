@@ -2,6 +2,7 @@
 
 use super::*;
 use flow_core::worker_policy::prebound::check_accepted;
+use flow_model::result_bundle::stock_capture_landing_slot;
 use local_preview::{NAMESPACE, OrdinaryInputBindings, PreviewRerun, RUN, TaskSnapshot, TaskState};
 use ordinary_inputs::StockNamed;
 use serde::Serialize;
@@ -32,6 +33,23 @@ struct RetainedParent {
     nodes: Vec<RetainedNode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     original_failure: Option<RetainedNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture: Option<RetainedCapture>,
+}
+
+#[derive(Serialize)]
+struct RetainedCapture {
+    alias: String,
+    source: String,
+    cursor_revision: String,
+    next_cursor: String,
+    window: String,
+    schema: String,
+    asset: String,
+    binding: String,
+    coordinate: String,
+    materialization: String,
+    blob_digest: String,
 }
 
 #[derive(Serialize)]
@@ -130,25 +148,44 @@ impl SqliteTaskStore {
                 // Body repair preserves the named inputs and predecessor split.
                 // Use the map sealed into the linked revision, including for repairs.
                 require(read.inputs.is_none())?;
-                OrdinaryAncestry::project_linked(
+                let ancestry = OrdinaryAncestry::project_linked(
                     &self.deployment,
                     task,
                     attempt,
                     &read.tasks,
                     link,
-                    |id| {
+                    |id| -> Result<Completion> {
                         let (completion, _) = accepted(tx, &self.deployment, id, None, None)?;
                         if let Some((selected, run)) = catalog {
-                            OrdinaryAncestry::bind_named_linked_catalog_receipt(
-                                link,
-                                selected,
-                                run,
-                                &completion,
-                            )?;
+                            if link.owned_capture().is_some() {
+                                require(
+                                    selected.run == id.run
+                                        && selected.revision == id.revision
+                                        && catalog_target_receipt(run, &completion),
+                                )?;
+                            } else {
+                                OrdinaryAncestry::bind_named_linked_catalog_receipt(
+                                    link,
+                                    selected,
+                                    run,
+                                    &completion,
+                                )?;
+                            }
+                        } else if link.owned_capture().is_some() {
+                            require(completion.fence.deployment == self.deployment)?;
                         }
                         Ok(completion)
                     },
-                )
+                )?;
+                if catalog.is_some() && link.owned_capture().is_some() {
+                    require(
+                        ancestry
+                            .parent
+                            .as_ref()
+                            .is_some_and(|p| p.capture.is_some()),
+                    )?;
+                }
+                Ok(ancestry)
             }
             (None, named) => {
                 let root = InvocationId {
@@ -204,6 +241,22 @@ impl SqliteTaskStore {
 }
 
 impl OrdinaryAncestry {
+    /// A capture cut publishes only the traversed target receipts. The
+    /// original capture stays in the retained parent, where it was verified.
+    pub(super) fn select_capture_tasks(
+        &self,
+        run: &mut CatalogAcceptedRun,
+        root: &InvocationId,
+    ) -> Result<()> {
+        require(&self.root == root)?;
+        if self.parent.as_ref().is_some_and(|p| p.capture.is_some()) {
+            let attempts: BTreeSet<_> = self.nodes.iter().map(|node| &node.attempt).collect();
+            run.tasks
+                .retain(|task| attempts.contains(&task.receipt.completion.fence.attempt));
+        }
+        Ok(())
+    }
+
     /// Label a named linked projection after the adapter verifies the
     /// inactive target metadata in the same read snapshot.
     #[doc(hidden)]
@@ -501,6 +554,28 @@ impl OrdinaryAncestry {
         {
             return Err(Rejection::Conflict.into());
         }
+        let capture = if let (Some(pin), Some((alias, _))) = (
+            link.and_then(PreviewRerun::owned_capture),
+            parent_nodes.first_key_value(),
+        ) {
+            let landing = pin.landing().map_err(|_| Rejection::Conflict)?;
+            let cut = pin.capture();
+            Some(RetainedCapture {
+                alias: (*alias).clone(),
+                source: cut.source.clone(),
+                cursor_revision: cut.revision().ok_or(Rejection::Conflict)?.to_string(),
+                next_cursor: cut.next_cursor.clone(),
+                window: cut.window.clone(),
+                schema: cut.schema.clone(),
+                asset: stock_capture_landing_slot(&cut.source).asset,
+                binding: landing.binding,
+                coordinate: landing.coordinate,
+                materialization: landing.id,
+                blob_digest: landing.artifact.blob_digest().into(),
+            })
+        } else {
+            None
+        };
         Ok(Self {
             deployment: deployment.clone(),
             receipt_origin: None,
@@ -517,9 +592,20 @@ impl OrdinaryAncestry {
                     .named_input
                     .as_ref()
                     .map(|input| RetainedNode::from(input.failed_consumer())),
+                capture,
             }),
         })
     }
+}
+
+fn catalog_target_receipt(run: &CatalogAcceptedRun, completion: &Completion) -> bool {
+    completion.fence.deployment == run.deployment
+        && completion.commit == format!("local:{}", completion.fence.attempt)
+        && run.tasks.iter().any(|task| {
+            &task.receipt.completion == completion
+                && matches!(task.attempts.as_slice(), [(id, status)]
+                    if id == &completion.fence.attempt && status == "accepted success")
+        })
 }
 
 fn succeeded(row: &TaskSnapshot, named_producer: Option<&str>) -> bool {

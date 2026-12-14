@@ -38,10 +38,17 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(anchor, "Original receipt incarnation", ancestry.receipt_origin.incarnation);
     }
     const retained = ancestry.parent;
+    const capture = retained?.capture;
     if (retained) {
         field(anchor, "Target incarnation", ancestry.deployment.incarnation);
-        field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
-        field(anchor, "Retained parent revision", retained.revision);
+        if (capture) {
+            field(anchor, "Capture namespace", retained.deployment.namespace);
+            field(anchor, "Capture incarnation", retained.deployment.incarnation);
+            field(anchor, "Original graph revision", retained.revision);
+        } else {
+            field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
+            field(anchor, "Retained parent revision", retained.revision);
+        }
     }
     if (ancestry.inactive_placed_named) {
         field(anchor, "Target incarnation", ancestry.deployment.incarnation);
@@ -51,6 +58,9 @@ function showOrdinaryAncestry(parent, ancestry) {
         add(parent, "p", "Retained metadata under the original target incarnation. Backup validation and artifact availability are not established by this view.");
     }
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
+    if (capture) {
+        add(parent, "p", "Capture and task receipts identify supplied versions at this cut. They do not establish declared asset relationships, confirmed consumption, or permission to schedule or replay.");
+    }
     if (ancestry.nodes[0].placement_revision) {
         add(parent, "p", "Placement revisions identify historical admissions. They do not establish current worker liveness or permission to replay.");
     }
@@ -67,9 +77,28 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(pins, "Outcome digest", node.outcome);
         if (node.placement_revision) field(pins, "Historical placement revision", node.placement_revision);
         if (node.control_only) field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
+        if (node.retained_control_only) field(pins, "Retained control-only predecessors", node.retained_control_only.join(", "));
+        return pins;
     };
-    list(parent, retained ? "Accepted target result" : "Accepted DATA receipts", ancestry.nodes, showReceipt);
-    if (retained) {
+    list(parent, retained && !capture ? "Accepted target result" : "Accepted DATA receipts", ancestry.nodes, showReceipt);
+    if (capture) {
+        list(parent, "Original accepted capture", retained.nodes, (li, node) => {
+            const pins = showReceipt(li, node);
+            field(pins, "Graph input alias", capture.alias);
+            field(pins, "Capture run", node.invocation.run);
+            field(pins, "Capture definition revision", node.invocation.revision);
+            field(pins, "Source", capture.source);
+            field(pins, "Accepted cursor revision", capture.cursor_revision);
+            field(pins, "Cursor digest", capture.next_cursor);
+            field(pins, "Window digest", capture.window);
+            field(pins, "Schema digest", capture.schema);
+            field(pins, "Landing asset", capture.asset);
+            field(pins, "Landing binding", capture.binding);
+            field(pins, "Landing coordinate", capture.coordinate);
+            field(pins, "Materialization version", capture.materialization);
+            field(pins, "Artifact digest", capture.blob_digest);
+        });
+    } else if (retained) {
         list(parent, "Retained parent producer receipt", retained.nodes, showReceipt);
         list(parent, "Original failed attempt (input_read)", [retained.original_failure], showReceipt);
     }

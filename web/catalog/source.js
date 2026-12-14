@@ -175,6 +175,81 @@ async function linkedNamedAncestry(run, cut) {
     return cuts.includes(cut);
 }
 
+async function linkedCaptureAncestry(run, cut) {
+    const v = run.ordinary_ancestry;
+    const parent = v.parent;
+    const capture = parent.capture;
+    const key = s => nativeKey(s) && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(s);
+    const sameDeployment = (a, b) => shape(a, "namespace", "incarnation")
+        && a.namespace === b.namespace && a.incarnation === b.incarnation;
+    if (!(shape(parent, "deployment", "revision", "nodes", "capture")
+        && shape(parent.deployment, "namespace", "incarnation")
+        && entityId(parent.deployment.namespace) && parent.deployment.namespace !== v.deployment.namespace
+        && nativeKey(parent.deployment.incarnation)
+        && digest(parent.revision) && parent.revision !== v.root.revision
+        && Array.isArray(parent.nodes) && parent.nodes.length === 1
+        && shape(capture, "alias", "source", "cursor_revision", "next_cursor", "window", "schema",
+            "asset", "binding", "coordinate", "materialization", "blob_digest")
+        && key(capture.alias) && capture.source === "sample-orders-v1"
+        && positiveI64(capture.cursor_revision)
+        && [capture.next_cursor, capture.window, capture.schema, capture.blob_digest].every(digest)
+        && contentRef(capture.asset, "landing") && contentRef(capture.binding, "asset_binding")
+        && contentRef(capture.coordinate, "asset_coordinate")
+        && contentRef(capture.materialization, "materialization"))) return false;
+    const [producer] = parent.nodes;
+    const sourceRun = `ordinary-orders-capture-v1:${BigInt(capture.cursor_revision) - 1n}`;
+    if (!(shape(producer, "invocation", "deployment", "attempt", "epoch", "commit", "outcome")
+        && invocationId(producer.invocation) && producer.invocation.run === sourceRun
+        && producer.invocation.task === "extract-orders" && digest(producer.invocation.revision)
+        && sameDeployment(producer.deployment, parent.deployment)
+        && producer.epoch === 1 && nativeKey(producer.attempt)
+        && producer.commit === `${sourceRun}:accepted` && digest(producer.outcome)
+        && list(v.nodes, 64, n => shape(n, "task", "attempt", "commit", "outcome", "control_only", "deployment",
+            ...(n != null && Object.hasOwn(n, "retained_control_only") ? ["retained_control_only"] : []))
+            && key(n.task) && n.task !== capture.alias && nativeKey(n.attempt)
+            && n.commit === `local:${n.attempt}` && digest(n.outcome)
+            && list(n.control_only, 64, k => key(k) && k !== capture.alias && k !== n.task)
+            && (!Object.hasOwn(n, "retained_control_only") || (Array.isArray(n.retained_control_only)
+                && n.retained_control_only.length === 1 && n.retained_control_only[0] === capture.alias))
+            && sameDeployment(n.deployment, v.deployment))
+        && v.nodes[0]?.task === v.root.task
+        && list(v.edges, 512, e => shape(e, "consumer", "input", "upstream", "upstream_scope")
+            && [e.consumer, e.input, e.upstream].every(key))
+        && run.attempts.length === v.nodes.length)) return false;
+    const nodes = new Map(v.nodes.map(n => [n.task, n]));
+    const inputs = new Map(v.nodes.map(n => [n.task, new Map()]));
+    if (nodes.size !== v.nodes.length || new Set(v.nodes.map(n => n.attempt)).size !== nodes.size) return false;
+    for (const e of v.edges) {
+        const bindings = inputs.get(e.consumer);
+        if (!bindings || bindings.has(e.input) || nodes.get(e.consumer).control_only.includes(e.upstream)
+            || nodes.get(e.consumer).retained_control_only?.includes(e.upstream)
+            || !(e.upstream_scope === "retained-parent" ? e.upstream === capture.alias
+                : e.upstream_scope === "target" && nodes.has(e.upstream))) return false;
+        bindings.set(e.input, e.upstream);
+    }
+    const visited = new Set();
+    const pending = new Set();
+    function visit(task) {
+        if (pending.has(task)) return false;
+        if (visited.has(task)) return true;
+        pending.add(task);
+        if (task !== capture.alias && !Array.from(inputs.get(task).values()).every(visit)) return false;
+        pending.delete(task);
+        visited.add(task);
+        return true;
+    }
+    if (!(visit(v.root.task) && visited.has(capture.alias) && visited.size === nodes.size + 1)) return false;
+    const sorted = [...v.nodes].sort((a, b) => a.task < b.task ? -1 : 1);
+    if (!sorted.every((n, i) => run.attempts[i].id === n.attempt
+        && run.attempts[i].status === `accepted success (task ${n.task})`)) return false;
+    const materialization = await sha256(new TextEncoder().encode(
+        `rustflow/native-materialization/v1\0${parent.deployment.namespace}\0${producer.commit}\0${capture.coordinate}`));
+    if (capture.materialization !== `materialization:sha256:${materialization}`) return false;
+    const receipts = sorted.map(n => [v.root.revision, n.task, n.commit, n.outcome, "Succeeded"]);
+    const selection = ["rustflow.sqlite-accepted-catalog/1", v.deployment, run, receipts, [], []];
+    return await sha256(new TextEncoder().encode(canonical(selection))) === cut;
+}
+
 async function ordinaryAncestry(run, root) {
     const v = run.ordinary_ancestry;
     const {native, indexes} = root;
@@ -209,7 +284,12 @@ async function ordinaryAncestry(run, root) {
         && Array.isArray(run.attempts)
         && (!inactiveLinked || (linked && v.inactive_linked === true))
         && (!inactivePlaced || (placed && !linked && !passive && v.inactive_placed_named === true)))) return false;
-    if (linked) return !passive && await linkedNamedAncestry(run, native.read_cut);
+    if (linked) {
+        if (passive || !v.parent || typeof v.parent !== "object") return false;
+        return Object.hasOwn(v.parent, "capture")
+            ? !inactiveLinked && await linkedCaptureAncestry(run, native.read_cut)
+            : await linkedNamedAncestry(run, native.read_cut);
+    }
     if (!(list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task))) return false;
     const named = v.edges.some(e => Object.hasOwn(e, "upstream_slot"));
