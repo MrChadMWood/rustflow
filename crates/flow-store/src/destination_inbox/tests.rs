@@ -63,6 +63,60 @@ fn lost_acknowledgement_recovers_exact_result_and_replay_makes_no_writes() {
 }
 
 #[test]
+fn normalized_lookup_and_replay_require_both_exact_reader_pins() {
+    let scratch = Scratch::new("destination-inbox-orders-pins");
+    let scope = scope("first").digest();
+    let writes = writes();
+    let intent = intent("load", "original", &[1]);
+    let original = orders::Batch {
+        pins: orders::ReaderPins {
+            source_schema: blob_digest(b"schema-v2"),
+            reader: blob_digest(b"reader-v2"),
+        },
+        rows: vec![orders::Order {
+            sequence: 1,
+            order: "A-17".into(),
+            units: 2,
+            currency: Some("EUR".into()),
+        }],
+    };
+    let substitutions = [
+        orders::ReaderPins {
+            source_schema: blob_digest(b"schema-v1"),
+            ..original.pins.clone()
+        },
+        orders::ReaderPins {
+            reader: blob_digest(b"reader-v1"),
+            ..original.pins.clone()
+        },
+    ];
+    for (index, pins) in substitutions.into_iter().enumerate() {
+        let path = scratch.path().join(format!("crossed-{index}.sqlite"));
+        let mut writer = Inbox::initialize_orders(&path, &scope, &writes).unwrap();
+        let crossed = orders::Batch {
+            pins,
+            rows: original.rows.clone(),
+        };
+        let receipt = writer.apply_orders(&intent, &writes, &crossed).unwrap();
+        let reader = Inbox::open_orders(&path, &scope, &writes, false).unwrap();
+        // The destination's whole receipt and effect are self-consistent.
+        assert_eq!(
+            reader.lookup_orders(&intent, &crossed.pins),
+            Ok(Some(receipt))
+        );
+        assert_eq!(
+            reader.lookup_orders(&intent, &original.pins),
+            Err(InboxError::BindingMismatch)
+        );
+        assert_eq!(
+            writer.apply_orders(&intent, &writes, &original),
+            Err(InboxError::BindingMismatch)
+        );
+        assert_eq!(reader.effect_count(), Ok(1));
+    }
+}
+
+#[test]
 fn format_and_complete_binding_are_required() {
     let scratch = Scratch::new("destination-inbox-binding");
     let path = scratch.path().join("inbox.sqlite");

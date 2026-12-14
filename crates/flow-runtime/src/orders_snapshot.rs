@@ -38,12 +38,12 @@ struct Snapshot {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
-    seq: u64,
-    order: String,
-    quantity: u32,
+pub(crate) struct Change {
+    pub(crate) seq: u64,
+    pub(crate) order: String,
+    pub(crate) quantity: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    currency: Option<String>,
+    pub(crate) currency: Option<String>,
 }
 
 pub struct Completed {

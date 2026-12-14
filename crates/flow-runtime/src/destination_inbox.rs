@@ -10,7 +10,7 @@ use flow_model::{
     native_selection::CaptureSelection,
     protected_admission::WriteSet,
 };
-use flow_store::destination_inbox::Inbox;
+use flow_store::destination_inbox::{Inbox, orders};
 use std::path::Path;
 
 const UNAVAILABLE: Error = Error("DESTINATION_INBOX_UNAVAILABLE");
@@ -22,16 +22,42 @@ pub struct InboxRecovery {
     inbox: Inbox,
     writes: WriteSet,
     observed: Option<ProtectedConsumptionIntent>,
+    reader_pins: Option<orders::ReaderPins>,
 }
 
 impl InboxRecovery {
     pub fn open(path: &Path, scope_digest: &str, writes: WriteSet) -> Result<Self, Error> {
         let inbox = Inbox::open_reader(path, scope_digest, &writes).map_err(|_| UNAVAILABLE)?;
-        Ok(Self {
+        Ok(Self::new(inbox, writes, None))
+    }
+
+    pub fn open_orders(
+        path: &Path,
+        scope_digest: &str,
+        writes: WriteSet,
+        pins: &orders::ReaderPins,
+    ) -> Result<Self, Error> {
+        let inbox =
+            Inbox::open_orders(path, scope_digest, &writes, false).map_err(|_| UNAVAILABLE)?;
+        Ok(Self::new(inbox, writes, Some(pins.clone())))
+    }
+
+    fn new(inbox: Inbox, writes: WriteSet, reader_pins: Option<orders::ReaderPins>) -> Self {
+        Self {
             inbox,
             writes,
             observed: None,
-        })
+            reader_pins,
+        }
+    }
+
+    fn lookup(&self, intent: &ProtectedConsumptionIntent) -> Option<ConsumptionConfirmation> {
+        match &self.reader_pins {
+            Some(pins) => self.inbox.lookup_orders(intent, pins),
+            None => self.inbox.lookup(intent),
+        }
+        .ok()
+        .flatten()
     }
 
     fn verify(
@@ -39,8 +65,8 @@ impl InboxRecovery {
         intent: &ProtectedConsumptionIntent,
         expected: &ConsumptionConfirmation,
     ) -> Result<(), Error> {
-        match self.inbox.lookup(intent) {
-            Ok(Some(actual)) if &actual == expected => Ok(()),
+        match self.lookup(intent) {
+            Some(actual) if &actual == expected => Ok(()),
             _ => Err(UNCONFIRMED),
         }
     }
@@ -69,7 +95,7 @@ impl DestinationLookup for InboxRecovery {
         if &self.writes != writes {
             return None;
         }
-        let confirmation = self.inbox.lookup(intent).ok().flatten()?;
+        let confirmation = self.lookup(intent)?;
         self.observed = Some(intent.clone());
         Some(confirmation)
     }
@@ -94,11 +120,44 @@ pub struct InboxWriter(InboxRecovery);
 impl InboxWriter {
     pub fn open(path: &Path, scope_digest: &str, writes: WriteSet) -> Result<Self, Error> {
         let inbox = Inbox::open_writer(path, scope_digest, &writes).map_err(|_| UNAVAILABLE)?;
-        Ok(Self(InboxRecovery {
-            inbox,
-            writes,
-            observed: None,
-        }))
+        Ok(Self(InboxRecovery::new(inbox, writes, None)))
+    }
+
+    pub(crate) fn open_orders(
+        path: &Path,
+        scope_digest: &str,
+        writes: WriteSet,
+        pins: &orders::ReaderPins,
+    ) -> Result<Self, Error> {
+        let inbox =
+            Inbox::open_orders(path, scope_digest, &writes, true).map_err(|_| UNAVAILABLE)?;
+        Ok(Self(InboxRecovery::new(inbox, writes, Some(pins.clone()))))
+    }
+
+    pub(crate) fn apply_bound(
+        &mut self,
+        intent: &ProtectedConsumptionIntent,
+        selection: &CaptureSelection,
+        writes: &WriteSet,
+        orders: Option<&orders::Batch>,
+    ) -> Option<ConsumptionConfirmation> {
+        self.0.observed = None;
+        if &self.0.writes != writes
+            || self.0.reader_pins.as_ref() != orders.map(|batch| &batch.pins)
+            || ProtectedConsumptionIntent::for_selection(selection, intent.operation())
+                .ok()
+                .as_ref()
+                != Some(intent)
+        {
+            return None;
+        }
+        let confirmation = match orders {
+            Some(batch) => self.0.inbox.apply_orders(intent, writes, batch),
+            None => self.0.inbox.apply(intent, writes),
+        }
+        .ok()?;
+        self.0.observed = Some(intent.clone());
+        Some(confirmation)
     }
 }
 
@@ -123,17 +182,6 @@ impl ProtectedDestination for InboxWriter {
         selection: &CaptureSelection,
         writes: &WriteSet,
     ) -> Option<ConsumptionConfirmation> {
-        self.0.observed = None;
-        if &self.0.writes != writes
-            || ProtectedConsumptionIntent::for_selection(selection, intent.operation())
-                .ok()
-                .as_ref()
-                != Some(intent)
-        {
-            return None;
-        }
-        let confirmation = self.0.inbox.apply(intent, writes).ok()?;
-        self.0.observed = Some(intent.clone());
-        Some(confirmation)
+        self.apply_bound(intent, selection, writes, None)
     }
 }

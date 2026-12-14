@@ -2,6 +2,10 @@
 //! No scheduling, eligibility discovery, or automatic replacement.
 
 pub mod ordered_s3;
+#[cfg(target_os = "linux")]
+mod orders_landing;
+#[cfg(target_os = "linux")]
+pub use orders_landing::orders_inbox_reader;
 
 use crate::{
     destination_inbox::{InboxRecovery, InboxWriter},
@@ -24,6 +28,7 @@ use flow_model::{
     protected_admission::{ProtectedAdmission, WriteSet},
 };
 use flow_store::{
+    destination_inbox::orders,
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, OrderedCaptureBoundary, SqliteTaskStore},
 };
@@ -58,6 +63,7 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
     dispatch: Dispatch<'_, '_>,
     artifacts: &LocalArtifacts,
     deadline: Instant,
+    reader_pins: Option<&orders::ReaderPins>,
     reserve: impl FnOnce(
         &mut S,
         &Dispatch<'_, '_>,
@@ -71,33 +77,55 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
         )));
     }
     let scope = binding.scope.digest();
+    let (writer, recovery) = if let Some(pins) = reader_pins {
+        (
+            InboxWriter::open_orders(binding.path, &scope, binding.writes.clone(), pins),
+            InboxRecovery::open_orders(binding.path, &scope, binding.writes.clone(), pins),
+        )
+    } else {
+        (
+            InboxWriter::open(binding.path, &scope, binding.writes.clone()),
+            binding.reader(),
+        )
+    };
     let mut destination = VerifiedInbox {
-        writer: InboxWriter::open(binding.path, &scope, binding.writes.clone())
-            .map_err(DispatchError::InvalidIntent)?,
-        recovery: binding.reader().map_err(DispatchError::InvalidIntent)?,
+        writer: writer.map_err(DispatchError::InvalidIntent)?,
+        recovery: recovery.map_err(DispatchError::InvalidIntent)?,
         observed: None,
+        orders: None,
     };
     protected_consumption::dispatch_with_reservation(
         store,
         &mut destination,
         dispatch,
-        |_, selection| {
+        |destination, selection| {
             let [batch] = selection.batches() else {
                 return false;
             };
             let [input] = batch.batch.materializations.as_slice() else {
                 return false;
             };
-            selection.scope() == binding.scope
-                && input.artifact.s3_object().is_none()
-                && artifacts
-                    .copy_verified(
-                        &input.artifact,
-                        io::sink(),
-                        flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT,
-                        deadline,
-                    )
-                    .is_ok()
+            if selection.scope() != binding.scope || input.artifact.s3_object().is_some() {
+                return false;
+            }
+            let limit = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
+            let Some(pins) = reader_pins else {
+                return artifacts
+                    .copy_verified(&input.artifact, io::sink(), limit, deadline)
+                    .is_ok();
+            };
+            if batch.batch.capture.schema != pins.source_schema || batch.reader != pins.reader {
+                return false;
+            }
+            let mut bytes = Vec::new();
+            if artifacts
+                .copy_verified(&input.artifact, &mut bytes, limit, deadline)
+                .is_err()
+            {
+                return false;
+            }
+            destination.orders = orders_landing::normalize(&bytes, pins);
+            destination.orders.is_some()
         },
         reserve,
     )
@@ -260,6 +288,7 @@ impl<'a> InboxDelivery<'a> {
             writer,
             recovery,
             observed: None,
+            orders: None,
         };
         let request = self.exact.as_request();
         let dispatch = Dispatch {
@@ -364,6 +393,7 @@ struct VerifiedInbox {
     writer: InboxWriter,
     recovery: InboxRecovery,
     observed: Option<(ProtectedConsumptionIntent, WriteSet)>,
+    orders: Option<orders::Batch>,
 }
 
 impl DestinationLookup for VerifiedInbox {
@@ -394,6 +424,7 @@ impl ProtectedDestination for VerifiedInbox {
         writes: &WriteSet,
     ) -> Option<ConsumptionConfirmation> {
         self.observed = Some((intent.clone(), writes.clone()));
-        self.writer.apply_once(intent, selection, writes)
+        self.writer
+            .apply_bound(intent, selection, writes, self.orders.as_ref())
     }
 }

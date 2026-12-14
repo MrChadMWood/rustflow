@@ -460,6 +460,9 @@ JOURNEYS = (
             journey(
                 "ordinary_postgres_ordered_inbox", "--reconcile", name="postgres-ordered-inbox-reconcile",
             ),
+            journey(
+                "ordinary_postgres_ordered_inbox", "--mixed-schemas", name="postgres-ordered-inbox-mixed-schemas",
+            ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),
             journey("ordinary_postgres_named_json", "--acceptance-ack", name="postgres-named-acceptance-ack"),

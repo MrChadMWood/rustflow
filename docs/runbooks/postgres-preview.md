@@ -635,6 +635,34 @@ or inactive copy cannot reconcile. Exact replay returns the recorded receipt
 without opening the inbox. Reconciliation does not read the landing bytes,
 apply the operation again, or attest that a process physically stopped.
 
+#### Normalize two historical orders schemas
+
+Provision a fresh inbox with `ordered-init --normalize-orders`. For each
+delivery, use `--normalize-orders --reader orders-v1` or `--reader orders-v2`
+with the original plan for that batch; keep those options for exact status,
+recovery and reconciliation. The fixed policy copies the order identifier and
+quantity into `order_id` and `units`. It supplies SQL `NULL` for v1 currency
+and preserves the nullable currency supplied by v2. An explicit-empty poll
+can observe the new source schema without creating a delivery.
+
+The native ordered recipe retains the selected batch's exact historical
+schema and reader digest. The adapter decodes its verified local landing
+before reservation. At the destination, SQLite independently reports the
+actual `inbox_orders` columns, types, nullability and key positions. Only
+the provisioned target schema is allowed. The destination transaction writes
+normalized rows and their `inbox_order_effect` record together with the
+original terminal receipt. That record contains the source schema, reader,
+observed target schema and a per-operation effect version. The effect version
+identifies those exact rows in this inbox; it is separate from the target
+schema and from a version of the whole SQLite file.
+
+Unsupported or crossed readers and changed target schemas refuse. Reconciliation
+and delivery replay compare the inbox's schema and reader to the exact native
+selection. Reconciliation also verifies the original normalized rows and target
+observation against the original terminal receipt before confirming PostgreSQL
+progress, including when the source and CAS are offline. There is no
+policy-driven DDL, inferred target schema or general transform runner.
+
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox
 effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python

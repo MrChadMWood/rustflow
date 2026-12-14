@@ -16,10 +16,17 @@ pub(super) struct Selector<'a> {
     attempt: &'a str,
     generation: i64,
     uid: u32,
+    reader_pins: Option<&'a orders::ReaderPins>,
 }
 
 impl<'a> Selector<'a> {
-    pub(super) fn new(path: &'a str, attempt: &'a str, generation: &str, uid: u32) -> Result<Self> {
+    pub(super) fn new(
+        path: &'a str,
+        attempt: &'a str,
+        generation: &str,
+        uid: u32,
+        reader_pins: Option<&'a orders::ReaderPins>,
+    ) -> Result<Self> {
         let generation = generation.parse().map_err(|_| Error::InboxConfig)?;
         if generation <= 0 || !flow_model::native_task::valid_key(attempt) {
             return Err(Error::InboxConfig);
@@ -29,6 +36,7 @@ impl<'a> Selector<'a> {
             attempt,
             generation,
             uid,
+            reader_pins,
         })
     }
 }
@@ -75,8 +83,14 @@ pub(super) fn original(
     let mut writer = PostgresTasks::attach(endpoint.connect(false)?, authority.clone())?;
     writer.check_reconciliation_authority()?;
     validate_file(selector.path, selector.uid)?;
-    let mut inbox = InboxRecovery::open(selector.path, &scope.digest(), hold.writes.clone())
-        .map_err(|_| Error::InboxUnconfirmed)?;
+    let scope_digest = scope.digest();
+    let mut inbox = match selector.reader_pins {
+        Some(pins) => {
+            InboxRecovery::open_orders(selector.path, &scope_digest, hold.writes.clone(), pins)
+        }
+        None => InboxRecovery::open(selector.path, &scope_digest, hold.writes.clone()),
+    }
+    .map_err(|_| Error::InboxUnconfirmed)?;
     let HeldLookup::Confirmed { held, confirmation } = lookup_held(&writer, &mut inbox, id)? else {
         return Err(Error::InboxUnconfirmed);
     };
