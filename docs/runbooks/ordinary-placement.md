@@ -70,6 +70,21 @@ root; mixed named codecs, shared workers, and versioned S3 are outside this rout
   This is a check against the proposed local cohort, not a persistent heartbeat
   or distributed liveness service.
 
+### Prefer an eligible local slot
+
+Add a task-to-slot map such as `"prefer": {"extract": "reader"}` at the top
+level of the placement file or SDK dictionary. Both names must be declared.
+The runner tries the preferred slot first when it is online, hard-eligible
+and idle. A peer can try while the preferred slot is considering or executing
+another task, or has stopped. A hard-ineligible or offline preference is
+ignored, not treated as a route or as compatible offline capacity.
+
+Preference is local to the launched cohort. It does not change compatibility
+reports, persist as native policy, grant a claim, or authorize replacing an
+active attempt. The same native eligibility, readiness and fence checks apply
+to every claim. Specify preferences again in a replacement configuration if
+wanted. Nonempty preferences cannot be combined with owned domains.
+
 ### Retain work for offline profiles
 
 For a fresh ordinary Python or YAML DAG with scalar outputs or supported

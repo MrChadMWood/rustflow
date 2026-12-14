@@ -2126,7 +2126,12 @@ where
                     eligible: placement.eligible.remove(&slot).expect("checked slot"),
                 })
                 .collect();
-            Workers::Configured(revision, cohort, placement.offline_only)
+            Workers::Configured(
+                revision,
+                cohort,
+                placement.offline_only,
+                placement.preference,
+            )
         }
         Launch::Unconfigured(workers, environment) => {
             let inputs: Option<OrdinaryInputBindings> = (all_done.is_empty()
@@ -2221,16 +2226,36 @@ impl<'a> Launch<'a> {
 
 enum Workers {
     Unconfigured(usize),
-    Configured(i64, Vec<CohortMember>, BTreeSet<String>),
+    Configured(
+        i64,
+        Vec<CohortMember>,
+        BTreeSet<String>,
+        Option<placement::Preference>,
+    ),
 }
 
 impl Workers {
+    fn len(&self) -> usize {
+        match self {
+            Self::Unconfigured(count) => *count,
+            Self::Configured(_, members, _, _) => members.len(),
+        }
+    }
+
     fn members(&self) -> Vec<Worker<'_>> {
         match self {
             Self::Unconfigured(count) => (1..=*count).map(Worker::Unconfigured).collect(),
-            Self::Configured(revision, members, offline_only) => members
+            Self::Configured(revision, members, offline_only, preference) => members
                 .iter()
-                .map(|member| Worker::Configured(*revision, member, offline_only))
+                .enumerate()
+                .map(|(index, member)| {
+                    Worker::Configured(
+                        *revision,
+                        member,
+                        offline_only,
+                        preference.as_ref().map(|rank| rank.worker(index)),
+                    )
+                })
                 .collect(),
         }
     }
@@ -2243,7 +2268,12 @@ struct CohortMember {
 
 enum Worker<'a> {
     Unconfigured(usize),
-    Configured(i64, &'a CohortMember, &'a BTreeSet<String>),
+    Configured(
+        i64,
+        &'a CohortMember,
+        &'a BTreeSet<String>,
+        Option<placement::RankedWorker<'a>>,
+    ),
 }
 
 struct StopOnUnwind<'a>(&'a AtomicBool);
@@ -2342,7 +2372,7 @@ fn postgres_cohort(
     workers: &Workers,
     route: scalar_postgres::Route,
 ) -> Result<scalar_postgres::Cohort> {
-    let count = workers.members().len();
+    let count = workers.len();
     let deployment = store.deployment().clone();
     drop(store);
     scalar_postgres::Cohort::attach_bound(endpoint, deployment, count, route)
@@ -3066,18 +3096,20 @@ where
     Error: From<S::Error>,
 {
     let no_exclusions = BTreeSet::new();
-    let (revision, worker, eligible, offline_only) = match worker {
+    let (revision, worker, eligible, offline_only, rank) = match worker {
         Worker::Unconfigured(index) => (
             None,
             store.register_worker(&format!("local-worker-{index}"))?,
             None,
             &no_exclusions,
+            None,
         ),
-        Worker::Configured(revision, member, offline_only) => (
+        Worker::Configured(revision, member, offline_only, rank) => (
             Some(revision),
             member.id.clone(),
             Some(&member.eligible),
             offline_only,
+            rank,
         ),
     };
     let managed = graph.objects.is_some() || graph.named.is_some();
@@ -3138,6 +3170,16 @@ where
             if eligible.is_some_and(|tasks| !tasks.contains(&id.task)) {
                 continue;
             }
+            // A cohort-local ranking guard affects only when we try. It
+            // spans the attempt without holding the availability mutex.
+            let _considering = if let Some(rank) = &rank {
+                let Some(considering) = rank.consider(&id.task, index) else {
+                    continue;
+                };
+                Some(considering)
+            } else {
+                None
+            };
             let started = Instant::now();
             let result = if let Some(named) = &graph.named {
                 let WorkerDb::Standard(store) = &mut store else {
