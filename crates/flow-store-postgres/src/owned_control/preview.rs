@@ -199,7 +199,7 @@ impl Control {
         until: Instant,
     ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
         self.snapshot(until, |tx, deployment| {
-            ordinary_object::placed_json(tx, deployment)?;
+            ordinary_object::preview_json(tx, deployment, true)?;
             let revision = placement::read_head(tx)?.ok_or(Error::Invariant)?;
             Ok((revision, local_preview::snapshot_in(tx, deployment)?))
         })
@@ -266,7 +266,7 @@ impl Control {
         };
         self.command(until, |tx, deployment| {
             let head = placement::lock_head_state(tx, false)?;
-            ordinary_object::placed_json(tx, deployment)?;
+            ordinary_object::preview_json(tx, deployment, true)?;
             // Replacement is a harmless miss, not a denied claim that would
             // retire the command session before the worker can observe the head.
             if head.preview_revision()? != Some(revision) {
@@ -277,7 +277,22 @@ impl Control {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn lookup_placed_json_predecessor(
+    pub fn lookup_preview_json_predecessor(
+        &mut self,
+        commit: &str,
+        with_bundle: bool,
+        placed: bool,
+        until: Instant,
+    ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
+        validate(valid_key(commit))?;
+        self.snapshot(until, |tx, deployment| {
+            ordinary_object::preview_json(tx, deployment, placed)?;
+            checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn lookup_preview_bytes_predecessor(
         &mut self,
         commit: &str,
         with_bundle: bool,
@@ -285,8 +300,8 @@ impl Control {
     ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
         validate(valid_key(commit))?;
         self.snapshot(until, |tx, deployment| {
-            ordinary_object::placed_json(tx, deployment)?;
-            checkpoint::lookup_placed_json_predecessor(tx, deployment, commit, with_bundle)
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
         })
     }
 }

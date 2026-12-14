@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+from time import monotonic
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
 from ordinary_named_fanout import SDK_PLACEMENT, check_placed_named_cancel, fanout_sources, repair_placed_slot
@@ -15,7 +16,7 @@ from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retai
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
-from postgres_preview import DSN, Journey
+from postgres_preview import DSN, Journey, _hold_worker_commit_ready
 
 
 SDK = """\
@@ -909,11 +910,60 @@ def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None, inspect
     check_effects(case.cwd, expected_effects)
 
 
+def check_acknowledgment(case, *, prepared_only):
+    pg = case.journey
+    offline = case.cwd / "offline"
+
+    def cut():
+        if not prepared_only:
+            case.cas.rename(offline)
+
+    with _hold_worker_commit_ready(
+        pg, "acceptance", route="named", commit_number=3 if prepared_only else 4, before_reply=cut,
+    ) as (directory, ready, retired):
+        start = monotonic()
+        raw = pg.command(
+            "withhold the named producer COMMIT acknowledgment",
+            [pg.flow, "run", *case.execution], cwd=case.cwd,
+            env=pg.flow_env(case.pg, address=f"host='{directory}'"),
+            code=2 if prepared_only else 1, timeout=10,
+        )
+        assert ready.is_set() and retired.wait(1) and monotonic() - start < 8
+    evidence = "SELECT convert_from(preview_completion,'UTF8') FROM flow_native_v1.attempt WHERE task='producer'"
+    pin = pg.sql(case.pg, evidence)
+    record = json.loads(pin)
+    assert record["format"] == "local-preview-completion-v1"
+    assert set(json.loads(record["canonical_bundle"])["returned"]["slots"]) == {"left", "right"}
+    original = case.receipts()
+    if prepared_only:
+        assert not raw and not original
+        pg.command("fence the unresolved original dispatch", [pg.flow, "cancel", "producer", "--postgres"],
+                   cwd=case.cwd, env=case.env)
+        final = case.report("resume", *case.execution, code=1)
+        assert final["tasks"]["producer"] == {"status": "held"}
+        assert final["tasks"]["consumer"] == {"status": "blocked"}
+        assert not case.receipts()
+        check_effects(case.cwd, {"producer": 1})
+    else:
+        first = json.loads(raw)
+        assert offline.is_dir() and first["tasks"]["producer"]["status"] == "succeeded"
+        assert first["tasks"]["consumer"] == {"status": "pending"}
+        assert len(original) == 1 and record["completion"]["commit"] == original[0].split("|")[1]
+        offline.rename(case.cas)
+        final = case.report("resume", *case.execution)
+        assert final["tasks"]["consumer"]["value"] == 42
+        assert original[0] in case.receipts()
+        check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    assert case.report("inspect", "--postgres") == final
+    assert pg.sql(case.pg, evidence) == pin
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, nargs="?")
     parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
     parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument("--acceptance-ack", action="store_true", help="only run prepared and final acknowledgment loss cases")
     args = parser.parse_args()
     if (args.wheel is None) == (args.source_native is None):
         parser.error("provide a wheel or a source-built executable")
@@ -927,6 +977,11 @@ def main():
         else:
             stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
+            if args.acceptance_ack:
+                check_acknowledgment(NamedCase(journey, "named_prepared_ack"), prepared_only=True)
+                check_acknowledgment(NamedCase(journey, "named_final_ack"), prepared_only=False)
+                print("PASS named PostgreSQL prepared and final acknowledgment loss")
+                return
             for yaml in (False, True):
                 check_placed_named_cancel(
                     journey.root / f"cancel-{yaml}", journey.flow, journey.flow.with_name("python"),

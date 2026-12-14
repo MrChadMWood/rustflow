@@ -221,6 +221,13 @@ CREATE TABLE flow_native_v1.attempt (
     ),
     retry_recorded_ms bigint,
     retry_eligible_ms bigint,
+    preview_completion bytea CONSTRAINT attempt_preview_completion_v1 CHECK (
+        preview_completion IS NULL OR (
+            octet_length(preview_completion) BETWEEN 1 AND 98304
+            AND run IN ('local-preview-v1', 'local-materialization-v1')
+            AND state IN ('active', 'complete', 'held')
+        )
+    ),
     CONSTRAINT attempt_ordinary_retry CHECK (
         CASE WHEN state = 'retry_scheduled' THEN
             retry_recorded_ms IS NOT NULL AND retry_eligible_ms IS NOT NULL
@@ -233,6 +240,17 @@ CREATE TABLE flow_native_v1.attempt (
     UNIQUE (run, revision, task, epoch),
     UNIQUE (run, revision, task, id)
 );
+
+CREATE FUNCTION flow_native_v1.keep_preview_completion() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'prepared ordinary completion is immutable';
+END;
+$$;
+CREATE TRIGGER keep_preview_completion AFTER UPDATE ON flow_native_v1.attempt
+FOR EACH ROW WHEN (OLD.preview_completion IS NOT NULL AND OLD.preview_completion IS DISTINCT FROM NEW.preview_completion)
+EXECUTE FUNCTION flow_native_v1.keep_preview_completion();
+ALTER TABLE flow_native_v1.attempt ENABLE ALWAYS TRIGGER keep_preview_completion;
 
 CREATE TABLE flow_native_v1.acceptance (
     commit_id text COLLATE "C" PRIMARY KEY,

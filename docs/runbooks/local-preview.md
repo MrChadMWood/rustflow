@@ -2967,8 +2967,10 @@ commit and comparing its fence, outcome, and exact result bundle. That result
 can unblock dependent tasks without any second acceptance call. An unresolved
 dispatch stays held after its last lease expires; the runner does not cancel a possibly newer
 attempt, resubmit the completion, or rerun the body based on a missing reply.
-An unconfirmed completion with no visible receipt is not proof of rollback;
-this runner does not durably spool the unconfirmed completion for replay.
+An unconfirmed completion with no visible receipt is not proof of rollback.
+The SQLite runner does not durably retain a prepared envelope for later
+resolution. The supported PostgreSQL routes below retain their original
+prepared completion before sending final acceptance.
 Explicit `RetryTask` classification remains a separate durable retry decision.
 An unconfigured scalar Python task on SQLite or dedicated PostgreSQL can explicitly opt into
 [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
@@ -2978,10 +2980,11 @@ SQLite `materialize` reuses this supervisor for its bounded one-shot graph.
 The native materialization claim and atomic required-output acceptance still
 govern publication; an accepted ordinary prerequisite is resolved from its
 exact receipt. This route does not expose materialization retry or resume.
-The [dedicated local PostgreSQL scalar DAG](postgres-preview.md#renewal-and-lost-replies)
-uses the same supervisor with separate bounded PostgreSQL command owners.
-Other PostgreSQL shapes, configured placement, linked reruns, and ordinary
-`run` with legacy artifact returns retain their lease-bound exchange.
+The [dedicated local PostgreSQL routes](postgres-preview.md#renewal-and-lost-replies)
+use the same supervisor for unconfigured scalar and byte returns, local JSON,
+linked execution, configured checkpoints, stock named returns and the
+one-shot materialization graph. Configured scalar execution without a
+checkpoint retains its older exchange.
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;

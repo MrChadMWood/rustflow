@@ -1131,7 +1131,8 @@ class LocalMaterialization(unittest.TestCase):
                  "does not support retry"),
                 (_SCALAR_PAIR.replace("@task\ndef gate", "@task(after=['other'])\ndef gate")
                  + detached, "one root prerequisite"),
-                (_SCALAR_PAIR.replace("@task\ndef gate():", "@task(inputs={'x': 'other'})\ndef gate(x):")
+                # The two-hop scalar chain is supported for one asset only.
+                (_SCALAR_MULTI_PAIR.replace("@task\ndef gate():", "@task(inputs={'x': 'other'})\ndef gate(x):")
                  + detached, "only on the producer"),
                 (_SCALAR_PAIR.replace("@task\ndef gate", "@task(assets=['other:key'])\ndef gate"),
                  "requires one producer"),

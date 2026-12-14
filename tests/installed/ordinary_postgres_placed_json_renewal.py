@@ -125,7 +125,7 @@ def check_applied_ack(case):
 
     try:
         with _hold_worker_commit_ready(
-            case.journey, "acceptance", route="json", commit_number=3, before_reply=remove_bytes,
+            case.journey, "acceptance", route="json", commit_number=4, before_reply=remove_bytes,
         ) as (address, ready, retired):
             first = json.loads(proxy_run(case, address, 1))
             require(ready.is_set() and retired.wait(1) and offline.exists(),
@@ -217,18 +217,25 @@ def check_unconfirmed(case):
             if old.poll() is None:
                 old.kill()
                 old.communicate(timeout=5)
-    require(fence(case, "producer", 1) == initial and not case.native()["accepted"],
+    retained = fence(case, "producer", 1)
+    require(retained[:-2] == initial[:-2] and retained[-2] >= initial[-2]
+            and retained[-1] == initial[-1] and not case.native()["accepted"],
             "uncertain completion changed the original attempt")
-    wait_past(initial[-2])
+    pin_sql = "SELECT preview_completion FROM flow_native_v1.attempt WHERE task = 'producer'"
+    prepared = case.journey.sql(case.name, pin_sql).strip()
+    require(prepared, "unconfirmed acceptance discarded the prepared envelope")
+    wait_past(retained[-2])
     case.place(1)
     report = case.report("resume", code=1)
     final = case.native()
     require(report["tasks"]["producer"] == {"status": "held"}
             and report["tasks"]["recover"] == {"status": "blocked"}
             and not final["accepted"] and len(final["attempts"]) == 1
-            and fence(case, "producer", 1) == [*initial[:-1], "held"],
+            and fence(case, "producer", 1) == [*retained[:-1], "held"],
             "expiration or replacement rearmed the unresolved object completion")
     check_effects(case.cwd, {"producer": 1})
+    require(case.journey.sql(case.name, pin_sql).strip() == prepared,
+            "reopening the held attempt changed its original envelope")
     print("Unconfirmed object completion with no exact receipt expired into the original hold.", flush=True)
 
 

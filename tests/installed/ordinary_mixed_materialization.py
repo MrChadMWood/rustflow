@@ -237,10 +237,10 @@ def check_native(db, pg, live, status, batch, empty, *, fault_installed=True):
     )
     [live_attempt] = live["attempt"]
     live_deadline = live_attempt[6]
-    # SQLite renews the lease during materialization. The attempt and
+    # Both stores renew the lease during materialization. The attempt and
     # reservation must stay exact even when the acknowledged deadline moves.
     require(
-        live_deadline == deadline if pg else 0 < live_deadline <= deadline,
+        0 < live_deadline <= deadline,
         "the retained attempt lost or shortened its live lease",
     )
     require(

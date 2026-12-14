@@ -1,4 +1,4 @@
-//! Bounded PostgreSQL renewal owner; no public runner selects it yet.
+//! Bounded PostgreSQL renewal owner shared by installed and provisioned workers.
 
 use super::{Error, Result, SUPERVISION_LIMIT, Watch, Window, supervise_with};
 use crate::runner::{admission::LocalAdmission, child::LEASE_MS};
@@ -21,6 +21,21 @@ pub(in crate::runner) struct ReservedControl {
 }
 
 impl ReservedControl {
+    pub(in crate::runner) fn attach_materialization(
+        pool: &LocalAdmission,
+        path: &Path,
+        config: &Config,
+        deployment: Deployment,
+    ) -> Result<Self> {
+        let control = Self::attach_with(pool, None, |until| {
+            Control::attach_materialization(path, config, deployment, until)
+        })?;
+        Ok(Self {
+            control: Some(control),
+            cutoff: None,
+        })
+    }
+
     /// A distinct owner, attached before issuing a native claim. `cutoff` is
     /// the caller's already selected local work limit, not a fresh lease.
     #[cfg(test)]
@@ -153,17 +168,7 @@ impl ReservedControl {
             initial,
             started,
             stop,
-            |window| {
-                window.renew_with(|sent| {
-                    let until = sent + EXCHANGE_BUDGET.min(window.remaining_at(sent));
-                    control
-                        .renew(&claim.fence, LEASE_MS, until)
-                        .map_err(|error| match error {
-                            PgError::Rejected(Rejection::Stale) => Error::LeaseRenewalStale,
-                            _ => Error::LeaseLost,
-                        })
-                })
-            },
+            |window| renew(&mut control, claim, window),
             prepare,
         );
         if result.is_ok() {
@@ -171,6 +176,36 @@ impl ReservedControl {
         }
         result
     }
+
+    pub(in crate::runner) fn for_completion(
+        &mut self,
+        claim: &Admission,
+        window: Window,
+        cutoff: Option<i64>,
+        artifact: bool,
+    ) -> Result<Window> {
+        window.check()?;
+        if window.needs_completion_renewal(cutoff, artifact) {
+            let mut control = self.control.take().ok_or(Error::LeaseLost)?;
+            let refreshed = renew(&mut control, claim, window)?;
+            self.control = Some(control);
+            Ok(refreshed)
+        } else {
+            Ok(window)
+        }
+    }
+}
+
+fn renew(control: &mut Control, claim: &Admission, window: Window) -> Result<Window> {
+    window.renew_with(|sent| {
+        let until = sent + EXCHANGE_BUDGET.min(window.remaining_at(sent));
+        control
+            .renew(&claim.fence, LEASE_MS, until)
+            .map_err(|error| match error {
+                PgError::Rejected(Rejection::Stale) => Error::LeaseRenewalStale,
+                _ => Error::LeaseLost,
+            })
+    })
 }
 
 #[cfg(test)]
