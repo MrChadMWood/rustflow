@@ -469,9 +469,10 @@ pub(super) fn read_for_namespace(
 }
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
-pub(super) fn placed_json(
+pub(super) fn preview_json(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
+    placed: bool,
 ) -> Result<RetainedPlan, Error> {
     local_preview::require_preview(tx, deployment)?;
     let plan = read(tx, deployment)?.ok_or(Rejection::Conflict)?;
@@ -479,7 +480,8 @@ pub(super) fn placed_json(
         plan.local_cas()
             && placement::read_head_state(tx)?
                 .preview_revision()?
-                .is_some(),
+                .is_some()
+                == placed,
     )?;
     Ok(plan)
 }

@@ -410,7 +410,7 @@ pub(super) fn lookup_preview_result(
 }
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
-pub(super) fn prepare_placed_json<'a>(
+pub(super) fn prepare_preview_json<'a>(
     completion: &'a Completion,
     bundle: Option<&'a ResultBundle>,
     local_return: bool,
@@ -445,7 +445,7 @@ pub(super) fn prepare_placed_json<'a>(
 }
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
-pub(super) fn lookup_placed_json_predecessor(
+pub(super) fn lookup_preview_json_predecessor(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     commit: &str,
@@ -460,7 +460,7 @@ pub(super) fn lookup_placed_json_predecessor(
         .transpose()?;
     let accepted = receipt(row, &deployment.namespace);
     let local = bundle.as_ref().and_then(bundle::local_return).is_some();
-    prepare_placed_json(&accepted.completion, bundle.as_ref(), local)?;
+    prepare_preview_json(&accepted.completion, bundle.as_ref(), local)?;
     // Compare the canonical bytes and original fence and validate the retained
     // codec against the exact invocation before exposing any input reference.
     lookup_preview_result(tx, deployment, &accepted.completion, bundle.as_ref())?

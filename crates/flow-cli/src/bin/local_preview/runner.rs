@@ -1210,14 +1210,14 @@ fn command() -> Result<u8> {
                 return Ok(0);
             };
             let target = endpoint.initialize_rerun(&link)?;
-            run_workers(
-                &target,
+            run_postgres_bound(
+                &endpoint,
+                target,
                 &python,
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
                 cas.as_ref(),
-                |deployment| endpoint.open_worker(deployment),
             )
         }
         Args::Rerun {
@@ -1470,14 +1470,14 @@ fn command() -> Result<u8> {
                             &graph.input_bindings(),
                         )
                         .map_err(|_| Error::PostgresFirstRun)?;
-                        return run_workers(
-                            &store,
+                        return run_postgres_bound(
+                            &endpoint,
+                            store,
                             &python,
                             Workers::Unconfigured(workers),
                             &graph,
                             None,
                             cas.as_ref(),
-                            |deployment| endpoint.open_worker(deployment),
                         );
                     }
                     if prepared.is_none()
@@ -1492,7 +1492,6 @@ fn command() -> Result<u8> {
                     }
                     let cas =
                         artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
-                    let placed_json = pg_local_json && prepared.is_some();
                     let placed_checkpoint = graph.deferral_root().is_some() && prepared.is_some();
                     run(
                         match mode {
@@ -1512,26 +1511,23 @@ fn command() -> Result<u8> {
                         &graph,
                         cas.as_ref(),
                         |store, workers| {
-                            if placed_json || placed_checkpoint {
-                                let deployment = store.deployment().clone();
-                                drop(store);
-                                run_postgres_placed(
+                            if placed_checkpoint {
+                                let cohort = postgres_cohort(
                                     &endpoint,
-                                    deployment,
-                                    &python,
-                                    workers,
-                                    &graph,
-                                    cas.as_ref(),
-                                )
+                                    store,
+                                    &workers,
+                                    scalar_postgres::Route::PlacedCheckpoint,
+                                )?;
+                                run_postgres_workers(cohort, &python, workers, &graph, None, None)
                             } else {
-                                run_workers(
-                                    &store,
+                                run_postgres_bound(
+                                    &endpoint,
+                                    store,
                                     &python,
                                     workers,
                                     &graph,
                                     None,
                                     cas.as_ref(),
-                                    |deployment| endpoint.open_worker(deployment),
                                 )
                             }
                         },
@@ -1903,24 +1899,42 @@ fn resume_linked(
         Backend::Sqlite(db) => continue_linked(
             store::open_sqlite_read_only(&db)?,
             python,
-            workers,
             &plan,
             &Graph::new(&plan)?,
             repaired.as_deref(),
             cas.as_ref(),
-            |deployment| store::open_sqlite_worker(&db, deployment),
+            |target, graph, link| {
+                run_workers(
+                    &target,
+                    python,
+                    Workers::Unconfigured(workers),
+                    graph,
+                    Some(link),
+                    cas.as_ref(),
+                    |deployment| store::open_sqlite_worker(&db, deployment),
+                )
+            },
         ),
         Backend::Postgres => {
             let endpoint = SocketEndpoint::from_env()?;
             continue_linked(
                 endpoint.open_read_only()?,
                 python,
-                workers,
                 &plan,
                 &Graph::new_postgres_local_json(&plan)?,
                 repaired.as_deref(),
                 cas.as_ref(),
-                |deployment| endpoint.open_worker(deployment),
+                |target, graph, link| {
+                    run_postgres_bound(
+                        &endpoint,
+                        target,
+                        python,
+                        Workers::Unconfigured(workers),
+                        graph,
+                        Some(link),
+                        cas.as_ref(),
+                    )
+                },
             )
         }
     }
@@ -1934,16 +1948,14 @@ fn supports_linked_objects(plan: &Plan, postgres: bool) -> bool {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn continue_linked<S: PreviewStore + Send>(
     target: S,
     python: &Path,
-    workers: usize,
     plan: &Plan,
     original: &Graph<'_>,
     edited: Option<&str>,
     cas: Option<&LocalArtifacts>,
-    open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
+    execute: impl FnOnce(S, &Graph<'_>, &PreviewRerun) -> Result<u8>,
 ) -> Result<u8>
 where
     Error: From<S::Error>,
@@ -1973,15 +1985,7 @@ where
     } else if cas.is_some() {
         preflight_artifacts(&target.snapshot()?, &graph, cas)?;
     }
-    run_workers(
-        &target,
-        python,
-        Workers::Unconfigured(workers),
-        &graph,
-        Some(&link),
-        cas,
-        open_worker,
-    )
+    execute(target, &graph, &link)
 }
 
 fn run<S: PreviewStore + Send>(
@@ -2249,23 +2253,49 @@ fn run_postgres_scalar(
     graph: &Graph<'_>,
 ) -> Result<u8> {
     let cohort = scalar_postgres::Cohort::open(endpoint, mode, graph, workers)?;
-    run_postgres_workers(cohort, python, Workers::Unconfigured(workers), graph, None)
+    run_postgres_workers(
+        cohort,
+        python,
+        Workers::Unconfigured(workers),
+        graph,
+        None,
+        None,
+    )
 }
 
-fn run_postgres_placed(
+fn postgres_cohort(
     endpoint: &SocketEndpoint,
-    deployment: Deployment,
+    store: PostgresTasks,
+    workers: &Workers,
+    route: scalar_postgres::Route,
+) -> Result<scalar_postgres::Cohort> {
+    let count = workers.members().len();
+    let deployment = store.deployment().clone();
+    drop(store);
+    scalar_postgres::Cohort::attach_bound(endpoint, deployment, count, route)
+}
+
+fn run_postgres_bound(
+    endpoint: &SocketEndpoint,
+    store: PostgresTasks,
     python: &Path,
     workers: Workers,
     graph: &Graph<'_>,
+    link: Option<&PreviewRerun>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
-    let Workers::Configured(_, members, _) = &workers else {
-        return Err(Error::Contract);
+    let placed = matches!(workers, Workers::Configured(..));
+    let route = if graph.named.is_some() || (graph.objects.is_none() && (placed || cas.is_some())) {
+        return run_workers(&store, python, workers, graph, link, cas, |deployment| {
+            endpoint.open_worker(deployment)
+        });
+    } else if graph.objects.is_some() {
+        scalar_postgres::Route::Json { placed }
+    } else {
+        scalar_postgres::Route::Scalar
     };
-    let cohort =
-        scalar_postgres::Cohort::attach_placed(endpoint, deployment, members.len(), cas.is_some())?;
-    run_postgres_workers(cohort, python, workers, graph, cas)
+    let cohort = postgres_cohort(endpoint, store, &workers, route)?;
+    run_postgres_workers(cohort, python, workers, graph, link, cas)
 }
 
 fn run_postgres_workers(
@@ -2273,6 +2303,7 @@ fn run_postgres_workers(
     python: &Path,
     workers: Workers,
     graph: &Graph<'_>,
+    link: Option<&PreviewRerun>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
     // All sessions are attached before any native claim is issued, including
@@ -2300,11 +2331,11 @@ fn run_postgres_workers(
     ) {
         if cas.is_none() && !uncertain(&error) {
             // Preserve the scalar route's bounded report on definitive refusal.
-            cohort.report()?;
+            cohort.report(link)?;
         }
         return Err(error);
     }
-    cohort.report()
+    cohort.report(link)
 }
 
 fn run_worker_cohort<W: Send>(

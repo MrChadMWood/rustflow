@@ -20,7 +20,7 @@ use flow_model::{
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
-    native_task::local_preview::{DeferralWork, TaskSnapshot},
+    native_task::local_preview::{DeferralWork, PreviewRerun, TaskSnapshot},
 };
 use flow_store_postgres::{
     Error as PgError,
@@ -45,10 +45,10 @@ pub(super) struct Cohort {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Route {
+pub(super) enum Route {
     Scalar,
     PlacedCheckpoint,
-    PlacedJson,
+    Json { placed: bool },
 }
 
 impl Cohort {
@@ -120,18 +120,18 @@ impl Cohort {
         Self::attach_workers(&pool, &socket, &config, launcher, workers, Route::Scalar)
     }
 
-    pub(super) fn attach_placed(
+    pub(super) fn attach_bound(
         endpoint: &SocketEndpoint,
         deployment: Deployment,
         workers: usize,
-        placed_json: bool,
+        route: Route,
     ) -> Result<Self> {
         let (socket, config) = endpoint.owned_unix();
         let pool = capacity(workers)?;
-        let (route, name) = if placed_json {
-            (Route::PlacedJson, "rustflow-json-report")
+        let name = if matches!(route, Route::Json { .. }) {
+            "rustflow-json-report"
         } else {
-            (Route::PlacedCheckpoint, "rustflow-scalar-report")
+            "rustflow-scalar-report"
         };
         let launcher = ReservedControl::attach_with(&pool, None, |until| {
             Control::attach(
@@ -163,21 +163,22 @@ impl Cohort {
         })
     }
 
-    pub(super) fn report(&mut self) -> Result<u8> {
+    pub(super) fn report(&mut self, link: Option<&PreviewRerun>) -> Result<u8> {
         if let Some(snapshot) = self.completed.take() {
-            return Ok(u8::from(!report(snapshot, None, None)?));
+            return Ok(u8::from(!report(snapshot, link, None)?));
         }
-        let (revision, tasks) = if self.route == Route::Scalar {
-            (None, self.launcher.preview_snapshot(deadline())?)
-        } else {
-            let (revision, tasks) = if self.route == Route::PlacedJson {
-                self.launcher.placed_json_snapshot(deadline())?
+        let (revision, tasks) =
+            if matches!(self.route, Route::Scalar | Route::Json { placed: false }) {
+                (None, self.launcher.preview_snapshot(deadline())?)
             } else {
-                self.launcher.placed_checkpoint_snapshot(deadline())?
+                let (revision, tasks) = if matches!(self.route, Route::Json { placed: true }) {
+                    self.launcher.placed_json_snapshot(deadline())?
+                } else {
+                    self.launcher.placed_checkpoint_snapshot(deadline())?
+                };
+                (Some(revision), tasks)
             };
-            (Some(revision), tasks)
-        };
-        Ok(u8::from(!report(tasks, None, revision)?))
+        Ok(u8::from(!report(tasks, link, revision)?))
     }
 }
 
@@ -214,7 +215,7 @@ impl Worker {
         route: Route,
     ) -> Result<Self> {
         let config_for = |name| {
-            let route = if route == Route::PlacedJson {
+            let route = if matches!(route, Route::Json { .. }) {
                 "json"
             } else {
                 "scalar"
@@ -262,7 +263,7 @@ impl Worker {
     }
 
     pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {
-        if self.route == Route::PlacedJson {
+        if matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         Ok(self
@@ -278,7 +279,7 @@ impl Worker {
         started: Instant,
         revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
-        if self.route == Route::PlacedJson {
+        if matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         self.commands
@@ -315,20 +316,22 @@ impl Worker {
         let until = started + EXCHANGE_BUDGET;
         let control = self.commands.get_mut();
         match (self.route, revision) {
-            (Route::PlacedJson, Some(revision)) => {
+            (Route::Json { placed: true }, Some(revision)) => {
                 control.claim_placed_json(id, worker, LEASE_MS, revision, until)
             }
             (Route::PlacedCheckpoint, Some(revision)) => {
                 control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
             }
-            (Route::Scalar, None) => control.claim_ordinary(id, worker, LEASE_MS, until),
+            (Route::Scalar | Route::Json { placed: false }, None) => {
+                control.claim_ordinary(id, worker, LEASE_MS, until)
+            }
             _ => return Err(Error::Contract),
         }
         .map_err(|_| Error::LeaseLost)
     }
 
     pub(super) fn placement_revision(&mut self) -> Result<i64> {
-        if self.route == Route::Scalar {
+        if matches!(self.route, Route::Scalar | Route::Json { placed: false }) {
             return Err(Error::Contract);
         }
         Ok(self
@@ -355,7 +358,7 @@ impl Worker {
             Some(stop),
             |watch| prepare(Preparation::Renewing(watch)),
         )?;
-        if artifact && self.route != Route::PlacedJson {
+        if artifact && !matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         Ok((value, Publication::Fenced(window)))
@@ -372,8 +375,8 @@ impl Worker {
         };
         let cutoff = exchange_deadline(watch.window()?)?;
         let mut commands = self.commands.borrow_mut();
-        if self.route == Route::PlacedJson {
-            commands.lookup_placed_json_predecessor(commit, with_bundle, cutoff)?
+        if let Route::Json { placed } = self.route {
+            commands.lookup_preview_json_predecessor(commit, with_bundle, placed, cutoff)?
         } else {
             commands.lookup_preview_predecessor(commit, with_bundle, cutoff)?
         }
@@ -393,7 +396,7 @@ impl Worker {
         bytes: &[u8],
         timing: Publication,
     ) -> Result<()> {
-        if self.route == Route::PlacedJson {
+        if matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         let until = publication_deadline(timing)?;
@@ -423,24 +426,24 @@ impl Worker {
         timing: Publication,
     ) -> Result<Receipt> {
         let until = publication_deadline(timing)?;
-        let result = match (self.route == Route::PlacedJson, artifact) {
-            (true, Some((cas, Some(limit)))) => {
+        let result = match (self.route, artifact) {
+            (Route::Json { placed }, Some((cas, Some(limit)))) => {
                 let Publication::Fenced(window) = timing else {
                     return Err(Error::Contract);
                 };
-                self.acceptance.complete_placed_json_object(
+                self.acceptance.complete_preview_json_object(
                     completion,
                     bundle.ok_or(Error::Contract)?,
-                    cas,
-                    limit,
+                    (cas, limit),
+                    placed,
                     window.verification_deadline(),
                     || window.io_deadline().min(deadline()),
                 )
             }
-            (true, None) => self
+            (Route::Json { placed }, None) => self
                 .acceptance
-                .complete_placed_json_inline(completion, bundle, until),
-            (false, None) => self
+                .complete_preview_json_inline(completion, bundle, placed, until),
+            (_, None) => self
                 .acceptance
                 .complete_preview_inline(completion, bundle, until),
             _ => return Err(Error::Contract),
@@ -471,8 +474,8 @@ impl Worker {
         bundle: Option<&ResultBundle>,
     ) -> bool {
         let mut readback = self.readback.borrow_mut();
-        let receipt = if self.route == Route::PlacedJson {
-            readback.lookup_placed_json(completion, bundle, deadline())
+        let receipt = if let Route::Json { placed } = self.route {
+            readback.lookup_preview_json(completion, bundle, placed, deadline())
         } else {
             readback.lookup_preview_inline(completion, bundle, deadline())
         };
