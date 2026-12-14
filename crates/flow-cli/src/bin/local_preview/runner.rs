@@ -3032,7 +3032,11 @@ where
         .named
         .as_ref()
         .map(|_| graph.entries[0].invocation.id.revision.as_str());
-    let stop_on_error = revision.is_some() || managed || renewable || deferral.is_some();
+    let stop_on_error = revision.is_some()
+        || managed
+        || renewable
+        || named_acceptance.is_some()
+        || deferral.is_some();
     let mut exchange_error = None;
     loop {
         if store.retired()
@@ -3202,7 +3206,7 @@ where
                 }
             };
             if let Err(error) = result {
-                if postgres {
+                if postgres || named_acceptance.is_some() {
                     // The bounded owner retires. The cohort only stops other
                     // workers when this was not a definitive stale refusal.
                     return Ok(Some(error));
