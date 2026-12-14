@@ -881,6 +881,22 @@ cargo test --offline --locked -p flow-store-postgres --lib \
   -- --ignored --exact
 ```
 
+### Export exact SQLite capture-linked ancestry (Linux)
+
+Follow the [capture-linked runbook](../../docs/runbooks/local-preview.md#publish-exact-ancestry-from-an-ordinary-sqlite-capture-linked-dag)
+to select one accepted downstream attempt using `--ordinary-ancestry`.
+The sealed `ordinary_ancestry` detail uses `target` edges for accepted task
+results in the selected graph and `retained-parent` edges for its capture
+alias. `parent.capture` identifies the original source cut and exact landing
+version; the original receipt appears in `parent.nodes`. Only accepted target
+attempts reached by the DATA traversal are listed. The browser validates the
+typed ancestry and recomputes the SQLite native selection cut before rendering.
+No source workspace, payload, or live service is needed.
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_capture_ancestry_browser_test.py "$PREVIEW_WHEEL"
+```
+
 ### Export exact SQLite named-output ancestry (Linux)
 
 Use the stock Linux wheel with the original SQLite named pair or fanout, or

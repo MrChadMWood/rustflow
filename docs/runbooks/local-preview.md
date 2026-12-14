@@ -2555,6 +2555,39 @@ execution, without returning a partial graph. The limits are 64 tasks and 512
 DATA edges. The graph records supplied inputs; it does not
 prove a task read the value or establish asset or OpenLineage relationships.
 
+#### Publish exact ancestry from an ordinary SQLite capture-linked DAG
+
+After [`flow capture run-linked`](#supply-an-accepted-landing-to-an-ordinary-dag)
+and any `flow resume-linked` have accepted the downstream result you want to
+inspect, obtain the exact target revision, task and accepted attempt:
+
+```sh
+flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
+  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+```
+
+Use the original active SQLite target database and an existing dedicated
+static directory. The root must reach the retained capture through supplied
+DATA inputs. Each traversed target result is matched to its immutable accepted
+attempt in the same read-only cut. Control-only predecessors are labeled
+separately, and unrelated accepted tasks are outside this selection. Crossed,
+unknown, or inconsistent evidence refuses before switching the serving head.
+
+The capture alias in the target DAG points to the original, namespaced capture
+receipt and accepted landing, including the source cursor revision, window and
+schema digests, binding, coordinate, and exact materialization and artifact
+identifiers. The original graph revision is separate from the capture's native
+invocation revision. Ordinary downstream results are identified by their own
+accepted commits and outcome digests.
+
+The original source workspace, authoring files and CAS are unnecessary for
+export. After export, take the target database offline and serve only the
+static tree. Open the run's **Supplied DATA ancestry** to trace each selected
+input back to its supplying receipt. This view describes supplied values,
+without proving actual reads, declared asset relationships, confirmed
+consumption or scheduling authority.
+
 #### Publish one exact SQLite named-output consumer's ancestry
 
 From the original stock SQLite named pair or fanout, use

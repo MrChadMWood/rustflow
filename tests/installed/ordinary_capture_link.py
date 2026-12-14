@@ -33,6 +33,10 @@ def consume(rows, total):
     with Path("consume.effect").open("a") as file:
         file.write("ran\\n")
     return total + len(rows)
+
+@task
+def unrelated():
+    return False
 """
 
 
@@ -116,6 +120,9 @@ def journey(root, wheel, env):
     require(finished["rerun"] == lineage, "resume altered the retained capture link")
     for name in ("transform", "consume"):
         require((root / f"{name}.effect").read_text() == "ran\n", f"{name} repeated")
+    graph.unlink()
+    artifacts.rename(root / "offline-cas")
+    return flow, target, landed
 
 
 def main():
