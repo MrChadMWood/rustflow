@@ -1572,9 +1572,9 @@ to daily or weekly, requires a separate registration.
 
 The same owner commands apply: `wake-once --evaluate-only`, `resolve`,
 `pending`, `inspect-day`, and `backfill-select`, `backfill-inspect`,
-`backfill-launch` and `backfill-skip`. The inclusive registration range
-still covers at most 16 **civil days**, so it can contain at most one monthly
-occurrence. It does not automatically extend to future months. Evaluations
+`backfill-launch` and `backfill-skip`. A monthly registration covers up to
+64 inclusive **civil days**, so one registration can have multiple
+occurrences. It does not automatically extend to future months. Evaluations
 retain other dates as `not_scheduled` without a request; they count toward
 `page_days`. On the selected date, the pinned TZif gap, earlier-fold and
 inclusive cutoff rules apply. Only a retained request can be selected. Keep

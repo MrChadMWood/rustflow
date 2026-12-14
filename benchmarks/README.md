@@ -15,3 +15,54 @@ scaling or single-node equivalence. Preserve independent oracles and known limit
 The [installed scalar baseline](ordinary-scalar-durability.md) compares one
 identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
 with synchronous local commit on both.
+
+## Daily backfill: 1,000 historical partitions
+
+This is a proposed installed workload for the adopted
+[automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
+The current [SQLite daily backfill](../docs/runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
+selects up to four retained occurrences per selection, admits one day per
+launch, and has a 16-day ordinary daily registration limit. Its installed
+fixtures verify ordered admission, original receipt reopen and
+cancellation/launch arbitration. The stock capture backfill supports one
+exact day at a time. Neither route demonstrates one 1,000-day campaign.
+Looping over unrelated preview registrations would measure client scripting,
+not durable campaign planning and continuation.
+
+### Workload and controls
+
+- Pin 1,000 daily partitions in UTC. Use a deterministic source with roughly
+  10,000 records per nonempty day, a fixed set of empty days, and a few heavier
+  days. Include keys updated on later days so applying data out of order changes
+  the final state. Record actual row and byte counts and the fixture seed.
+- Serve the same inputs from a controlled local source. Run one low-latency
+  case to expose orchestration cost and one fixed-latency/skew case to exercise
+  bounded prefetch. Use the same delays, data and durable commit settings for all
+  comparisons; keep public API availability and rate limits outside this test.
+- Compare serial fetch and application with bounded parallel fetch and the same
+  ordered application. Sweep fetch concurrency and the maximum number of
+  prefetched days or bytes. Independently measure fetch/stage-only and
+  merge-only on pre-staged immutable inputs to locate the bottleneck.
+- Keep queue page size separate from merge transaction size. Under a strict
+  predecessor policy, a page is a scheduling window: later ready inputs can
+  wait, but an unconfirmed day can't satisfy its successor. Measure any
+  grouped atomic merge as a separately declared policy with stable operation
+  identity and explicit order inside the group.
+
+### Correctness and measurements
+
+The oracle checks the exact day set, ordered application and final destination
+rows, including distinct completed-empty and destination-confirmed no-change
+outcomes. Interrupt an ordered run and resume the original campaign without
+rebuilding its membership or refetching accepted inputs. Discard an
+acknowledgement after destination commit and verify original-operation
+reconciliation or a retained hold, without repeated effects. Verify that
+another scope can still make progress.
+
+Record elapsed time to settle the campaign, useful days and rows per second,
+per-stage time, ordered wait time, peak queued artifact bytes and memory,
+database round trips, resume time, and delays to a small independent workload.
+Report backend, durability settings, page and concurrency settings, sample
+counts and spread. The merge-only control bounds what parallel fetching can
+improve under the same ordering policy. Report the fastest measured setting
+for that workload rather than a general claim of optimality.
