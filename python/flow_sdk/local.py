@@ -2798,10 +2798,12 @@ def _placement_domain(operation, domain, token=None, worker_incarnation=None, *,
         incarnation = report["deployment"]["incarnation"]
         revision = report["placement_revision"]
         generation = report["generation"]
+        active = report["active"]
         if (
             not _native_key(incarnation) or not _positive_i64(revision)
             or not _positive_i64(generation)
-            or report["token"] != f"{incarnation}/{revision}/{domain}/{generation}"
+            or type(active) is not bool or (not active and operation != "inspect")
+            or report["token"] != (f"{incarnation}/{revision}/{domain}/{generation}" if active else None)
             or type(report["draining"]) is not bool
         ):
             raise ValueError
@@ -2824,7 +2826,7 @@ def _placement_domain(operation, domain, token=None, worker_incarnation=None, *,
 
 
 def inspect_placement_domain(domain):
-    """Inspect an applied domain on the dedicated PostgreSQL database, without source."""
+    """Inspect applied or inactive historical domain ownership without source."""
     return _placement_domain("inspect", domain)
 
 

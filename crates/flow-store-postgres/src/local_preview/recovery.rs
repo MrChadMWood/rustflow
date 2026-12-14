@@ -1,6 +1,6 @@
 //! Installed recovery for dedicated preview databases, with passive validation
 //! of settled configured or linked JSON and scalar cutoff graphs, and passive
-//! rekey of settled checkpoint and stock named JSON graphs.
+//! rekey of settled checkpoint, owned scalar and stock named JSON graphs.
 //!
 //! Load a complete offline dump, including the preview's mode marker, linked
 //! manifest (if any), indexes and outbox trigger. Restore refuses missing
@@ -20,6 +20,7 @@ use std::{
 mod checkpoint_history;
 mod linked_json;
 mod named_json;
+mod owned_scalar;
 mod placed_json;
 mod scalar_cutoff;
 
@@ -28,6 +29,7 @@ struct Preview {
     deployment: Deployment,
     active: bool,
     placed: Option<i64>,
+    owned: bool,
     cutoff: bool,
     linked_json: bool,
     checkpoint: bool,
@@ -47,7 +49,10 @@ impl Preview {
         &self,
         tx: &mut Transaction<'_>,
     ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
-        if self.named_json {
+        if self.owned {
+            owned_scalar::read(tx, &self.deployment, self.active)?;
+            Ok(BTreeMap::new())
+        } else if self.named_json {
             let cut = if let Some(head) = self.placed {
                 named_json::read_placed(tx, &self.deployment, head)?
             } else {
@@ -85,12 +90,16 @@ impl PostgresTasks {
         let mut tx = transaction(client)?;
         let preview = lock_preview(&mut tx, expected)?;
         require_inactive(&preview.deployment, expected, preview.active)?;
-        if !preview.checkpoint {
+        if !preview.checkpoint && !preview.owned {
             return Err(Error::UnsupportedFormat);
         }
         preview.validate_history(&mut tx)?;
         let fresh = rekey_preview(&mut tx, preview.deployment, false)?;
-        checkpoint_history::read(&mut tx, &fresh, false)?;
+        if preview.owned {
+            owned_scalar::read(&mut tx, &fresh, false)?;
+        } else {
+            checkpoint_history::read(&mut tx, &fresh, false)?;
+        }
         tx.commit()?;
         Ok(fresh)
     }
@@ -286,14 +295,14 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     let cutoff = has_cutoff_evidence(tx)?;
     let checkpoint = ordinary_deferral::has_evidence(tx)?;
     let named_json = stock_named::present(tx)?;
-    if head.owned_domains
-        || outbox::local_history_bound(tx)?
+    if outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
         || predecessors::has_controls(tx)?
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
         || (named_json && (cutoff || checkpoint))
+        || (head.owned_domains && (cutoff || checkpoint || named_json))
     {
         return Err(Error::UnsupportedFormat);
     }
@@ -306,6 +315,7 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
         deployment,
         active,
         placed,
+        owned: head.owned_domains,
         cutoff,
         linked_json,
         checkpoint,
@@ -381,6 +391,7 @@ fn recovery_history(
 
 pub(super) use checkpoint_history::read as read_checkpoint_history;
 pub(super) use named_json::read_tasks as read_named_history;
+pub(super) use owned_scalar::read as read_owned_history;
 
 pub(crate) fn validate_inactive_named_link_metadata(
     tx: &mut Transaction<'_>,

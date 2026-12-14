@@ -10,6 +10,8 @@ import tempfile
 from time import monotonic, sleep
 
 from ordinary_placement import Case
+from ordinary_postgres_placed_json_recovery import retained_rows
+from ordinary_recovery import copy_postgres
 from ordinary_resume import wait_for
 from postgres_preview import Journey, require
 
@@ -179,6 +181,10 @@ def journey(pg):
                  operator("handoff", "pipeline", drained["token"], replacement), codes=(2,))
         case.run("replace incumbent with a live attempt",
                  operator("handoff", "pipeline", drained["token"], slot="original"), codes=(2,))
+        case.run("refuse snapshot with a live owned attempt", [
+            flow, "recovery-deactivate", "--postgres", "--expect-incarnation",
+            drained["deployment"]["incarnation"],
+        ], codes=(2,))
         until = monotonic() + 16
         while lease() <= initial_deadline:
             require(monotonic() < until and original.poll() is None,
@@ -267,6 +273,109 @@ def journey(pg):
     case.config.unlink()
     require(json.loads(case.inspect()) == final and inspect("archive") == awakened,
             "source-free inspection lost the final state")
+    case.set_policy(newest)
+    case.source.write_bytes(exact)
+    check_passive_restore(case, final, awakened, operator)
+
+
+def check_passive_restore(case, final, owned, operator):
+    pg = case.journey
+    source = case.pg
+    target = "owned_inactive_copy"
+    flow = pg.flow
+    old = owned["deployment"]["incarnation"]
+
+    def invoke(db, args, code=0):
+        output = pg.command("owned passive restore", args, cwd=case.cwd, env=pg.flow_env(db), code=code)
+        if code:
+            require(not output, "refusal emitted a successful report")
+            return None
+        return json.loads(output)
+
+    def recover(db, operation, expected=None, code=0):
+        args = [flow, f"recovery-{operation}", "--postgres"]
+        if expected is not None:
+            args.extend(("--expect-incarnation", expected))
+        return invoke(db, args, code)
+
+    def history(db):
+        rows = retained_rows(pg, db)
+        for table in ("scheduling_domain", "scheduling_domain_member",
+                      "scheduling_domain_generation", "scheduling_domain_admission"):
+            rows[table] = pg.sql(db, f"""
+                SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))
+                FROM flow_native_v1.{table} t
+            """)
+        return rows
+
+    inactive = recover(source, "deactivate", old)
+    require(not inactive["active"] and inactive["incarnation"] == old,
+            "source did not become inactive under its original identity")
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+    copy_postgres(pg, source, target)
+    original = history(source)
+    require(history(target) == original, "dump/load changed owned history")
+    require(recover(target, "validate", old) == inactive, "original inactive copy was not validated")
+    recover(target, "copy", "crossed", code=2)
+    original_outcome = pg.sql(target, """
+        SELECT outcome FROM flow_native_v1.acceptance WHERE task = 'b_producer'
+    """).strip()
+    original_policy = pg.sql(target, """
+        SELECT encode(snapshot, 'hex') FROM flow_native_v1.placement_policy WHERE revision = 3
+    """).strip()
+    for corrupt, repair in (
+        ("UPDATE flow_native_v1.scheduling_domain_member SET domain = 'archive' WHERE task = 'c_consumer'",
+         "UPDATE flow_native_v1.scheduling_domain_member SET domain = 'pipeline' WHERE task = 'c_consumer'"),
+        ("UPDATE flow_native_v1.scheduling_domain_admission SET generation = 1 "
+         "WHERE attempt = (SELECT id FROM flow_native_v1.attempt WHERE task = 'archive')",
+         "UPDATE flow_native_v1.scheduling_domain_admission SET generation = 2 "
+         "WHERE attempt = (SELECT id FROM flow_native_v1.attempt WHERE task = 'archive')"),
+        ("UPDATE flow_native_v1.acceptance SET outcome = 'sha256:' || repeat('0', 64) "
+         "WHERE task = 'b_producer'",
+         f"UPDATE flow_native_v1.acceptance SET outcome = '{original_outcome}' WHERE task = 'b_producer'"),
+        ("UPDATE flow_native_v1.placement_policy SET snapshot = "
+         "(SELECT snapshot FROM flow_native_v1.placement_policy WHERE revision = 2) WHERE revision = 3",
+         f"UPDATE flow_native_v1.placement_policy SET snapshot = decode('{original_policy}', 'hex') "
+         "WHERE revision = 3"),
+    ):
+        pg.sql(target, corrupt)
+        recover(target, "copy", old, code=2)
+        recover(target, "validate", old, code=2)
+        invoke(target, operator("inspect", "archive"), code=2)
+        pg.sql(target, repair)
+    require(history(target) == original, "refused copy changed retained rows")
+    staged = recover(target, "copy", old)
+    fresh = staged["incarnation"]
+    require(fresh != old and staged == {**inactive, "incarnation": fresh, "source_incarnation": old},
+            "copy did not get a fresh inactive identity")
+    after = history(target)
+    for table in ("deployment", "local_preview_v1"):
+        require(after[table] == [{**original[table][0], "incarnation": fresh}],
+                f"unexpected rekey in {table}")
+    require({row["id"] for row in after["deployment_incarnation"]} == {old, fresh},
+            "copy did not retain both incarnation identities")
+    identity_tables = {"deployment", "local_preview_v1", "deployment_incarnation"}
+    require(all(after[key] == original[key] for key in original.keys() - identity_tables),
+            "staging changed graph, roster, domain, attempt or receipt history")
+
+    recover(target, "activate", fresh, code=2)
+    recover(target, "copy", fresh, code=2)
+    recover(target, "validate", old, code=2)
+    invoke(target, case.cli("resume"), code=2)
+    invoke(target, operator("drain", "archive", owned["token"]), code=2)
+    crossed = f"{fresh}/{owned['placement_revision']}/archive/{owned['generation']}"
+    invoke(target, operator("handoff", "archive", crossed, slot="offline"), code=2)
+    case.source.unlink()
+    case.config.unlink()
+    require(recover(target, "validate", fresh) == {**inactive, "incarnation": fresh}
+            and invoke(target, [flow, "inspect", "--postgres"]) == final,
+            "source-free task report lost the original completed and held work")
+    stopped = invoke(target, operator("inspect", "archive"))
+    require(stopped == {**owned, "deployment": {**owned["deployment"], "incarnation": fresh},
+                        "active": False, "token": None},
+            "source-free domain inspection changed the historical grant or exposed an operator token")
+    require(history(target) == after and history(source) == original,
+            "passive reads or refused commands changed original or copied history")
 
 
 def main():
@@ -279,7 +388,7 @@ def main():
         pg.install(args.wheel.resolve(strict=True))
         with pg.server(args.image, expected_major=16):
             journey(pg)
-    print("PASS installed PostgreSQL owned domains: drain, fresh incumbent and offline slot, exact resume and held work")
+    print("PASS installed PostgreSQL owned domains: fresh handoff, held work, and validated inactive copy")
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 //! Source-free operator commands for the fixed owned placement route.
 
 use super::super::{Error, Result, SocketEndpoint, write_response};
-use flow_model::native_task::{TaskCommands, valid_key};
-use flow_store_postgres::DomainGrant;
+use flow_model::native_task::valid_key;
+use flow_store_postgres::{DomainGrant, PostgresTasks};
 use std::{collections::BTreeMap, ffi::OsString};
 
 pub(in crate::runner) struct Command {
@@ -69,17 +69,16 @@ impl Command {
 
     pub(in crate::runner) fn execute(self) -> Result<u8> {
         let endpoint = SocketEndpoint::from_env()?;
-        let reader = endpoint.open_read_only()?;
-        let mut placement = reader
-            .owned_placement()
-            .map_err(|_| Error::DomainConflict)?;
-        let deployment = reader.deployment();
+        let (deployment, active, mut placement) =
+            PostgresTasks::inspect_local_preview_owned(&mut endpoint.connect(true)?)
+                .map_err(|_| Error::DomainConflict)?;
         let mut domain = placement
             .domains
             .remove(&self.domain)
             .ok_or(Error::DomainConflict)?;
         if let Some(mutation) = self.mutation {
-            if mutation.incarnation != deployment.incarnation
+            if !active
+                || mutation.incarnation != deployment.incarnation
                 || mutation.revision != placement.revision
             {
                 return Err(Error::DomainConflict);
@@ -89,7 +88,7 @@ impl Command {
                 placement_revision: mutation.revision,
                 generation: mutation.generation,
             };
-            let mut writer = endpoint.open_worker(deployment)?;
+            let mut writer = endpoint.open_worker(&deployment)?;
             let conflict = |_| Error::DomainConflict;
             domain.state = match mutation.replacement {
                 Some(Replacement::Registered(replacement)) => writer
@@ -114,14 +113,17 @@ impl Command {
             .iter()
             .filter_map(|slot| placement.workers.get(slot).map(|worker| (slot, worker)))
             .collect();
-        let token = format!(
-            "{}/{}/{}/{}",
-            deployment.incarnation, placement.revision, self.domain, domain.state.generation,
-        );
+        let token = active.then(|| {
+            format!(
+                "{}/{}/{}/{}",
+                deployment.incarnation, placement.revision, self.domain, domain.state.generation,
+            )
+        });
         write_response(&serde_json::json!({
             "version": 1,
             "domain": self.domain,
             "deployment": deployment,
+            "active": active,
             "placement_revision": placement.revision,
             "members": domain.members,
             "initial_slot": domain.initial_slot,

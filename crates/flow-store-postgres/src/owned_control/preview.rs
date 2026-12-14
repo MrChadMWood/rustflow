@@ -74,7 +74,9 @@ impl Control {
         until: Instant,
     ) -> Result<Option<Admission>, Error> {
         let request = owned_domain::claim_request(id, worker, lease_ms, grant)?;
-        self.command(until, |tx, deployment| request.decide(tx, deployment))
+        self.command(until, |tx, deployment| {
+            owned_domain::admit_in(tx, deployment, request, grant)
+        })
     }
 
     /// Bind a launcher owner before any worker can claim. Fresh schema and

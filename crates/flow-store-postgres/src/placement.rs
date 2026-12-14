@@ -539,7 +539,7 @@ pub(super) fn registered_slot(
     read_registered_slot(tx, deployment, incarnation, true)
 }
 
-fn read_registered_slot(
+pub(super) fn read_registered_slot(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
     incarnation: &str,

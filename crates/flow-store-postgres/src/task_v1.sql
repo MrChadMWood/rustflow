@@ -38,12 +38,26 @@ INSERT INTO flow_native_v1.placement_head (singleton) VALUES (true);
 CREATE TABLE flow_native_v1.scheduling_domain (
     domain text COLLATE "C" PRIMARY KEY CHECK (domain ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
     initial_slot text COLLATE "C" NOT NULL,
+    plan_digest text NOT NULL CHECK (plan_digest ~ '^sha256:[a-f0-9]{64}$'),
     eligible_slots text[] NOT NULL CHECK (cardinality(eligible_slots) > 0),
     owner text COLLATE "C" REFERENCES flow_native_v1.worker (incarnation),
     generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
     draining boolean NOT NULL CHECK (draining OR owner IS NOT NULL),
     CHECK (initial_slot = ANY(eligible_slots))
 );
+
+CREATE TABLE flow_native_v1.scheduling_domain_generation (
+    domain text COLLATE "C" NOT NULL REFERENCES flow_native_v1.scheduling_domain,
+    generation bigint NOT NULL CHECK (generation > 0),
+    placement_revision bigint NOT NULL REFERENCES flow_native_v1.placement_policy,
+    owner text COLLATE "C" REFERENCES flow_native_v1.worker (incarnation),
+    draining boolean NOT NULL CHECK (draining OR owner IS NOT NULL),
+    registered boolean NOT NULL CHECK (NOT registered OR (placement_revision > 1 AND owner IS NOT NULL)),
+    PRIMARY KEY (domain, generation)
+);
+CREATE INDEX scheduling_domain_generation_revision ON flow_native_v1.scheduling_domain_generation (placement_revision);
+CREATE UNIQUE INDEX scheduling_domain_roster_change ON flow_native_v1.scheduling_domain_generation (placement_revision) WHERE registered;
+CREATE UNIQUE INDEX scheduling_domain_new_owner ON flow_native_v1.scheduling_domain_generation (owner) WHERE registered;
 
 CREATE TABLE flow_native_v1.invocation (
     run text COLLATE "C" NOT NULL,
@@ -272,6 +286,14 @@ CREATE TRIGGER keep_preview_completion AFTER UPDATE ON flow_native_v1.attempt
 FOR EACH ROW WHEN (OLD.preview_completion IS NOT NULL AND OLD.preview_completion IS DISTINCT FROM NEW.preview_completion)
 EXECUTE FUNCTION flow_native_v1.keep_preview_completion();
 ALTER TABLE flow_native_v1.attempt ENABLE ALWAYS TRIGGER keep_preview_completion;
+
+CREATE TABLE flow_native_v1.scheduling_domain_admission (
+    attempt text COLLATE "C" PRIMARY KEY REFERENCES flow_native_v1.attempt (id),
+    domain text COLLATE "C" NOT NULL,
+    generation bigint NOT NULL,
+    grant_digest text NOT NULL CHECK (grant_digest ~ '^sha256:[a-f0-9]{64}$'),
+    FOREIGN KEY (domain, generation) REFERENCES flow_native_v1.scheduling_domain_generation
+);
 
 CREATE TABLE flow_native_v1.acceptance (
     commit_id text COLLATE "C" PRIMARY KEY,
