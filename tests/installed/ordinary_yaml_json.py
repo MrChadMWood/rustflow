@@ -82,10 +82,11 @@ def record(task):
     with Path(task + ".effect").open("ab") as effect:
         effect.write(b"once\\n")
 
-def consume(a_object, flag, nothing, defaulted=17):
+def consume(a_object, empty, flag, nothing, defaulted=17):
     record("consume")
     assert Path("gate.effect").read_bytes() == b"once\\n"
     assert a_object == {"empty": [], "payload": "x"}
+    assert type(empty) is list and empty == []
     assert flag is False and nothing is None and defaulted == 17
     return 42
 
@@ -96,6 +97,10 @@ def a_object():
 def alternate():
     record("alternate")
     return False
+
+def empty():
+    record("empty")
+    return []
 
 def flag():
     record("flag")
@@ -117,6 +122,7 @@ def gate():
 DEPENDENCY_OPTIONS = {
     "consume": 'inputs={"flag": alternate}, after=[gate]',
     "a_object": 'output_codec="json"',
+    "empty": 'output_codec="json"',
     "gate": "infer_inputs=False",
 }
 
@@ -131,6 +137,7 @@ producers:
     inputs: {flag: {task: alternate, output: result}}
   a_object: {callable: tasks.a_object, output_codec: json}
   alternate: {callable: tasks.alternate}
+  empty: {callable: tasks.empty, output_codec: json}
   flag: {callable: tasks.flag}
   nothing: {callable: tasks.nothing}
   defaulted: {callable: tasks.defaulted}
@@ -375,7 +382,7 @@ def check_dependency_authoring(case, *, yaml):
     case.source.write_text(DEPENDENCY_SOURCE, encoding="utf-8")
     case.manifest.write_text(DEPENDENCY_YAML, encoding="utf-8")
     decorated = case.cwd / "decorated.py"
-    functions = ("consume", "a_object", "alternate", "flag", "nothing", "defaulted", "gate")
+    functions = ("consume", "a_object", "alternate", "empty", "flag", "nothing", "defaulted", "gate")
     python_source = "from flow_sdk.local import task\ninfer_inputs = True\n" + DEPENDENCY_SOURCE
     for name in functions:
         options = DEPENDENCY_OPTIONS.get(name)
@@ -385,8 +392,10 @@ def check_dependency_authoring(case, *, yaml):
     report = case.report("plan", decorated)
     assert case.report("plan", *case.authoring, "--json") == report == json.loads(case.sdk("plan"))
     consume = next(task for task in report["tasks"] if task["name"] == "consume")
-    assert consume == {"name": "consume", "inputs": {"a_object": "a_object", "flag": "alternate",
-                                                     "nothing": "nothing"}, "after": ["gate"]}
+    assert consume == {
+        "name": "consume", "after": ["gate"],
+        "inputs": {"a_object": "a_object", "empty": "empty", "flag": "alternate", "nothing": "nothing"},
+    }
     case.effects()
     execution = case.execution if yaml else [decorated, *case.storage, "--artifact-root", case.cas]
     before = case.snapshot()
