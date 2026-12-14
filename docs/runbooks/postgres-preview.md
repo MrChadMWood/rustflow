@@ -693,6 +693,29 @@ reading mutable current business values. The predecessor rule then permits
 the next capture. This adapter has no arbitrary table provisioning, deletes,
 multiple business keys, or external destination credentials.
 
+If the original destination is unavailable before reconciliation, keep the
+hold. With the exact pins, a missing inbox file makes `ordered-reconcile`
+exit 2 without a receipt. The generic capture workspace/pins diagnostic is
+not an instruction to reinitialize. The refusal does not create the file,
+grant a new attempt, or advance consumption. Check that `ordered-status`
+still returns the original attempt, fence and hold generation. Do not
+initialize a replacement inbox or redeliver. Restore access to the original
+file and retry `ordered-reconcile` with the same pins. Only the original
+confirmation can settle the held input; its ordered successor remains
+blocked until then. The audit consumer continues under its own destination
+and resource.
+
+The focused installed regression is `postgres-ordered-hold-restart`
+(`tests/installed/ordinary_postgres_orders_merge.py --restart-held`). It
+interrupts native acknowledgment after the real SQLite no-op receipt commits,
+restarts the disposable PostgreSQL cluster, and moves that SQLite file away
+and back at the exact same path. Its wheel source is
+`ee4f8fe2f4b09abd7414f8ef47563bac3033a931` (CPython 3.14 Linux x86-64 wheel,
+SHA-256 `2e58de284c30e591a7cdab6b31b53c393b751ca5bdbc3997a65691067950d92e`);
+the distinct fixture file is pinned by Git blob
+`360e91270c38d91309de8ee6482686412bee9b39`. This is a local R32-F subset,
+not remote submission, reattachment, or independent-host qualification.
+
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox
 effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python

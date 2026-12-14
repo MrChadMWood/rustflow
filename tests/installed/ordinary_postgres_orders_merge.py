@@ -36,8 +36,8 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     def args(operation, *operands):
         return [pg.flow, "capture", operation, workspace, *operands]
 
-    def run(operation, *operands, code=0):
-        output = pg.command(operation, args(operation, *operands), env=env, code=code)
+    def run(operation, *operands, code=0, error=None):
+        output = pg.command(operation, args(operation, *operands), env=env, code=code, error=error)
         require(code == 0 or not output, "refused operation produced a receipt")
         return json.loads(output) if code == 0 else None
 
@@ -253,8 +253,9 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     run("ordered-deliver", *alias_pins, "--destination", destination, code=2)
     require(run("ordered-status", *alias_pins)["status"] == "unissued",
             "a second target declared delivery into the held target's physical database")
-    audit_result = deliver(pins(same, 3, first, target=audit), other)
-    require(audit_result["status"] == "accepted",
+    audit_pins = pins(same, 3, first, target=audit)
+    audit_result = deliver(audit_pins, other)
+    require(audit_result["status"] == "accepted" and audit_result["capture_receipt"] == same_capture["receipt"],
             "the merged target hold blocked an independent consumer")
     require(merge_snapshot() == (after, terminal), "another attempt modified the no-op effect")
 
@@ -264,7 +265,20 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
                 empty_capture, None, (destination, other))
     selector = ("--attempt", new_attempt, "--hold-generation", str(held["hold_generation"]))
     if restart_held:
+        def consumptions():
+            return set(native("SELECT scope, materialization, commit_id FROM flow_native_v1.consumed_input")
+                       .splitlines())
+
+        def reservations():
+            return native("""
+                SELECT generation, run, revision, task, epoch, released
+                FROM flow_native_v1.write_reservation ORDER BY generation
+            """)
+
         held_progress = progress()
+        held_consumptions = consumptions()
+        held_reservations = reservations()
+        successor_status = run("ordered-status", *changed_pins)
         pg.crash_and_reopen()
         require(run("ordered-status", *same_pins) == held
                 and progress() == held_progress and merge_snapshot() == (after, terminal),
@@ -274,6 +288,22 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         require(run("ordered-status", *same_pins) == held
                 and progress() == held_progress and merge_snapshot() == (after, terminal),
                 "a different hold generation changed the original operation")
+        # Move the real terminal receipt out of reach, not a copy or a substituted destination.
+        saved_destination = destination.rename(root / "held-merge.sqlite")
+        require(not os.path.lexists(destination), "merge destination was not made unavailable")
+        # The public capture command maps missing private inbox metadata to its generic pin diagnostic.
+        unavailable = "invalid local capture workspace or pins; capture init requires a fresh directory"
+        run("ordered-reconcile", *same_pins, *selector, "--destination", destination, code=2, error=unavailable)
+        require(not os.path.lexists(destination), "unavailable lookup created the merge destination")
+        require(run("ordered-status", *same_pins) == held
+                and progress() == held_progress
+                and consumptions() == held_consumptions and reservations() == held_reservations,
+                "unavailable lookup changed the original hold, reservations, attempts or consumption")
+        require(run("ordered-status", *changed_pins) == successor_status
+                and run("ordered-status", *audit_pins) == audit_result,
+                "unavailable lookup changed the ordered successor or independent consumer")
+        print(f"Unavailable destination: exit 2 ({unavailable}); no receipt, target, or native progress")
+        saved_destination.rename(destination)
     damaged = copy_inbox(destination, root / "damaged-count.sqlite",
                          "UPDATE inbox_order_merge SET changed_rows = 1 WHERE changed_rows = 0")
     run("ordered-reconcile", *same_pins, *selector, "--destination", damaged, code=2)
@@ -298,6 +328,18 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
             "native no-op fabricated coverage or changed the destination confirmation")
     require(native("SELECT count(*) FROM flow_native_v1.consumed_input") == "4",
             "reconciliation did not advance just the exact held input")
+    if restart_held:
+        first_commit = first_result["receipt"]["completion"]["commit"]
+        [merge_scope] = [row.split("|")[0] for row in held_consumptions if row.endswith(f"|{first_commit}")]
+        [materialization] = noop["applied"]
+        require(progress().split("|")[:2] == held_progress.split("|")[:2]
+                and consumptions() == held_consumptions | {f"{merge_scope}|{materialization}|{commit}"}
+                and run("ordered-status", *audit_pins) == audit_result,
+                "restoring the original target changed attempts or settled anything beyond the held input")
+        require(native(f"""
+            SELECT hold_generation FROM flow_native_v1.consumption_reconciliation WHERE commit_id = '{commit}'
+        """) == str(held["hold_generation"]), "the original receipt did not settle its original hold generation")
+        print("Restored destination: settled only the original fence, receipt, and consumed input; audit unchanged")
 
     offline_cas.rename(workspace / "cas")
     if sensor:
@@ -432,7 +474,7 @@ def main():
     extra.add_argument("--sensor-paged", action="store_true",
                        help="also continue past 32 accepted revisions without skipping backlog")
     extra.add_argument("--restart-held", action="store_true",
-                       help="restart PostgreSQL before resolving the original held operation")
+                       help="restart PostgreSQL and refuse unavailable lookup before resolving the original hold")
     parser.add_argument("--scheduled", action="store_true",
                         help="capture the stock windows through explicit retained PostgreSQL wakes")
     parser.add_argument("--sensor", action="store_true",
