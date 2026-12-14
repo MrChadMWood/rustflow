@@ -64,6 +64,7 @@ class Supervisor:
     def __init__(self, journey, tls_directory, object_directory):
         self.journey = journey
         self.cid = (journey.root / "container-id").read_text().strip()
+        self.control = self.cid + ":postgres-service"
         self.tls_directory = tls_directory
         self.object_directory = object_directory
         self.passwords = json.loads((tls_directory / "credentials.json").read_text())
@@ -100,7 +101,7 @@ class Supervisor:
             WHERE d.datname = current_database() AND active;
         """)
         cluster, stamp, oid, name, namespace, incarnation = row.split("|")
-        return PostgresRestart(ServiceRun(self.cid, cluster, stamp), self.cid,
+        return PostgresRestart(ServiceRun(self.cid, cluster, stamp), self.control,
                                PostgresDatabase(int(cluster), int(oid), name, namespace, incarnation))
 
     def tls(self, cutoff, role, password, query, *, check=True):
@@ -163,18 +164,22 @@ class Supervisor:
         roles = self.roles(cutoff, (*ROLES, "rf_publisher", "rf_recovery_discovery"))
         publisher = self.publisher(cutoff, binding)
         old_access = frozenset(PostgresAccess("old-tls", roles[name]) for name in ROLES)
-        return PostgresFenceScope(observed.run, self.cid, observed.database,
+        return PostgresFenceScope(observed.run, self.control, observed.database,
                                   old_access | {PostgresAccess("old-peer", publisher.role)},
                                   frozenset({"producer"}), PostgresAccess("fresh-tls", roles["rf_recovery_discovery"]),
                                   publisher)
 
     def deny(self, cutoff):
+        roles = self.roles(cutoff, (*ROLES, "rf_publisher"))
         for name in ROLES:
             result = self.tls(cutoff, name, self.passwords[name], "SELECT 1", check=False)
             assert result.returncode == 2 and "pg_hba.conf rejects connection" in result.stderr, name
         peer = self.docker(cutoff, "exec", self.cid, "psql", "-XwAt", "-h", SOCKET,
                            "-U", "rf_publisher", "-d", DATABASE, "-c", "SELECT 1", check=False)
         assert peer.returncode == 2 and "pg_hba.conf rejects connection" in peer.stderr
+        return frozenset(PostgresAccess("old-tls", roles[name]) for name in ROLES) | {
+            PostgresAccess("old-peer", roles["rf_publisher"]),
+        }
 
     def fence(self, run, cutoff):
         actual = self.observe(cutoff)
@@ -193,14 +198,14 @@ class Supervisor:
             printf 'rf_peer %s rf_restart_register\n' "$operator" >> "$PGDATA/pg_ident.conf"
             gosu postgres pg_ctl -D "$PGDATA" reload
         ''', input_text=hba)
-        self.deny(cutoff)
+        denied = self.deny(cutoff)
         minio = (self.object_directory / "cid").read_text().strip()
         self.docker(cutoff, "exec", minio, "sh", "-ec", '''
             export MC_HOST_fixture="https://fixture-admin:$(cat /fixture/root.secret)@127.0.0.1:9000"
             exec /usr/bin/mc --config-dir /tmp/rf-mc admin user disable fixture fixture-provider
         ''')
         self.fenced = actual
-        return PostgresIngressFence(actual.run, self.cid, self.scope_pin.old_access, frozenset({"producer"}))
+        return PostgresIngressFence(actual.run, self.control, denied, frozenset({"producer"}))
 
     def postgres_processes(self, cutoff):
         rows = self.docker(cutoff, "top", self.cid, "-eo", "pid,comm").stdout.splitlines()[1:]
@@ -227,7 +232,7 @@ class Supervisor:
             assert set(select(handles, [], [], 0)[0]) == set(handles)
             assert not self.postgres_processes(cutoff)
         self.stopped = run
-        return PostgresProcessStop(run, self.cid, True, True, True)
+        return PostgresProcessStop(run, self.control, True, True, True)
 
     def start(self, proof, cutoff):
         assert type(proof) is CompleteStop and proof.run == self.stopped
@@ -238,7 +243,7 @@ class Supervisor:
         return observed
 
     def confirm_fenced(self, previous, current, cutoff):
-        self.deny(cutoff)
+        denied = self.deny(cutoff)
         observed = self.observe(cutoff)
         assert current == observed.run and previous == self.stopped
         name = self.scope_pin.recovery.role.name
@@ -247,7 +252,7 @@ class Supervisor:
             f"SELECT session_user, oid, {POSTMASTER} FROM pg_roles WHERE rolname = session_user",
         ).stdout.strip().split("|")
         assert stamp == current.generation
-        return PostgresAccessConfirmation(previous, current, self.cid, observed.database, self.scope_pin.old_access,
+        return PostgresAccessConfirmation(previous, current, self.control, observed.database, denied,
                                           PostgresAccess("fresh-tls", PostgresRole(int(oid), role)),
                                           self.publisher(cutoff, self.scope_pin.publisher.binding))
 
