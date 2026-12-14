@@ -342,7 +342,7 @@ def producer():
         try:
             wait_for((cwd / "body").exists, process, "first dispatch", 8)
             original = dispatch()
-        wait_for(lambda: time_ns() // 1_000_000 > int(original[2]) and dispatch() != original,
+            wait_for(lambda: time_ns() // 1_000_000 > int(original[2]) and dispatch() != original,
                      process, "same invocation beyond the first lease", 45)
             renewed = dispatch()
             require(renewed[:2] == original[:2] and original[1] == "1"
