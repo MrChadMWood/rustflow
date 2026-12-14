@@ -157,8 +157,12 @@ def main(binary, workspace, mode="fenced"):
                                     if child.wait(timeout=55):
                                         raise RuntimeError("installed restart journey failed")
                                 finally:
+                                    host.close()
                                     if child.poll() is None:
-                                        child.kill()
+                                        try:
+                                            child.wait(timeout=5)
+                                        except subprocess.TimeoutExpired:
+                                            child.kill()
             finally:
                 os.close(fd)
 

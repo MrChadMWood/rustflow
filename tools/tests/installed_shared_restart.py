@@ -24,7 +24,7 @@ from tools.tests.publication_tls_fixture import ROLES, SERVER_NAME
 FLAG = "RF_M201_INSTALLED_RESTART"
 SOCKET = "/run/rustflow"
 DATABASE = "fenced_0"
-FRESH_ROLES = (*[role + "_next" for role in ROLES], "rf_recovery_discovery", "rf_recovery_oracle")
+FRESH_ROLES = tuple(role + "_next" for role in ROLES) + ("rf_recovery_discovery", "rf_recovery_oracle")
 POSTMASTER = "(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint"
 FRAME_LIMIT = 16 * 1024
 
@@ -68,11 +68,11 @@ class Supervisor:
         self.fresh_passwords = {role: secrets.token_hex(24) for role in FRESH_ROLES}
         self.fenced = self.stopped = None
 
-    def docker(self, cutoff, *args, input_text=None, check=True, **kwargs):
+    def docker(self, cutoff, *args, input_text=None, check=True):
         left = (cutoff - monotonic_ns()) / 1e9
         assert left > 0, "disposable restart deadline"
         result = subprocess.run([*self.journey.docker, *args], input=input_text,
-                                timeout=left, capture_output=True, text=True, **kwargs)
+                                timeout=left, capture_output=True, text=True)
         if check and result.returncode:
             raise RuntimeError(f"disposable restart {args[0]} failed (exit {result.returncode})")
         return result
@@ -206,12 +206,20 @@ class Supervisor:
 
     def stop(self, run, cutoff):
         assert self.fenced is not None and run == self.fenced.run
+        container = json.loads(self.docker(cutoff, "inspect", "--format", "{{json .}}", self.cid).stdout)
+        host = container["HostConfig"]
+        assert (container["Id"] == self.cid and container["State"]["Running"]
+                and host["RestartPolicy"]["Name"] == "no" and host["NetworkMode"] == "none"
+                and host["PidMode"] in ("", "private"))
+        assert self.docker(cutoff, "exec", self.cid, "cat", "/proc/1/comm").stdout.strip() == "sleep"
         running = self.postgres_processes(cutoff)
         assert running
         with ExitStack() as owned:
-            handles = [os.pidfd_open(pid) for pid in running]
-            for fd in handles:
+            handles = []
+            for pid in running:
+                fd = os.pidfd_open(pid)
                 owned.callback(os.close, fd)
+                handles.append(fd)
             self.docker(cutoff, "exec", self.cid, "sh", "-ec",
                         'exec gosu postgres pg_ctl -D "$PGDATA" -t 10 -w -m fast stop')
             assert set(select(handles, [], [], 0)[0]) == set(handles)
