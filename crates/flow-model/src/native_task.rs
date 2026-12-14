@@ -227,7 +227,8 @@ impl CaptureBatchPage {
 
 /// Explicit declaration of a completed-empty capture window. Pins identify
 /// exact prepared evidence; this command does not accept artifact references.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmptyCapture {
     pub source: String,
     pub expected_revision: i64,

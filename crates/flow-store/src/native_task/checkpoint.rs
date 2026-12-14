@@ -8,6 +8,11 @@ use flow_model::native_task::{
 use flow_model::result_bundle::NativeMaterialization;
 
 #[cfg(target_os = "linux")]
+mod linked_input;
+#[cfg(target_os = "linux")]
+pub use linked_input::OrdinaryCaptureInput;
+
+#[cfg(target_os = "linux")]
 pub(super) const LANDING_CLOCK_SCHEMA: &str = include_str!("capture_landing_clock.sql");
 
 impl SqliteTaskStore {
@@ -64,6 +69,20 @@ impl SqliteTaskStore {
         capture: &EmptyCapture,
         commit: &str,
     ) -> Result<Option<(Receipt, Vec<NativeMaterialization>)>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = self.read_ordinary_orders_capture_at(&tx, invocation, capture, commit)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_ordinary_orders_capture_at(
+        &self,
+        tx: &Connection,
+        invocation: &Invocation,
+        capture: &EmptyCapture,
+        commit: &str,
+    ) -> Result<Option<(Receipt, Vec<NativeMaterialization>)>> {
         require(
             invocation.is_valid()
                 && is_ordinary_orders(&invocation.id, &invocation.definition)
@@ -71,13 +90,12 @@ impl SqliteTaskStore {
                 && ordinary_orders_inputs(&invocation.inputs, capture)
                 && valid_key(commit),
         )?;
-        let tx = self.conn.unchecked_transaction()?;
-        let Some(stored) = read_invocation(&tx, &invocation.id)? else {
-            require(lookup(&tx, &self.deployment.namespace, commit)?.is_none())?;
+        let Some(stored) = read_invocation(tx, &invocation.id)? else {
+            require(lookup(tx, &self.deployment.namespace, commit)?.is_none())?;
             return Ok(None);
         };
         require(&stored.invocation == invocation)?;
-        let Some(receipt) = lookup(&tx, &self.deployment.namespace, commit)? else {
+        let Some(receipt) = lookup(tx, &self.deployment.namespace, commit)? else {
             return Ok(None);
         };
         let completion = &receipt.completion;
@@ -88,12 +106,12 @@ impl SqliteTaskStore {
                 && completion.status == OutcomeStatus::Succeeded
                 && stored.state == "accepted"
                 && stored.epoch == completion.fence.epoch
-                && lookup_capture(&tx, commit)?.as_ref() == Some(capture),
+                && lookup_capture(tx, commit)?.as_ref() == Some(capture),
         )?;
         let revision = capture.revision().ok_or(Rejection::Invalid)?;
         let records = if capture.contract_digest().as_deref() == Some(&invocation.output_contract) {
             let empty = super::capture_order::completed_empty(
-                &tx,
+                tx,
                 &self.deployment.namespace,
                 &capture.source,
                 flow_core::capture_order::InitialBoundary { revision, commit },
@@ -103,7 +121,7 @@ impl SqliteTaskStore {
             Vec::new()
         } else {
             let (batch, retained) = Self::select_capture_landing_at(
-                &tx,
+                tx,
                 &self.deployment,
                 &capture.source,
                 revision,
@@ -112,7 +130,6 @@ impl SqliteTaskStore {
             require(batch.capture == *capture && retained == receipt)?;
             batch.materializations
         };
-        tx.commit()?;
         Ok(Some((receipt, records)))
     }
 }
