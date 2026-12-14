@@ -57,8 +57,7 @@ This declaration does not enable retries for a classified failure and cannot
 be combined with `retry` or `deadline_at_ms` on the same task. It does not
 authorize selected reexecution, replay of a prepared acceptance, or recovery
 of an uncertain protected destination apply. Plans using assets, managed
-output codecs, artifacts, configured placement, `all_done`, or deferral are
-outside this option, except configured scalar placement on dedicated PostgreSQL.
+output codecs, artifacts, `all_done`, or deferral are outside this option.
 Supply the replacement placement file to resume a configured run. A prepared
 completion with no confirmed receipt remains held even under `retry_safe`.
 For an [ordinary YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),

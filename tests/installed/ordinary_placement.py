@@ -1141,8 +1141,12 @@ def consumer(value):
                 with case.live(case.cli("resume")) as replacement:
                     until = monotonic() + 45
                     while time_ns() // 1_000_000 <= first[3]:
-                        require(monotonic() < until and original.poll() is None
-                                and replacement.poll() is None, "renewal or replacement stopped early")
+                        require(monotonic() < until, "renewal did not reach the first lease deadline")
+                        for label, process in (("original", original), ("replacement", replacement)):
+                            if process.poll() is not None:
+                                stdout, stderr = process.communicate()
+                                raise AssertionError(f"{label} exited {process.returncode} before release: "
+                                                     f"{stdout}{stderr}")
                         sleep(0.04)
                     renewed = attempt()
                     require(renewed[:3] == first[:3] and renewed[3] > first[3],

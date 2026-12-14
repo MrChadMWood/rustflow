@@ -315,12 +315,27 @@ fn verify_replacement(
         return Err(Rejection::Conflict.into());
     }
     for task in tasks {
+        let binding = bindings[&task.invocation.id.task].as_slice();
+        if task.invocation.loss_policy == LossPolicy::RetrySafe {
+            // The validated snapshot already checked the scalar route and
+            // attempt history. Check the exact immutable graph and binding
+            // here, without using the classified-retry route's Hold predicate.
+            let prior =
+                read_invocation(tx, &task.invocation.id, false)?.ok_or(Rejection::Conflict)?;
+            if &prior.invocation != task.invocation
+                || prior.predecessors != task.predecessors
+                || prior.placement.as_deref() != Some(binding)
+            {
+                return Err(Rejection::Conflict.into());
+            }
+            continue;
+        }
         ordinary_retry::verify_preview_pins(
             tx,
             task.invocation,
             task.predecessors,
             task.retry,
-            Some(bindings[&task.invocation.id.task].as_slice()),
+            Some(binding),
         )
         .map_err(|error| match error {
             Error::Rejected(Rejection::Stale) => Rejection::Conflict.into(),
