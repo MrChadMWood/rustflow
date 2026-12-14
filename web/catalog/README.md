@@ -1205,6 +1205,15 @@ detail. The same `packed_history` run-detail protocol serves SQLite and
 PostgreSQL; PostgreSQL also retains the exact predecessor pin. Original and
 compact generations keep their separate immutable dependencies.
 
+The [frozen ACK continuation](../../docs/runbooks/local-preview.md#compact-a-larger-frozen-ack-selection-over-multiple-pages)
+can produce many independently inspectable packs. With the installed wheel
+and prepared Chromium, exercise exact ACKs across pack boundaries and reopen
+the original and compact views with PostgreSQL stopped:
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/postgres_pack_pages_browser_test.py "$PREVIEW_WHEEL"
+```
+
 Run the archive-only installed and stopped-browser fixture with
 `INSTALLED_FLOW=/absolute/path/to/flow CATALOG_BROWSER_PYTHON=/absolute/path/to/python
 bash web/catalog/postgres_operator_fixture.sh --archive-only`.

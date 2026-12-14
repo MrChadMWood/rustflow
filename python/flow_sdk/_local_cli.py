@@ -698,6 +698,7 @@ def main(argv=None):
         ("inspect-retention-postgres", "verify archive objects selected by two consecutive PostgreSQL roots"),
         ("pack", "pack 2–4 acknowledged batches in an enrolled archive"),
         ("pack-postgres", "pack 2–4 exact acknowledged batches in the enrolled PostgreSQL archive"),
+        ("pack-postgres-page", "pack one pinned page of an exact PostgreSQL archive selection"),
         ("pack-two", "pack exactly two acknowledged batches in an enrolled archive"),
     ):
         operation = history_commands.add_parser(verb, help=help_text, allow_abbrev=False)
@@ -733,6 +734,9 @@ def main(argv=None):
             )
         elif verb in ("pack", "pack-two", "pack-postgres"):
             operation.add_argument("ack_pins", metavar="ACK_PINS", help="owner-private file with manifest pins")
+        elif verb == "pack-postgres-page":
+            operation.add_argument("directory", metavar="PLAN_DIRECTORY", help="absolute owner-private plan directory")
+            operation.add_argument("page", metavar="PAGE_SHA256", help="exact sha256: digest of the plan page")
     inspect_batch = history_commands.add_parser(
         "inspect-batch", help="verify and read one pinned Parquet batch offline", allow_abbrev=False
     )
@@ -1032,6 +1036,8 @@ def main(argv=None):
                     args.append(options.batch_id)
             elif options.operation in ("pack", "pack-two", "pack-postgres"):
                 args.append(options.ack_pins)
+            elif options.operation == "pack-postgres-page":
+                args.extend((options.directory, options.page))
             request = args, None
         elif options.command == "run" and options.retained is not None:
             request = ["run", "--retained", options.retained[0]], None
