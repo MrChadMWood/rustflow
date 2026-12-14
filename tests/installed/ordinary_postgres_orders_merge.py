@@ -23,7 +23,8 @@ DATABASE = "orders_merge"
 COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
-def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False, sensor=False, sensor_paged=False):
+def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False,
+            sensor=False, sensor_paged=False, restart_held=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -262,6 +263,17 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
         publish(deployment, (merge, same_capture, held), (audit, same_capture, audit_result),
                 empty_capture, None, (destination, other))
     selector = ("--attempt", new_attempt, "--hold-generation", str(held["hold_generation"]))
+    if restart_held:
+        held_progress = progress()
+        pg.crash_and_reopen()
+        require(run("ordered-status", *same_pins) == held
+                and progress() == held_progress and merge_snapshot() == (after, terminal),
+                "reopening PostgreSQL changed the original hold or destination receipt")
+        run("ordered-reconcile", *same_pins, "--attempt", new_attempt,
+            "--hold-generation", str(int(held["hold_generation"]) + 1), "--destination", destination, code=2)
+        require(run("ordered-status", *same_pins) == held
+                and progress() == held_progress and merge_snapshot() == (after, terminal),
+                "a different hold generation changed the original operation")
     damaged = copy_inbox(destination, root / "damaged-count.sqlite",
                          "UPDATE inbox_order_merge SET changed_rows = 1 WHERE changed_rows = 0")
     run("ordered-reconcile", *same_pins, *selector, "--destination", damaged, code=2)
@@ -419,6 +431,8 @@ def main():
                        help="also refuse a persistent trigger on the final receipt-side insert")
     extra.add_argument("--sensor-paged", action="store_true",
                        help="also continue past 32 accepted revisions without skipping backlog")
+    extra.add_argument("--restart-held", action="store_true",
+                       help="restart PostgreSQL before resolving the original held operation")
     parser.add_argument("--scheduled", action="store_true",
                         help="capture the stock windows through explicit retained PostgreSQL wakes")
     parser.add_argument("--sensor", action="store_true",
@@ -433,10 +447,11 @@ def main():
             docker = shutil.which("docker")
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
-            with pg.server(options.image):
+            with pg.server(options.image, persistent=options.restart_held):
                 sensor = options.sensor or options.sensor_paged
                 journey(root, wheel, pg, late_trigger=options.late_receipt_trigger,
-                        scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged)
+                        scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged,
+                        restart_held=options.restart_held)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
@@ -447,6 +462,8 @@ def main():
         variant += " from scheduled capture through retained sensor handoff"
     elif options.scheduled:
         variant += " from scheduled capture"
+    if options.restart_held:
+        variant += " across a database restart while held"
     print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
     return 0
 

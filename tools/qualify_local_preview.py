@@ -486,6 +486,10 @@ JOURNEYS = (
             ),
             journey("ordinary_postgres_preprovision", "--pairs", "1"),
             journey(
+                "ordinary_postgres_orders_merge", "--restart-held",
+                name="postgres-ordered-hold-restart",
+            ),
+            journey(
                 "ordinary_postgres_ordered_inbox", "--reconcile", name="postgres-ordered-inbox-reconcile",
             ),
             journey(
