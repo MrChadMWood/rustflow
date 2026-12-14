@@ -265,6 +265,7 @@ def main(argv=None):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
             if verb == "ordinary-poll":
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
+                operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
         elif verb != "init":
             operation.add_argument("source", metavar="SOURCE", help="stable source name")
         if verb == "record":
@@ -1222,6 +1223,11 @@ def main(argv=None):
                 args.append(os.path.abspath(options.plan))
                 if options.operation == "ordinary-poll":
                     args.append(os.path.abspath(options.snapshot))
+                    if options.declaration is not None:
+                        from .capture import _read_declaration
+
+                        frame = _read_declaration(options.declaration)
+                        args.append("python-declaration")
             elif options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":

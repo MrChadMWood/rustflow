@@ -326,6 +326,7 @@ JOURNEYS = (
             journey("ordinary_deferral"),
             journey("ordinary_daily_schedule"),
             journey("daily_backfill_campaign"),
+            journey("ordinary_capture_declaration"),
             journey("control_all_done", name="ordinary_tolerant_join"),
             postgres("control_all_done"),
             journey("ordinary_environment"),

@@ -90,14 +90,33 @@ pub(in crate::runner) fn execute(
         return Err(Error::InboxConfig);
     }
     match (operation.to_str(), operands.as_slice()) {
-        (Some("ordinary-poll"), [plan, snapshot]) => ordinary::poll(
-            reader,
-            &db,
-            &artifacts,
-            plan.as_ref(),
-            snapshot.as_ref(),
-            uid,
-        ),
+        (Some("ordinary-poll"), [plan, snapshot, declaration_mode @ ..]) => {
+            let declaration = match declaration_mode {
+                [] => None,
+                [mode] if mode == "python-declaration" => {
+                    let limit = crate::runner::wire::MAX_SOURCE_BYTES;
+                    let mut source = Vec::new();
+                    input
+                        .take(limit as u64 + 1)
+                        .read_to_end(&mut source)
+                        .map_err(|_| Error::CaptureConfig)?;
+                    if source.is_empty() || source.len() > limit {
+                        return Err(Error::CaptureConfig);
+                    }
+                    Some(source)
+                }
+                _ => return Err(Error::Usage),
+            };
+            ordinary::poll(
+                reader,
+                &db,
+                &artifacts,
+                plan.as_ref(),
+                snapshot.as_ref(),
+                uid,
+                declaration.as_deref(),
+            )
+        }
         (Some("ordinary-receipt"), [plan]) => ordinary::inspect(&reader, plan.as_ref(), uid),
         (Some("checkpoint"), [source]) => {
             let head = reader.checkpoint(source)?;

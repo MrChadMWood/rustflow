@@ -29,6 +29,7 @@ struct Plan {
     snapshot_sha256: String,
     schema: String,
     coverage: Coverage,
+    declaration_sha256: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -50,7 +51,12 @@ impl Issued {
     fn load(reader: &SqliteTaskStore, path: &Path, uid: u32) -> Result<Self> {
         use orders_snapshot::{STREAM, V1, V2, cursor, schema, window};
         let plan: Plan = read_private_json(path, uid)?;
-        if plan.version != 1
+        let has_valid_declaration = match (plan.version, plan.declaration_sha256.as_deref()) {
+            (1, None) => true,
+            (2, Some(pin)) => valid_digest(pin),
+            _ => false,
+        };
+        if !has_valid_declaration
             || &plan.deployment != reader.deployment()
             || plan.through <= plan.after
             || (plan.expected_revision == 0) != (plan.after == 0)
@@ -78,14 +84,19 @@ impl Issued {
                 .digest(),
         };
         // Stable across profile/byte substitutions at the same source position.
-        let run = format!("ordinary-orders-capture-v1:{}", plan.expected_revision);
-        let definition = blob_digest(STOCK_ORDINARY_ORDERS_POLL);
+        let id = InvocationId::stock_ordinary_orders(plan.expected_revision);
+        let commit = format!("{}:accepted", id.run);
+        let definition = match &plan.declaration_sha256 {
+            None => id.revision.clone(),
+            Some(pin) => {
+                let mut bound = STOCK_ORDINARY_ORDERS_POLL.to_vec();
+                bound.push(0);
+                bound.extend_from_slice(pin.as_bytes());
+                blob_digest(&bound)
+            }
+        };
         let invocation = Invocation {
-            id: InvocationId {
-                run: run.clone(),
-                revision: definition.clone(),
-                task: "extract-orders".into(),
-            },
+            id,
             definition,
             inputs: capture.outcome_digest().ok_or(Error::CaptureConfig)?,
             output_contract,
@@ -96,7 +107,7 @@ impl Issued {
             predecessor,
             invocation,
             capture,
-            commit: format!("{run}:accepted"),
+            commit,
         })
     }
 
@@ -164,8 +175,14 @@ pub(super) fn poll(
     plan: &Path,
     snapshot: &Path,
     uid: u32,
+    declaration: Option<&[u8]>,
 ) -> Result<u8> {
     let issued = Issued::load(&reader, plan, uid)?;
+    if let Some(bytes) = declaration
+        && issued.plan.declaration_sha256.as_deref() != Some(&blob_digest(bytes))
+    {
+        return Err(Error::CaptureConfig);
+    }
     if let Some((receipt, records)) = issued.receipt(&reader)? {
         return issued.report(&receipt, &records);
     }
@@ -174,6 +191,9 @@ pub(super) fn poll(
         .is_some()
     {
         return Err(Error::CompletionUnknown);
+    }
+    if issued.plan.declaration_sha256.is_some() && declaration.is_none() {
+        return Err(Error::CaptureConfig);
     }
     let deployment = reader.deployment().clone();
     drop(reader);

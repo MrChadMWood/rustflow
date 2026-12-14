@@ -928,6 +928,43 @@ authority; absence of an acknowledgement does not establish rollback.
 This route does not enable arbitrary Python capture declarations, schedule
 admission, or restore/activation of an ordinary capture deployment.
 
+#### Declare the owner-issued poll in Python
+
+Use the standalone stock capture declaration:
+
+```python
+from flow_sdk.capture import orders_snapshot
+from flow_sdk.local import task
+
+@task
+def extract_orders():
+    return orders_snapshot()
+```
+
+To issue this task, set `version` to `2` in the private orders plan above and
+add `declaration_sha256`, the `sha256:` digest of the exact UTF-8 Python file,
+including comments and whitespace. The other source and coverage pins still
+come from the owner. The installed CLI checks the declaration without
+importing it and passes those same bytes for native verification before
+claim. The declaration selects the stock reader; the native task reads the
+owner-pinned snapshot and records capture. Calling `orders_snapshot()` from
+an ordinary `flow run` body cannot publish capture evidence.
+
+```sh
+flow capture ordinary-poll ./orders-capture --plan poll.json \
+  --snapshot sealed-orders.json --declaration extract.py
+flow capture ordinary-receipt ./orders-capture --plan poll.json
+```
+
+The task keeps the same native identity at that source predecessor as the
+version-1 stock poll. Changing the declaration or switching plan versions
+cannot replace an existing accepted or held task at that position. After
+restart, the original version-2 plan is enough to inspect the receipt even
+with the declaration, snapshot, and CAS offline. No source is read if the
+original attempt is unsettled, and no fresh claim is granted. This declaration
+supports the one stock reader and its existing coverage contracts; arbitrary
+Python extraction functions and graph declarations are outside this route.
+
 #### Assess one exact capture landing's recency
 
 Use the same revision, commit and materialization pins for a stock Linux SQLite

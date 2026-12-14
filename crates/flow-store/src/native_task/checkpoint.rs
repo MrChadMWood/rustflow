@@ -66,7 +66,8 @@ impl SqliteTaskStore {
     ) -> Result<Option<(Receipt, Vec<NativeMaterialization>)>> {
         require(
             invocation.is_valid()
-                && invocation.definition == ordinary_orders_definition()
+                && is_ordinary_orders(&invocation.id, &invocation.definition)
+                && matches_ordinary_orders_position(&invocation.id, capture)
                 && ordinary_orders_inputs(&invocation.inputs, capture)
                 && valid_key(commit),
         )?;
@@ -119,6 +120,15 @@ impl SqliteTaskStore {
 fn ordinary_orders_definition() -> &'static str {
     static PIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PIN.get_or_init(|| flow_model::identity::blob_digest(STOCK_ORDINARY_ORDERS_POLL))
+}
+
+fn is_ordinary_orders(id: &InvocationId, definition: &str) -> bool {
+    definition == ordinary_orders_definition() || id.stock_ordinary_orders_predecessor().is_some()
+}
+
+fn matches_ordinary_orders_position(id: &InvocationId, capture: &EmptyCapture) -> bool {
+    id.stock_ordinary_orders_predecessor()
+        .is_none_or(|revision| revision == capture.expected_revision)
 }
 
 fn ordinary_orders_inputs(inputs: &str, capture: &EmptyCapture) -> bool {
@@ -263,7 +273,7 @@ pub(super) fn validate_advance(
     )?;
     let scheduled_empty = scheduled_empty_contract(&output);
     let scheduled_batch = definition == scheduled_batch_definition();
-    let ordinary_orders = definition == ordinary_orders_definition();
+    let ordinary_orders = is_ordinary_orders(id, &definition);
     let Some(capture) = capture else {
         if scheduled_empty
             || scheduled_batch
@@ -292,7 +302,10 @@ pub(super) fn validate_advance(
         return Err(Rejection::Conflict.into());
     }
     if ordinary_orders {
-        require(ordinary_orders_inputs(&inputs, capture))?;
+        require(
+            matches_ordinary_orders_position(id, capture)
+                && ordinary_orders_inputs(&inputs, capture),
+        )?;
     }
     let head = read_checkpoint(tx, &capture.source)?;
     if head.revision != capture.expected_revision {
