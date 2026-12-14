@@ -96,3 +96,26 @@ does not imply faster individual merges. This driver reads local files with
 no injected latency or cache flush. A controlled network-latency experiment
 would measure a different source profile. Peak memory, database round trips,
 and general performance bounds remain outside this comparison.
+
+### First populated local result
+
+One sample per treatment on Linux x86-64 (Intel i9-13900K), using the
+CPython 3.13.15 wheel from `6f7f7c95` and driver `834c3af2`. Each treatment
+settled 1,000 days across 59 pages and processed 9,545,000 input rows.
+All three matched the oracle: 130,000 final rows, 941 exact destination
+receipts, 59 completed-empty days, and 33 destination-confirmed no-change days.
+
+| Treatment | End-to-end | Input rows/s | Peak acknowledged staged bytes |
+| --- | ---: | ---: | ---: |
+| Serial | 345.89 s | 27,596 | 612,891 |
+| Four fetches, eight-day staging window | 263.64 s | 36,204 | 3,579,128 |
+| Stage all, then apply | 296.64 s | 32,177 | 378,368,431 |
+
+Pipelining cut elapsed time by 24% (1.31× throughput) and reduced the apply
+caller's wait for the next staged day from 155.88 s to 0.20 s. The median
+apply command was slower with overlap (266 ms vs. 189 ms); the campaign
+finished sooner because staging and apply ran at the same time. In the
+stage-all control, queuing and staging took 64.75 s and ordered apply took
+231.89 s. The ordered apply path, including command startup and durable
+writes, dominated after prefetching. This run establishes the comparison
+for one host and source profile; it does not establish optimal concurrency.
