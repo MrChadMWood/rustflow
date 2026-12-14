@@ -103,10 +103,10 @@ The original launcher reaps the producer and retains the durable binding and
 installed receipt before closing its SQL epoch. The host supervisor verifies
 same cluster, database and deployment under a newer postmaster start, old
 TLS and peer denial, live fresh TLS access and exact publisher retirement.
-The launcher checks the spent publisher and old provider against their still
-live services before opening the fresh epoch. Fresh serving and recovery
-roles are separate. A missing original receipt or an unconfirmed transition
-prevents replacement launch.
+The launcher checks the spent publisher, revoked SSH key and old provider
+against their still live services before opening the fresh epoch. Fresh
+serving and recovery roles are separate. A missing original receipt or an
+unconfirmed transition prevents replacement launch.
 
 The fixture compares the original and fresh installed receipt snapshots,
 passes the original prepared envelope and a one-start debit to the existing
@@ -124,6 +124,33 @@ artifact source. Use new fixture scratch. The preflight accepts only the known
 driver/documentation differences and checks the staged binary and wheel
 hashes against the artifact source's inputs. Report this as composed evidence;
 the normal same-source preflight remains the default.
+
+With the ordinary installed witness environment and staged artifacts in a new
+scratch root, the composed driver entry is:
+
+```sh
+RF_M201_INSTALLED_RESTART=1 python3.14 -B -m tools.tests.native_provider_fenced \
+  "$STAGED_FLOW_LOCAL_TEST_BINARY" workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912 \
+  replacement-ssh-tls-https
+```
+
+The warm-loopback adapter is fixture-only. The independent deployment still
+needs independently provisioned routes and a DB-host-local retained importer
+under its live debit, rather than the ignored subprocess adapter used here.
+
+On 13 December 2026, restart driver `5cfca21eb2367594e277d03e44300adad75fd0ca`
+passed in **39.40 s** on PostgreSQL 16.4, composing the unchanged, hash-checked
+`acc5fd90` executables, test helper and CPython 3.14.7 SDK wheel. The observed
+postmaster start changed from `1797211274233309` to `1797211300548211`
+microseconds. The installed caller returned the same original receipt and
+bundle after restart; the missing lookup returned no receipt. Old starts and
+the SSH key were denied, a new native worker registered against the retained
+plan, and its installed consumer GET selected the pinned version despite a
+newer equal-byte version. The first attempt stopped before maintenance because
+the fresh probe role was read before provisioning (30.28 s); the next
+preflight refused scratch left by that failed attempt (0.33 s). Later attempts
+staged the same verified artifacts into fresh scratch and allowed the mapped
+launcher to tear down on errors.
 
 Run from the fixture checkout:
 
