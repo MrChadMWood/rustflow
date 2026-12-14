@@ -954,6 +954,54 @@ def check_eligible_fallback(journey, postgres):
                 "resume re-admitted an accepted task")
 
 
+def check_busy_fallback(case):
+    # Make the two contested tasks ready only after the primary crosses
+    # its body barrier. Initial claim order is intentionally unspecified.
+    case.exact = case.exact.replace(
+        b"@task\ndef b_routed", b'@task(after=["d_peer"])\ndef b_routed'
+    ).replace(
+        b"@task\ndef c_capped", b'@task(after=["d_peer"])\ndef c_capped'
+    ).replace(
+        b"def d_peer():\n",
+        b"""def d_peer():
+    deadline = monotonic() + 8
+    while not Path("a_held.effect").is_file():
+        if monotonic() >= deadline:
+            raise RuntimeError("primary did not enter the held task")
+        sleep(0.01)
+""",
+    )
+    case.source.write_bytes(case.exact)
+    config = policy()
+    config["groups"] = {
+        "held": {"tasks": ["a_held"], "children": []},
+        "routed": {"tasks": ["b_routed"], "children": []},
+    }
+    config["group_routes"] = {"held": ["primary"], "routed": ["primary", "peer"]}
+    case.set_policy(config)
+    with case.live(case.cli("run")) as runner:
+        wait_for(case.cwd / "a_held.effect", runner)
+        wait_for(case.cwd / "b_routed.effect", runner)
+        in_flight = {row[0]: row for row in case.attempts()}
+        require(
+            in_flight.keys() == {"a_held", "d_peer", "b_routed"}
+            and in_flight["a_held"][3:] == ("primary", 1, 1, "active" if case.pg else "dispatch")
+            and in_flight["b_routed"][3:6] == ("peer", 1, 1),
+            f"fallback failed to use the eligible peer while retaining the primary fence: {in_flight}",
+        )
+        [(epoch, state)] = case.rows(
+            f"SELECT epoch, state FROM {case.schema}invocation WHERE task = 'c_capped'"
+        )
+        require(int(epoch) == 0 and state == "ready", "fallback consumed an ineligible write claim")
+        case.release.touch()
+        completed = successful(
+            case, case.result("finish eligible fallback", runner), 1,
+            INITIAL | {"b_routed": "peer"}, dict.fromkeys(VALUES, 1),
+        )
+        for task, attempt in in_flight.items():
+            require(completed[task][:-1] == attempt[:-1], "fallback replaced an original claim")
+
+
 def check_offline_retention(case, *, all_offline=False):
     offline = policy(unavailable="offline")
     offline["profiles"]["replacement"]["exclude"] = {"tasks": ["a_held"]}
@@ -1297,6 +1345,7 @@ def check_cases(journey, postgres):
     check_selectors(Case(journey, "placement_selectors", postgres))
     check_selectors(Case(journey, "placement_yaml_selectors", postgres, yaml=True))
     check_eligible_fallback(journey, postgres)
+    check_busy_fallback(Case(journey, "placement_busy_fallback", postgres))
 
 
 def main():
