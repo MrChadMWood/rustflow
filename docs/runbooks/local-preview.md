@@ -1481,6 +1481,32 @@ run. An input listed in `required_inputs` with `null` in `output_evidence` is
 missing an accepted successful output. Neither report authorizes execution
 or establishes asset materialization.
 
+To give the same consumer an independently mapped input, add an `exact_input`
+object to the profile:
+
+```json
+{
+  "input": "reference",
+  "producer": "load_reference",
+  "source_partition": "baseline-2023",
+  "target_partition": "comparison"
+}
+```
+
+This declares a static mapping from one text coordinate to another, independent
+of the monthly calendar. Add `"reference": "load_reference"` to the consumer's
+ordinary input bindings alongside the selected window edges. The name must be
+distinct from the selected window input names.
+
+`bind-window` now also prints an `exact_input_pin` and its mapping relation
+revision. Retain that pin and pass `--exact-input-pin "$EXACT_INPUT_PIN"` to
+`run-window`, `resume-window`, and `inspect-window`. The durable plan revision
+commits to both pins. Each input's accepted receipt is reported under its name
+in `output_evidence`, including `null` for any required input without a
+successful output. Each mapping can change without changing the other mapping's
+pin, but any change requires a new run. Profiles without `exact_input` retain
+their original commands, pins, and revisions.
+
 #### Run a fixed UTC daily backfill campaign
 
 `flow backfill` operates one durable SQLite campaign with a compact UTC

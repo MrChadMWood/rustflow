@@ -716,6 +716,7 @@ def main(argv=None):
         command.add_argument("graph", metavar="GRAPH")
         for flag in ("db", "window-pin", "plan-revision"):
             command.add_argument(f"--{flag}", required=True)
+        command.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
         command.add_argument("--max-attempts", type=int, choices=(1,))
     inspect_window = mapped_commands.add_parser(
         "inspect-window", help="read exact ordinary SQLite input receipts for a checked window",
@@ -724,6 +725,7 @@ def main(argv=None):
     inspect_window.add_argument("profile", metavar="PROFILE")
     for flag in ("db", "window-pin", "graph-revision", "incarnation"):
         inspect_window.add_argument(f"--{flag}", required=True)
+    inspect_window.add_argument("--exact-input-pin", help="required when the profile declares an exact input")
     check = commands.add_parser(
         "check", help="run one owner-approved SQLite text check", allow_abbrev=False
     )
@@ -1057,10 +1059,10 @@ def main(argv=None):
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
             args, frame = local._run_request(options.graph, options.db, 1, command=mode)
-            checked = local._native((
-                ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision],
-                frame,
-            ), capture=True, diagnostic=True)
+            prepare = ["mapped", "run-window", options.profile, options.window_pin, options.plan_revision]
+            if options.exact_input_pin is not None:
+                prepare.append(options.exact_input_pin)
+            checked = local._native((prepare, frame), capture=True, diagnostic=True)
             if checked.returncode != 0:
                 sys.stderr.write(checked.stderr.decode("utf-8", errors="replace"))
                 return checked.returncode if checked.returncode > 0 else 128 - checked.returncode
@@ -1070,10 +1072,13 @@ def main(argv=None):
                 args.extend(("--max-attempts", str(options.max_attempts)))
             request = args, local._encode(graph)
         elif options.command == "mapped" and options.operation == "inspect-window":
-            request = [
+            args = [
                 "mapped", "inspect-window", options.profile, os.path.abspath(options.db),
                 options.window_pin, options.graph_revision, options.incarnation,
-            ], None
+            ]
+            if options.exact_input_pin is not None:
+                args.append(options.exact_input_pin)
+            request = args, None
         elif options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None
         elif options.command == "history" and options.operation == "inspect-batch":

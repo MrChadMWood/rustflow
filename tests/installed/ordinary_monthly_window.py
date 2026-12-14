@@ -32,6 +32,27 @@ def total(first, second):
     return 7
 """
 
+MIXED_SOURCE = """\
+from pathlib import Path
+from flow_sdk.local import task
+
+@task
+def a_month():
+    return False
+
+@task
+def b_exact():
+    if Path("fail-exact").exists():
+        raise RuntimeError("no successful exact input")
+    return None
+
+@task(inputs={"month": "a_month", "reference": "b_exact"})
+def consume(month, reference):
+    assert month is False and reference is None
+    Path("ran-mixed").touch()
+    return 7
+"""
+
 
 def exercise(root, flow, environment):
     profile = root / "window.json"
@@ -133,10 +154,11 @@ def exercise(root, flow, environment):
             ).fetchall()
 
     def inspect(db, incarnation, status=0, expected=binding):
+        extra = ["--exact-input-pin", expected["exact_input_pin"]] if "exact_input_pin" in expected else []
         return call("mapped", "inspect-window", profile, "--db", db,
                     "--window-pin", expected["window_pin"],
                     "--graph-revision", expected["graph_revision"],
-                    "--incarnation", incarnation, status=status)
+                    "--incarnation", incarnation, *extra, status=status)
 
     def resume(db, *args, status=0, expected=binding):
         return call("mapped", "resume-window", profile, source, "--db", db,
@@ -265,6 +287,120 @@ def exercise(root, flow, environment):
     result = json.loads(inspect(db, state(db)[0], expected=wide_binding).stdout)
     require(result["output_evidence"].keys() == inputs.keys(), result)
     require(all(result["output_evidence"].values()), result)
+
+    source.write_text(MIXED_SOURCE, encoding="utf-8")
+    monthly_member = {"utc_seconds": 1709182800, "producer": "a_month", "input": "month"}
+    exact_input = {
+        "input": "reference", "producer": "b_exact",
+        "source_partition": "baseline-2023", "target_partition": "comparison",
+    }
+    mixed_profile = declaration | {
+        "consumer": "consume", "members": [monthly_member], "exact_input": exact_input,
+    }
+    write(mixed_profile)
+    mixed_binding = bind()
+    require([row["input"] for row in mixed_binding["required_inputs"]] == ["month", "reference"], mixed_binding)
+    require(mixed_binding["exact_input"]["binding"] == exact_input, mixed_binding)
+    require(mixed_binding["mapping_relation_revision"] !=
+            mixed_binding["exact_input"]["mapping_relation_revision"], mixed_binding)
+
+    changed_exact = mixed_profile | {"exact_input": exact_input | {"source_partition": "baseline-2022"}}
+    changed_window = mixed_profile | {"members": [monthly_member | {"utc_seconds": 1709096400}]}
+    write(changed_exact)
+    exact_alternate = bind()
+    require(exact_alternate["window_pin"] == mixed_binding["window_pin"], exact_alternate)
+    require(exact_alternate["exact_input_pin"] != mixed_binding["exact_input_pin"], exact_alternate)
+    write(changed_window)
+    window_alternate = bind()
+    require(window_alternate["window_pin"] != mixed_binding["window_pin"], window_alternate)
+    require(window_alternate["exact_input_pin"] == mixed_binding["exact_input_pin"], window_alternate)
+    for alternate in (exact_alternate, window_alternate):
+        require(alternate["graph_revision"] == mixed_binding["graph_revision"], alternate)
+        require(alternate["plan_revision"] != mixed_binding["plan_revision"], alternate)
+        require(
+            [(row["input"], row["producer"]) for row in alternate["required_inputs"]]
+            == [("month", "a_month"), ("reference", "b_exact")], alternate,
+        )
+    write(mixed_profile)
+
+    def mixed_run(verb, db, *args, status=0, expected=mixed_binding):
+        extra = ["--exact-input-pin", expected["exact_input_pin"]] if "exact_input_pin" in expected else []
+        return call("mapped", verb, profile, source, "--db", db, "--window-pin", expected["window_pin"],
+                    "--plan-revision", expected["plan_revision"], *extra, *args, status=status)
+
+    invalid = root / "missing-binding.sqlite"
+    source.write_text(MIXED_SOURCE.replace(
+        '@task(inputs={"month": "a_month", "reference": "b_exact"})\ndef consume(month, reference):',
+        '@task(inputs={"month": "a_month"})\ndef consume(month):',
+    ), encoding="utf-8")
+    wrong = mixed_run("run-window", invalid, status=None)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr and not invalid.exists(), wrong.stderr)
+    source.write_text(MIXED_SOURCE, encoding="utf-8")
+    missing_pin = {key: value for key, value in mixed_binding.items() if key != "exact_input_pin"}
+    wrong = mixed_run("run-window", invalid, status=None, expected=missing_pin)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr and not invalid.exists(), wrong.stderr)
+
+    db = root / "mixed.sqlite"
+    mixed_run("run-window", db, "--max-attempts", 1, status=1)
+    incarnation, accepted = state(db)
+    initial_attempts = attempts(db)
+    stopped = json.loads(inspect(db, incarnation, expected=mixed_binding).stdout)
+    month_receipt = stopped["output_evidence"]["month"]
+    require(accepted == [("a_month", month_receipt["commit"], 1)], stopped)
+    require(stopped["output_evidence"]["reference"] is None and not (root / "ran-mixed").exists(), stopped)
+    for profile_revision, alternate in ((changed_exact, exact_alternate), (changed_window, window_alternate)):
+        write(profile_revision)
+        wrong = mixed_run("resume-window", db, status=None, expected=alternate)
+        require("resume plan does not match the retained ordinary DAG" in wrong.stderr, wrong.stderr)
+        require(state(db) == (incarnation, accepted) and attempts(db) == initial_attempts,
+                "a newly valid pin reached a claim")
+    write(mixed_profile)
+    for field, alternate in (("window_pin", window_alternate), ("exact_input_pin", exact_alternate)):
+        crossed = mixed_binding | {field: alternate[field]}
+        wrong = mixed_run("resume-window", db, status=None, expected=crossed)
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
+        require(state(db) == (incarnation, accepted) and attempts(db) == initial_attempts,
+                "crossed pins reached a claim")
+
+    mixed_run("resume-window", db, "--max-attempts", 1, status=1)
+    partial = json.loads(inspect(db, incarnation, expected=mixed_binding).stdout)["output_evidence"]
+    require(partial["month"] == month_receipt and partial["reference"], partial)
+    require(state(db) == (incarnation, [
+        ("a_month", partial["month"]["commit"], 1),
+        ("b_exact", partial["reference"]["commit"], 1),
+    ]), partial)
+    require(partial["reference"]["fence"]["invocation"]["task"] == "b_exact", partial)
+    require([row[0] for row in attempts(db)] == ["a_month", "b_exact"], attempts(db))
+    mixed_run("resume-window", db)
+    completed = attempts(db)
+    require([row[0] for row in completed] == ["a_month", "b_exact", "consume"], completed)
+    require(completed[:1] == initial_attempts, completed)
+    require(all(row[2] == mixed_binding["plan_revision"] for row in completed), completed)
+    (root / "ran-mixed").unlink()
+    (root / "fail-exact").touch()
+    failure = root / "mixed-failure.sqlite"
+    mixed_run("run-window", failure, status=1)
+    failed_attempts = attempts(failure)
+    failed_incarnation = state(failure)[0]
+    failed_before = inspect(failure, failed_incarnation, expected=mixed_binding).stdout
+    mixed_run("resume-window", failure, status=1)
+    require(failed_attempts == attempts(failure) and not (root / "ran-mixed").exists(), failed_attempts)
+    source.rename(root / "offline-mixed")
+    reopened = json.loads(inspect(db, incarnation, expected=mixed_binding).stdout)
+    require(reopened["output_evidence"] == partial, reopened)
+    require(reopened["exact_input"] == mixed_binding["exact_input"], reopened)
+    require(not reopened["execution_authorized"], reopened)
+    failed_report = inspect(failure, failed_incarnation, expected=mixed_binding).stdout
+    require(failed_report == failed_before, "blocked resume changed stopped input evidence")
+    failed = json.loads(failed_report)
+    require(failed["required_inputs"] == reopened["required_inputs"], failed)
+    require(failed["output_evidence"]["month"] and failed["output_evidence"]["reference"] is None, failed)
+    wrong = inspect(db, incarnation, status=None, expected=missing_pin)
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
+    for profile_revision, alternate in ((changed_exact, exact_alternate), (changed_window, window_alternate)):
+        write(profile_revision)
+        wrong = inspect(db, incarnation, status=None, expected=alternate)
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, wrong.stderr)
     print("stock SQLite monthly DATA window passed")
 
 

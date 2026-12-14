@@ -3,7 +3,8 @@ use super::Plan;
 use crate::{
     private_operator_config::{read_private_config, validate_private_database},
     runner::wire::{
-        BoundWindow, MonthlyWindowProfile as Profile, identifier, monthly_window_revision,
+        BoundWindow, MonthlyExactInput, MonthlyWindowProfile as Profile, identifier,
+        monthly_window_revision,
     },
 };
 use flow_core::partition::{inverse_with_meter, window};
@@ -37,11 +38,29 @@ const LIMITS: Limits = Limits {
 };
 const MAX_MEMBERS: usize = MAX_TASKS as usize - 1;
 
+struct Prepared {
+    window_pin: String,
+    exact_input_pin: Option<String>,
+    inputs: BTreeMap<String, String>,
+    report: Value,
+}
+
+fn check_exact_pin(expected: Option<&str>, args: &[OsString]) -> Result<(), Error> {
+    match (expected, args) {
+        (None, []) => Ok(()),
+        (Some(pin), [arg]) if arg.to_str() == Some(pin) => Ok(()),
+        _ => Err(BINDING),
+    }
+}
+
 impl BoundWindow {
     pub(in crate::runner) fn validate(&self, plan: &Plan) -> Result<(), Error> {
-        let (pin, expected, _) = self.profile.prepare()?;
-        self.profile.verify_inputs(plan, &expected)?;
-        if pin != self.window_pin || plan.digest().map_err(|_| INVALID)? != self.plan_revision {
+        let prepared = self.profile.prepare()?;
+        self.profile.verify_inputs(plan, &prepared.inputs)?;
+        if prepared.window_pin != self.window_pin
+            || prepared.exact_input_pin != self.exact_input_pin
+            || plan.digest().map_err(|_| INVALID)? != self.plan_revision
+        {
             return Err(BINDING);
         }
         Ok(())
@@ -53,22 +72,30 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
         return Err(INVALID);
     };
     let profile: Profile = read_private_config(Path::new(path), uid, 64 * 1024)?;
-    let (pin, expected, mut report) = profile.prepare()?;
+    let Prepared {
+        window_pin,
+        exact_input_pin,
+        inputs,
+        mut report,
+    } = profile.prepare()?;
     match (verb, operands) {
         ("bind-window" | "run-window", _) => {
             let plan = Plan::read(std::io::stdin().lock()).map_err(|_| INVALID)?;
-            profile.verify_inputs(&plan, &expected)?;
+            profile.verify_inputs(&plan, &inputs)?;
             let graph_revision = plan.graph_revision().map_err(|_| INVALID)?;
-            let plan_revision = monthly_window_revision(&graph_revision, &pin);
+            let plan_revision =
+                monthly_window_revision(&graph_revision, &window_pin, exact_input_pin.as_deref());
             match (verb, operands) {
                 ("bind-window", []) => {}
-                ("run-window", [expected_pin, expected_revision])
-                    if expected_pin.to_str() == Some(&pin)
+                ("run-window", [expected_pin, expected_revision, exact_pin @ ..])
+                    if expected_pin.to_str() == Some(&window_pin)
                         && expected_revision.to_str() == Some(&plan_revision) =>
                 {
+                    check_exact_pin(exact_input_pin.as_deref(), exact_pin)?;
                     return Ok(json!(BoundWindow {
                         profile,
-                        window_pin: pin,
+                        window_pin,
+                        exact_input_pin,
                         plan_revision
                     }));
                 }
@@ -77,15 +104,26 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
             report["graph_revision"] = json!(graph_revision);
             report["plan_revision"] = json!(plan_revision);
         }
-        ("inspect-window", [db, expected_pin, graph_revision, incarnation]) => {
-            if expected_pin.to_str() != Some(&pin) {
+        (
+            "inspect-window",
+            [
+                db,
+                expected_pin,
+                graph_revision,
+                incarnation,
+                exact_pin @ ..,
+            ],
+        ) => {
+            if expected_pin.to_str() != Some(&window_pin) {
                 return Err(BINDING);
             }
+            check_exact_pin(exact_input_pin.as_deref(), exact_pin)?;
             let graph_revision = graph_revision
                 .to_str()
                 .filter(|v| valid_digest(v))
                 .ok_or(INVALID)?;
-            let plan_revision = monthly_window_revision(graph_revision, &pin);
+            let plan_revision =
+                monthly_window_revision(graph_revision, &window_pin, exact_input_pin.as_deref());
             let incarnation = incarnation.to_str().ok_or(INVALID)?;
             let db = Path::new(db);
             validate_private_database(db, uid)?;
@@ -95,7 +133,7 @@ pub(super) fn execute(verb: &str, args: &[OsString], uid: u32) -> Result<Value, 
                     incarnation,
                     &plan_revision,
                     &profile.consumer,
-                    &expected,
+                    &inputs,
                 )
                 .map_err(|error| match error {
                     CommandError::Rejected(_) => BINDING,
@@ -137,7 +175,7 @@ impl Profile {
         Ok(())
     }
 
-    fn prepare(&self) -> Result<(String, BTreeMap<String, String>, Value), Error> {
+    fn prepare(&self) -> Result<Prepared, Error> {
         if self.version != 1
             || !identifier(&self.consumer)
             || self.members.len() > MAX_MEMBERS
@@ -181,8 +219,16 @@ impl Profile {
             .iter()
             .map(|member| (member.utc_seconds.to_string(), member))
             .collect();
-        let source = space("utc_seconds", indexed.keys().cloned())?;
-        let target = space("month_start_local", [month.start().to_string()])?;
+        let source = space(
+            "utc_seconds",
+            indexed
+                .keys()
+                .map(|decimal| json!({"tag": "int", "decimal": decimal})),
+        )?;
+        let target = space(
+            "month_start_local",
+            [json!({"tag": "int", "decimal": month.start().to_string()})],
+        )?;
         let time_axis = json!({
             "space_revision_id": source.id(), "axis": "utc_seconds", "tzif_hex": self.tzif_hex,
             "start_utc": self.horizon_start_utc.to_string(), "end_utc": self.horizon_end_utc.to_string(),
@@ -206,8 +252,7 @@ impl Profile {
             LIMITS,
             &mut charge,
         )?;
-        let relation = serde_json::to_value(&relation).map_err(|_| INVALID)?;
-        let relation_revision = content_id("partition_mapping", &relation, LIMITS)?;
+        let relation_revision = relation_revision(&relation)?;
         let ordered: Vec<_> = indexed.values().collect();
         let mut bindings = BTreeMap::new();
         let mut required = Vec::new();
@@ -233,24 +278,93 @@ impl Profile {
             "mapping_relation_revision": relation_revision,
             "required_inputs": required,
         });
-        let pin = blob_digest(&flow_model::identity::canonical(
+        // Keep the original window pin stable when a separate input is added.
+        let mut window_profile = serde_json::to_value(self).map_err(|_| INVALID)?;
+        window_profile
+            .as_object_mut()
+            .ok_or(INVALID)?
+            .remove("exact_input");
+        let window_pin = blob_digest(&flow_model::identity::canonical(
             &json!({
-                "format": "rustflow/ordinary-monthly-window/v1", "profile": self, "selection": report,
+                "format": "rustflow/ordinary-monthly-window/v1", "profile": window_profile, "selection": report,
             }),
             Limits {
                 bytes: 96 * 1024,
                 ..LIMITS
             },
         )?);
-        report["window_pin"] = json!(pin);
-        Ok((pin, bindings, report))
+        report["window_pin"] = json!(window_pin);
+        let exact_input_pin = self
+            .exact_input
+            .as_ref()
+            .map(|exact| {
+                if bindings
+                    .insert(exact.input.clone(), exact.producer.clone())
+                    .is_some()
+                {
+                    return Err(BINDING);
+                }
+                let (pin, evidence) = exact.prepare(&self.consumer)?;
+                required.push(json!(exact));
+                report["required_inputs"] = json!(required);
+                report["exact_input"] = evidence;
+                report["exact_input_pin"] = json!(pin);
+                Ok(pin)
+            })
+            .transpose()?;
+        Ok(Prepared {
+            window_pin,
+            exact_input_pin,
+            inputs: bindings,
+            report,
+        })
     }
 }
 
-fn space(axis: &str, decimals: impl IntoIterator<Item = String>) -> Result<PinnedSpace, Error> {
-    let members = decimals
+impl MonthlyExactInput {
+    fn prepare(&self, consumer: &str) -> Result<(String, Value), Error> {
+        if !identifier(&self.input)
+            || !identifier(&self.producer)
+            || self.producer == consumer
+            || self.source_partition.is_empty()
+            || self.target_partition.is_empty()
+        {
+            return Err(INVALID);
+        }
+        let source = space(
+            "partition",
+            [json!({"tag": "text", "value": self.source_partition})],
+        )?;
+        let target = space(
+            "partition",
+            [json!({"tag": "text", "value": self.target_partition})],
+        )?;
+        let relation = MappingRelation::new(&source, &target, &[(0, 0)], LIMITS)?;
+        let evidence = json!({
+            "binding": self,
+            "source_space_revision": source.id(),
+            "target_space_revision": target.id(),
+            "mapping_relation_revision": relation_revision(&relation)?,
+        });
+        let pin = blob_digest(&flow_model::identity::canonical(
+            &json!({
+                "format": "rustflow/ordinary-exact-input/v1", "consumer": consumer, "selection": evidence,
+            }),
+            LIMITS,
+        )?);
+        Ok((pin, evidence))
+    }
+}
+
+fn relation_revision(relation: &MappingRelation) -> Result<String, Error> {
+    let value = serde_json::to_value(relation).map_err(|_| INVALID)?;
+    content_id("partition_mapping", &value, LIMITS)
+}
+
+fn space(axis: &str, coordinates: impl IntoIterator<Item = Value>) -> Result<PinnedSpace, Error> {
+    let members = coordinates
         .into_iter()
-        .map(|decimal| BTreeMap::from([(axis.into(), json!({"tag":"int", "decimal": decimal}))]))
+        .map(|coordinate| BTreeMap::from([(axis.into(), coordinate)]))
         .collect();
     let record = AssetPayload::Partitions(PartitionSpace {
         axes: vec![axis.into()],

@@ -332,6 +332,8 @@ pub struct Plan {
 pub(super) struct BoundWindow {
     pub(super) profile: MonthlyWindowProfile,
     pub(super) window_pin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exact_input_pin: Option<String>,
     pub(super) plan_revision: String,
 }
 
@@ -346,6 +348,17 @@ pub(super) struct MonthlyWindowProfile {
     pub(super) anchor_local_seconds: i64,
     pub(super) preceding_months: i64,
     pub(super) members: Vec<MonthlyWindowMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exact_input: Option<MonthlyExactInput>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthlyExactInput {
+    pub(super) input: String,
+    pub(super) producer: String,
+    pub(super) source_partition: String,
+    pub(super) target_partition: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -356,10 +369,18 @@ pub(super) struct MonthlyWindowMember {
     pub(super) input: String,
 }
 
-pub(super) fn monthly_window_revision(graph_revision: &str, window_pin: &str) -> String {
-    blob_digest(
-        format!("rustflow/ordinary-monthly-plan/v1\0{graph_revision}\0{window_pin}").as_bytes(),
-    )
+pub(super) fn monthly_window_revision(
+    graph_revision: &str,
+    window_pin: &str,
+    exact_input_pin: Option<&str>,
+) -> String {
+    let declaration = match exact_input_pin {
+        Some(pin) => format!(
+            "rustflow/ordinary-monthly-with-exact-input-plan/v1\0{graph_revision}\0{window_pin}\0{pin}"
+        ),
+        None => format!("rustflow/ordinary-monthly-plan/v1\0{graph_revision}\0{window_pin}"),
+    };
+    blob_digest(declaration.as_bytes())
 }
 
 fn present_monthly_window<'de, D: Deserializer<'de>>(
@@ -771,7 +792,11 @@ impl Plan {
     pub fn digest(&self) -> Result<String> {
         let graph_revision = self.graph_revision()?;
         Ok(match &self.monthly_window {
-            Some(window) => monthly_window_revision(&graph_revision, &window.window_pin),
+            Some(window) => monthly_window_revision(
+                &graph_revision,
+                &window.window_pin,
+                window.exact_input_pin.as_deref(),
+            ),
             None => graph_revision,
         })
     }
