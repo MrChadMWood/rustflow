@@ -245,7 +245,11 @@ fn submissions<'a>(
     deployment: &Deployment,
 ) -> Result<Vec<PreviewSubmission<'a>>> {
     require(
-        plan.parent.namespace == deployment.namespace && invocations.len() == plan.tasks.len(),
+        (if plan.owned_capture().is_some() {
+            deployment.namespace == local_preview::NAMESPACE
+        } else {
+            plan.parent.namespace == deployment.namespace
+        }) && invocations.len() == plan.tasks.len(),
     )?;
     let mut tasks = Vec::with_capacity(invocations.len());
     for (invocation, task) in invocations.iter().zip(&plan.tasks) {

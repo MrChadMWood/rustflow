@@ -10,12 +10,12 @@ use flow_model::{
     },
     result_bundle::{
         Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
-        ResultBundle,
+        ResultBundle, stock_capture_landing_slot,
     },
 };
 use flow_store::native_task::CommandError;
 
-const COMMIT: &str = "ordinary-order-poll-accepted";
+const COMMIT: &str = "ordinary-orders-capture-v1:0:accepted";
 const EXACT_ROWS: &[u8] = br#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 
 struct PollPlan<'a> {
@@ -117,7 +117,7 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
         binding: format!("asset_binding:{}", blob_digest(STOCK_ORDINARY_ORDERS_POLL)),
         asset: asset.into(),
     };
-    let slot = landing("ordinary-order-landing");
+    let slot = stock_capture_landing_slot(STREAM);
     let outputs = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
     let invocation = |task: &str, outputs: &MaterializedOutputContract| {
         let id = InvocationId {
@@ -133,7 +133,10 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
             loss_policy: LossPolicy::Hold,
         }
     };
-    let task = invocation("extract", &outputs);
+    let task = Invocation {
+        id: InvocationId::stock_ordinary_orders(0),
+        ..invocation("extract", &outputs)
+    };
     store
         .submit_capture_batch(&task, &outputs, STREAM, plan.head.revision)
         .unwrap();
@@ -383,6 +386,22 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
     let [landing] = batch.materializations.as_slice() else {
         panic!("expected exactly one accepted landing artifact");
     };
+    let binding = reader
+        .read_ordinary_capture_input(&task, &capture, COMMIT, &landing.id)
+        .unwrap();
+    assert_eq!(binding.receipt(), &resolved);
+    assert_eq!(binding.capture(), &capture);
+    assert_eq!(binding.landing().unwrap(), *landing);
+    let mut crossed_binding = serde_json::to_value(&binding).unwrap();
+    crossed_binding["receipt"]["completion"]["outcome"] = json!(blob_digest(b"another outcome"));
+    let decoded: flow_store::native_task::OrdinaryCaptureInput =
+        serde_json::from_value(crossed_binding).unwrap();
+    assert!(decoded.landing().is_err());
+    assert!(
+        reader
+            .read_ordinary_capture_input(&task, &capture, COMMIT, "other-materialization")
+            .is_err()
+    );
     assert_eq!(landing.artifact, artifact);
     assert_eq!(
         artifacts
@@ -434,5 +453,10 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
             .read_ordinary_orders_capture(&empty_task, &empty, &empty_completion.commit)
             .unwrap(),
         Some((empty_receipt, vec![]))
+    );
+    assert!(
+        reader
+            .read_ordinary_capture_input(&empty_task, &empty, &empty_completion.commit, &landing.id)
+            .is_err()
     );
 }

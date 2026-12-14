@@ -708,9 +708,18 @@ source and refuses declaration replacement or a version-1 downgrade.
 python3 -B tests/installed/ordinary_capture_declaration.py "$wheel"
 ```
 
-General Python extraction bodies, graph integration, shared workers,
-restore/activation of this deployment, and independent target-schema
-observations are outside this installed route.
+On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-preview.md#supply-an-accepted-landing-to-an-ordinary-dag)
+using the owner plan and exact materialization. It seals the native capture
+bundle and original receipt in the existing linked DATA record, stages the
+verified bytes under the target CAS namespace, and runs only the downstream
+ordinary graph. Resume reuses the same proof with no producer workspace. The
+installed `tests/installed/ordinary_capture_link.py` checks stopped inspection,
+missing exact bytes, and empty or crossed source evidence. Reading a DATA
+input here does not confirm a protected destination.
+
+General Python extraction bodies, shared workers, restore/activation of this
+deployment, and independent target-schema observations remain outside this
+installed route.
 
 With the same-cut `local_merge_binding` fixture, `orders_merge_operator` and
 wheel-installed `flow`, run:

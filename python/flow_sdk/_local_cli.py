@@ -253,6 +253,7 @@ def main(argv=None):
         ("poll", "observe and accept an exact sealed orders snapshot window"),
         ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
         ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
+        ("run-linked", "run an ordinary DAG with an exact accepted capture as input"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
@@ -261,7 +262,15 @@ def main(argv=None):
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
-        if verb in ("ordinary-poll", "ordinary-receipt"):
+        if verb == "run-linked":
+            operation.add_argument("graph", metavar="DAG.py")
+            operation.add_argument("--plan", metavar="FILE", required=True)
+            operation.add_argument("--materialization", required=True)
+            operation.add_argument("--producer", metavar="TASK", required=True)
+            operation.add_argument("--db", required=True, help="fresh ordinary SQLite target")
+            operation.add_argument("--artifact-root", required=True, help="private target artifact directory")
+            operation.add_argument("--max-attempts", type=int, choices=(1,))
+        elif verb in ("ordinary-poll", "ordinary-receipt"):
             operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
             if verb == "ordinary-poll":
                 operation.add_argument("--snapshot", metavar="FILE", required=True)
@@ -1219,7 +1228,16 @@ def main(argv=None):
                 args.append(os.path.abspath(options.snapshot))
             elif options.operation == "repair-landing":
                 args.append(os.path.abspath(options.file))
-            if options.operation in ("ordinary-poll", "ordinary-receipt"):
+            if options.operation == "run-linked":
+                graph = local._execution_plan(options.graph, allow_assets=False)
+                graph["artifacts"] = True
+                frame = local._encode(graph)
+                args.extend((
+                    os.path.abspath(options.plan), options.materialization, options.producer,
+                    os.path.abspath(options.db), os.path.abspath(options.artifact_root),
+                    os.path.abspath(sys.executable), "1" if options.max_attempts else "0",
+                ))
+            elif options.operation in ("ordinary-poll", "ordinary-receipt"):
                 args.append(os.path.abspath(options.plan))
                 if options.operation == "ordinary-poll":
                     args.append(os.path.abspath(options.snapshot))

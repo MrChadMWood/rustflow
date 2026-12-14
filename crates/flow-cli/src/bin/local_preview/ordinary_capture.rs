@@ -168,6 +168,21 @@ pub(super) fn inspect(reader: &SqliteTaskStore, plan: &Path, uid: u32) -> Result
     Ok(0)
 }
 
+pub(super) fn read_input(
+    reader: &SqliteTaskStore,
+    plan: &Path,
+    materialization: &str,
+    uid: u32,
+) -> Result<flow_store::native_task::OrdinaryCaptureInput> {
+    let issued = Issued::load(reader, plan, uid)?;
+    Ok(reader.read_ordinary_capture_input(
+        &issued.invocation,
+        &issued.capture,
+        &issued.commit,
+        materialization,
+    )?)
+}
+
 pub(super) fn poll(
     reader: SqliteTaskStore,
     db: &Path,

@@ -77,6 +77,7 @@ pub use local_named_input::{
 #[cfg(target_os = "linux")]
 pub mod capture_event_time;
 mod checkpoint;
+pub use checkpoint::OrdinaryCaptureInput;
 mod consumption;
 #[cfg(target_os = "linux")]
 mod manual_orders_capture;

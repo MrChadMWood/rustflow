@@ -102,6 +102,8 @@ impl PreviewLinkedNamedInput {
 pub struct PreviewLinkedInputs {
     pub(super) bindings: OrdinaryInputBindings,
     pub(super) parent_receipts: BTreeMap<String, Completion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owned_capture: Option<OrdinaryCaptureInput>,
 }
 
 impl PreviewLinkedInputs {
@@ -228,14 +230,46 @@ pub fn valid_preview_asset_key(key: &str) -> bool {
 }
 
 impl PreviewRerun {
+    /// Add the original receipt and bundle for an omitted stock capture
+    /// producer. The caller must have resolved this input from the owner store.
+    pub fn with_owned_capture(
+        mut self,
+        bindings: OrdinaryInputBindings,
+        producer: &str,
+        capture: OrdinaryCaptureInput,
+    ) -> Result<Self> {
+        require(self.supplied_inputs.is_none())?;
+        self.supplied_inputs = Some(PreviewLinkedInputs {
+            bindings,
+            parent_receipts: BTreeMap::from([(
+                producer.into(),
+                capture.receipt().completion.clone(),
+            )]),
+            owned_capture: Some(capture),
+        });
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn owned_capture(&self) -> Option<&OrdinaryCaptureInput> {
+        self.supplied_inputs.as_ref()?.owned_capture.as_ref()
+    }
+
     pub fn retained_object(&self, producer: &str, result: &PreviewRetained) -> Option<ArtifactRef> {
         let codec = self.objects.as_ref()?.outputs.get(producer)?;
+        if let Some(capture) = self.owned_capture() {
+            let source = capture.landing().ok()?.artifact;
+            if source.to_value() != result.value || source.byte_count() > codec.max_bytes {
+                return None;
+            }
+            return ArtifactRef::local(NAMESPACE, source.blob_digest(), source.byte_count()).ok();
+        }
         super::local_preview::local_value_artifact(&result.value, codec.max_bytes)
     }
 
     pub fn validate(&self) -> Result<()> {
         require(
-            self.parent.namespace == NAMESPACE
+            (self.parent.namespace == NAMESPACE) == self.owned_capture().is_none()
                 && valid_key(&self.parent.incarnation)
                 && valid_digest(&self.parent_revision)
                 && !self.tasks.is_empty()
@@ -243,6 +277,19 @@ impl PreviewRerun {
         )?;
         let selected: BTreeSet<_> = self.tasks.iter().map(|task| task.name.as_str()).collect();
         require(selected.len() == self.tasks.len())?;
+        if let Some(capture) = self.owned_capture() {
+            require(
+                self.parent == capture.receipt().completion.fence.deployment
+                    && self
+                        .objects
+                        .as_ref()
+                        .is_some_and(ObjectPlan::is_builtin_json)
+                    && self.named_input.is_none()
+                    && self.repair.is_none()
+                    && self.asset_selection.is_none()
+                    && self.recomputed.is_empty(),
+            )?;
+        }
         if let Some(named) = &self.named_input {
             return self.validate_named_input(named);
         }
@@ -359,13 +406,31 @@ impl PreviewRerun {
                             _ => return Err(Rejection::Invalid.into()),
                         }
                     };
-                    validate_outcome(result, returned)?;
+                    if let Some(capture) = self.owned_capture() {
+                        let original = &capture.receipt().completion;
+                        require(
+                            result.commit == original.commit
+                                && result.outcome == original.outcome
+                                && matches!(returned, ReturnValue::Artifact(_))
+                                && self.supplied_inputs.as_ref().is_some_and(|inputs| {
+                                    inputs.parent_receipts.len() == 1
+                                        && inputs.parent_receipts.get(producer) == Some(original)
+                                }),
+                        )?;
+                    } else {
+                        validate_outcome(result, returned)?;
+                    }
                 }
             }
             seen.insert(task.name.as_str());
         }
         if let Some(inputs) = &self.supplied_inputs {
             self.validate_supplied_inputs(inputs, requires_exact_parent)?;
+            if self.owned_capture().is_some() {
+                require(
+                    history.len() == 1 && history.keys().copied().eq(inputs.parent_receipts.keys()),
+                )?;
+            }
         }
         Ok(())
     }
@@ -483,9 +548,13 @@ impl PreviewRerun {
                     valid_fence(fence)
                         && fence.deployment.namespace == self.parent.namespace
                         && (!requires_exact_parent || fence.deployment == self.parent)
-                        && fence.invocation.run == RUN
-                        && fence.invocation.revision == self.parent_revision
-                        && fence.invocation.task == *producer
+                        && (if let Some(capture) = self.owned_capture() {
+                            completion == &capture.receipt().completion
+                        } else {
+                            fence.invocation.run == RUN
+                                && fence.invocation.revision == self.parent_revision
+                                && fence.invocation.task == *producer
+                        })
                         && completion.status == OutcomeStatus::Succeeded
                         && completion.commit == retained.commit
                         && completion.outcome == retained.outcome,
@@ -513,7 +582,10 @@ impl PreviewRerun {
     ) -> Result<Vec<Invocation>> {
         let revision = self.revision()?;
         let output_contract = if let Some(objects) = &self.objects {
-            object_contract(objects)
+            let output = object_contract(objects);
+            // The captured artifact copy belongs to the local SQLite preview CAS.
+            require(self.owned_capture().is_none() || output == objects.digest())?;
+            output
         } else if self.artifacts {
             artifact_output_contract()
         } else {
