@@ -1,13 +1,13 @@
 //! Fixed singleton business row and its original, transactionally observed effect.
 
 use super::*;
+use crate::destination_inbox::{DELIVERY_SCHEMA, TERMINAL_SCHEMA};
 use serde::Deserialize;
 
 pub const ORDERS_SCHEMA: &str =
     "CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT";
 pub(in crate::destination_inbox) const FORMAT: i32 = 4;
-const RECEIPT_SCHEMA: &str = "
-    CREATE TABLE inbox_order_merge (
+const RECEIPT_SCHEMA: &str = "CREATE TABLE inbox_order_merge (
         operation TEXT PRIMARY KEY REFERENCES inbox_terminal(operation),
         source_schema TEXT NOT NULL,
         reader TEXT NOT NULL,
@@ -16,8 +16,7 @@ const RECEIPT_SCHEMA: &str = "
         after_body BLOB NOT NULL,
         target_version TEXT NOT NULL,
         changed_rows INTEGER NOT NULL CHECK (changed_rows BETWEEN 0 AND 1)
-    ) STRICT, WITHOUT ROWID;
-";
+    ) STRICT, WITHOUT ROWID";
 const BODY_LIMIT: usize = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT as usize;
 
 /// The same fixed conditional upsert used by the private orders operator.
@@ -55,6 +54,38 @@ pub(in crate::destination_inbox) fn observe_schema(conn: &Connection) -> Result<
         return Err(InboxError::BindingMismatch);
     }
     Ok(blob_digest(ddl.as_bytes()))
+}
+
+fn check_write_schema(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // Run under the same IMMEDIATE transaction as all four writes, using
+    // only the provisioned insert-only receipt constraints.
+    for (table, ddl) in [
+        ("inbox_terminal", TERMINAL_SCHEMA),
+        ("inbox_order_merge", RECEIPT_SCHEMA),
+        ("inbox_delivery", DELIVERY_SCHEMA),
+    ] {
+        if !tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+              WHERE type = 'table' AND name = ?1 AND sql = ?2)",
+            params![table, ddl],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(InboxError::BindingMismatch);
+        }
+    }
+    // Explicit indexes can add a foreign-key parent key on the mutable
+    // business body. Keep SQLite's own indexes and constraints in force.
+    let additional_effects: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+         WHERE tbl_name COLLATE NOCASE IN ('orders', 'inbox_terminal', 'inbox_order_merge', 'inbox_delivery')
+           AND (type = 'trigger' OR (type = 'index' AND sql IS NOT NULL)))",
+        [],
+        |row| row.get(0),
+    )?;
+    if additional_effects {
+        return Err(InboxError::BindingMismatch);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -164,6 +195,7 @@ impl Effect {
         operation: &str,
         batch: &Batch,
     ) -> Result<Self> {
+        check_write_schema(tx)?;
         let schema = observe_schema(tx)?;
         let before = current_body(tx)?;
         let intended = payload(batch)?;

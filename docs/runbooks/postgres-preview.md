@@ -677,6 +677,10 @@ the same transaction retains the original operation receipt, observed schema,
 and before/after business versions. PostgreSQL advances that exact consumed
 input without publishing a target materialization.
 
+Before a new effect, the immediate SQLite transaction verifies the fixed
+receipt-table definitions and refuses persistent triggers or added indexes
+on the four tables it writes. Ordinary SQLite constraints remain in force.
+
 The merge has its own consumer, target incarnation and write resource.
 An initialized file stays bound to one destination scope; a different
 incarnation cannot adopt it. Merge attempts in the same deployment also

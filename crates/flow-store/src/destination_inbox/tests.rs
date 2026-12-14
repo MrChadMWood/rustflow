@@ -188,6 +188,62 @@ fn merge_receipt_reopens_original_zero_after_business_row_changes() {
 }
 
 #[test]
+fn merge_refuses_persistent_trigger_on_the_last_receipt_write() {
+    let scratch = Scratch::new("destination-merge-late-trigger");
+    let path = scratch.path().join("merge.sqlite");
+    let scope = scope("first").digest();
+    let writes = writes();
+    let mut writer =
+        Inbox::initialize_orders(&path, &scope, &writes, orders::Target::Merge).unwrap();
+    let batch = |sequence| orders::Batch {
+        pins: orders::ReaderPins {
+            source_schema: blob_digest(b"orders-v2"),
+            reader: blob_digest(b"reader-v2"),
+        },
+        rows: vec![orders::Order {
+            sequence,
+            order: "A-17".into(),
+            units: 2,
+            currency: None,
+        }],
+    };
+    let first = intent("first", "cut-1", &[1]);
+    let noop = intent("noop", "cut-2", &[2]);
+    let original = writer.apply_orders(&first, &writes, &batch(1)).unwrap();
+    let body = |conn: &Connection| -> Vec<u8> {
+        conn.query_row("SELECT body FROM orders WHERE id = 1", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = body(&writer.conn);
+    // Install the trigger after the writer opened. The insert it intercepts
+    // happens after business-row observation and construction of the receipt.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE unrelated (value INTEGER);
+             CREATE TRIGGER late_receipt_effect AFTER INSERT ON inbox_delivery BEGIN
+                 UPDATE orders SET body = CAST('unobserved' AS BLOB) WHERE id = 1;
+                 INSERT INTO unrelated VALUES (1);
+             END;",
+        )
+        .unwrap();
+    let next = batch(2);
+    assert_eq!(
+        writer.apply_orders(&noop, &writes, &next),
+        Err(InboxError::BindingMismatch)
+    );
+    assert_eq!(body(&writer.conn), before);
+    let unrelated: i64 = writer
+        .conn
+        .query_row("SELECT count(*) FROM unrelated", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(unrelated, 0);
+    assert_eq!(writer.effect_count(), Ok(1));
+    assert_eq!(writer.lookup_orders(&noop, &next.pins), Ok(None));
+    assert_eq!(writer.lookup_orders(&first, &next.pins), Ok(Some(original)));
+}
+
+#[test]
 fn format_and_complete_binding_are_required() {
     let scratch = Scratch::new("destination-inbox-binding");
     let path = scratch.path().join("inbox.sqlite");

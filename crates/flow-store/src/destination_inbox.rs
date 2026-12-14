@@ -18,26 +18,24 @@ pub mod orders;
 
 const APPLICATION_ID: i32 = 0x5246_4942; // RFIB
 const FORMAT_VERSION: i32 = 2;
-const SCHEMA: &str = "
-    CREATE TABLE inbox_config (
+const CONFIG_SCHEMA: &str = "CREATE TABLE inbox_config (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         scope_digest TEXT NOT NULL,
         writes TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE inbox_terminal (
+    ) STRICT";
+const TERMINAL_SCHEMA: &str = "CREATE TABLE inbox_terminal (
         operation TEXT PRIMARY KEY,
         intent TEXT NOT NULL,
         confirmation TEXT,
         stop_digest TEXT,
         CHECK ((confirmation IS NULL) <> (stop_digest IS NULL))
-    ) STRICT, WITHOUT ROWID;
-    CREATE TABLE inbox_delivery (
+    ) STRICT, WITHOUT ROWID";
+const DELIVERY_SCHEMA: &str = "CREATE TABLE inbox_delivery (
         operation TEXT NOT NULL REFERENCES inbox_terminal(operation),
         ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
         materialization TEXT NOT NULL UNIQUE,
         PRIMARY KEY (operation, ordinal)
-    ) STRICT, WITHOUT ROWID;
-";
+    ) STRICT, WITHOUT ROWID";
 
 /// Errors expose categories only: never include paths, SQL, intent or receipt bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +235,9 @@ impl Inbox {
             row.get::<_, String>(0)
         })?)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
+        for ddl in [CONFIG_SCHEMA, TERMINAL_SCHEMA, DELIVERY_SCHEMA] {
+            tx.execute_batch(ddl)?;
+        }
         match binding.orders {
             Some(orders::Target::Audit) => {
                 tx.execute_batch(orders::SCHEMA)?;
