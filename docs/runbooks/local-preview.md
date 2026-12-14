@@ -1440,6 +1440,15 @@ days with no retained request are refused. Use the owner-private schedule
 profile with `ordinary_root` and the exact `definition`, `inputs`, and
 `output_contract` values returned under `target` by `provision-task`.
 
+These are preview-route limits. The 16-day daily registration fits a scan that
+starts from the first evaluation on each wake so it cannot miss the oldest
+pending request, even if each evaluation covers only one day. The four-member
+selection fixes the scope of inspect, launch, skip, and atomic cancellation.
+Neither limit is a general backfill policy or a measurement of platform
+capacity. The installed route has no campaign-level parallelism option.
+The [adopted campaign contract](../architecture/r3.2/SEMANTIC-DETAILS.md)
+calls for lazy paging and a declared maximum of active work.
+
 Use `flow schedule wake-once "$profile" --evaluate-only` to retain the
 next evaluation without admitting a run. Use a fresh private `commands_dir`
 and the exact provisioned target pins. The evaluation and its `resolve`

@@ -29,6 +29,14 @@ exact day at a time. Neither route demonstrates one 1,000-day campaign.
 Looping over unrelated preview registrations would measure client scripting,
 not durable campaign planning and continuation.
 
+The campaign policy is part of the treatment under test. Pin the selected
+days, producer, and reprocessing rule independently of discovery page size.
+Declare the maximum active fetches and staged bytes, the order and predecessor
+rule for applying outputs, and the merge batch policy. Record the requested
+limits and the effective limits after shared worker and storage budgets are
+applied. Increasing the fetch limit must not change partition identity, skip
+an unresolved predecessor, or change application order.
+
 ### Workload and controls
 
 - Pin 1,000 daily partitions in UTC. Use a deterministic source with roughly
