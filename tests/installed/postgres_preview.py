@@ -530,7 +530,7 @@ def _exact_bytes(stream, length):
 
 @contextmanager
 def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
-                              before_reply=None, withhold=True):
+                              before_reply=None, withhold=True, idle_timeout=15):
     """Intercept one idle ReadyForQuery on the selected native worker session."""
     ready = Event()
     retired = Event()
@@ -540,8 +540,8 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
 
     def exchange(client):
         with client, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as upstream:
-            client.settimeout(15)
-            upstream.settimeout(15)
+            client.settimeout(idle_timeout)
+            upstream.settimeout(idle_timeout)
             upstream.connect(str(journey.socket_file))
             header = _exact_bytes(client, 4)
             length = int.from_bytes(header, "big")

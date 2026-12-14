@@ -10,14 +10,16 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 
 from local_preview import FIXTURES, NO_VALUE, ROOT, check_report, db_snapshot, require
 from ordinary_resume import wait_for
 from ordinary_rerun import install
-from postgres_preview import Journey
+from ordinary_postgres_placed_json_renewal import wait_past
+from postgres_preview import Journey, _hold_worker_commit_ready
 
 VALUES = {
     "a_held": 17,
@@ -182,11 +184,11 @@ class Case:
         return stdout
 
     @contextmanager
-    def live(self, args):
+    def live(self, args, *, env=None):
         with subprocess.Popen(
             args,
             cwd=self.cwd,
-            env=self.env,
+            env=self.env if env is None else env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -1062,12 +1064,131 @@ def check_worker_loss(case):
         case.release.touch()
         case.result("configured child exchange loss", runner, (2,))
     report = json.loads(case.inspect())
-    require(report["tasks"]["a_held"]["status"] == "held", "loss was not held")
+    expected = "pending" if case.pg else "held"
+    require(report["tasks"]["a_held"]["status"] == expected, "wrong projection after child loss")
     require(
         {row[0] for row in case.attempts()} == {"a_held", "d_peer"},
         "loss consumed another claim",
     )
     case.effects(("a_held", "d_peer"))
+
+
+def check_prepared_scalar(case, outcome):
+    source = """\
+from pathlib import Path
+from time import monotonic, sleep
+from flow_sdk.local import task
+
+@task(loss_policy="retry_safe")
+def producer():
+    with Path("producer.effect").open("ab") as effect:
+        effect.write(b"once\\n")
+    until = monotonic() + 60
+    while not Path("release").exists():
+        assert monotonic() < until
+        sleep(0.02)
+    return 42
+
+@task(inputs={"value": "producer"})
+def consumer(value):
+    assert value == 42
+    with Path("consumer.effect").open("ab") as effect:
+        effect.write(b"once\\n")
+    return None
+"""
+    case.source.write_text(source, encoding="utf-8")
+    case.set_policy({"profiles": {"original": {}}})
+    committed = outcome == "committed"
+    stale = outcome == "stale"
+    pg = case.journey
+    pin_sql = """
+        SELECT json_build_array(id, epoch, placement_revision, deadline_ms, state,
+                                convert_from(preview_completion, 'UTF8'))
+        FROM flow_native_v1.attempt WHERE task='producer'
+    """
+
+    def attempt():
+        return json.loads(pg.sql(case.pg, pin_sql))
+
+    def before_reply():
+        if stale:
+            case.run("cancel the prepared original fence",
+                     [pg.flow, "cancel", "producer", "--postgres"])
+        elif not committed:
+            # The final statement starts, times out, and cannot later commit.
+            pg.sql(case.pg, """
+                CREATE FUNCTION public.reject_final() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM pg_sleep(3);
+                    RAISE EXCEPTION 'fixture rollback';
+                END $$;
+                CREATE TRIGGER reject_final BEFORE INSERT ON flow_native_v1.acceptance
+                FOR EACH ROW EXECUTE FUNCTION public.reject_final();
+            """)
+
+    with _hold_worker_commit_ready(
+        pg, "acceptance", commit_number=3 if committed else 2,
+        before_reply=before_reply, withhold=committed, idle_timeout=65 if committed else 15,
+    ) as (directory, ready, retired):
+        proxy = pg.flow_env(case.pg, address=f"host='{directory}'")
+        with case.live(case.cli("run"), env=proxy) as original:
+            wait_for(case.cwd / "producer.effect", original)
+            first = attempt()
+            require(first[1:3] == [1, 1], "wrong initial placement fence")
+            case.set_policy({"profiles": {"replacement": {}}, "expected_revision": 1})
+            if committed:
+                with case.live(case.cli("resume")) as replacement:
+                    until = monotonic() + 45
+                    while time_ns() // 1_000_000 <= first[3]:
+                        require(monotonic() < until and original.poll() is None
+                                and replacement.poll() is None, "renewal or replacement stopped early")
+                        sleep(0.04)
+                    renewed = attempt()
+                    require(renewed[:3] == first[:3] and renewed[3] > first[3],
+                            "replacement did not preserve the renewed original fence")
+                    require(json.loads(case.inspect())["placement_revision"] == 2,
+                            "replacement did not install its own policy")
+                    case.release.touch()
+                    observed = json.loads(case.result("original final ACK loss", original, (0, 1)))
+                    finished = json.loads(case.result("replacement consumes original receipt", replacement))
+            else:
+                case.release.touch()
+                stdout, stderr = original.communicate(timeout=10)
+                require(original.returncode == 2 and (stale or not stdout),
+                        "unaccepted publication was acknowledged")
+                expected = "completion refused by the native fence" if stale else "completion not confirmed"
+                require(expected in stderr, f"wrong publication diagnostic: {stderr}")
+        require(ready.is_set() and retired.wait(1), "acceptance owner did not retire at the fault")
+
+    pinned = attempt()
+    require(pinned[:3] == first[:3] and pinned[5], "the original prepared envelope was lost")
+    commit = json.loads(pinned[5])["completion"]["commit"]
+    rows = "SELECT task, attempt, commit_id FROM flow_native_v1.acceptance ORDER BY task"
+    if committed:
+        require(observed["tasks"]["producer"]["value"] == 42
+                and finished["tasks"]["consumer"]["value"] is None
+                and pinned[4] == "complete", "readback failed to settle the original result")
+        require(("producer", pinned[0], commit) in case.rows(rows),
+                "the accepted receipt changed identity")
+        require([(row[0], row[4], row[5]) for row in case.attempts()]
+                == [("consumer", 1, 2), ("producer", 1, 1)], "old policy admitted new work")
+        case.effects(("producer", "consumer"))
+    else:
+        if not stale:
+            require(pinned[4] == "active" and not case.rows(rows),
+                    "unconfirmed handoff settled before its lease expired")
+            wait_past(pinned[3])
+            require(json.loads(case.inspect())["tasks"]["producer"] == {"status": "held"},
+                    "expired prepared receipt was exposed as retryable")
+        finished = json.loads(case.run("resume with replacement", case.cli("resume"), codes=(1,)))
+        require(finished["tasks"] == {"producer": {"status": "held"}, "consumer": {"status": "blocked"}}
+                and attempt() == [*pinned[:4], "held", pinned[5]]
+                and not case.rows(rows) and len(case.attempts()) == 1,
+                "replacement changed the held attempt or replayed its body")
+        case.effects(("producer",))
+    case.source.unlink()
+    require(json.loads(case.inspect()) == finished, "source-free inspection changed the receipts")
+    print(f"Configured scalar {outcome}: original fence and prepared completion retained", flush=True)
 
 
 def check_cases(journey, postgres):
@@ -1089,7 +1210,10 @@ def main():
     parser.add_argument(
         "--image", default="postgres:16.4", help="cached PG16 image for --postgres"
     )
+    parser.add_argument("--prepared", action="store_true", help="only exercise prepared acceptance faults on PostgreSQL")
     args = parser.parse_args()
+    if args.prepared and not args.postgres:
+        parser.error("--prepared requires --postgres")
     wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
@@ -1115,7 +1239,13 @@ def main():
                 )
                 with journey.server(args.image) as version:
                     backend = f"PostgreSQL {version}"
-                    check_cases(journey, True)
+                    if args.prepared:
+                        cases = [(Case(journey, f"placed_{outcome}", True), outcome)
+                                 for outcome in ("committed", "unconfirmed", "stale")]
+                        with ThreadPoolExecutor(max_workers=3) as pool:
+                            list(pool.map(lambda item: check_prepared_scalar(*item), cases))
+                    else:
+                        check_cases(journey, True)
             else:
                 check_cases(journey, False)
     except (
