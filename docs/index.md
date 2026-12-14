@@ -1,27 +1,46 @@
 # RustFlow documentation
 
-RustFlow is being developed toward its initial beta. Revision 3.2 of the
-29 November 2026 review is adopted; the runtime still contains older candidate
-restrictions. Read [the scope](architecture/initial-release.md) and
-[current implementation](reference/current-implementation.md) together.
+RustFlow runs Python workflows and keeps task results between invocations.
+Use it when a data job has several steps and restarting the whole script
+would mean doing completed work again. You can start on one machine with
+SQLite, without running a separate orchestration service.
 
 ## Start here
 
-- [Adopted scope and authority](architecture/initial-release.md)
-- [Native engine boundaries](architecture/engine.md)
+[**Run and resume your first workflow**](tutorials/first-workflow.md) — install
+the Alpha Preview, read a CSV, stop after saving the rows, and finish the report
+in a new runner without rereading the CSV.
+
+[**Download World Bank data and write a CSV**](tutorials/world-bank-etl.md) —
+fetch population estimates from a public API, normalize the rows, and write a
+local report. Try stopping after the API request and resuming from the saved data.
+
+The Alpha Preview is for evaluation on Linux. The
+[current implementation](reference/current-implementation.md) describes the
+available routes. The [initial beta scope](architecture/initial-release.md)
+describes the work still being delivered.
+
+## Do a specific task
+
+| I want to… | Guide |
+| --- | --- |
+| Pass structured data from one Python task to another | [Pass Python objects between tasks](runbooks/local-preview.md#pass-a-python-object-between-tasks) |
+| Define the workflow in YAML | [Ordinary YAML authoring](runbooks/ordinary-yaml.md) |
+| See and control the order of tasks | [Plan a DAG and declare control-only dependencies](runbooks/control-dag.md) |
+| Resume pending work after the runner exits | [Resume an ordinary DAG](runbooks/ordinary-resume.md) |
+| Handle a classified failure or rerun selected work | [Retry a task](runbooks/ordinary-retry.md) · [Rerun selected tasks](runbooks/ordinary-rerun.md) |
+| Cancel work or recover the local database | [Cancel one task](runbooks/ordinary-cancel.md) · [Recover a local database](runbooks/ordinary-recovery.md) |
+| Run against a local PostgreSQL database or select eligible workers | [PostgreSQL over a Unix socket](runbooks/postgres-preview.md) · [Configure placement](runbooks/ordinary-placement.md) |
+
+The [local preview runbook](runbooks/local-preview.md) covers the supported
+options and operational limits in more detail.
+
+## Reference and contributing
+
 - [Current implementation and gaps](reference/current-implementation.md)
-- [Local ordinary-task preview](runbooks/local-preview.md)
-- [PostgreSQL over a local Unix socket](runbooks/postgres-preview.md)
-- [Resume an ordinary task after a classified failure](runbooks/ordinary-retry.md)
-- [Author an ordinary scalar DAG in YAML](runbooks/ordinary-yaml.md)
-- [Inspect a static DAG and declare control-only dependencies](runbooks/control-dag.md)
-- [Cancel one ordinary preview task](runbooks/ordinary-cancel.md)
-- [Resume an ordinary DAG after runner exit](runbooks/ordinary-resume.md)
-- [Recover an ordinary local database](runbooks/ordinary-recovery.md)
-- [Configure local task placement](runbooks/ordinary-placement.md)
-- [Rerun selected ordinary tasks on SQLite](runbooks/ordinary-rerun.md)
 - [Acceptance and delivery overview](reference/acceptance-overview.md)
 - [Build and test from source](development/build-and-test.md)
+- [Native engine boundaries](architecture/engine.md)
 
 ## Authoritative design detail
 
