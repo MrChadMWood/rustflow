@@ -118,9 +118,19 @@ fn postgres_static_acknowledged_archive() {
     checked(&mut history("enroll-postgres"));
     let original = selector(checked(&mut export("1")));
     let second = selector(checked(&mut export("1")));
-    let third = selector(checked(&mut export("1")));
     let original_id = original["batch_id"].as_str().unwrap();
     let pin: ObjectPin = serde_json::from_value(original["manifest"].clone()).unwrap();
+    let second_pin: ObjectPin = serde_json::from_value(second["manifest"].clone()).unwrap();
+    let pack_acks = work.join("pack-acks.json");
+    let pack_command = |acks: &[&ObjectPin]| {
+        private_json(&pack_acks, &json!({"manifests":acks}));
+        let mut command = history("pack-postgres");
+        command.arg(&pack_acks);
+        command
+    };
+    let pack = checked(&mut pack_command(&[&second_pin, &pin]));
+    assert_eq!(pack["status"], "packed");
+    let third = selector(checked(&mut export("1")));
     let report = checked(history("read-ack-postgres").arg(original_id));
     assert_eq!(report["manifest"], original["manifest"]);
     let accepted = native.history_batch(original_id).unwrap().unwrap();
@@ -134,7 +144,6 @@ fn postgres_static_acknowledged_archive() {
     let manifest_path = archive.join(&pin.path);
     let bytes = fs::read(&manifest_path).unwrap();
     let manifest = BatchManifest::decode_pinned(&pin, &bytes).unwrap();
-    let second_pin: ObjectPin = serde_json::from_value(second["manifest"].clone()).unwrap();
     let second_path = archive.join(&second_pin.path);
     let second_bytes = fs::read(&second_path).unwrap();
     let second_manifest = BatchManifest::decode_pinned(&second_pin, &second_bytes).unwrap();
@@ -454,16 +463,7 @@ fn postgres_static_acknowledged_archive() {
     // A valid static pin and matching local objects cannot substitute for
     // a PostgreSQL ACK. Settle the earlier pending fixture before withholding
     // the first batch's ACK to preserve the one-pending-batch constraint.
-    let pack_acks = work.join("pack-acks.json");
-    let pack_command = |acks: &[&ObjectPin]| {
-        private_json(&pack_acks, &json!({"manifests":acks}));
-        let mut command = history("pack-postgres");
-        command.arg(&pack_acks);
-        command
-    };
-    let pack = checked(&mut pack_command(&[&second_pin, &pin]));
-    assert_eq!(pack["status"], "packed");
-    let late = selector(checked(&mut export("1")));
+    checked(&mut export("1"));
     assert_eq!(admin.execute(
         "UPDATE flow_native_v1.history_batch SET manifest_hash=NULL, manifest_size=NULL WHERE id=$1",
         &[&original_id],
@@ -674,7 +674,7 @@ fn postgres_static_acknowledged_archive() {
     packed_profile["archive"]["batches"] = json!([original, second]);
     packed_profile["archive"]["packed_layout"] = pack["layout"].clone();
     let mut crossed = packed_profile.clone();
-    crossed["archive"]["batches"] = json!([original, late]);
+    crossed["archive"]["batches"] = json!([original, third]);
     let refuse_pack_view = |request: &Value, expected_head: &[u8]| {
         let output = catalog(request).output().unwrap();
         assert!(
