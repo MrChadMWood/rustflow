@@ -7,7 +7,8 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from browser_test import server
+from browser_test import UNAVAILABLE, server
+from fixture import write_member
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -296,6 +297,31 @@ def check_archive(host, fixture_log):
                 prefix = url + f'generations/{root["generation"]}/pages/'
                 assert requests.count(("GET", url + "catalog-v1.json")) == 1
                 assert all(method == "GET" and (target in fixed or target.startswith(prefix)) for method, target in requests)
+
+            # Correct page hashes are not enough to substitute packed rows
+            # under an existing selected native cut.
+            tampered = json.loads(head_bytes)
+            [shard] = tampered["indexes"]["run"]
+            index = json.loads((docroot / shard["ref"]["path"]).read_bytes())
+            [row] = index["data"]
+            detail = json.loads((docroot / row["detail"]["path"]).read_bytes())
+            detail["data"]["packed_history"][0]["outcomes"][0]["outcome_digest"] = "sha256:" + "0" * 64
+            row["detail"] = write_member(docroot, tampered["generation"], "pages", detail)
+            shard["ref"] = write_member(docroot, tampered["generation"], "pages", index)
+            try:
+                install_pointer(json.dumps(tampered).encode())
+                page, requests = open_view(tampered)
+                page.get_by_label("Collection").select_option("run")
+                page.get_by_label("Exact ID").fill(expected["run"])
+                page.get_by_role("button", name="Find").click()
+                page.get_by_role("button", name=f'{expected["run"]} — {expected["run"]}', exact=True).click()
+                expect(page.locator("#status")).to_have_text(UNAVAILABLE)
+                expect(page.get_by_role("heading", name="Verified packed outcomes")).to_have_count(0)
+                allowed = {url + name for name in ("", "catalog-v1.json", "catalog.js", "source.js", "catalog.css")}
+                allowed.update(url + ref["path"] for ref in [shard["ref"], row["detail"], *tampered["archives"]])
+                assert set(requests) == {("GET", path) for path in allowed}
+            finally:
+                install_pointer(head_bytes)
     print("Installed PostgreSQL static catalog: original and compact generations reopened over GET-only replay")
 
 
