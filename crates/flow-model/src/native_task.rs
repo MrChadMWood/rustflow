@@ -10,6 +10,8 @@ pub const STOCK_ORDERS_STREAM: &str = "sample-orders-v1";
 pub const STOCK_ORDERS_SNAPSHOT_LIMIT: u64 = 4096;
 /// Definition pin for the typed manual reader, distinct from the raw inbox.
 pub const STOCK_MANUAL_ORDERS_POLL: &[u8] = b"rustflow/manual-orders-snapshot-poll/v1";
+/// Definition for a stock orders poll issued before an ordinary task claim.
+pub const STOCK_ORDINARY_ORDERS_POLL: &[u8] = b"rustflow/ordinary-orders-snapshot-poll/v1";
 pub const STOCK_ORDERS_EMPTY_READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
 pub const MAX_LEASE_MS: u32 = 3_600_000;
 
