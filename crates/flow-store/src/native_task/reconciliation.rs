@@ -133,7 +133,12 @@ fn match_request(conn: &Connection, request: &ReconcileConsumption) -> Result<Ca
     let namespace = &request.authority.namespace;
     let id = &hold.invocation;
     #[cfg(target_os = "linux")]
-    if ordered_consumption::verify_dispatch_binding(conn, &request.authority, id)? {
+    if (id
+        .run
+        .starts_with(super::backfill_campaign::APPLY_RUN_PREFIX)
+        && require_campaign_apply(conn, &request.authority, id)?)
+        || ordered_consumption::verify_dispatch_binding(conn, &request.authority, id)?
+    {
         require(
             dispatch_gate::gate(conn, &hold.attempt)?
                 == Some(flow_model::native_dispatch_gate::DispatchGate::Authorized),
@@ -175,6 +180,18 @@ fn match_request(conn: &Connection, request: &ReconcileConsumption) -> Result<Ca
         return Err(CommandError::Format);
     }
     Ok(Candidate::Held(fence))
+}
+
+#[cfg(target_os = "linux")]
+fn require_campaign_apply(
+    conn: &Connection,
+    authority: &Deployment,
+    id: &InvocationId,
+) -> Result<bool> {
+    require(super::backfill_campaign::apply_allowed(
+        conn, authority, id, true,
+    )?)?;
+    Ok(true)
 }
 
 pub(super) const AUDIT: &str = "SELECT q.hold_generation,q.resolution_generation,q.commit_id,q.authority,q.actor,q.reason,q.prior_state,q.audit_digest,

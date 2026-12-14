@@ -18,6 +18,46 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Fixed UTC daily campaign (R32-E)
+
+The SQLite campaign route stores one immutable compact registration plus a
+native trigger cursor. It accepts only the next bounded page, or an exact
+replay of an accepted page. Fresh pages stop once accepted request progress
+reaches the unsettled staging window; at most one page extends beyond that
+window. Registration creates no per-day rows.
+
+Issuing a fetch reservation atomically checks the registered pin, retained
+request, ordered frontier and configured concurrency. It links and acknowledges
+the original native trigger run and submits one ordinary task. Generic trigger
+acceptance and delivery refuse the campaign domain; generic claim cannot claim
+campaign tasks. The successful ordinary acceptance records one local verified
+artifact or exactly one typed completed-empty output. Consuming either always
+names the original immutable stage commit. Only the pinned local snapshot
+reader and content-addressed output route uses `RetrySafe`. A reader that
+has stopped without sending acceptance can return its fence immediately;
+otherwise normal lease expiry retires it. Neither path allocates another
+logical day reservation. A stale fence cannot accept and does not get
+destination authority. Definitively invalid authenticated rows retain a
+failed receipt that blocks ordered apply; a missing or mismatched export
+does not record definitive failure.
+
+The next unsettled nonempty day gets a separately gated protected operation.
+Its identity is derived from destination scope and civil day; its input
+selection binds the complete campaign, stage receipt and artifact. Only its
+original destination confirmation or audited reconciliation settles it. An
+empty day advances the same prefix with its typed stage receipt and no
+destination operation. Cancellation stops fresh admission while preserving
+granted attempts, exact confirmation, reconciliation and receipts. Campaign
+restart here is reopening the original active database. Generic restore into
+a new incarnation refuses a database with campaign history pending a campaign
+restore verifier; standalone noncampaign restore uses its existing route.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
+```
+
 ### Stock named-slot selection (R32-M3-02)
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1
@@ -41,7 +81,7 @@ still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits, configured placement and shared storage are outside it.
 
-Stock Linux SQLite format 88 and dedicated Unix-socket PostgreSQL support a
+Stock Linux SQLite and dedicated Unix-socket PostgreSQL support a
 fresh configured named JSON graph.
 Its policy, real worker incarnations, exact invocation placement bindings,
 named contract and sealed slot selections publish in one transaction. The
@@ -464,7 +504,7 @@ neither stock capture route declares that deadline.
 The [source-built `asset freshness` candidate](../../formats/local-event-time-freshness-v1-candidate.md#passive-assessment)
 authenticates a genesis grant, an exact publication acceptance and member,
 and the retained prepared-Python producer. The stock wheel runs `flow-local`
-against the native task store. Stock format 88 admits the bounded
+against the native task store. Stock SQLite admits the bounded
 [`timestamped-sample-orders-v1` first-window route](../../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
 with both independent owner pins. The source snapshot and attestation go to a
 source hold; the pinned policy goes to a separate hold. Both use the normal

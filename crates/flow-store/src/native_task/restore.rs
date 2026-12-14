@@ -419,6 +419,7 @@ fn validate_history_at(
             super::capture_event_time::refuse_restore(conn)?;
         }
         super::checkpoint::validate_landing_clocks(conn)?;
+        super::backfill_campaign::validate_history(conn)?;
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;

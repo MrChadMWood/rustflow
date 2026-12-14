@@ -20,12 +20,11 @@ with synchronous local commit on both.
 
 This is a preview scale target for the adopted
 [automation and backfill journey](../docs/architecture/r3.2/REVISED-PLAN.md#e-automation-and-backfill).
-The current [SQLite daily backfill](../docs/runbooks/local-preview.md#backfill-exact-retained-daily-occurrences)
-selects up to four retained occurrences per selection, admits one day per
-launch, and has a 16-day ordinary daily registration limit. Its installed
-fixtures verify ordered admission, original receipt reopen and
-cancellation/launch arbitration. The stock capture backfill supports one
-exact day at a time. Neither route demonstrates one 1,000-day campaign.
+The [installed SQLite campaign](../docs/runbooks/local-preview.md#run-a-fixed-utc-daily-backfill-campaign)
+has a 1,000-day correctness check with mostly empty days. The throughput
+workload below uses populated slices. The separate schedule commands act
+on retained occurrences; their registration and selection limits do not
+cap a campaign.
 Run all 1,000 days as one durable campaign through the normal installed path.
 The campaign must cross page boundaries and resume under the same identity.
 The workload size is a test target, not a maximum. Do not split it into
@@ -52,7 +51,8 @@ an unresolved predecessor, or change application order.
 - Compare serial fetch and application with bounded parallel fetch and the same
   ordered application. Sweep fetch concurrency and the maximum number of
   prefetched days or bytes. Independently measure fetch/stage-only and
-  merge-only on pre-staged immutable inputs to locate the bottleneck.
+  merge-only on immutable inputs already staged in that run's own campaign
+  to locate the bottleneck.
 - Keep queue page size separate from merge transaction size. Under a strict
   predecessor policy, a page is a scheduling window: later ready inputs can
   wait, but an unconfirmed day can't satisfy its successor. Measure any

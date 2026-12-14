@@ -1328,6 +1328,108 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
+#### Run a fixed UTC daily backfill campaign
+
+`flow backfill` operates one durable SQLite campaign with a compact UTC
+epoch-day range, one stage per day and ordered one-day applies. The local
+adapter reads immutable JSON key/value updates from owner-private files and
+applies them to a separate SQLite destination. `flow capture init WORKSPACE`
+creates the native workspace; `flow backfill init-target TARGET` creates a
+private destination and returns its identity. Keep both databases and the CAS
+in place across restarts.
+
+Create a mode-0600 profile with the absolute `workspace`, `source`, and
+`target_path` paths, `destination_identity` from `init-target`, and an exact
+`target_scope` (`namespace` from the workspace, `consumer`, `target`,
+`target_incarnation`, `generation`). The `campaign` object specifies:
+
+```json
+{
+  "version": 1,
+  "name": "orders-history",
+  "first_day": 20000,
+  "last_day": 20999,
+  "source_snapshot": "sha256:<immutable source root>",
+  "reprocessing": "all_selected",
+  "ordering": "previous_day_from_scope_origin",
+  "admission": {
+    "request_page_days": 17,
+    "max_active_fetches": 2,
+    "max_unsettled_stage_days": 3,
+    "max_stage_bytes_per_day": 1048576,
+    "max_unsettled_stage_bytes": 3145728
+  }
+}
+```
+
+This scope starts at the selected first day of a provisioned destination.
+`all_selected` requests every member of that immutable campaign; it does not
+reauthorize an earlier destination operation. Fetch claims are independently
+bounded and can overlap. The staging window reserves one full per-day byte
+allowance for each position even when later fetches finish first. The byte
+budget bounds unsettled work, not accepted history retained in the CAS.
+The native envelope permits 1–64 requests per evaluation; the selected total
+is independent of that page size.
+
+Number the source slices from zero in UTC day order. The file `N.json` is an
+array of distinct `{"key":"order-1","value":3}` rows (`[]` means completed
+empty). Verify each slice against the campaign's immutable SHA-256 tree.
+The leaf hashes the UTF-8 bytes `rustflow/utc-snapshot-leaf/v1<NUL>DAY<NUL>DIGEST`
+where `DIGEST` is the `sha256:` digest of the exact day file. Each internal
+node hashes `rustflow/utc-snapshot-node/v1<NUL>LEFT<NUL>RIGHT` with child
+digests in left/right order. Pad the leaf list to a power of two; the padding
+is outside selected membership. Each mode-0600 `N.proof.json` stores
+`{"siblings":[...]}` in leaf-to-root order. The cursor and pins do not need
+to scan or regenerate the source tree.
+
+```sh
+flow backfill provision "$profile"
+flow backfill inspect "$profile" 0
+flow backfill queue "$profile"
+flow backfill stage "$profile" 0
+flow backfill apply "$profile" 0
+```
+
+Advance the request frontier with `queue` when it reaches the staging
+window. Read selected membership in bounded pages using `inspect` and its
+`next` index. Distinct `stage` invocations may run concurrently within the
+reported policy. Reopen an interrupted fetch with the same `stage PROFILE
+INDEX` command. A missing or substituted slice, unavailable proof, or
+storage error returns the attempt's fence when the read has stopped and
+acceptance has not started. If the process was lost, its successor waits
+for the original 60-second stage lease to expire. It claims the same
+reserved day under a new epoch; the old epoch cannot accept. After
+acceptance, `stage` reopens the original receipt with the source and CAS
+offline. Authenticated bytes that fail row validation instead record an
+immutable failed stage, release the active fetch slot, and block apply at
+that day.
+
+The active limit counts reserved fetch days, including a day waiting to
+recover, and allows one live fence per reserved day. The staged budget
+continues to reserve one allowance per unsettled window position.
+Lease expiry does not kill an old process. In particular, the budgets are
+not a hard bound on stale-process memory, temporary CAS writes, or
+retained CAS history. A stale process has only the same immutable input
+and content-addressed CAS write; it cannot accept the stage or apply.
+
+Apply can only advance the first unsettled day. A
+nonempty accepted no-change update still requires a durable destination
+receipt; completed empty has separate stage evidence and no apply.
+After an uncertain dispatch use `hold` and `recover` with the original
+index. `recover` uses the original durable destination confirmation and
+does not reapply the input. `cancel PROFILE REASON` closes fresh admissions;
+it does not stop an already authorized process or erase its evidence.
+Stock scheduled catch-up and retained-occurrence selection remain available
+for their original schedule-owned decisions; they are not campaign paging.
+
+For a public-command workload driver, `inspect`, `queue`, `stage`, and `apply`
+are sufficient to drive the complete local campaign. This adapter has no
+public remote source or controlled source-latency option, bulk stage/apply
+command, or import of pre-staged receipts from a separate run. A driver can
+time those commands, but cannot isolate network prefetch or reuse a full
+pre-staged range for the merge-only benchmark without a separately supported
+adapter and workload setup.
+
 #### Run an ordinary daily task
 
 For one owner-approved scalar Python task, use a schedule profile
