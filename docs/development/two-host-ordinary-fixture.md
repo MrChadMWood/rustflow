@@ -141,6 +141,23 @@ the [installed native registrar](#installed-db-host-retained-registrar) on the
 same DB-host operator path. The archived `5cfca21e` result below used the
 earlier ignored subprocess adapter.
 
+For a same-source run, install the registrar below into the same `install`
+root as the launcher and publisher. Use the normal installed-shared-witness
+command with these additional inputs; no composed source override is needed:
+
+```sh
+export RF_M201_INSTALLED_RESTART=1
+export RF_M201_REGISTRAR_SOURCE="$RF_M201_SOURCE"
+export RF_M201_INSTALLED_REGISTRAR="$RF_M201_RUN_ROOT/install/bin/flow-db-host-registration"
+export RF_M201_INSTALLED_REGISTRAR_SHA256="$REVIEWED_REGISTRAR_SHA256"
+```
+
+On 14 December 2026, the same-source `d60cbbe4` wheel, launcher, publisher,
+registrar, and fixture executable passed this witness on PostgreSQL 16.4 in
+45.51 s. The restarted service returned the original receipt, left a missing
+receipt unresolved, registered the replacement, refused the old TLS, peer,
+provider and publisher accesses, and read the original pinned HTTPS version.
+
 On 13 December 2026, restart driver `5cfca21eb2367594e277d03e44300adad75fd0ca`
 passed in **39.40 s** on PostgreSQL 16.4, composing the unchanged, hash-checked
 `acc5fd90` executables, test helper and CPython 3.14.7 SDK wheel. The observed
