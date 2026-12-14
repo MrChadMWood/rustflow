@@ -108,9 +108,25 @@ def exercise(root, flow, environment):
     failure = root / "failure.sqlite"
     run(success)
     (root / "ran-total").unlink()
+    plain = root / "plain.sqlite"
+    call("run", source, "--db", plain)
+    (root / "ran-total").unlink()
     (root / "fail-second").touch()
     run(failure, status=None)
     require(not (root / "ran-total").exists(), "missing member reached the consumer")
+    changed = [declaration["members"][0] | {"utc_seconds": 1709096400}, *declaration["members"][1:]]
+    alternate = declaration | {"members": changed}
+    write(alternate)
+    alternate_binding = bind()
+    require(alternate_binding["graph_revision"] == binding["graph_revision"], alternate_binding)
+    require(alternate_binding["window_pin"] != pin, alternate_binding)
+    require(alternate_binding["plan_revision"] != revision, alternate_binding)
+    require(
+        [(row["input"], row["producer"]) for row in alternate_binding["required_inputs"]]
+        == [(row["input"], row["producer"]) for row in binding["required_inputs"]],
+        alternate_binding,
+    )
+    write(declaration)
     source.rename(root / "offline")
 
     def state(db):
@@ -119,10 +135,15 @@ def exercise(root, flow, environment):
             accepted = conn.execute("SELECT task, commit_id, succeeded FROM accepted ORDER BY task").fetchall()
             return incarnation, accepted
 
-    def inspect(db, incarnation, status=0, expected_revision=revision):
+    def inspect(db, incarnation, status=0, expected=binding):
         return call("mapped", "inspect-window", profile, "--db", db,
-                    "--window-pin", pin, "--plan-revision", expected_revision,
+                    "--window-pin", expected["window_pin"],
+                    "--graph-revision", expected["graph_revision"],
                     "--incarnation", incarnation, status=status)
+
+    require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(
+        plain, state(plain)[0], status=None,
+    ).stderr, "ordinary run without a window was accepted")
 
     for db in (success, failure):
         before = state(db)
@@ -145,12 +166,14 @@ def exercise(root, flow, environment):
         require(inspect(db, incarnation).stdout == report and state(db) == before, "read changed native state")
         require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(db, "other", status=None).stderr,
                 "wrong incarnation was accepted")
-        wrong = inspect(db, incarnation, status=None, expected_revision="sha256:" + "0" * 64)
+        wrong = inspect(db, incarnation, status=None, expected=binding | {"graph_revision": "sha256:" + "0" * 64})
         require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in wrong.stderr, "wrong graph revision was accepted")
-        changed = [declaration["members"][0] | {"utc_seconds": 1709096400}, *declaration["members"][1:]]
-        write(declaration | {"members": changed})
+        write(alternate)
         require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(db, incarnation, status=None).stderr,
                 "changed membership reused the old pin")
+        require("ORDINARY_MONTHLY_WINDOW_BINDING_MISMATCH" in inspect(
+            db, incarnation, status=None, expected=alternate_binding,
+        ).stderr, "new valid pin with identical DATA edges was accepted for the original run")
         write(declaration)
 
     source.write_text("from flow_sdk.local import task\n@task\ndef total():\n    return False\n", encoding="utf-8")
@@ -161,9 +184,41 @@ def exercise(root, flow, environment):
     empty_pins = ["--window-pin", empty_binding["window_pin"], "--plan-revision", empty_binding["plan_revision"]]
     call("mapped", "run-window", profile, source, "--db", db, *empty_pins)
     source.rename(root / "offline-empty")
-    result = call("mapped", "inspect-window", profile, "--db", db,
-                  "--incarnation", state(db)[0], *empty_pins)
+    result = inspect(db, state(db)[0], expected=empty_binding)
     require(json.loads(result.stdout)["output_evidence"] == {}, result.stdout)
+
+    members = [
+        {"utc_seconds": 1704085200 + 86400 * day, "producer": f"day_{day}", "input": f"input_{day}"}
+        for day in range(63)
+    ]
+    inputs = {row["input"]: row["producer"] for row in members}
+    producers = "\n".join(f"@task\ndef {producer}():\n    return 1\n" for producer in inputs.values())
+    source.write_text(
+        "from flow_sdk.local import task\n\n" + producers
+        + f"\n@task(inputs={inputs!r})\ndef total({', '.join(inputs)}):\n"
+        + f"    assert sum(({', '.join(inputs)})) == {len(inputs)}\n    return True\n",
+        encoding="utf-8",
+    )
+    wide = declaration | {"preceding_months": 2, "members": members}
+    write(wide | {"preceding_months": 100})
+    result = call("mapped", "bind-window", profile, source, status=None)
+    require("CALENDAR_HORIZON_UNPROVEN" in result.stderr, result.stderr)
+    write(wide | {"members": [*members, {
+        "utc_seconds": members[-1]["utc_seconds"] + 86400, "producer": "overflow", "input": "overflow",
+    }]})
+    result = call("mapped", "bind-window", profile, source, status=None)
+    require("INVALID_ORDINARY_MONTHLY_WINDOW" in result.stderr, result.stderr)
+    write(wide)
+    wide_binding = bind()
+    require(wide_binding["window_start_local"] == 1704067200, wide_binding)
+    require(len(wide_binding["required_inputs"]) == len(members), wide_binding)
+    db = root / "wide.sqlite"
+    call("mapped", "run-window", profile, source, "--db", db,
+         "--window-pin", wide_binding["window_pin"], "--plan-revision", wide_binding["plan_revision"])
+    source.rename(root / "offline-wide")
+    result = json.loads(inspect(db, state(db)[0], expected=wide_binding).stdout)
+    require(result["output_evidence"].keys() == inputs.keys(), result)
+    require(all(result["output_evidence"].values()), result)
     print("stock SQLite monthly DATA window passed")
 
 

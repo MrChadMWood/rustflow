@@ -702,7 +702,7 @@ def main(argv=None):
         allow_abbrev=False,
     )
     inspect_window.add_argument("profile", metavar="PROFILE")
-    for flag in ("db", "window-pin", "plan-revision", "incarnation"):
+    for flag in ("db", "window-pin", "graph-revision", "incarnation"):
         inspect_window.add_argument(f"--{flag}", required=True)
     check = commands.add_parser(
         "check", help="run one owner-approved SQLite text check", allow_abbrev=False
@@ -1039,10 +1039,13 @@ def main(argv=None):
             if checked.returncode != 0:
                 sys.stderr.write(checked.stderr.decode("utf-8", errors="replace"))
                 return checked.returncode if checked.returncode > 0 else 128 - checked.returncode
+            graph = json.loads(request[1])
+            graph["monthly_window"] = json.loads(checked.stdout)
+            request = request[0], local._encode(graph)
         elif options.command == "mapped" and options.operation == "inspect-window":
             request = [
                 "mapped", "inspect-window", options.profile, os.path.abspath(options.db),
-                options.window_pin, options.plan_revision, options.incarnation,
+                options.window_pin, options.graph_revision, options.incarnation,
             ], None
         elif options.command in ("mapped", "check"):
             request = [options.command, options.operation, options.name], None

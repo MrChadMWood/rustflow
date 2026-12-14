@@ -139,6 +139,7 @@ impl SqliteTaskStore {
                 && !named_returns::local_graph(&tx)?,
         )?;
         let snapshot = Self::read_preview_with_inputs(&tx, None, now(&tx)?)?;
+        require(snapshot.revision.as_deref() == Some(revision))?;
         let root = InvocationId {
             run: RUN.into(),
             revision: revision.into(),
@@ -146,8 +147,7 @@ impl SqliteTaskStore {
         };
         let root = read_invocation(&tx, &root)?.ok_or(Rejection::Stale)?;
         require(
-            snapshot.revision.as_deref() == Some(revision)
-                && root.invocation.output_contract == local_preview::output_contract()
+            root.invocation.output_contract == local_preview::output_contract()
                 && root.retry.is_none()
                 && snapshot
                     .inputs

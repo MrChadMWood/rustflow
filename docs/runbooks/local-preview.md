@@ -1433,35 +1433,39 @@ an owner-private profile with the exact calendar bytes. For example:
 
 The anchor is local epoch seconds at the first midnight of the target month.
 The example covers February and March 2024 in `America/New_York`; use its
-TZif bytes with those coordinates. Start with at most 16 members in strictly
-increasing UTC order, one producer task per slot, and include zero or one
-preceding month. The downstream task declares the selected `input` → `producer`
-edges as ordinary `@task(inputs={...})` bindings. A member outside the proven
-window is excluded. A date not declared in `members` never creates an input.
+TZif bytes with those coordinates. List members in strictly increasing UTC
+order, one producer task per slot. An ordinary graph allows up to 64 tasks,
+leaving at most 63 members for one consumer. The target and any preceding
+months must fit inside the pinned calendar horizon. The downstream task
+declares the selected `input` → `producer` edges as ordinary
+`@task(inputs={...})` bindings. A member outside the proven window is excluded.
+A date not declared in `members` never creates an input.
 
 ```sh
 flow mapped bind-window "$profile" "$graph"
-# Retain the returned window_pin and plan_revision independently.
+# Retain the returned window_pin, graph_revision and plan_revision.
 flow mapped run-window "$profile" "$graph" --db "$db" \
   --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
 flow recovery-status --db "$db"
 flow mapped inspect-window "$profile" --db "$db" --incarnation "$INCARNATION" \
-  --window-pin "$WINDOW_PIN" --plan-revision "$PLAN_REVISION"
+  --window-pin "$WINDOW_PIN" --graph-revision "$GRAPH_REVISION"
 ```
 
-`run-window` rechecks both pins and the exact named inputs before passing the
-same graph to the ordinary runner. This route supports one fresh, unconfigured
-SQLite DAG of inline scalar tasks. A required producer without an accepted
-successful output blocks the downstream task through the ordinary DATA edge.
+`run-window` rechecks both pins and the exact named inputs. The ordinary runner
+validates the window declaration before dispatch and stores a plan revision
+that commits to both the window pin and the ordinary graph revision. This
+route supports one fresh, unconfigured SQLite DAG of inline scalar tasks.
+A required producer without an accepted successful output blocks the
+downstream task through the ordinary DATA edge.
 
 Use the incarnation from `recovery-status`. `inspect-window` can run with the
-graph file and workers offline. It checks the owner-retained window profile
-and the native graph revision, input bindings, and accepted producer receipts
-in one read snapshot. An input listed in `required_inputs` with `null` in
-`output_evidence` is missing an accepted successful output. The owner-retained
-window pin identifies the calendar, sparse membership and relation; the native
-database retains the ordinary graph and receipt identities. Neither report
-authorizes execution or establishes asset materialization.
+graph file and workers offline. It recomputes the plan revision from the
+owner-retained profile and graph revision, then checks that revision, the
+sealed input bindings, and accepted producer receipts in one native snapshot.
+A different window with identical named inputs cannot reopen the original
+run. An input listed in `required_inputs` with `null` in `output_evidence` is
+missing an accepted successful output. Neither report authorizes execution
+or establishes asset materialization.
 
 #### Run a fixed UTC daily backfill campaign
 

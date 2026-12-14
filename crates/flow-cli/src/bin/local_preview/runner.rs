@@ -1361,6 +1361,12 @@ fn command() -> Result<u8> {
             } else {
                 Plan::read(input)?
             };
+            if let Some(window) = &plan.monthly_window {
+                if !matches!(mode, Mode::Run) || artifact_root.is_some() {
+                    return Err(Error::Contract);
+                }
+                window.validate(&plan).map_err(|_| Error::Contract)?;
+            }
             let pg_local_json = matches!(backend, Backend::Postgres) && plan.has_objects();
             if expected_incarnation.is_some()
                 && (!pg_local_json || !plan.artifacts || plan.placement.is_some())
