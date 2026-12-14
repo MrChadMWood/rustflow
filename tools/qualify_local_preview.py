@@ -469,6 +469,10 @@ JOURNEYS = (
                 "ordinary_postgres_orders_merge", "--late-receipt-trigger",
                 name="postgres-orders-merge-trigger-refusal",
             ),
+            journey(
+                "ordinary_postgres_orders_merge", "--scheduled",
+                name="postgres-scheduled-orders-merge",
+            ),
             journey("postgres_preview", "--renewal", name="postgres-scalar-renewal"),
             journey("ordinary_postgres_lifecycle", "--lifetime", name="postgres-renewable-lifetimes"),
             journey("ordinary_postgres_named_json", "--acceptance-ack", name="postgres-named-acceptance-ack"),

@@ -34,6 +34,7 @@ struct Plan {
     schema: String,
     coverage: Coverage,
     declaration_sha256: Option<String>,
+    scheduled_day: Option<i64>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -53,7 +54,11 @@ struct Issued {
 
 impl Issued {
     fn load(reader: &SqliteTaskStore, path: &Path, uid: u32) -> Result<Self> {
-        Self::from_plan(read_private_json(path, uid)?, reader.deployment())
+        let plan: Plan = read_private_json(path, uid)?;
+        if plan.scheduled_day.is_some() {
+            return Err(Error::CaptureConfig);
+        }
+        Self::from_plan(plan, reader.deployment())
     }
 
     fn from_plan(plan: Plan, deployment: &Deployment) -> Result<Self> {

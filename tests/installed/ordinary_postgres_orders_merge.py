@@ -22,7 +22,7 @@ DATABASE = "orders_merge"
 COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
-def journey(root, wheel, pg, *, late_trigger=False, publish=None):
+def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -45,6 +45,13 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None):
     initialized = run("init", "--postgres")
     deployment = {name: initialized[name] for name in ("namespace", "incarnation")}
 
+    def progress():
+        return native("""
+            SELECT (SELECT count(*) FROM flow_native_v1.source_capture),
+                   (SELECT count(*) FROM flow_native_v1.attempt),
+                   (SELECT count(*) FROM flow_native_v1.consumed_input)
+        """)
+
     def poll(sequence, quantity, *, columns=COLUMNS_V2):
         coverage = "empty" if quantity is None else "batch"
         changes = [] if quantity is None else [{**ROW, "seq": sequence, "quantity": quantity}]
@@ -54,14 +61,49 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None):
             "stream": STREAM, "sealed_through": sequence, "columns": columns, "changes": changes,
         })
         path = private_file(root / f"source-{sequence}.json", snapshot)
-        plan = private_file(root / f"plan-{sequence}.json", canonical({
+        body = {
             "version": 1, "deployment": deployment, "expected_revision": sequence - 1,
             "after": sequence - 1, "through": sequence, "snapshot_sha256": digest(snapshot),
             "schema": digest(canonical(["fixture-order-columns-v1", columns])), "coverage": coverage,
-        }))
-        receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", path)
+        }
+        if scheduled:
+            body["scheduled_day"] = 20_000 + sequence
+        plan = private_file(root / f"plan-{sequence}.json", canonical(body))
+        if scheduled:
+            before = progress()
+            registration = run("scheduled-register", "--plan", plan)
+            wake_args = ("--plan", plan, "--observed-utc", str(body["scheduled_day"] * 86_400))
+            wake = run("scheduled-wake", *wake_args)
+            replay = run("scheduled-wake", *wake_args)
+            require(wake["status"] == "evaluated" and wake["requests"] == 1
+                    and replay == {**wake, "status": "evaluation-replay"},
+                    "wake replay changed the original evaluation")
+            require(progress() == before, "wake advanced source or consumer progress")
+            handoff = ("--evaluation", wake["evaluation"], "--snapshot", path)
+            crossed = private_file(root / f"crossed-{sequence}.json",
+                                   canonical({**body, "snapshot_sha256": digest(b"wrong")}))
+            run("scheduled-poll", "--plan", crossed, *handoff, code=2)
+            require(progress() == before, "crossed plan advanced source or consumer progress")
+            receipt = run("scheduled-poll", "--plan", plan, *handoff)
+            path.unlink()
+            require(run("scheduled-wake", *wake_args) == replay
+                    and run("scheduled-poll", "--plan", plan, *handoff) == receipt,
+                    "accepted wake or handoff replay required the source")
+            run("scheduled-poll", "--plan", crossed, *handoff, code=2)
+            require(progress() == f"{sequence}|{sequence}|0",
+                    "accepted capture or replay did not advance only its source position")
+            fence = receipt["receipt"]["completion"]["fence"]
+            require(fence["epoch"] == 1 and fence["invocation"]["run"].startswith("trigger-run-v1:")
+                    and native(f"""
+                        SELECT count(*) FROM flow_native_v1.daily_schedule_admission a
+                        JOIN flow_native_v1.trigger_logical_run r USING (trigger_key, request_key)
+                        JOIN flow_native_v1.attempt t ON t.run = r.run_id
+                        WHERE a.trigger_key = '{registration['trigger']}' AND a.ordinal = 1
+                    """) == "1", "the handoff did not use one canonical trigger root")
+        else:
+            receipt = run("ordinary-poll", "--postgres", "--plan", plan, "--snapshot", path)
+            path.unlink()
         require(receipt["status"] == "accepted", "stock capture did not accept")
-        path.unlink()
         return plan, receipt
 
     first, first_capture = poll(1, 2, columns=COLUMNS)
@@ -281,6 +323,8 @@ def main():
     parser.add_argument("--image", default="postgres:16.4")
     parser.add_argument("--late-receipt-trigger", action="store_true",
                         help="also refuse a persistent trigger on the final receipt-side insert")
+    parser.add_argument("--scheduled", action="store_true",
+                        help="capture the stock windows through explicit retained PostgreSQL wakes")
     options = parser.parse_args()
     wheel = options.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -292,11 +336,14 @@ def main():
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
             with pg.server(options.image):
-                journey(root, wheel, pg, late_trigger=options.late_receipt_trigger)
+                journey(root, wheel, pg, late_trigger=options.late_receipt_trigger,
+                        scheduled=options.scheduled)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
     variant = " with late receipt-trigger refusal" if options.late_receipt_trigger else ""
+    if options.scheduled:
+        variant += " from scheduled capture"
     print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
     return 0
 

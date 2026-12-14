@@ -26,6 +26,7 @@ pub use ordered_consumption::{
 };
 mod catalog_task;
 mod checkpoint;
+pub use checkpoint::owned_capture::{SCHEDULED_ORDERS_TASK, scheduled_orders_trigger};
 mod consumption;
 mod coverage;
 mod held_resolution;

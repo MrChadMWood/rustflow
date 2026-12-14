@@ -8,7 +8,7 @@ use flow_store::native_task::local_preview::{
 use flow_store::native_task::preview_materialization::preview_outputs;
 use named_returns::evidence::Evidence as NamedEvidence;
 
-mod owned_capture;
+pub(super) mod owned_capture;
 pub(super) use owned_capture::validate_ordered_history;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -749,14 +749,16 @@ impl<'a> PreparedAcceptance<'a> {
         let ordinary = capture.is_none() && confirmation.is_none();
         let id = &completion.fence.invocation;
         let owned_position = id.stock_ordinary_orders_predecessor();
+        let scheduled_owned = owned_capture::is_scheduled(id);
         if let Some(predecessor) = owned_predecessor {
             validate(
-                owned_position == Some(predecessor.revision)
+                (scheduled_owned || owned_position == Some(predecessor.revision))
                     && capture.is_some()
                     && completion.status == OutcomeStatus::Succeeded
                     && route == Evidence::Standard,
             )?;
-        } else if (owned_position.is_some() && completion.status == OutcomeStatus::Succeeded)
+        } else if ((owned_position.is_some() || scheduled_owned)
+            && completion.status == OutcomeStatus::Succeeded)
             || (capture.is_some()
                 && bundle.is_some_and(|bundle| materialization::s3_outputs(bundle).is_none()))
         {

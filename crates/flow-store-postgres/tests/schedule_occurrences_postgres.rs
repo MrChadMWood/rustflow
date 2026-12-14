@@ -58,6 +58,144 @@ fn attach() -> PostgresTasks {
     PostgresTasks::attach(session(), deployment()).unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an independent fresh disposable PostgreSQL database"]
+fn stock_schedule_and_manual_share_one_source_position() {
+    use flow_model::native_task::{Checkpoint, EmptyCapture, InvocationId, STOCK_ORDERS_STREAM};
+    use flow_store_postgres::{SCHEDULED_ORDERS_TASK, scheduled_orders_trigger};
+
+    let connect = || session_from("RUSTFLOW_TEST_POSTGRES_STOCK_SCHEDULE");
+    let deployment = Deployment {
+        namespace: format!("workspace:r128:{}", "0".repeat(32)),
+        incarnation: "stock-schedule-fixture".into(),
+    };
+    PostgresTasks::initialize(&mut connect(), &deployment).unwrap();
+    let mut store = PostgresTasks::attach(connect(), deployment.clone()).unwrap();
+    let calendar = calendar();
+    let charge = &mut |_| Ok(());
+    let mut predecessor = Checkpoint::default();
+    for revision in 0..=1 {
+        let trigger = scheduled_orders_trigger(revision);
+        let capture = EmptyCapture {
+            source: STOCK_ORDERS_STREAM.into(),
+            expected_revision: revision,
+            next_cursor: blob_digest(&revision.to_be_bytes()),
+            window: blob_digest(b"stock window"),
+            schema: blob_digest(b"stock schema"),
+        };
+        let cut = CatalogTaskCut {
+            task: SCHEDULED_ORDERS_TASK.into(),
+            definition: blob_digest(b"stock definition"),
+            inputs: PostgresTasks::owned_orders_inputs(&predecessor, &capture).unwrap(),
+            output_contract: capture.contract_digest().unwrap(),
+        };
+        let manual = cut
+            .invocation("manual")
+            .map(|mut invocation| {
+                invocation.id = InvocationId::stock_ordinary_orders(revision);
+                invocation
+            })
+            .unwrap();
+        let schedule = DailyCivilSchedule::new(
+            &trigger,
+            DailyCivilSpec {
+                first_day: 3,
+                last_day: 3,
+                second_of_day: 0,
+                max_lateness_seconds: 3600,
+            },
+            &calendar,
+            &cut,
+            LIMITS,
+            charge,
+        )
+        .unwrap();
+        store.publish_catalog_task_cut(&cut).unwrap();
+        store.register_daily_schedule(&schedule).unwrap();
+        let ScheduleWake::Prepared(page) = schedule
+            .prepare(&TriggerCursor::default(), 3 * DAY, 1, charge)
+            .unwrap()
+        else {
+            panic!("expected a wake")
+        };
+        let key = &page.evaluation.requests[0].key;
+        let admit = |db: &PostgresTasks, plan, charge: &mut _| {
+            db.admit_scheduled_local_orders(
+                &schedule,
+                &page.evaluation.id,
+                key,
+                &predecessor,
+                plan,
+                charge,
+            )
+        };
+        assert!(admit(&store, &capture, charge).is_err());
+        store.accept_trigger_evaluation(&page.evaluation).unwrap();
+        let crossed = EmptyCapture {
+            window: blob_digest(b"different window"),
+            ..capture.clone()
+        };
+        assert!(admit(&store, &crossed, charge).is_err());
+        if revision == 1 {
+            store.submit(&manual).unwrap();
+            assert!(matches!(
+                admit(&store, &capture, charge),
+                Err(Error::Rejected(Rejection::Conflict))
+            ));
+            assert!(store.lookup_trigger_run(&trigger, key).unwrap().is_none());
+            assert_eq!(store.checkpoint(STOCK_ORDERS_STREAM).unwrap(), predecessor);
+            break;
+        }
+        assert!(
+            store
+                .admit_daily_schedule_occurrence(&schedule, &page.evaluation.id, key, charge)
+                .is_err()
+        );
+        let original = admit(&store, &capture, charge).unwrap();
+        let ScheduleAdmission::Admitted(id) = &original else {
+            panic!("expected admission")
+        };
+        assert_eq!(admit(&store, &capture, charge).unwrap(), original);
+        assert_eq!(store.checkpoint(STOCK_ORDERS_STREAM).unwrap(), predecessor);
+        assert!(matches!(
+            store.submit(&manual),
+            Err(Error::Rejected(Rejection::Conflict))
+        ));
+        let worker = store.register_worker("stock-test").unwrap();
+        let activation = store.claim(id, &worker, 60_000).unwrap().unwrap();
+        assert_eq!(admit(&store, &capture, charge).unwrap(), original);
+        assert!(store.claim(id, &worker, 60_000).unwrap().is_none());
+        let completion = Completion {
+            fence: activation.fence,
+            commit: format!("{}:accepted", id.run),
+            status: OutcomeStatus::Succeeded,
+            outcome: capture.outcome_digest().unwrap(),
+        };
+        assert!(store.complete_empty_capture(&completion, &capture).is_err());
+        let original_receipt = store
+            .complete_local_owned_orders_capture(
+                &completion,
+                &predecessor,
+                &capture,
+                None,
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        assert_eq!(admit(&store, &capture, charge).unwrap(), original);
+        let retained = store
+            .read_local_owned_orders_capture(&activation.invocation, &predecessor, &capture)
+            .unwrap();
+        assert_eq!(
+            retained.accepted(),
+            Some((&original_receipt, [].as_slice()))
+        );
+        assert!(admit(&store, &crossed, charge).is_err());
+        predecessor = store.checkpoint(STOCK_ORDERS_STREAM).unwrap();
+        assert_eq!(predecessor.revision, revision + 1);
+    }
+}
+
 #[test]
 #[ignore = "requires an independent fresh disposable PostgreSQL database"]
 fn explicit_wake_and_exact_continuation_postgres() {
