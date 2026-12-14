@@ -22,7 +22,7 @@ DATABASE = "orders_merge"
 COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
-def journey(root, wheel, pg):
+def journey(root, wheel, pg, *, late_trigger=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -68,6 +68,7 @@ def journey(root, wheel, pg):
     empty, empty_capture = poll(2, None)
     same, same_capture = poll(3, 2)
     changed, changed_capture = poll(4, 3)
+    late = poll(5, 3)[0] if late_trigger else None
     require(not empty_capture["materializations"]
             and first_capture["materializations"] != same_capture["materializations"]
             and first_capture["schema"] != same_capture["schema"],
@@ -189,6 +190,30 @@ def journey(root, wheel, pg):
     require(run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
             and merge_snapshot() == (successor_rows, successor_terminal),
             "original no-op replay depended on the changed current row")
+    if late is not None:
+        # This insert used to run after the business effect had been observed.
+        with closing(sqlite3.connect(destination)) as conn:
+            conn.executescript("""
+                CREATE TABLE unrelated (value INTEGER);
+                CREATE TRIGGER late_receipt_effect AFTER INSERT ON inbox_delivery BEGIN
+                    UPDATE orders SET body = CAST('unobserved' AS BLOB) WHERE id = 1;
+                    INSERT INTO unrelated VALUES (1);
+                END;
+            """)
+        consumed = native("SELECT count(*) FROM flow_native_v1.consumed_input")
+        refusal = deliver(pins(late, 5, changed))
+        require(native("""
+            SELECT count(*) FROM flow_native_v1.attempt
+            WHERE task = 'orders-5' AND epoch = 1 AND dispatch_gate = 'authorized'
+        """) == "1", "the trigger control did not reach the authorized destination write")
+        require(merge_snapshot() == (successor_rows, successor_terminal)
+                and native("SELECT count(*) FROM flow_native_v1.consumed_input") == consumed,
+                f"the late trigger mutated the target or advanced consumption (status: {refusal['status']})")
+        require(refusal["status"] == "unconfirmed" and "receipt" not in refusal,
+                "the late trigger produced a receipt")
+        with closing(sqlite3.connect(f"{destination.as_uri()}?mode=ro", uri=True)) as conn:
+            require(conn.execute("SELECT count(*) FROM unrelated").fetchone() == (0,),
+                    "the late trigger wrote to the unrelated table")
     require(native("""
         SELECT revision, next_cursor, commit_id, batch_digest
         FROM flow_native_v1.source_capture ORDER BY revision
@@ -247,6 +272,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument("--late-receipt-trigger", action="store_true",
+                        help="also refuse a persistent trigger on the final receipt-side insert")
     options = parser.parse_args()
     wheel = options.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -258,11 +285,12 @@ def main():
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
             with pg.server(options.image):
-                journey(root, wheel, pg)
+                journey(root, wheel, pg, late_trigger=options.late_receipt_trigger)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
-    print(f"PASS installed ordered PostgreSQL orders merge: {wheel}")
+    variant = " with late receipt-trigger refusal" if options.late_receipt_trigger else ""
+    print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
     return 0
 
 
