@@ -98,7 +98,8 @@ fn require_staged(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), E
 }
 
 fn require_supported_restore(tx: &mut Transaction<'_>, copied: &Deployment) -> Result<(), Error> {
-    if ordinary_deferral::has_evidence(tx)?
+    if placement::read_head_state(tx)?.owned_domains
+        || ordinary_deferral::has_evidence(tx)?
         || outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || preview_materialization::has_route(tx)?

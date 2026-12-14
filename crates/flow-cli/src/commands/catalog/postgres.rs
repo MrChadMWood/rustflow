@@ -12,7 +12,7 @@ use flow_model::{
 };
 use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
 use flow_store::native_task::{
-    CatalogAcceptedRun, CatalogSuppliedInputSelection, MAX_CATALOG_BATCHES,
+    CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputSelection, MAX_CATALOG_BATCHES,
     MAX_CATALOG_INVOCATIONS, OrdinaryAncestry,
     history_scope::{LocalHistoryArchive, UnregisteredGuard},
     local_preview::valid_preview_asset_key,
@@ -53,6 +53,8 @@ struct AncestrySelection {
     receipt_origin_incarnation: Option<String>,
     #[serde(default)]
     inactive_linked: bool,
+    #[serde(default)]
+    inactive_placed_named: bool,
 }
 
 fn select_origin<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
@@ -60,23 +62,39 @@ fn select_origin<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<St
 }
 
 impl AncestrySelection {
+    fn scope<'a>(&'a self, incarnation: &'a str) -> Result<CatalogAncestryScope<'a>, Error> {
+        use CatalogAncestryScope::*;
+        match (
+            self.receipt_origin_incarnation.as_deref(),
+            self.inactive_linked,
+            self.inactive_placed_named,
+        ) {
+            (None, false, false) => Ok(Active),
+            (None, true, false) => Ok(InactiveLinked(incarnation)),
+            (None, false, true) => Ok(InactivePlacedNamed(incarnation)),
+            (Some(origin), false, false) if valid_key(origin) && origin != incarnation => {
+                Ok(PassiveNamedCopy(origin))
+            }
+            _ => Err(SELECTION),
+        }
+    }
+
     fn read(
-        self,
+        &self,
         client: &mut ::postgres::Client,
         deployment: &Deployment,
     ) -> Result<(CatalogAcceptedRun, OrdinaryAncestry), Error> {
         let root = InvocationId {
-            run: self.run,
-            revision: self.revision,
-            task: self.task,
+            run: self.run.clone(),
+            revision: self.revision.clone(),
+            task: self.task.clone(),
         };
         PostgresTasks::read_catalog_export_with_ordinary_ancestry(
             client,
             deployment,
             &root,
             &self.attempt,
-            self.receipt_origin_incarnation.as_deref(),
-            self.inactive_linked,
+            self.scope(&deployment.incarnation)?,
         )
         .map_err(|_| SELECTION)
     }
@@ -178,14 +196,7 @@ impl Profile {
                     || !valid_digest(&root.revision)
                     || !valid_key(&root.task)
                     || !valid_key(&root.attempt)
-                    || root
-                        .receipt_origin_incarnation
-                        .as_ref()
-                        .is_some_and(|origin| {
-                            root.inactive_linked
-                                || !valid_key(origin)
-                                || origin == &profile.deployment_incarnation
-                        })
+                    || root.scope(&profile.deployment_incarnation).is_err()
                     || !profile.assets.is_empty()
                     || !profile.invocations.is_empty()
                     || profile.supplied_inputs.is_some()

@@ -440,8 +440,7 @@ fn wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_disposi
     owner.base["horizon_end_utc"] = json!(20_000 * DAY);
     owner.base["tzif"] = json!(utc_tzif_until(20_000 * DAY));
     owner.base["max_lateness_seconds"] = json!(DAY);
-    // Cover real month boundaries without exceeding the ordinary 16-day
-    // registration limit; each case owns its own trigger and exact target.
+    // Isolate each calendar edge in its own trigger and exact target.
     for (trigger, day, first, last, scheduled) in [
         ("nonleap-february", 29, 19_416, 19_417, None), // 2023-02-28 to 03-01
         ("leap-february", 29, 19_781, 19_783, Some(19_782)), // 2024-02-29
@@ -591,6 +590,230 @@ fn wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_disposi
         }
         assert_eq!(owner.call("pending", &bound, &[])["occurrences"], json!([]));
         assert_eq!(owner.read().trigger_cursor(trigger).unwrap().revision, 1);
+    }
+    assert_eq!(
+        fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),
+        "entry\n"
+    );
+}
+
+#[test]
+#[ignore = "requires RF_M405_INSTALLED_FLOW with stock monthly ordinary schedules"]
+fn wheel_installed_ordinary_monthly_drains_a_multi_month_registration() {
+    const TRIGGER: &str = "monthly-day-31";
+    const FIRST: i64 = 19_750; // 2024-01-28
+    const JAN_31: i64 = 19_753;
+    const FEB_29: i64 = 19_782;
+    const MAR_31: i64 = 19_813;
+    const PERIODS: i64 = MAR_31 - FIRST + 1; // 64 days inclusive
+
+    let mut owner = Operator::new();
+    owner.base["trigger"] = json!(TRIGGER);
+    owner.base["first_day"] = json!(FIRST);
+    owner.base["last_day"] = json!(MAR_31);
+    owner.base["horizon_end_utc"] = json!(20_000 * DAY);
+    owner.base["tzif"] = json!(utc_tzif_until(20_000 * DAY));
+    owner.base["max_lateness_seconds"] = json!(0);
+    owner.base["cadence"] = json!({"kind":"monthly","day":31});
+
+    let mut too_long = owner.base.clone();
+    too_long["first_day"] = json!(FIRST - 1);
+    let too_long = owner.profile("monthly-too-long", too_long);
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "provision-task",
+            &too_long,
+            &[],
+            false
+        ),
+        "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+    );
+    let provision = owner.profile("monthly-provision", owner.base.clone());
+    let cut = owner.provision(&provision);
+    let base = owner.pinned_profile("monthly-read", owner.base.clone(), &cut);
+    let mut changed = owner.base.clone();
+    changed["last_day"] = json!(MAR_31 - 1);
+    let changed = owner.pinned_profile("monthly-changed-range", changed, &cut);
+    run(
+        &owner.flow,
+        "schedule",
+        "provision-task",
+        &changed,
+        &[],
+        false,
+    );
+
+    let wake = |observed: i64| {
+        let mut profile = owner.base.clone();
+        profile["wake"] = json!({
+            "observed_utc":observed,"page_days":1,"after_revision":0,"evaluation_limit":PERIODS
+        });
+        profile
+    };
+    for (field, value) in [("page_days", 65), ("evaluation_limit", PERIODS - 1)] {
+        let mut profile = wake(FIRST * DAY);
+        profile["wake"][field] = json!(value);
+        let path = owner.pinned_profile(&format!("invalid-{field}"), profile, &cut);
+        assert_eq!(
+            run(
+                &owner.flow,
+                "schedule",
+                "wake-once",
+                &path,
+                &["--evaluate-only"],
+                false
+            ),
+            "flow-local: INVALID_DAILY_OPERATOR_CONFIG"
+        );
+    }
+    assert_eq!(owner.read().trigger_cursor(TRIGGER).unwrap().revision, 0);
+
+    let offline = ["plan.json", "inputs.json"].map(|name| {
+        let path = owner.scratch.0.join(name);
+        let away = path.with_extension("offline");
+        fs::rename(&path, &away).unwrap();
+        (path, away)
+    });
+    let jan_key = format!("schedule-tick-v1:{}", JAN_31 * DAY);
+    let mar_key = format!("schedule-tick-v1:{}", MAR_31 * DAY);
+    let mut evaluations = Vec::new();
+    // Use the worst-case revision count: one retained evaluation for every
+    // civil date. The March request will be beyond the old discovery cap.
+    for day in FIRST..=MAR_31 {
+        let path = owner.pinned_profile(&format!("wake-{day}"), wake(day * DAY), &cut);
+        owner.discard_reply("wake-once", &path, &["--evaluate-only"]);
+        let resolved = owner.call("resolve", &path, &[]);
+        assert_eq!(resolved["acceptance"]["status"], "retained");
+        assert_eq!(resolved["acceptance"]["result"]["observed_utc"], day * DAY);
+        assert_eq!(resolved["admission"]["status"], "inconclusive");
+        let id = resolved["acceptance"]["result"]["id"].as_str().unwrap();
+        let retained = owner
+            .read()
+            .lookup_trigger_evaluation(TRIGGER, id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.expected_revision, day - FIRST);
+        let expected = match day {
+            JAN_31 => vec![jan_key.as_str()],
+            MAR_31 => vec![mar_key.as_str()],
+            _ => vec![],
+        };
+        let keys: Vec<_> = retained
+            .requests
+            .iter()
+            .map(|request| request.key.as_str())
+            .collect();
+        assert_eq!(keys, expected);
+        evaluations.push(retained);
+    }
+    let retained_day = |day| &evaluations[usize::try_from(day - FIRST).unwrap()].id;
+    let jan = retained_day(JAN_31);
+    let mar = retained_day(MAR_31);
+    let pending = || {
+        let mut cursor = String::new();
+        let mut occurrences = Vec::new();
+        // Four full 16-revision seeks plus the empty final seek.
+        for _ in 0..5 {
+            let page = owner.call("pending", &base, &["--after", &cursor]);
+            occurrences.extend(page["occurrences"].as_array().unwrap().iter().cloned());
+            let Some(next) = page["next"].as_str() else {
+                return occurrences;
+            };
+            cursor = next.to_owned();
+        }
+        panic!("pending scan did not terminate within the registered range");
+    };
+    let queued = pending();
+    assert_eq!(
+        json!(queued),
+        json!([
+            {"evaluation_id":jan,"day":JAN_31,"request_key":jan_key},
+            {"evaluation_id":mar,"day":MAR_31,"request_key":mar_key}
+        ])
+    );
+    run(&owner.flow, "schedule", "pending", &changed, &[], false);
+    assert_eq!(
+        run(
+            &owner.flow,
+            "schedule",
+            "backfill-select",
+            &base,
+            &[&format!("{}:{FEB_29}", retained_day(FEB_29))],
+            false,
+        ),
+        "flow-local: INVALID_DAILY_BACKFILL_SELECTION"
+    );
+    let (file, selection) = owner.select(
+        &base,
+        &[&format!("{mar}:{MAR_31}"), &format!("{jan}:{JAN_31}")],
+    );
+    let file = file.to_str().unwrap();
+    let pin = selection["pin"].as_str().unwrap();
+    let march = MAR_31.to_string();
+    let launch = [file, pin, &march];
+    for (path, away) in &offline {
+        fs::rename(away, path).unwrap();
+    }
+    for day in [FEB_29, FEB_29 + 1] {
+        assert_eq!(
+            owner.inspect(&base, retained_day(day), &day.to_string()),
+            json!({"kind":"not_scheduled","settled_utc":day * DAY})
+        );
+    }
+    assert_eq!(
+        owner.call("backfill-launch", &base, &launch)["status"],
+        "waiting"
+    );
+    assert_eq!(pending(), queued);
+
+    let january = JAN_31.to_string();
+    let reason = "January maintenance";
+    let skip = [file, pin, &january, "--reason", reason];
+    owner.discard_reply("backfill-skip", &base, &skip);
+    assert_eq!(owner.call("backfill-skip", &base, &skip)["reason"], reason);
+    assert!(
+        owner
+            .read()
+            .lookup_trigger_run(TRIGGER, &jan_key)
+            .unwrap()
+            .is_none()
+    );
+    let drain = owner.pinned_profile("monthly-drain", wake(MAR_31 * DAY), &cut);
+    owner.discard_reply("wake-once", &drain, &[]);
+    let admitted = owner.admission(&drain);
+    assert_eq!(admitted["status"], "retained");
+    assert_eq!(admitted["result"]["evaluation_id"], *mar);
+    assert_eq!(admitted["result"]["request_key"], mar_key);
+    assert!(!admitted["result"]["invocation"].is_null());
+    owner.discard_reply("backfill-launch", &base, &launch);
+    for (path, away) in &offline {
+        fs::rename(path, away).unwrap();
+    }
+    let retained = owner.call("backfill-inspect", &base, &[file, pin]);
+    assert_eq!(retained["selection"], selection["selection"]);
+    assert_eq!(retained["progress"][0]["execution"]["status"], "skipped");
+    assert_eq!(retained["progress"][0]["execution"]["reason"], reason);
+    let execution = &retained["progress"][1]["execution"];
+    assert_eq!(execution["status"], "accepted");
+    assert_eq!(execution["returned"], false);
+    assert_eq!(
+        execution["receipt"]["completion"]["fence"]["invocation"],
+        admitted["result"]["invocation"]
+    );
+    assert_eq!(&owner.call("backfill-launch", &base, &launch), execution);
+    assert_eq!(owner.admission(&drain), admitted);
+    assert!(pending().is_empty());
+    let store = owner.read();
+    assert_eq!(store.trigger_cursor(TRIGGER).unwrap().revision, PERIODS);
+    for evaluation in evaluations {
+        assert_eq!(
+            store
+                .lookup_trigger_evaluation(TRIGGER, &evaluation.id)
+                .unwrap(),
+            Some(evaluation)
+        );
     }
     assert_eq!(
         fs::read_to_string(owner.scratch.0.join("entered")).unwrap(),

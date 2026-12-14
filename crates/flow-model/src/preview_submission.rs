@@ -22,18 +22,31 @@ pub struct PreviewSubmission<'a> {
 /// The store must verify its preview authority, reserved run and output
 /// contract, and absence of existing invocations in the submission transaction.
 pub fn validate_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, false)
+    validate_plan(tasks, false, None)
+}
+
+/// The named root has a separate output contract. Callers must authenticate the
+/// named contract and each scalar consumer's exact slot separately.
+pub fn validate_named_preview_plan(
+    tasks: &[PreviewSubmission<'_>],
+    producer: &Invocation,
+) -> Result<(), Rejection> {
+    if tasks.len() < 2 || tasks[0].invocation != producer {
+        return Err(Rejection::Invalid);
+    }
+    validate_plan(tasks, false, Some(producer))
 }
 
 /// Structural validation for the unconfigured ordinary scalar route.
 /// The caller must check the reserved namespace and scalar output contract.
 pub fn validate_scalar_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
-    validate_plan(tasks, true)
+    validate_plan(tasks, true, None)
 }
 
 fn validate_plan(
     tasks: &[PreviewSubmission<'_>],
     allow_loss_recovery: bool,
+    named_root: Option<&Invocation>,
 ) -> Result<(), Rejection> {
     let Some(first) = tasks.first() else {
         return Err(Rejection::Invalid);
@@ -43,6 +56,11 @@ fn validate_plan(
     }
 
     let pins = first.invocation;
+    let output_contract = if named_root.is_some() {
+        &tasks[1].invocation.output_contract
+    } else {
+        &pins.output_contract
+    };
     let mut seen = BTreeSet::new();
     for task in tasks {
         let invocation = task.invocation;
@@ -53,7 +71,7 @@ fn validate_plan(
             || id.run != pins.id.run
             || id.revision != pins.id.revision
             || invocation.definition != id.revision
-            || invocation.output_contract != pins.output_contract
+            || (named_root != Some(invocation) && &invocation.output_contract != output_contract)
             || task.retry.is_some_and(|retry| !retry.is_valid())
             || task.predecessors.len() > seen.len()
             || !task.predecessors.windows(2).all(|pair| pair[0] < pair[1])

@@ -30,9 +30,20 @@ CREATE TABLE flow_native_v1.placement_policy (
 CREATE TABLE flow_native_v1.placement_head (
     singleton boolean PRIMARY KEY CHECK (singleton),
     revision bigint REFERENCES flow_native_v1.placement_policy (revision),
-    installed_preview boolean NOT NULL DEFAULT false CHECK (NOT installed_preview OR revision IS NOT NULL)
+    installed_preview boolean NOT NULL DEFAULT false CHECK (NOT installed_preview OR revision IS NOT NULL),
+    owned_domains boolean NOT NULL DEFAULT false CHECK (NOT owned_domains OR installed_preview)
 );
 INSERT INTO flow_native_v1.placement_head (singleton) VALUES (true);
+
+CREATE TABLE flow_native_v1.scheduling_domain (
+    domain text COLLATE "C" PRIMARY KEY CHECK (domain ~ '^[a-zA-Z0-9_.:-]{1,128}$'),
+    initial_slot text COLLATE "C" NOT NULL,
+    eligible_slots text[] NOT NULL CHECK (cardinality(eligible_slots) > 0),
+    owner text COLLATE "C" REFERENCES flow_native_v1.worker (incarnation),
+    generation bigint NOT NULL DEFAULT 1 CHECK (generation > 0),
+    draining boolean NOT NULL CHECK (draining OR owner IS NOT NULL),
+    CHECK (initial_slot = ANY(eligible_slots))
+);
 
 CREATE TABLE flow_native_v1.invocation (
     run text COLLATE "C" NOT NULL,
@@ -59,9 +70,10 @@ CREATE TABLE flow_native_v1.invocation (
     epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
     named_only boolean NOT NULL DEFAULT false,
     named_returns bytea,
-    CONSTRAINT invocation_named_returns_v3 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
+    CONSTRAINT invocation_named_returns_v4 CHECK (named_only = (named_returns IS NOT NULL) AND (NOT named_only OR (
         octet_length(named_returns) BETWEEN 1 AND 32768 AND NOT retry_safe
-        AND placement IS NULL AND cardinality(predecessors) = 0 AND scope_count = 0
+        AND (placement IS NULL OR run = 'local-preview-v1')
+        AND cardinality(predecessors) = 0 AND scope_count = 0
         AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
         AND ordinary_retry_delay_ms IS NULL
         AND (run <> 'local-preview-v1' OR (
@@ -112,11 +124,63 @@ CREATE TABLE flow_native_v1.invocation (
     CONSTRAINT invocation_state_v4 CHECK (state IN ('ready', 'retry_waiting', 'deferral_waiting', 'active', 'held', 'complete', 'cancelled', 'cancel_held'))
 );
 
+CREATE TABLE flow_native_v1.scheduling_domain_member (
+    run text COLLATE "C" NOT NULL,
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    domain text COLLATE "C" NOT NULL REFERENCES flow_native_v1.scheduling_domain,
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
+);
+CREATE INDEX scheduling_domain_members ON flow_native_v1.scheduling_domain_member (domain);
+
 CREATE UNIQUE INDEX invocation_checkpoint_root ON flow_native_v1.invocation (checkpoint_v1) WHERE checkpoint_v1;
 CREATE INDEX invocation_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state IN ('ready', 'retry_waiting') AND protected_binding IS NULL AND NOT once_only;
 CREATE INDEX invocation_gated_once_ready ON flow_native_v1.invocation (run, revision, task)
     WHERE state = 'ready' AND once_only AND gated_dispatch;
+
+-- Installed as one set after the invocation rows in the fresh preview transaction.
+-- The empty table on other graphs is not an unclaimed write capability.
+CREATE TABLE flow_native_v1.preview_all_done (
+    run text COLLATE "C" NOT NULL CHECK (run = 'local-preview-v1'),
+    revision text COLLATE "C" NOT NULL,
+    task text COLLATE "C" NOT NULL,
+    PRIMARY KEY (run, revision, task),
+    FOREIGN KEY (run, revision, task) REFERENCES flow_native_v1.invocation
+);
+
+CREATE FUNCTION flow_native_v1.protect_preview_all_done() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    IF TG_OP <> 'INSERT'
+       OR pg_catalog.inet_client_addr() IS NOT NULL
+       OR pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NULL
+       OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class
+                      WHERE oid = TG_RELID AND pg_catalog.pg_get_userbyid(relowner) = current_user)
+       OR EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done)
+    THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'ordinary control pins are immutable';
+    END IF;
+    -- The bootstrap inserts the original incarnation in the same transaction.
+    -- Recovery rekeys existing history and cannot open another installation window.
+    IF NOT EXISTS (
+        SELECT 1 FROM flow_native_v1.local_preview_v1 p
+        JOIN flow_native_v1.deployment d USING (singleton, incarnation)
+        JOIN flow_native_v1.deployment_incarnation o ON o.id = d.incarnation
+        WHERE p.singleton AND NOT p.linked AND d.active
+          AND o.xmin = pg_catalog.pg_current_xact_id()::xid
+          AND NOT EXISTS (SELECT 1 FROM flow_native_v1.deployment_incarnation WHERE id <> o.id)
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'ordinary control pins require fresh local preview installation';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER protect_preview_all_done BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+ON flow_native_v1.preview_all_done FOR EACH STATEMENT
+EXECUTE FUNCTION flow_native_v1.protect_preview_all_done();
+ALTER TABLE flow_native_v1.preview_all_done ENABLE ALWAYS TRIGGER protect_preview_all_done;
 
 -- Expiry and passive inspection have no source plan to re-derive the policy.
 -- Check the final row so even a change by a BEFORE trigger cannot repin it.
@@ -130,6 +194,34 @@ CREATE TRIGGER protect_invocation_loss_policy AFTER UPDATE ON flow_native_v1.inv
 FOR EACH ROW WHEN (OLD.retry_safe IS DISTINCT FROM NEW.retry_safe)
 EXECUTE FUNCTION flow_native_v1.protect_invocation_loss_policy();
 ALTER TABLE flow_native_v1.invocation ENABLE ALWAYS TRIGGER protect_invocation_loss_policy;
+
+CREATE FUNCTION flow_native_v1.protect_named_placement() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.named_only AND NEW.placement IS NOT NULL AND (
+            pg_catalog.inet_client_addr() IS NOT NULL
+            OR pg_catalog.to_regclass('flow_native_v1.local_preview_v1') IS NULL
+            OR NOT EXISTS (SELECT 1 FROM flow_native_v1.placement_head
+                           WHERE singleton AND installed_preview AND revision = 1)
+            OR EXISTS (SELECT 1 FROM flow_native_v1.invocation)
+        ) THEN
+            RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'placed named root requires fresh local placement';
+        END IF;
+    ELSIF OLD.placement IS DISTINCT FROM NEW.placement AND (
+        OLD.named_only OR EXISTS (
+            SELECT 1 FROM flow_native_v1.invocation
+            WHERE run = OLD.run AND revision = OLD.revision AND named_only
+        )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'named placement is immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER protect_named_placement BEFORE INSERT OR UPDATE ON flow_native_v1.invocation
+FOR EACH ROW EXECUTE FUNCTION flow_native_v1.protect_named_placement();
+ALTER TABLE flow_native_v1.invocation ENABLE ALWAYS TRIGGER protect_named_placement;
 
 -- A committed attempt row is also the durable dispatch intent. Ending it
 -- preserves the dispatch identity and does not assert that external work stopped.
@@ -150,6 +242,13 @@ CREATE TABLE flow_native_v1.attempt (
     ),
     retry_recorded_ms bigint,
     retry_eligible_ms bigint,
+    preview_completion bytea CONSTRAINT attempt_preview_completion_v1 CHECK (
+        preview_completion IS NULL OR (
+            octet_length(preview_completion) BETWEEN 1 AND 98304
+            AND run IN ('local-preview-v1', 'local-materialization-v1')
+            AND state IN ('active', 'complete', 'held')
+        )
+    ),
     CONSTRAINT attempt_ordinary_retry CHECK (
         CASE WHEN state = 'retry_scheduled' THEN
             retry_recorded_ms IS NOT NULL AND retry_eligible_ms IS NOT NULL
@@ -162,6 +261,17 @@ CREATE TABLE flow_native_v1.attempt (
     UNIQUE (run, revision, task, epoch),
     UNIQUE (run, revision, task, id)
 );
+
+CREATE FUNCTION flow_native_v1.keep_preview_completion() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION USING ERRCODE = 'RF001', MESSAGE = 'prepared ordinary completion is immutable';
+END;
+$$;
+CREATE TRIGGER keep_preview_completion AFTER UPDATE ON flow_native_v1.attempt
+FOR EACH ROW WHEN (OLD.preview_completion IS NOT NULL AND OLD.preview_completion IS DISTINCT FROM NEW.preview_completion)
+EXECUTE FUNCTION flow_native_v1.keep_preview_completion();
+ALTER TABLE flow_native_v1.attempt ENABLE ALWAYS TRIGGER keep_preview_completion;
 
 CREATE TABLE flow_native_v1.acceptance (
     commit_id text COLLATE "C" PRIMARY KEY,

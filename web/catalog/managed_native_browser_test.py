@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 FRONTEND = ("index.html", "catalog.js", "source.js", "catalog.css")
 HEAD = "catalog-v1.json"
 RUN = "local-preview-v1"
+CAPTURE_RUN = "local-preview-inbox-capture-v1"
 
 
 def digest(data):
@@ -540,7 +541,7 @@ def detach(destination, output, raw, selected, manifests, *, attempts=2):
     return root, pages
 
 
-def browse(browser, base, root, pages):
+def browse(browser, base, root, pages, attested=None, inactive=False):
     page = browser.new_page()
     requests = []
     manifest_paths = [ref["path"] for ref in root["archives"]]
@@ -560,11 +561,38 @@ def browse(browser, base, root, pages):
         expect(page.locator("#snapshot")).to_contain_text(root["generation"])
         expect(page.locator("#snapshot")).to_contain_text("Native: partial; archive: partial")
         page.get_by_label("Collection").select_option("run")
-        page.get_by_label("Exact ID").fill(RUN)
+        run = RUN if attested is None else CAPTURE_RUN
+        page.get_by_label("Exact ID").fill(run)
         page.get_by_role("button", name="Find").click()
-        page.get_by_role("button", name=f"{RUN} — {RUN}", exact=True).click()
-        expect(page.locator("#detail")).to_contain_text("accepted success (task first)")
-        expect(page.locator("#detail")).to_contain_text("accepted success (task second)")
+        page.get_by_role("button", name=f"{run} — {run}", exact=True).click()
+        if attested is None:
+            expect(page.locator("#detail")).to_contain_text("accepted success (task first)")
+            expect(page.locator("#detail")).to_contain_text("accepted success (task second)")
+        else:
+            view = page.get_by_role("region", name="Original owner-attested capture")
+            if inactive:
+                expect(page.locator("#detail")).to_contain_text("from an inactive SQLite deployment")
+            report = attested["event_time"]
+            evidence = report["evidence"]
+            for label, value in (
+                ("Original receipt commit", evidence["receipt"]["completion"]["commit"]),
+                ("Capture window", evidence["window"]),
+                ("Materialization", evidence["materialization"]),
+                ("Owner attestation SHA-256", report["freshness"]["attestation_sha256"]),
+                ("Policy expires at (exclusive Unix seconds)", report["freshness"]["expires_at"]),
+                ("Evaluated at (Unix seconds)", report["evaluated_at"]),
+                ("Status at pinned evaluation", "FRESH"),
+                ("Accepted (Unix ms)", attested["acceptance_clock"]["accepted_ms"]),
+                ("Recency status", "Not evaluated"),
+            ):
+                term = view.get_by_text(label, exact=True)
+                expect(term.locator("xpath=following-sibling::dd[1]")).to_have_text(str(value))
+            for heading in ("Owner testimony and observation window", "Pinned event-time prefix assessment",
+                            "Native materialization recency"):
+                expect(view.get_by_role("heading", name=heading)).to_be_visible()
+            expect(view).to_contain_text("does not establish actual reads, version checks, consumption, or activation authority")
+            assert [url for _, url in requests if "/pages/" in url] == [base + path for path in pages]
+            assert not any("/manifests/" in url for _, url in requests)
         if isinstance(root["observation"], list):
             cuts = root["observation"]
             summary = page.locator("#snapshot")
@@ -622,7 +650,27 @@ def browse(browser, base, root, pages):
         page.close()
 
 
+def browse_attested(destination, inactive=False):
+    assert destination.name == "catalog"
+    assert not any(p.suffix in (".sqlite", ".parquet") for p in destination.rglob("*"))
+    root = json.loads((destination / HEAD).read_bytes())
+    [index] = root["indexes"]["run"]
+    [row] = json.loads((destination / index["ref"]["path"]).read_bytes())["data"]
+    detail = json.loads((destination / row["detail"]["path"]).read_bytes())["data"]
+    with sync_playwright() as pw, server(destination.parent) as base:
+        browser = pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+        try:
+            browse(browser, base, root, [index["ref"]["path"], row["detail"]["path"]],
+                   detail["attested_capture"], inactive=inactive)
+        finally:
+            browser.close()
+    print("Original attested capture: exact evidence and separate acceptance clock over stopped GET-only catalog passed.")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] in ("--attested-catalog", "--inactive-attested-catalog"):
+        browse_attested(Path(sys.argv[2]).resolve(strict=True), inactive=sys.argv[1] == "--inactive-attested-catalog")
+        return
     flow = Path(sys.argv[1]).resolve(strict=True)
     observe = sys.argv[2:] == ["--observed"]
     pair = sys.argv[2:] == ["--observed-pair"]

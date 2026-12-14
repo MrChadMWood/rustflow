@@ -180,7 +180,9 @@ pub(crate) fn render(
     let charge = |budget: &mut Budget, count| budget.charge(count).map_err(|code| fail(root, code));
     let root_fields = fields(
         root,
-        if ordinary {
+        if matches!(projection, Some(Projection::Ordinary(_))) {
+            &["schema_version", "dag_id", "producers", "infer_inputs"]
+        } else if named {
             &["schema_version", "dag_id", "producers"]
         } else {
             &[
@@ -207,6 +209,10 @@ pub(crate) fn render(
     }
     let dag = text(&root_fields["dag_id"].node)?;
     identifier(&root_fields["dag_id"].node, dag, false)?;
+    let infer_inputs = root_fields
+        .get("infer_inputs")
+        .map(|entry| crate::ordinary_yaml::infer_inputs(&entry.node))
+        .transpose()?;
     let node = &root_fields["producers"].node;
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
@@ -422,8 +428,16 @@ pub(crate) fn render(
         }
         let properties = fields(
             &entry.node,
-            if named || stock_named {
+            if named {
                 &["callable", "inputs", "outputs", "trigger_rule"]
+            } else if stock_named {
+                &[
+                    "callable",
+                    "inputs",
+                    "outputs",
+                    "trigger_rule",
+                    "infer_inputs",
+                ]
             } else if ordinary {
                 &[
                     "callable",
@@ -435,6 +449,7 @@ pub(crate) fn render(
                     "deadline_at_ms",
                     "output_codec",
                     "deferral",
+                    "infer_inputs",
                 ]
             } else {
                 &[
@@ -742,6 +757,14 @@ pub(crate) fn render(
         }
         if let Some(codec) = properties.get("output_codec") {
             producer["output_codec"] = crate::ordinary_yaml::output_codec(&codec.node)?;
+        }
+        if let Some(infer) = properties
+            .get("infer_inputs")
+            .map(|entry| crate::ordinary_yaml::infer_inputs(&entry.node))
+            .transpose()?
+            .or(infer_inputs)
+        {
+            producer["infer_inputs"] = infer.into();
         }
         if let Some(deferral) = properties.get("deferral") {
             let declaration = &deferral.node;

@@ -247,6 +247,145 @@ This was one run per case, interpreter and store. It verifies an
 explicitly configured limit for this codec and payload, without
 establishing a maximum supported object size or a throughput distribution.
 
+## Paired layered JSON smoke and stop/resume
+
+`--json-objects --json-width 4` uses the seeded graph generator and object
+oracle from [the SQLite workload](ordinary-object-workload.md). The graph has
+two four-task object-producing layers and four scalar sinks (12 tasks, four
+inputs per non-root task). The eight generated payloads vary from 4 to 16 KiB
+by seed; every consumer validates decoded predecessor values, including
+`False` and `None` inside each object, and the four sinks alternate inline
+`False` and `None`. Both backends run the same source for each body duration.
+Each sample gets a fresh store and its own private local CAS.
+
+Run from the repository root with stock CPython 3.14 and the cached Docker
+image described above. For the recorded wheel, `art` is the directory
+containing the `f6ffb4bb` wheel and `SHA256SUMS`:
+
+```sh
+set -eu
+art=/absolute/path/to/r32-beta-inactive-placed-named-f6ffb4bb
+scratch=$(mktemp -d /tmp/opencode/r32-json.XXXXXX)
+(cd "$art" && sha256sum -c SHA256SUMS) >"$scratch/manifest.log"
+
+python3.14 -B tools/ordinary_scalar_measurement.py \
+  --wheel "$art"/*.whl \
+  --wheel-sha256 "$(awk '$2 ~ /\.whl$/ {print $1}' "$art/SHA256SUMS")" \
+  --source-commit f6ffb4bbb2a9112c5637322d89106894531872a2 \
+  --sqlite-format 88 --temp-parent "$scratch" \
+  --json-objects --json-width 4 --smoke \
+  >"$scratch/layered-smoke.json" 2>"$scratch/layered-smoke.log"
+```
+
+`--smoke` runs one 5 ms sample per store with one worker and omits timing
+summaries. Each sample checks exact CAS bytes against the logical results and
+native first-attempt successes, then verifies that completed resume and
+source-free inspection with the CAS moved aside leave the report, attempts
+and receipts unchanged.
+
+After the maintained gate and other heavy jobs finish, use a fresh scratch
+directory on the same persistent filesystem and repeat the command without
+`--smoke`. This runs five serial pairs at each of 5 and 150 ms per body,
+alternating order under normal host caches. Keep raw JSON and fixture stderr;
+compare within a duration using the recorded launch-to-report median and
+range. Empty PostgreSQL database provisioning is outside that clock; native
+schema creation is inside it. The [durability boundary](#durability-boundary)
+applies to both commands. These are same-host observations with private
+local CAS, not independent-worker, shared-storage, crash-durability, or tail
+qualification.
+
+### Exact clean stop on both local stores
+
+With a wheel that includes the [unconfigured PostgreSQL attempt
+bound](../docs/runbooks/postgres-preview.md#stop-and-resume-an-ordinary-json-graph),
+use the same command with that wheel's exact digest, commit and SQLite format,
+and add `--exact-resume` alongside `--smoke`. Keep `--json-width 4` for the
+12-task graph. This uses the same payloads with exclusive body-marker files as
+a check against body repetition. A bounded CLI `run` leaves one accepted
+producer and 11 never-dispatched tasks. A bounded Python SDK `resume` accepts
+exactly one more root. Unbounded CLI `resume` then finishes the graph.
+The fixture checks both frontiers, the original incarnation and receipts,
+logical outputs, completed resume, and source-free inspection with the CAS
+moved aside. Before the first resume it verifies that a changed source or
+missing CAS root refuses without changing the receipt or dispatching
+pending tasks. This is a correctness smoke only.
+
+The original `f6ffb4bb` wheel supports the layered cut on SQLite only and
+refuses the PostgreSQL layered cut before SQL or CAS mutation. The original
+named two-slot stop and resume remains a separate supported shape on both
+stores.
+
+The exact `64176d0690a0601daa585c379257e97a3a6c63b4` CPython 3.14.7 wheel
+(SHA-256 `222ad7387b2071012d22c54b00031f3ca78413cfe6ace8a8e807aa0bf736de12`)
+passed this smoke with SQLite format 88 and dedicated PostgreSQL 16.4 on
+the same Btrfs filesystem. Each store progressed from one to two to twelve
+epoch-one acceptances with the same deployment incarnation and unchanged
+earlier receipts. Both stores ended with the same eight object digests.
+The body-marker DAG SHA-256 was
+`c1ce88623ce9a1ce2113cb368dcbff3ca9971db361dac69459717996936e678e`.
+On that wheel the focused installed controls also passed named stop/resume,
+unconfigured PostgreSQL runner-loss holds and CAS drift refusal, and
+configured PostgreSQL retry eligibility, exhaustion and loss.
+No timed batch was collected. Raw evidence:
+
+| Log under `/tmp/opencode/r32-json-resume.cOHLkS` | SHA-256 |
+| --- | --- |
+| `manifest.log` | `0a9d7f2d083713e24510c34c0dea2fbf743cf76ae569df395db7f994bafbebf9` |
+| `paired-final.json` | `b79a922a1c46eedbd7982e9f77b2e51df3c8b72b6b457c1014e0982c07bdfc17` |
+| `paired-final.log` | `698971be91d943eb0b26fb7c10adbe59081eeabc5f6b202f94ba9f7d4bd181ce` |
+| `regressions.log` | `d8f9b81f0c31ea807734755e9bc1b129ab506f8c4551ec1faa584962a629d9c6` |
+
+### Recorded correctness smoke
+
+On the exact `f6ffb4bb` wheel (SHA-256
+`23f129bd1a3cda405393cc64e67e43711b20a19e4f773b473e714fd1277d5b57`),
+CPython 3.14.7 on Linux 6.18.48 x86-64/glibc 2.43, SQLite format 88 and
+socket-only PostgreSQL 16.4 each accepted 12 first-attempt successes. Both
+produced identical eight blob digests and encoded sizes (5,435–15,774 bytes)
+and passed the completed-resume and offline inspection oracles. The 5 ms DAG
+SHA-256 was `1b59a12c8b185655e955d7de045efebda564e58504c5963900eecf70d4028486`.
+Both stores used the same Btrfs filesystem. SQLite's bounded layered run
+preserved its first producer receipt and object with one attempt before and
+after resume. PostgreSQL's layered bounded run exited 2 with no report and left
+the empty SQL destination and CAS unchanged. Both named checks passed with
+their original producer receipts. The maintained gates ran concurrently; no
+timing comparison was made.
+
+Local logs in `/tmp/opencode/r32-json.E6GDkW`:
+
+| Log | SHA-256 |
+| --- | --- |
+| `manifest.log` | `457cda91aca0d76e7b1230cbea1820e4993dec47ca5423d04dbff99c5a8d19ed` |
+| `layered-smoke.json` | `ff52877ec24f53cab934e58a26238e20097be52f454fd0057d077e4e7ac14375` |
+| `layered-smoke.log` | `698971be91d943eb0b26fb7c10adbe59081eeabc5f6b202f94ba9f7d4bd181ce` |
+| `sqlite-layered-resume.json` | `fe5274fd32542dd462d6b70b015de0c5094260e11da106e8f86ef8a917ab3940` |
+| `continuation.log` | `eeec1138b066a2267f53e673f54011bfb31a5dc655989d2d60b385af1116d779` |
+
+### Recorded 12-task timing batch
+
+Driver `0011ea582618e5c5b6b85feb6e4d8ed25077f8ca` ran the command above
+without `--smoke` on the exact `64176d06` CPython 3.14.7 wheel. All 20
+samples verified first-attempt success, exact artifacts, unchanged
+receipts on completed resume, and source-free inspection. One worker ran
+each sample. The batch used SQLite format 88 WAL with `synchronous=FULL`
+and dedicated PostgreSQL 16.4 with synchronous commits, `fsync`, and
+`full_page_writes`. Both stores used the same persistent Btrfs filesystem.
+The maintained gate had finished; ordinary host load remained (one-minute
+load average 1.71 before sampling and 1.67 afterward).
+
+| Backend | Requested sleep per task | Fresh run median (range) | Completed resume median | Source-free inspect median |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 5 ms | 1.38 s (1.28–1.46) | 137 ms | 72 ms |
+| PostgreSQL | 5 ms | 2.46 s (2.35–2.52) | 150 ms | 82 ms |
+| SQLite | 150 ms | 3.33 s (3.26–3.37) | 126 ms | 71 ms |
+| PostgreSQL | 150 ms | 4.44 s (4.10–4.60) | 136 ms | 75 ms |
+
+Raw `observations.json` SHA-256:
+`dc41282e0f65137925c11556795f244871218162bbeecaec5b0ad7f79e6dc8a1`.
+There are five samples per backend and sleep duration, with normal,
+unflushed host caches. This batch times completed resume. The deliberate
+partial-stop checks above are separate correctness evidence.
+
 ## What the clocks include
 
 - **Setup:** offline venv/wheel installation plus help checks; disposable

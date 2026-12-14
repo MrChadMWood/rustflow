@@ -31,6 +31,7 @@ impl SqliteTaskStore {
                AND NOT EXISTS (SELECT 1 FROM daily_schedule_registration s
                                WHERE s.trigger_key = i.trigger_key)
                AND substr(CAST(i.trigger_key AS BLOB), 1, length(?5)) <> ?5
+               AND substr(CAST(i.trigger_key AS BLOB), 1, length(?6)) <> ?6
              ORDER BY position LIMIT ?1",
         )?;
         read_requests(
@@ -41,6 +42,7 @@ impl SqliteTaskStore {
                 SCHEDULE_REQUEST_PREFIX,
                 private_prefix,
                 super::super::ordered_consumption::SENSOR_TRIGGER_PREFIX.as_bytes(),
+                flow_core::partition::backfill_campaign::TRIGGER_PREFIX.as_bytes(),
             ],
         )
     }

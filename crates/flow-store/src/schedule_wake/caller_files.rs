@@ -78,10 +78,7 @@ impl CallerCommandFiles {
         limit: u32,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<WakeProgress, WakeError<S::Error>> {
-        wake.binding.check(store, schedule)?;
-        if after < 0 || !(1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit) {
-            return Err(WakeError::Input(Error("INVALID_DAILY_WAKE_DISCOVERY")));
-        }
+        wake.check_discovery(store, schedule, after, limit)?;
         self.unused(WAKE)
             .and_then(|()| self.unused(OCCURRENCE))
             .map_err(WakeError::Retention)?;

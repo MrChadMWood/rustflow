@@ -90,6 +90,9 @@ pub(super) fn record_preview_retry(
     // The invocation and active attempt are locked before sampling the
     // clock; a lease may have elapsed while acquiring either lock.
     let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
+    if attempt.preview_completion.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
     let Some(policy) = invocation.retry.filter(|_| invocation.epoch == 1) else {
         return Ok(false);
     };

@@ -10,6 +10,9 @@ pub const STOCK_ORDERS_STREAM: &str = "sample-orders-v1";
 pub const STOCK_ORDERS_SNAPSHOT_LIMIT: u64 = 4096;
 /// Definition pin for the typed manual reader, distinct from the raw inbox.
 pub const STOCK_MANUAL_ORDERS_POLL: &[u8] = b"rustflow/manual-orders-snapshot-poll/v1";
+/// Definition for a stock orders poll issued before an ordinary task claim.
+pub const STOCK_ORDINARY_ORDERS_POLL: &[u8] = b"rustflow/ordinary-orders-snapshot-poll/v1";
+const ORDINARY_ORDERS_RUN_PREFIX: &str = "ordinary-orders-capture-v1:";
 pub const STOCK_ORDERS_EMPTY_READER: &[u8] = b"fixture-admitted-order-source-reader-v1";
 pub const MAX_LEASE_MS: u32 = 3_600_000;
 
@@ -64,6 +67,25 @@ pub struct InvocationId {
 }
 
 impl InvocationId {
+    /// One stock-reader occurrence per source position, independent of the
+    /// submitted definition. A changed declaration cannot create a new task.
+    pub fn stock_ordinary_orders(expected_revision: i64) -> Self {
+        Self {
+            run: format!("{ORDINARY_ORDERS_RUN_PREFIX}{expected_revision}"),
+            revision: crate::identity::blob_digest(STOCK_ORDINARY_ORDERS_POLL),
+            task: "extract-orders".into(),
+        }
+    }
+
+    pub fn stock_ordinary_orders_predecessor(&self) -> Option<i64> {
+        let revision = self
+            .run
+            .strip_prefix(ORDINARY_ORDERS_RUN_PREFIX)?
+            .parse()
+            .ok()?;
+        (revision >= 0 && self == &Self::stock_ordinary_orders(revision)).then_some(revision)
+    }
+
     pub fn is_valid(&self) -> bool {
         [&self.run, &self.revision, &self.task]
             .into_iter()
@@ -205,7 +227,8 @@ impl CaptureBatchPage {
 
 /// Explicit declaration of a completed-empty capture window. Pins identify
 /// exact prepared evidence; this command does not accept artifact references.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EmptyCapture {
     pub source: String,
     pub expected_revision: i64,

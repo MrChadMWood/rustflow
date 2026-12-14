@@ -10,11 +10,14 @@ import sqlite3
 import tempfile
 
 from local_preview import ROOT, command, db_snapshot, require
+from ordinary_cancel import SDK_READ, check_ack
 from ordinary_linked_json import corrupt
 from ordinary_named_outputs import SDK_EXECUTE, authoring_sources, native
 from ordinary_named_recovery import history
 from ordinary_placed_json_recovery import mutate_copy
+from ordinary_placed_json_cancel import read_cut
 from ordinary_rerun import check_effects, install
+from postgres_preview import Journey
 
 LEFT = """
 def a_left(label):
@@ -31,24 +34,37 @@ LEFT_YAML = """\
 """
 SDK_INSPECT = "import json, sys; from flow_sdk.local import inspect; print(json.dumps(inspect(sys.argv[1])))"
 
-SDK_PLACEMENT_REFUSAL = """\
+SDK_PLACEMENT = """\
 import json
 from pathlib import Path
 import sys
-from flow_sdk.local import run, resume
+from flow_sdk.local import LocalCommandError, LocalRunIncomplete, run, resume
 
 action, source, db, cas, policy, *yaml = sys.argv[1:]
+storage = {"postgres": True} if db == "--postgres" else {"db": db}
 try:
-    {"run": run, "resume": resume}[action](
-        source, db, artifact_root=cas,
+    report = {"run": run, "resume": resume}[action](
+        source, artifact_root=cas, **storage,
         placement=json.loads(Path(policy).read_bytes()),
         yaml=yaml[0] if yaml else None,
     )
-except ValueError as error:
-    if "named outputs require" not in str(error):
-        raise
+except LocalRunIncomplete as error:
+    print(json.dumps(error.report))
+    sys.exit(1)
+except (ValueError, LocalCommandError) as error:
+    print(error, file=sys.stderr)
     sys.exit(2)
-raise AssertionError("SDK allowed placement on a stock named plan")
+print(json.dumps(report))
+"""
+
+SDK_SLOT_RESTORE = """\
+import json
+import sys
+from flow_sdk.local import restore_artifact
+
+backup, cas, *storage = sys.argv[1:]
+backend = {"postgres": True} if storage == ["--postgres"] else {"db": storage[1]}
+print(json.dumps(restore_artifact("producer", backup, artifact_root=cas, slot="left", **backend)))
 """
 
 def fanout_sources(*, mixed):
@@ -306,7 +322,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
         invoke(f"refuse named placement {action}",
                [flow, action, *authoring, *store, "--placement", config], code=2)
         invoke(f"SDK refuses named placement {action}",
-               [python, "-I", "-c", SDK_PLACEMENT_REFUSAL, action,
+               [python, "-I", "-c", SDK_PLACEMENT, action,
                 source, db, cas, config, *([manifest] if yaml else [])], code=2)
         after = db_snapshot(db, ignore_empty_wal=True) if db.exists() else None
         require(after == before, "refused placement initialized or changed the named run")
@@ -320,7 +336,7 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
         check_effects(root, {"producer": 1, "a_left": 1, "consumer": 1})
         return
 
-    if mode == "ok" and not mixed:
+    if mode == "ok" and mixed:
         refuse_placement("run")
         check_effects(root, {})
     initial = invoke("producer-only run", [flow, "run", *authoring, *store, "--max-attempts", "1"], code=1)
@@ -461,6 +477,529 @@ def check(root, flow, python, env, *, yaml, mode, mixed=False, inspect_linked=No
     check_effects(root, effects)
 
 
+def check_placed_passive(root, flow, python, env, db, cas, authoring, config, report, *, faults, inspect_copy=None):
+    def invoke(verb, database, *args, code=0):
+        raw = command(verb, [flow, verb, "--db", database, *args], root, env, code=code)
+        if code == 2:
+            require(not raw, f"{verb} returned a report on refusal")
+            return None
+        return json.loads(raw)
+
+    active = invoke("recovery-status", db)
+    inactive = {**active, "active": False}
+    storage = ["--artifact-root", cas]
+    expect = ["--expect-incarnation", active["incarnation"]]
+    target = root / "placed-passive.sqlite"
+    invoke("recovery-copy", db, *expect, *storage, "--target-db", target, code=2)
+    require(not target.exists(), "copy published from active source")
+    require(invoke("recovery-deactivate", db, *expect) == inactive, "wrong deactivated identity")
+    original = history(db)
+    outputs = report["tasks"]["producer"]["named_outputs"]
+    for output in outputs.values():
+        ref = output["artifact"]
+        blob = cas / ref["workspace_id"] / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
+        saved = blob.with_name("saved-" + blob.name)
+        blob.rename(saved)
+        try:
+            invoke("recovery-copy", db, *expect, *storage, "--target-db", target, code=2)
+            exact = saved.read_bytes()
+            blob.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+            blob.chmod(0o400)
+            invoke("recovery-copy", db, *expect, *storage, "--target-db", target, code=2)
+            require(not target.exists(), "bad slot published a copy")
+        finally:
+            saved.replace(blob)
+    require(invoke("recovery-copy", db, *expect, *storage, "--target-db", target) == inactive,
+            "copy did not retain original inactive authority")
+    require(history(target) == original, "copy changed receipts, registrations or admissions")
+    invoke("recovery-validate", target, *expect, code=2)
+    invoke("recovery-validate", target, "--expect-incarnation", "stale", *storage, code=2)
+    require(invoke("recovery-validate", target, *expect, *storage) == inactive,
+            "exact named bytes and history did not validate")
+    invoke("recovery-activate", target, *expect, *storage, code=2)
+    config_data = json.loads(config.read_bytes())
+    config.write_text(json.dumps(config_data | {"expected_revision": report["placement_revision"]}))
+    command("refuse inactive placed named resume",
+            [flow, "resume", *authoring, "--db", target, *storage, "--placement", config],
+            root, env, code=2)
+    command("refuse inactive linked resume",
+            [flow, "resume-linked", *authoring, "--db", target, *storage], root, env, code=2)
+
+    for path in [*filter(lambda arg: isinstance(arg, Path), authoring), config, cas]:
+        path.rename(path.with_name(path.name + ".offline"))
+    offline_db = db.with_suffix(".offline")
+    db.rename(offline_db)
+    try:
+        require(invoke("recovery-status", target) == inactive
+                and invoke("inspect", target) == report, "source/CAS-free inspection changed the report")
+        sdk = command("SDK inspect verified placed named copy",
+                      [python, "-I", "-c", SDK_INSPECT, target], root, env)
+        if report["tasks"].get("a_left", {}).get("status") == "cancelled":
+            for name in ("a_left", "consumer"):
+                Journey(root, None).command(
+                    "refuse cancellation on the inactive copy", [flow, "cancel", name, "--db", target],
+                    cwd=root, env=env, code=2, error="could not confirm local preview cancellation",
+                )
+        if inspect_copy:
+            inspect_copy(target)
+    finally:
+        offline_db.rename(db)
+    require(json.loads(sdk) == report and history(target) == history(db) == original,
+            "passive reads or refused mutation changed the exact history")
+    cas.with_name(cas.name + ".offline").rename(cas)
+
+    if faults:
+        remove = """DELETE FROM outcome_outbox WHERE commit_id IN
+            (SELECT commit_id FROM accepted WHERE task = 'a_left');
+            DELETE FROM accepted WHERE task = 'a_left'; """
+        mutations = [
+            ("wrong-admission", "UPDATE attempt SET placement_revision = 2 WHERE task = 'producer'"),
+            ("bad-bundle", "UPDATE accepted SET bundle = x'00' WHERE task = 'producer'"),
+        ]
+        cross_edge = "UPDATE invocation SET inputs = (SELECT inputs FROM invocation WHERE task = 'consumer') WHERE task = 'a_left'"
+        if report["tasks"]["a_left"]["status"] == "cancelled":
+            mutations.extend([
+                ("crossed-slot", cross_edge),
+                ("pending", "UPDATE invocation SET state = 'ready' WHERE task = 'a_left'"),
+                ("nonzero-cancellation", "UPDATE invocation SET epoch = 1 WHERE task = 'a_left'"),
+            ])
+        else:
+            mutations.extend([
+                ("crossed-slot", "UPDATE accepted SET named_input = (SELECT named_input FROM accepted "
+                 "WHERE task = 'consumer') WHERE task = 'a_left'"),
+                ("held", remove + "UPDATE attempt SET state = 'held' WHERE task = 'a_left'; "
+                 "UPDATE invocation SET state = 'held' WHERE task = 'a_left'"),
+                ("cancelled-with-attempt", "UPDATE invocation SET state = 'cancelled', epoch = 0 WHERE task = 'a_left'"),
+            ])
+        for name, sql in mutations:
+            damaged = root / (name + ".sqlite")
+            if name == "held":
+                with (closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as reader,
+                      closing(sqlite3.connect(damaged)) as copy):
+                    reader.backup(copy)
+                    copy.execute("PRAGMA journal_mode=WAL")
+                    copy.executescript(sql)
+            else:
+                mutate_copy(target, damaged, sql)
+            before = history(damaged)
+            invoke("recovery-validate", damaged, *expect, *storage, code=2)
+            invoke("inspect", damaged, code=2)
+            absent = root / (name + "-copy.sqlite")
+            invoke("recovery-copy", damaged, *expect, *storage, "--target-db", absent, code=2)
+            require(not absent.exists() and history(damaged) == before, "damaged history was changed or copied")
+
+
+def repair_placed_slot(root, flow, python, env, storage, cas, paths, outputs, backup, snapshot,
+                       *, sdk_first, writable_env=None):
+    artifact = outputs["left"]["artifact"]
+    selected = cas / artifact["workspace_id"] / ("blob-" + artifact["blob_digest"].removeprefix("sha256:"))
+    sibling = outputs["right"]["artifact"]
+    sibling_blob = cas / sibling["workspace_id"] / ("blob-" + sibling["blob_digest"].removeprefix("sha256:"))
+    exact = backup.read_bytes()
+    wrong = root / "wrong-digest.backup"
+    wrong.write_bytes(bytes([exact[0] ^ 1]) + exact[1:])
+    crossed = root / "sibling.backup"
+    before = snapshot()
+    runner = Journey(root, None)
+
+    def cli(file=backup, slot="left", task="producer"):
+        selector = ["--slot", slot] if slot else []
+        return [flow, "artifact-restore", task, file, *storage, "--artifact-root", cas, *selector]
+
+    def refuse(label, args, selected_env=env):
+        require(not runner.command(label, args, cwd=root, env=selected_env, code=2),
+                f"{label} returned an acknowledgement")
+
+    sdk = [python, "-I", "-c", SDK_SLOT_RESTORE, backup, cas, *storage]
+    for path in paths:
+        path.rename(path.with_name(path.name + ".offline"))
+    try:
+        if selected.exists():
+            corrupt = (selected.stat().st_ino, selected.read_bytes())
+            refuse("occupied corrupt CAS object", cli())
+            require((selected.stat().st_ino, selected.read_bytes()) == corrupt,
+                    "restore modified the occupied object")
+            selected.unlink()
+        require(not sibling_blob.exists(), "fixture must keep the sibling object offline")
+        untouched = set(cas.rglob("*"))
+        refuse("no named slot", cli(slot=None))
+        refuse("unknown slot", cli(slot="unknown"))
+        refuse("non-producer task", cli(task="consumer"))
+        refuse("wrong bytes at exact length", cli(wrong))
+        refuse("sibling bytes for selected slot", cli(crossed))
+        refuse("selected bytes for sibling slot", cli(slot="right"))
+        if writable_env is not None:
+            require(json.loads(runner.command("writable role can inspect", [flow, "inspect", *storage],
+                                              cwd=root, env=writable_env))["tasks"]["producer"]["named_outputs"]
+                    == outputs, "writable role refusal fixture could not read the producer")
+            refuse("writable PostgreSQL reader", cli(), writable_env)
+        cas.chmod(0o755)
+        try:
+            refuse("unsafe CAS root", cli())
+        finally:
+            cas.chmod(0o700)
+        require(set(cas.rglob("*")) == untouched and snapshot() == before,
+                "refused repair modified CAS or SQL")
+
+        expected = {"version": 1, "task": "producer", "slot": "left", "object": outputs["left"]}
+        first, repeat = (sdk, cli()) if sdk_first else (cli(), sdk)
+        for args in (first, repeat):
+            baseline = selected.stat().st_ino if selected.exists() else None
+            result = runner.command("restore exact configured slot", args, cwd=root, env=env)
+            require(json.loads(result) == expected and selected.read_bytes() == exact,
+                    "repair did not return or install the pinned object")
+            require(baseline is None or selected.stat().st_ino == baseline,
+                    "repeat replaced the exact CAS object")
+        require(set(cas.rglob("*")) == untouched | {selected} and snapshot() == before,
+                "repair changed the sibling slot, placement, receipt or attempt history")
+    finally:
+        for path in paths:
+            path.with_name(path.name + ".offline").rename(path)
+
+
+def check_placed(root, flow, python, env, *, yaml, damage, inspect_placed=None, inspect_copy=None):
+    root.mkdir()
+    source, manifest, db, config, cas = (root / name for name in (
+        "tasks.py", "dag.yaml", "run.sqlite", "placement.json", "cas",
+    ))
+    cas.mkdir(mode=0o700)
+    implementation, decorated, manifest_text = fanout_sources(mixed=False)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
+    if yaml:
+        manifest.write_text(manifest_text, encoding="utf-8")
+    (root / "mode").write_text("ok", encoding="utf-8")
+    authoring = [source, "--yaml", manifest] if yaml else [source]
+    storage = ["--db", db, "--artifact-root", cas]
+    discover = [flow, "discover-placement", "a_left", "--db", db]
+    inspect = [flow, "inspect", "--db", db]
+    policy = {
+        "groups": {"left": {"tasks": ["a_left"]}},
+        "group_routes": {"left": ["reader"]},
+        "requires": {"a_left": ["decode"]},
+        "profiles": {
+            "writer": {"exclude": {"tasks": ["a_left"]}},
+            "reader": {"online": False, "capabilities": ["decode"], "allow": {"tasks": ["a_left"]}},
+        },
+        "retain_offline": True,
+    }
+
+    def invoke(label, argv, code=0):
+        result = command(label, argv, root, env, code=code)
+        if code == 2:
+            require(not result, f"{label}: refusal returned a report")
+            return None
+        return json.loads(result)
+
+    def execute(action, config_data, *, sdk=False, code=0):
+        config.write_text(json.dumps(config_data), encoding="utf-8")
+        args = (
+            [python, "-I", "-c", SDK_PLACEMENT, action,
+             source, db, cas, config, *([manifest] if yaml else [])]
+            if sdk else [flow, action, *authoring, *storage, "--placement", config]
+        )
+        return invoke(f"configured named {action}", args, code)
+
+    impossible = policy | {"requires": {"a_left": ["secret"]}}
+    execute("run", impossible, code=2)
+    if not damage:
+        authored = manifest if yaml else source
+        original = authored.read_text(encoding="utf-8")
+        slot = "output: left" if yaml else '"output": "left"'
+        require(slot in original, "fixture did not find the selected left slot")
+        authored.write_text(original.replace(slot, slot.replace("left", "right")), encoding="utf-8")
+        execute("run", policy, code=2)
+        authored.write_text(original, encoding="utf-8")
+    require(not db.exists() and not list(cas.iterdir()), "invalid placement created a target")
+    check_effects(root, {})
+    initial = execute("run", policy, sdk=yaml, code=1)
+    require(initial["placement_revision"] == 1
+            and initial["tasks"]["a_left"] == {"status": "pending"}
+            and initial["tasks"]["consumer"]["value"] == 42,
+            "offline branch interfered with accepted online work")
+    before = history(db)
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as reader:
+        (incarnation,) = reader.execute("SELECT incarnation FROM deployment").fetchone()
+    invoke("refuse deactivation with offline pending consumer",
+           [flow, "recovery-deactivate", "--db", db, "--expect-incarnation", incarnation], 2)
+    original_receipts = native(db)
+    require([row[0] for row in original_receipts] == ["consumer", "producer"],
+            "offline consumer obtained a receipt")
+    check_effects(root, {"producer": 1, "consumer": 1})
+    named = initial["tasks"]["producer"]["named_outputs"]
+    require(named.keys() == {"left", "right"}, "producer lost named output evidence")
+    selected = named["left"]["artifact"]
+
+    files = [source, config, cas, *([manifest] if yaml else [])]
+    for path in files:
+        path.rename(path.with_suffix(".offline"))
+    try:
+        require(invoke("inspect stopped named placement", inspect) == initial,
+                "inspection changed the original named report")
+        pending = invoke("discover offline named consumer", discover)
+        require(pending["placement_revision"] == 1 and pending["attempts"] == []
+                and pending["compatible_registered_workers"] == []
+                and pending["offline_profiles"] == [
+                    {"worker_slot": "reader", "compatible": True, "reasons": []},
+                ], "offline declaration acquired dispatch authority")
+    finally:
+        for path in files:
+            path.with_suffix(".offline").rename(path)
+
+    replacement = {
+        key: value for key, value in policy.items() if key != "retain_offline"
+    } | {
+        "expected_revision": 1,
+        "profiles": policy["profiles"] | {
+            "reader": policy["profiles"]["reader"] | {"online": True},
+        },
+    }
+    execute("resume", replacement | {"expected_revision": 2}, code=2)
+    execute("resume", replacement | {"requires": {}}, code=2)
+    execute("resume", replacement | {
+        "profiles": replacement["profiles"] | {
+            "reader": replacement["profiles"]["reader"] | {"capabilities": []},
+        },
+    }, code=2)
+    original_source = source.read_bytes()
+    source.write_bytes(original_source + b"\n# different exact source\n")
+    execute("resume", replacement, code=2)
+    source.write_bytes(original_source)
+    invoke("refuse unconfigured resume of placed named graph",
+           [flow, "resume", *authoring, *storage], 2)
+    require(history(db) == before and native(db) == original_receipts,
+            "refused replacement changed admitted work")
+
+    blob = cas / selected["workspace_id"] / ("blob-" + selected["blob_digest"].removeprefix("sha256:"))
+    exact = blob.read_bytes()
+    require(exact == b"false", "fixture left slot should be the exact JSON false")
+    sibling = named["right"]["artifact"]
+    # Replacement must not read the already-settled sibling's bytes.
+    sibling_blob = cas / sibling["workspace_id"] / (
+        "blob-" + sibling["blob_digest"].removeprefix("sha256:")
+    )
+    sibling_bytes = sibling_blob.read_bytes()
+    sibling_blob.unlink()
+    backup = root / "left.backup"
+    backup.write_bytes(exact)
+    (root / "sibling.backup").write_bytes(sibling_bytes)
+    blob.unlink()
+    if damage == "corrupt":
+        blob.write_bytes(b"true ")
+        blob.chmod(0o400)
+
+    def repair():
+        repair_placed_slot(root, flow, python, env, ["--db", db], cas,
+                           [path for path in files if path != cas], named, backup,
+                           lambda: history(db), sdk_first=yaml)
+
+    if not damage:
+        repair()
+        require(invoke("inspect after pending slot repair", inspect) == initial
+                and invoke("discover after pending slot repair", discover) == pending,
+                "repair changed placement or dispatched pending work")
+        check_effects(root, {"producer": 1, "consumer": 1})
+    final = execute("resume", replacement, sdk=not yaml, code=1 if damage else 0)
+    require(final["placement_revision"] == 2
+            and all(final["tasks"][task] == initial["tasks"][task]
+                    for task in ("producer", "consumer")), "replacement changed retained results")
+    if damage:
+        require(final["tasks"]["a_left"]["stage"] == "input_read", "bad selected bytes ran the body")
+    else:
+        require(final["tasks"]["a_left"]["value"] == 17, "consumer did not receive selected slot")
+    check_effects(root, {"producer": 1, "consumer": 1} | ({} if damage else {"a_left": 1}))
+    settled = native(db)
+    require(settled[1:] == original_receipts
+            and json.loads(settled[0][-1])["reference"] == selected,
+            "replacement lost original receipts or selected slot")
+    [attempt] = invoke("discover admitted named consumer", discover)["attempts"]
+    require(attempt["attempt_epoch"] == 1 and attempt["placement_revision"] == 2
+            and attempt["worker_slot"] == "reader", "consumer lacked exact replacement admission")
+    if damage:
+        repair()
+        require(invoke("inspect after terminal slot repair", inspect) == final,
+                "repair changed the terminal input_read failure")
+        replay = execute("resume", replacement | {"expected_revision": 2}, code=1)
+        require(replay["tasks"] == final["tasks"] and native(db) == settled,
+                "replacement requeued an accepted named failure")
+        check_effects(root, {"producer": 1, "consumer": 1})
+        target = root / "linked.sqlite"
+        invoke("refuse linked rerun from a placed named graph",
+               [flow, "rerun", *authoring, "--from-db", db, "--artifact-root", cas,
+                "--db", target, "--task", "a_left"], 2)
+        require(not target.exists(), "refused linked rerun created a target")
+        invoke("failed named graph has no passive authority",
+               [flow, "recovery-status", "--db", db], 2)
+    else:
+        sibling_blob.write_bytes(sibling_bytes)
+        sibling_blob.chmod(0o400)
+        if inspect_placed is None:
+            check_placed_passive(root, flow, python, env, db, cas, authoring, config, final,
+                                 faults=not yaml and inspect_copy is None, inspect_copy=inspect_copy)
+        else:
+            for path in files:
+                path.rename(path.with_name(path.name + ".offline"))
+            inspect_placed(db)
+
+
+def check_placed_named_cancel(root, flow, python, env, *, yaml, postgres=None, passive=None, inspect_copy=None):
+    root.mkdir()
+    source, manifest, config, cas = (root / name for name in (
+        "tasks.py", "dag.yaml", "placement.json", "cas",
+    ))
+    db = root / "cancel.sqlite"
+    storage = ["--db", db]
+    if postgres:
+        db = f"named_cancel_{'yaml' if yaml else 'python'}"
+        postgres.sql("postgres", f"CREATE DATABASE {db}")
+        env = postgres.flow_env(db)
+        storage = ["--postgres"]
+    cas.mkdir(mode=0o700)
+    implementation, decorated, manifest_text = fanout_sources(mixed=False)
+    source.write_text(implementation if yaml else decorated, encoding="utf-8")
+    if yaml:
+        manifest.write_text(manifest_text, encoding="utf-8")
+    (root / "mode").write_text("ok", encoding="utf-8")
+    authoring = [source, "--yaml", manifest] if yaml else [source]
+    # Python retains an already-accepted sibling; YAML leaves that sibling
+    # ready for the replacement to exercise independent progress after cancel.
+    offline = ["a_left", "consumer"] if yaml else ["a_left"]
+    policy = {
+        "retain_offline": True,
+        "profiles": {
+            "writer": {"exclude": {"tasks": offline}},
+            "reader": {"online": False, "allow": {"tasks": offline}},
+        },
+    }
+
+    runner = postgres or Journey(root, None)
+
+    def invoke(label, argv, *, code=0, error=None, selected_env=env):
+        return runner.command(label, argv, cwd=root, env=selected_env, code=code, error=error)
+
+    def execute(action, specification, code=1):
+        config.write_text(json.dumps(specification), encoding="utf-8")
+        raw = invoke(action, [flow, action, *authoring, *storage, "--artifact-root", cas,
+                              "--placement", config], code=code)
+        return json.loads(raw) if code != 2 else raw
+
+    def cut():
+        return read_cut(postgres, db, bool(postgres))
+
+    def inspect():
+        return json.loads(invoke("inspect placed named graph", [flow, "inspect", *storage]))
+
+    def cancel(*, sdk, expected):
+        if sdk:
+            ack, observed = json.loads(invoke(
+                "SDK cancel and inspect offline named consumer",
+                [python, "-I", "-c", SDK_READ, "a_left", *storage],
+            ))
+            require(observed == expected, "SDK inspection changed unrelated named results")
+            raw = json.dumps(ack)
+        else:
+            raw = invoke("cancel offline named consumer", [flow, "cancel", "a_left", *storage])
+        check_ack(raw, "a_left", "cancelled_before_dispatch")
+        require(inspect() == expected, "cancel or its replay changed unrelated named results")
+
+    initial = execute("run", policy)
+    require(initial["placement_revision"] == 1
+            and initial["tasks"]["a_left"] == {"status": "pending"}
+            and initial["tasks"]["consumer"]["status"] == ("pending" if yaml else "succeeded"),
+            "wrong initial named cancellation fixture")
+    original = cut()
+    expected_receipts = {"producer"} if yaml else {"producer", "consumer"}
+    require(set(original["receipts"]) == set(original["attempts"]) == expected_receipts,
+            "pending consumer acquired an attempt or receipt")
+    exact_bytes = {
+        path: path.read_bytes() for path in cas.rglob("blob-*")
+    }
+    require(len(exact_bytes) == 2, "expected both producer slots")
+    files = [source, config, cas, *([manifest] if yaml else [])]
+    for path in files:
+        path.rename(path.with_name(path.name + ".offline"))
+    pending = json.loads(invoke(
+        "discover offline named consumer", [flow, "discover-placement", "a_left", *storage],
+    ))
+    require(pending["attempts"] == [] and pending["compatible_registered_workers"] == []
+            and pending["offline_profiles"] == [
+                {"worker_slot": "reader", "compatible": True, "reasons": []},
+            ], "target was not compatible and intentionally offline")
+    for wrong in ("left", "A_left"):
+        require(not invoke("refuse a slot or a crossed task name", [flow, "cancel", wrong, *storage],
+                           code=2, error="no matching task"), "bad selector returned an acknowledgement")
+    require(cut() == original, "bad selector changed the original run")
+
+    wrong_edge = "SET inputs = (SELECT inputs FROM {schema}invocation WHERE task = 'consumer') WHERE task = 'a_left'"
+    if postgres:
+        crossed = db + "_crossed"
+        postgres.sql("postgres", f"CREATE DATABASE {crossed} TEMPLATE {db}")
+        schema = "flow_native_v1."
+        postgres.sql(crossed, f"UPDATE {schema}invocation " + wrong_edge.format(schema=schema))
+        crossed_state = postgres.snapshot(crossed)
+        require(not invoke("refuse crossed named input", [flow, "cancel", "a_left", *storage],
+                           selected_env=postgres.flow_env(crossed), code=2,
+                           error="could not confirm local preview cancellation"),
+                "crossed input returned an acknowledgement")
+        require(postgres.snapshot(crossed) == crossed_state, "refusal changed crossed history")
+    else:
+        crossed = root / "crossed.sqlite"
+        mutate_copy(db, crossed, "UPDATE invocation " + wrong_edge.format(schema=""))
+        crossed_state = history(crossed)
+        require(not invoke("refuse crossed named input", [flow, "cancel", "a_left", "--db", crossed],
+                           code=2, error="could not confirm local preview cancellation"),
+                "crossed input returned an acknowledgement")
+        require(history(crossed) == crossed_state, "refusal changed crossed history")
+
+    cancelled = {**initial, "tasks": {**initial["tasks"], "a_left": {"status": "cancelled"}}}
+    retained = {**original, "states": {**original["states"], "a_left": ["cancelled", 0]}}
+    cancel(sdk=yaml, expected=cancelled)
+    cancel(sdk=not yaml, expected=cancelled)
+    require(cut() == retained, "epoch-zero cancellation changed a fence or receipt")
+    if yaml:
+        require(not invoke("pending sibling blocks recovery", [flow, "recovery-status", *storage],
+                           code=2), "incomplete graph gained passive authority")
+    for path in files:
+        path.with_name(path.name + ".offline").rename(path)
+    replacement = {
+        "expected_revision": 1,
+        "profiles": {**policy["profiles"], "reader": {**policy["profiles"]["reader"], "online": True}},
+    }
+    finished = execute("resume", replacement)
+    require(finished == {**cancelled, "placement_revision": 2, "tasks": {
+        **cancelled["tasks"], "consumer": finished["tasks"]["consumer"],
+    }} and finished["tasks"]["consumer"]["value"] == 42, "replacement changed the cancelled graph")
+    final = cut()
+    require(final["states"]["a_left"] == ["cancelled", 0]
+            and set(final["attempts"]) == set(final["receipts"]) == {"producer", "consumer"}
+            and final["count"] == 2, "cancelled consumer was admitted or received a receipt")
+    for task in expected_receipts:
+        require(final["receipts"][task] == retained["receipts"][task]
+                and final["attempts"][task] == retained["attempts"][task],
+                "replacement changed an original receipt or admission")
+    if yaml:
+        require(final["attempts"]["consumer"][-2:] == ["reader", 2],
+                "independent sibling did not accept under replacement")
+    current = json.loads(invoke(
+        "discover compatible cancelled consumer", [flow, "discover-placement", "a_left", *storage],
+    ))
+    require(current["compatible_registered_workers"] and current["attempts"] == [],
+            "replacement did not distinguish compatible policy from cancelled work")
+    require(not execute("resume", replacement, code=2) and cut() == final,
+            "stale replacement changed the cancelled graph")
+    replay = execute("resume", replacement | {"expected_revision": 2})
+    require(replay == {**finished, "placement_revision": 3}
+            and cut() == {**final, "head": 3}, "exact resume rearmed cancelled named work")
+    require({path: path.read_bytes() for path in exact_bytes} == exact_bytes,
+            "cancellation or resume changed accepted slot bytes")
+    if passive:
+        passive(db, root, cas, authoring, replay, config, faults=yaml and inspect_copy is None,
+                inspect_copy=inspect_copy)
+    else:
+        check_placed_passive(root, flow, python, env, db, cas, authoring, config, replay,
+                             faults=yaml and inspect_copy is None, inspect_copy=inspect_copy)
+    check_effects(root, {"producer": 1, "consumer": 1})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
@@ -475,7 +1014,30 @@ def main():
                 for mode in ("fresh", "ok", "missing", "corrupt", "producer-failure"):
                     check(root / f"{mixed}-{'yaml' if yaml else 'python'}-{mode}",
                           flow, python, env, yaml=yaml, mode=mode, mixed=mixed)
-    print(f"PASS installed SQLite Python/YAML named-slot fanout and passive linked recovery: {wheel}")
+        for yaml in (False, True):
+            for damage in (None, "missing", "corrupt"):
+                check_placed(root / f"placed-{yaml}-{damage}", flow, python, env,
+                             yaml=yaml, damage=damage)
+            check_placed_named_cancel(root / f"cancel-{yaml}", flow, python, env, yaml=yaml)
+        pair = root / "placed-pair"
+        pair.mkdir()
+        _, decorated, _ = authoring_sources(mixed=False)
+        (pair / "tasks.py").write_text(decorated, encoding="utf-8")
+        (pair / "mode").write_text("ok", encoding="utf-8")
+        pair_policy = pair / "placement.json"
+        pair_policy.write_text('{"profiles":{"reader":{}}}', encoding="utf-8")
+        (pair / "cas").mkdir(mode=0o700)
+        report = json.loads(command(
+            "placed named pair",
+            [flow, "run", "tasks.py", "--db", "run.sqlite",
+             "--artifact-root", pair / "cas", "--placement", "placement.json"],
+            pair, env,
+        ))
+        require(report["placement_revision"] == 1 and report["tasks"]["consumer"]["value"] == 42,
+                "placed named pair did not use its selected slot")
+        check_placed_passive(pair, flow, python, env, pair / "run.sqlite", pair / "cas",
+                            [pair / "tasks.py"], pair_policy, report, faults=False)
+    print(f"PASS installed SQLite Python/YAML named fanout, slot repair, cancellation, and passive recovery: {wheel}")
 
 
 if __name__ == "__main__":

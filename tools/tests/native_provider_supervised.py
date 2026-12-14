@@ -159,7 +159,8 @@ def listener(case, step, deadline, workspace=None, *, provisioned=None, live=Fal
             from tools.tests.versioned_https_fixture import client
 
             config = json.loads(Path("live-s3/config").read_text())
-            s3 = client(config["endpoint"], Path("live-s3/ca.pem").resolve(), "fixture-provider", config["secret"])
+            s3 = client(config["endpoint"], Path("live-s3/ca.pem").resolve(),
+                        config.get("principal", "fixture-provider"), config["secret"])
 
             def observe(request, **_):
                 url = urlsplit(request.url)

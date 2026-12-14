@@ -645,15 +645,15 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   poll_observation::checkpoint_race::wheel_installed_observed_source_checkpoint_race -- --ignored --exact
 ```
 
-#### Private ordinary-attempt capture fixture (R32-J)
+#### Ordinary-attempt capture (R32-J)
 
 The [ordinary-attempt fixture](../../../crates/flow-cli/tests/local_capture_inbox/poll_observation/ordinary_binding.rs)
 uses the same checked `sample-orders-v1` reader with a regular SQLite
-`ready`/`claim` admission, not the inbox's `capture` operator. The trusted
-fixture pins the task identity, source, native predecessor revision and cursor,
-sealed interval, and independently selected snapshot digest in the invocation's
-inputs, alongside the reader definition and the required landing output
-contract. After claim, it checks that admission before reading. It binds the
+`ready`/`claim` admission. The issued inputs bind the expected observation:
+source revision, sealed window (interval and independently selected snapshot),
+next cursor and schema. The invocation separately retains the stock reader
+definition and required completion contract. After claim, the fixture checks
+the admission before reading. It binds the
 completed observation to the returned attempt fence; `complete_local_capture_batch`
 then accepts the exact output bundle, window, schema, next cursor and receipt in
 the existing native transaction. The source read is outside that transaction.
@@ -678,16 +678,59 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
   poll_observation::ordinary_binding::admitted_ordinary_attempt_accepts_exact_observation -- --exact
 ```
 
-The input pin is interpreted by this trusted fixture, not authenticated as a
-source plan by stock workers or enforced against arbitrary native writers.
-The installed Python/DAG worker still has no trusted issuance and completion
-handoff for the configured source, exact interval/query/schema policy,
-predecessor, and original admitted attempt. An ordinary object return or an
-omitted output is not capture authority. Production recovery would need
-authoritative custody of original prepared evidence or the accepted receipt,
-not a fresh read under the old occurrence. This does not enable an installed
-route, schedule or sensor dispatch, backlog selection, destination effects,
-or independent source/landing/target schema evidence.
+The [installed owner-issued orders poll](../../runbooks/local-preview.md#run-an-owner-issued-ordinary-orders-poll)
+retains the original plan under a stable invocation identity for this
+workspace and source predecessor. Only the trusted stock reader runs under
+that ordinary claim. Native completion requires the exact issued observation
+and the original fence; a plain successful return cannot satisfy either
+batch or empty capture. If source or artifact preparation fails, the
+admitted task is held. After an uncertain completion, an exact stopped read
+can resolve the original receipt; there is no replay of the task or fresh
+source read for an unsettled identity.
+
+The mapped `--ordinary-capture-consumers-static` variant of
+`tools.tests.orders_merge_split_roles` uses the installed `flow` console to
+produce all four capture windows, then reuses the existing two ordered
+consumers and detached static inspection. The initial and corrected landings
+retain exact inputs across empty polls, producer restart and independent
+consumer progress. The existing scheduled variant remains a separate control.
+For the [standalone Python declaration](../../runbooks/local-preview.md#declare-the-owner-issued-poll-in-python),
+the installed CLI lowers exactly the stock reader marker. The version-2
+private plan binds the declaration bytes into the native definition while
+retaining the original source-position invocation identity and capture inputs.
+The native claim and completion have the same authority in both plan
+versions. Stopped receipt resolution needs only the original owner plan.
+The separate installed check drops the acknowledgement and reopens from a
+fresh installation without Python, source, or CAS; it also checks a held
+source and refuses declaration replacement or a version-1 downgrade.
+
+```sh
+python3 -B tests/installed/ordinary_capture_declaration.py "$wheel"
+```
+
+On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-preview.md#supply-an-accepted-landing-to-an-ordinary-dag)
+using the owner plan and exact materialization. It seals the native capture
+bundle and original receipt in the existing linked DATA record, stages the
+verified bytes under the target CAS namespace, and runs only the downstream
+ordinary graph. Resume reuses the same proof with no producer workspace. The
+installed `tests/installed/ordinary_capture_link.py` checks stopped inspection,
+missing exact bytes, and empty or crossed source evidence. Reading a DATA
+input here does not confirm a protected destination.
+
+General Python extraction bodies, shared workers, restore/activation of this
+deployment, and independent target-schema observations remain outside this
+installed route.
+
+With the same-cut `local_merge_binding` fixture, `orders_merge_operator` and
+wheel-installed `flow`, run:
+
+```sh
+unshare --user --map-root-user --map-auto --mount --propagation private \
+  --pid --fork --kill-child --net -- python3 -B -m tools.tests.orders_merge_split_roles \
+  "$fixture" "$installed_merge" --ordinary-capture-consumers-static \
+  "$INSTALLED_FLOW" "$detached"
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/independent_delivery_browser_test.py "$detached/catalog"
+```
 
 #### Read-only schema and normalization evidence for one observed batch
 

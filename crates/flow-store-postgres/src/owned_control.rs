@@ -24,15 +24,16 @@ use {
 
 mod acceptance;
 pub use acceptance::{Acceptance, CompletionDeadlines};
-#[cfg(feature = "unix-control-test")]
+#[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
 mod db_host_registration;
 #[cfg(feature = "unix-control")]
 mod preview;
 #[cfg(feature = "unix-control-test")]
 #[doc(hidden)]
+pub use db_host_registration::register_db_host_once;
+#[cfg(any(feature = "retained-registration", feature = "unix-control-test"))]
 pub use db_host_registration::{
-    RegistrationPins, RegistrationSelection, RetainedRegistration, register_db_host_once,
-    register_retained_db_host_once,
+    RegistrationPins, RegistrationSelection, RetainedRegistration, register_retained_db_host_once,
 };
 #[cfg(feature = "unix-control")]
 pub use preview::PreviewSchedule;
@@ -120,6 +121,35 @@ fn within<T>(
 }
 
 impl Control {
+    /// The create-only materialization route uses the same native lease
+    /// decision, but deliberately does not attach as an ordinary preview.
+    #[cfg(feature = "unix-control")]
+    pub fn attach_materialization(
+        path: &Path,
+        config: &Config,
+        deployment: Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
+        let mut session = Session::connect_peer(PeerStartup::legacy_fixture(path, config), until)?;
+        session.transaction(
+            until,
+            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            READ_SETTINGS,
+            |tx| {
+                inspect_deployment(tx, &deployment)?;
+                check_format(tx)?;
+                if !preview_materialization::has_marker(tx)? {
+                    return Err(Error::UnsupportedFormat);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(Self {
+            deployment,
+            session: Some(session),
+        })
+    }
+
     #[cfg(any(test, feature = "unix-control"))]
     pub fn attach(
         path: &Path,

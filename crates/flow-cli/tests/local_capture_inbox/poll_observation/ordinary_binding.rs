@@ -6,16 +6,16 @@ use super::*;
 use flow_model::{
     native_task::{
         Admission, Cancellation, Completion, Fence, Invocation, InvocationId, LossPolicy,
-        OutcomeStatus, Rejection,
+        OutcomeStatus, Rejection, STOCK_ORDINARY_ORDERS_POLL,
     },
     result_bundle::{
         Coverage, EmptyOutputSlot, MaterializedOutputContract, OutputEvidence, ProposedOutcome,
-        ResultBundle,
+        ResultBundle, stock_capture_landing_slot,
     },
 };
 use flow_store::native_task::CommandError;
 
-const COMMIT: &str = "ordinary-order-poll-accepted";
+const COMMIT: &str = "ordinary-orders-capture-v1:0:accepted";
 const EXACT_ROWS: &[u8] = br#"[{"seq":1,"order":"A-17","quantity":2}]"#;
 
 struct PollPlan<'a> {
@@ -23,6 +23,7 @@ struct PollPlan<'a> {
     snapshot_pin: &'a str,
     after: u64,
     through: u64,
+    schema: String,
 }
 
 struct AttemptObservation {
@@ -52,8 +53,14 @@ enum HandoffRefusal {
 }
 
 impl PollPlan<'_> {
-    fn inputs(&self, id: &InvocationId) -> String {
-        input_pin(id, &self.head, self.after, self.through, self.snapshot_pin)
+    fn capture(&self) -> EmptyCapture {
+        EmptyCapture {
+            source: STREAM.into(),
+            expected_revision: self.head.revision,
+            next_cursor: cursor(self.through),
+            window: window(self.after, self.through, self.snapshot_pin),
+            schema: self.schema.clone(),
+        }
     }
 
     fn read_for(
@@ -63,8 +70,8 @@ impl PollPlan<'_> {
     ) -> Result<AttemptObservation, HandoffRefusal> {
         let invocation = &admission.invocation;
         if invocation.id != admission.fence.invocation
-            || invocation.definition != blob_digest(READER)
-            || invocation.inputs != self.inputs(&invocation.id)
+            || invocation.definition != blob_digest(STOCK_ORDINARY_ORDERS_POLL)
+            || invocation.inputs != self.capture().outcome_digest().unwrap()
         {
             return Err(HandoffRefusal::AdmissionMismatch);
         }
@@ -103,13 +110,14 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
         snapshot_pin: &pin,
         after: 0,
         through: 1,
+        schema: schema(&V1),
     };
     let landing = |asset: &str| EmptyOutputSlot {
         coordinate: format!("asset_coordinate:{}", blob_digest(asset.as_bytes())),
-        binding: format!("asset_binding:{}", blob_digest(READER)),
+        binding: format!("asset_binding:{}", blob_digest(STOCK_ORDINARY_ORDERS_POLL)),
         asset: asset.into(),
     };
-    let slot = landing("ordinary-order-landing");
+    let slot = stock_capture_landing_slot(STREAM);
     let outputs = MaterializedOutputContract::new(vec![slot.clone()]).unwrap();
     let invocation = |task: &str, outputs: &MaterializedOutputContract| {
         let id = InvocationId {
@@ -118,14 +126,17 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
             task: task.into(),
         };
         Invocation {
-            inputs: plan.inputs(&id),
+            inputs: plan.capture().outcome_digest().unwrap(),
             id,
-            definition: blob_digest(READER),
+            definition: blob_digest(STOCK_ORDINARY_ORDERS_POLL),
             output_contract: outputs.digest(),
             loss_policy: LossPolicy::Hold,
         }
     };
-    let task = invocation("extract", &outputs);
+    let task = Invocation {
+        id: InvocationId::stock_ordinary_orders(0),
+        ..invocation("extract", &outputs)
+    };
     store
         .submit_capture_batch(&task, &outputs, STREAM, plan.head.revision)
         .unwrap();
@@ -168,6 +179,7 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
     let substituted_plan = PollPlan {
         head: plan.head.clone(),
         snapshot_pin: &changed_pin,
+        schema: plan.schema.clone(),
         ..plan
     };
     assert_eq!(
@@ -214,6 +226,29 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
     let bundle = bundle_for(slot);
     let completion = observation.completion(COMMIT, &bundle);
     let capture = observation.observed.capture;
+    let crossed = EmptyCapture {
+        window: blob_digest(b"wrong issued window"),
+        ..capture.clone()
+    };
+    let crossed_completion = Completion {
+        outcome: crossed
+            .batch_outcome_digest(&bundle.outcome_digest())
+            .unwrap(),
+        ..completion.clone()
+    };
+    assert!(
+        store
+            .complete_local_capture_batch(
+                &crossed_completion,
+                &bundle,
+                &crossed,
+                &artifacts,
+                LIMIT,
+                deadline()
+            )
+            .is_err()
+    );
+    assert_eq!(durable_database_bytes(&db), unchanged);
     assert_eq!(
         late.observed.rows.as_deref(),
         observation.observed.rows.as_deref()
@@ -325,6 +360,17 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
         ));
     }
     let reader = SqliteTaskStore::open_read_only(&db).unwrap();
+    let (resolved, materials) = reader
+        .read_ordinary_orders_capture(&task, &capture, COMMIT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved, receipt);
+    assert_eq!(materials.len(), 1);
+    assert!(
+        reader
+            .read_ordinary_orders_capture(&task, &crossed, COMMIT)
+            .is_err()
+    );
     assert_eq!(reader.lookup(COMMIT).unwrap(), Some(receipt));
     assert_eq!(reader.lookup_bundle(COMMIT).unwrap(), Some(bundle));
     let page = reader
@@ -340,6 +386,22 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
     let [landing] = batch.materializations.as_slice() else {
         panic!("expected exactly one accepted landing artifact");
     };
+    let binding = reader
+        .read_ordinary_capture_input(&task, &capture, COMMIT, &landing.id)
+        .unwrap();
+    assert_eq!(binding.receipt(), &resolved);
+    assert_eq!(binding.capture(), &capture);
+    assert_eq!(binding.landing().unwrap(), *landing);
+    let mut crossed_binding = serde_json::to_value(&binding).unwrap();
+    crossed_binding["receipt"]["completion"]["outcome"] = json!(blob_digest(b"another outcome"));
+    let decoded: flow_store::native_task::OrdinaryCaptureInput =
+        serde_json::from_value(crossed_binding).unwrap();
+    assert!(decoded.landing().is_err());
+    assert!(
+        reader
+            .read_ordinary_capture_input(&task, &capture, COMMIT, "other-materialization")
+            .is_err()
+    );
     assert_eq!(landing.artifact, artifact);
     assert_eq!(
         artifacts
@@ -349,4 +411,52 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
     );
     assert_eq!(reader.pending_outcomes(2).unwrap(), [COMMIT]);
     assert_eq!(durable_database_bytes(&db), unchanged);
+
+    let empty = EmptyCapture {
+        source: STREAM.into(),
+        expected_revision: 1,
+        next_cursor: cursor(2),
+        window: window(1, 2, &blob_digest(SCHEMA_CHANGE)),
+        schema: schema(&V2),
+    };
+    let empty_task = Invocation {
+        id: InvocationId::stock_ordinary_orders(1),
+        definition: blob_digest(b"exact Python declaration bound to the reader"),
+        output_contract: empty.contract_digest().unwrap(),
+        inputs: empty.outcome_digest().unwrap(),
+        ..task
+    };
+    store.submit(&empty_task).unwrap();
+    let admitted = store
+        .claim(&empty_task.id, &worker, 60_000)
+        .unwrap()
+        .unwrap();
+    let empty_completion = Completion {
+        fence: admitted.fence,
+        commit: "ordinary-empty".into(),
+        status: OutcomeStatus::Succeeded,
+        outcome: empty_task.inputs.clone(),
+    };
+    let unchanged = durable_database_bytes(&db);
+    // Success on the same fence and exact outcome digest still can't stand
+    // in for the issued completed-empty capture.
+    assert!(matches!(
+        store.complete(&empty_completion),
+        Err(CommandError::Rejected(Rejection::Conflict))
+    ));
+    assert_eq!(durable_database_bytes(&db), unchanged);
+    let empty_receipt = store
+        .complete_empty_capture(&empty_completion, &empty)
+        .unwrap();
+    assert_eq!(
+        reader
+            .read_ordinary_orders_capture(&empty_task, &empty, &empty_completion.commit)
+            .unwrap(),
+        Some((empty_receipt, vec![]))
+    );
+    assert!(
+        reader
+            .read_ordinary_capture_input(&empty_task, &empty, &empty_completion.commit, &landing.id)
+            .is_err()
+    );
 }

@@ -4,7 +4,10 @@ use super::*;
 
 pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
-    StockNamed(&'a flow_model::result_bundle::NamedReturnContract),
+    StockNamed {
+        contract: &'a flow_model::result_bundle::NamedReturnContract,
+        placed: bool,
+    },
     PreviewRetry(Option<RetryPolicy>),
     PreviewCutoff(Option<i64>),
     PreviewDeferral(Option<i64>),
@@ -348,21 +351,24 @@ pub(super) fn submit_bound_in(
         materialization::is_late_pin(&invocation.output_contract)
             == matches!(&pin, Some(CompletionPin::LateReported)),
     )?;
-    let named =
-        if let Some(CompletionPin::Named(contract) | CompletionPin::StockNamed(contract)) = &pin {
-            validate(
-                (invocation.id.run == flow_store::native_task::local_preview::RUN)
-                    == matches!(&pin, Some(CompletionPin::StockNamed(_)))
-                    && named_returns::evidence::matches_invocation(contract, invocation)
-                    && placement.is_none()
-                    && predecessors.is_empty()
-                    && writes.is_none()
-                    && output_contract.is_none(),
-            )?;
-            Some(contract.canonical_bytes())
-        } else {
-            None
-        };
+    let named_pin = match &pin {
+        Some(CompletionPin::Named(contract)) => Some((*contract, false, false)),
+        Some(CompletionPin::StockNamed { contract, placed }) => Some((*contract, true, *placed)),
+        _ => None,
+    };
+    let named = if let Some((contract, stock, placed)) = named_pin {
+        validate(
+            (invocation.id.run == flow_store::native_task::local_preview::RUN) == stock
+                && named_returns::evidence::matches_invocation(contract, invocation)
+                && placement.is_some() == placed
+                && predecessors.is_empty()
+                && writes.is_none()
+                && output_contract.is_none(),
+        )?;
+        Some(contract.canonical_bytes())
+    } else {
+        None
+    };
     let once_only = matches!(&pin, Some(CompletionPin::Once { .. }));
     let preview = matches!(
         &pin,
@@ -408,7 +414,7 @@ pub(super) fn submit_bound_in(
         Some(
             CompletionPin::PreviewRetry(_)
             | CompletionPin::Named(_)
-            | CompletionPin::StockNamed(_)
+            | CompletionPin::StockNamed { .. }
             | CompletionPin::PreviewCutoff(_)
             | CompletionPin::PreviewDeferral(_)
             | CompletionPin::Checked(_)
@@ -470,6 +476,7 @@ pub(super) fn submit_bound_in(
 pub(super) struct Head {
     pub(super) revision: Option<i64>,
     pub(super) installed_preview: bool,
+    pub(super) owned_domains: bool,
 }
 
 impl Head {
@@ -483,12 +490,13 @@ impl Head {
 
 fn query_head(tx: &mut impl TransactionSql, lock: &str) -> Result<Head, Error> {
     let row = tx.query_opt(
-        &format!("SELECT revision, installed_preview FROM flow_native_v1.placement_head WHERE singleton{lock}"),
+        &format!("SELECT revision, installed_preview, owned_domains FROM flow_native_v1.placement_head WHERE singleton{lock}"),
         &[],
     )?.ok_or(Error::Invariant)?;
     Ok(Head {
         revision: row.try_get(0)?,
         installed_preview: row.try_get(1)?,
+        owned_domains: row.try_get(2)?,
     })
 }
 
@@ -569,7 +577,7 @@ pub(super) fn check_claim(
     })
 }
 
-fn read_policy(tx: &mut impl TransactionSql, revision: i64) -> Result<Vec<u8>, Error> {
+pub(super) fn read_policy(tx: &mut impl TransactionSql, revision: i64) -> Result<Vec<u8>, Error> {
     Ok(tx
         .query_opt(
             "SELECT snapshot FROM flow_native_v1.placement_policy WHERE revision = $1",

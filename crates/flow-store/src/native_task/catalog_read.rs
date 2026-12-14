@@ -10,10 +10,22 @@ enum CatalogReadCut<'a> {
     Active,
     AttachedReadOnly,
     InactiveNamedLink(&'a str),
+    InactivePlacedNamed(&'a str),
+}
+
+/// Exact ordinary ancestry attachment, selected before opening the read cut.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum CatalogAncestryScope<'a> {
+    Active,
+    InactiveLinked(&'a str),
+    InactivePlacedNamed(&'a str),
+    PassiveNamedCopy(&'a str),
 }
 
 #[cfg(target_os = "linux")]
 mod capture_freshness;
+pub(super) use capture_freshness::capture_accepted_ms_at;
 #[cfg(target_os = "linux")]
 pub use capture_freshness::{
     CaptureFreshness, CaptureFreshnessStatus, CaptureRecency, CaptureRecencyPolicy,
@@ -502,33 +514,49 @@ impl SqliteTaskStore {
             .map(|(read, points, _)| (read, points))
     }
 
-    /// Select one stock named-output consumer or its named linked rerun in the
-    /// same read-only snapshot as the run's accepted attempt list. Linked
-    /// parent receipts are read from the validated target pins.
+    /// Select exact ordinary ancestry in the same read-only snapshot as the
+    /// run's accepted attempt list. Linked parent receipts are read from the
+    /// validated target pins.
     #[doc(hidden)]
     pub fn read_catalog_export_with_ordinary_ancestry(
         &self,
         root: &InvocationId,
         attempt: &str,
-        inactive_incarnation: Option<&str>,
+        scope: CatalogAncestryScope<'_>,
     ) -> Result<(CatalogAcceptedRun, OrdinaryAncestry)> {
         require(
             self.conn.is_readonly(rusqlite::MAIN_DB)?
                 && root.run == local_preview::RUN
                 && valid_digest(&root.revision),
         )?;
-        let cut =
-            inactive_incarnation.map_or(CatalogReadCut::Active, CatalogReadCut::InactiveNamedLink);
+        let cut = match scope {
+            CatalogAncestryScope::Active => CatalogReadCut::Active,
+            CatalogAncestryScope::InactiveLinked(expected) => {
+                CatalogReadCut::InactiveNamedLink(expected)
+            }
+            CatalogAncestryScope::InactivePlacedNamed(expected) => {
+                CatalogReadCut::InactivePlacedNamed(expected)
+            }
+            CatalogAncestryScope::PassiveNamedCopy(_) => return Err(Rejection::Conflict.into()),
+        };
         self.read_catalog_run_selection_at(&root.run, &[], &[], &[], cut, |tx, read| {
-            let ancestry =
-                self.read_ordinary_ancestry_at(tx, &root.task, attempt, Some((root, read)))?;
-            if inactive_incarnation.is_some() {
+            let ancestry = self.read_ordinary_ancestry_at(
+                tx,
+                &root.task,
+                attempt,
+                Some((root, read)),
+                matches!(scope, CatalogAncestryScope::InactivePlacedNamed(_)),
+            )?;
+            if matches!(scope, CatalogAncestryScope::InactiveLinked(_)) {
                 Ok(ancestry.with_inactive_linked_target()?)
             } else {
                 Ok(ancestry)
             }
         })
-        .map(|(read, _, ancestry)| (read, ancestry))
+        .and_then(|(mut read, _, ancestry)| {
+            ancestry.select_capture_tasks(&mut read, root)?;
+            Ok((read, ancestry))
+        })
     }
 
     /// Extend the existing read-only export cut with one exact materialization
@@ -627,6 +655,12 @@ impl SqliteTaskStore {
                     &self.deployment,
                     expected,
                 )?;
+            }
+            CatalogReadCut::InactivePlacedNamed(expected) => {
+                require(
+                    tx.is_readonly(rusqlite::MAIN_DB)? && self.deployment.incarnation == expected,
+                )?;
+                preview_recovery::read_inactive_placed_named_history(&tx, &self.deployment)?;
             }
         }
         let captured_at = std::time::SystemTime::now()

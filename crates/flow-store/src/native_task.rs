@@ -9,6 +9,8 @@ use flow_model::ordinary_retry::{RetryBackoff, RetryPolicy};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use std::{fmt, fs::OpenOptions, path::Path, time::Duration};
 
+#[cfg(target_os = "linux")]
+pub mod backfill_campaign;
 mod bundle;
 mod executable_origin;
 pub use executable_origin::ExecutableOriginPin;
@@ -44,8 +46,8 @@ pub use catalog_read::{
 };
 #[cfg(target_os = "linux")]
 pub use catalog_read::{
-    CatalogAcceptedRun, CatalogAcceptedTask, CatalogBoundCaptureCheck, CatalogCaptureWindow,
-    CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
+    CatalogAcceptedRun, CatalogAcceptedTask, CatalogAncestryScope, CatalogBoundCaptureCheck,
+    CatalogCaptureWindow, CatalogCaptureWindowCheck, CatalogCaptureWindowCheckSelection,
     CatalogCaptureWindowDeliverySelection, CatalogCaptureWindowSelection,
     CatalogConfirmedConsumption, CatalogConsumptionEvidence, CatalogConsumptionPoint,
     CatalogConsumptionSelection, CatalogCrossRunCaptureDeliverySelection,
@@ -69,10 +71,13 @@ pub use local_named_attempt::{
 mod local_named_input;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use local_named_input::{LocalNamedConsumer, LocalNamedInput, LocalNamedOriginConsumer};
+pub use local_named_input::{
+    LocalNamedConsumer, LocalNamedInput, LocalNamedOriginConsumer, NamedSubmission,
+};
 #[cfg(target_os = "linux")]
 pub mod capture_event_time;
 mod checkpoint;
+pub use checkpoint::OrdinaryCaptureInput;
 mod consumption;
 #[cfg(target_os = "linux")]
 mod manual_orders_capture;
@@ -171,7 +176,7 @@ const APPLICATION_ID: i32 = 0x5246_5431;
 #[cfg(not(target_os = "linux"))]
 const FORMAT_VERSION: i32 = 70;
 #[cfg(target_os = "linux")]
-const ORDINARY_FORMAT_VERSION: i32 = 87;
+const ORDINARY_FORMAT_VERSION: i32 = 89;
 #[cfg(target_os = "linux")]
 const FORMAT_VERSION: i32 = ORDINARY_FORMAT_VERSION;
 const SCHEMA: &str = include_str!("native_task.sql");
@@ -257,12 +262,15 @@ fn install_schema(conn: &Connection) -> Result<()> {
         let schema = ordered_consumption::checked_scope_schema(schema)?;
         let schema = trigger::catalog::disposition::schema(schema)?;
         let schema = preview_retry::stock_schema(schema)?;
+        let schema = preview_placement::stock_schema(schema)?;
         conn.execute_batch(&schema)?;
+        conn.execute_batch(include_str!("native_task/preview_placement_named.sql"))?;
         conn.execute_batch(ordinary_inputs::SCHEMA)?;
         conn.execute_batch(checkpoint::LANDING_CLOCK_SCHEMA)?;
         conn.execute_batch(include_str!(
             "native_task/capture_event_time/attachment.sql"
         ))?;
+        conn.execute_batch(include_str!("native_task/backfill_campaign.sql"))?;
     }
     #[cfg(not(target_os = "linux"))]
     conn.execute_batch(SCHEMA)?;
@@ -839,15 +847,7 @@ impl TaskCommands for SqliteTaskStore {
             let deadline: i64 = tx.query_row("SELECT deadline FROM attempt WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4) AND state = 'dispatch'",
                 params![id.run, id.revision, id.task, epoch], |r| r.get(0))?;
             if deadline > now(tx)? { return Ok(Recovery::NotExpired); }
-            let (task_state, attempt_state, result) = match invocation.loss_policy {
-                LossPolicy::Hold => ("held", "held", Recovery::Held),
-                LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
-            };
-            tx.execute("UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)",
-                params![id.run, id.revision, id.task, epoch, attempt_state])?;
-            tx.execute("UPDATE invocation SET state = ?4 WHERE (run, revision, task) = (?1, ?2, ?3)",
-                params![id.run, id.revision, id.task, task_state])?;
-            Ok(result)
+            retire_lost_attempt(tx, id, epoch, invocation.loss_policy)
         })
     }
 
@@ -887,9 +887,36 @@ fn register_worker_in_transaction(
     )?)
 }
 
+fn retire_lost_attempt(
+    tx: &Connection,
+    id: &InvocationId,
+    epoch: i64,
+    policy: LossPolicy,
+) -> Result<Recovery> {
+    let (task_state, attempt_state, result) = match policy {
+        LossPolicy::Hold => ("held", "held", Recovery::Held),
+        LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
+    };
+    require(
+        tx.execute(
+            "UPDATE attempt SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)
+         AND state = 'dispatch'",
+            params![id.run, id.revision, id.task, epoch, attempt_state],
+        )? == 1,
+    )?;
+    require(
+        tx.execute(
+            "UPDATE invocation SET state = ?5 WHERE (run, revision, task, epoch) = (?1, ?2, ?3, ?4)
+         AND state = 'claimed'",
+            params![id.run, id.revision, id.task, epoch, task_state],
+        )? == 1,
+    )?;
+    Ok(result)
+}
+
 fn cancel_in_transaction(
     tx: &Connection,
-    _deployment: &Deployment,
+    deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
@@ -906,11 +933,25 @@ fn cancel_in_transaction(
     let Some(stored) = read_invocation(tx, id)? else {
         return Ok(Cancellation::NotFound);
     };
+    cancel_stored(tx, deployment, stored)
+}
+
+fn cancel_stored(
+    tx: &Connection,
+    _deployment: &Deployment,
+    stored: StoredInvocation,
+) -> Result<Cancellation> {
     #[cfg(target_os = "linux")]
     if ordinary_deferral::cancel_waiting(tx, _deployment, &stored)? {
         return Ok(Cancellation::CancelledBeforeDispatch);
     }
-    let StoredInvocation { epoch, state, .. } = stored;
+    let StoredInvocation {
+        invocation,
+        epoch,
+        state,
+        ..
+    } = stored;
+    let id = &invocation.id;
     if matches!(state.as_str(), "held" | "cancel_held") && hold::exclusion_released(tx, id)? {
         return Ok(Cancellation::ExclusionReleased);
     }

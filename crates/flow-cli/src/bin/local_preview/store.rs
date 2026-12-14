@@ -68,6 +68,14 @@ pub(super) trait PreviewStore: TaskCommands {
         contract: &NamedReturnContract,
         dependencies: &NamedDependencies<'_>,
     ) -> Result<Vec<TaskSnapshot>>;
+    fn configure_local_named_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        named: flow_store::native_task::NamedSubmission<'_>,
+    ) -> Result<(i64, BTreeMap<String, String>)>;
     fn claim_stock_named_producer(
         &mut self,
         invocation: &Invocation,
@@ -196,6 +204,17 @@ macro_rules! impl_preview_store {
             }
             fn verify_stock_named_dependencies(&self, producer: &Invocation, contract: &NamedReturnContract, dependencies: &NamedDependencies<'_>) -> Result<Vec<TaskSnapshot>> {
                 <$store>::verify_stock_named_dependencies(self, producer, contract, dependencies).map_err(Into::into)
+            }
+            fn configure_local_named_placement(
+                &mut self,
+                tasks: &[PreviewSubmission<'_>],
+                bindings: &BTreeMap<String, TaskPlacement>,
+                expected: Option<i64>,
+                snapshot: &PolicySnapshot,
+                named: flow_store::native_task::NamedSubmission<'_>,
+            ) -> Result<(i64, BTreeMap<String, String>)> {
+                <$store>::configure_local_named_placement(self, tasks, bindings, expected, snapshot, named)
+                    .map_err(|_| Error::PlacementConflict)
             }
             fn claim_stock_named_producer(&mut self, invocation: &Invocation, contract: &NamedReturnContract, worker: &str, lease: u32) -> Result<Option<LocalNamedAttempt>> {
                 <$store>::claim_stock_named_producer(self, invocation, contract, worker, lease).map_err(Into::into)
@@ -565,6 +584,14 @@ impl Backend {
     }
 
     pub(super) fn snapshot(&self) -> Result<PreviewInspection> {
+        self.read_snapshot(false)
+    }
+
+    pub(super) fn snapshot_for_slot_restore(&self) -> Result<PreviewInspection> {
+        self.read_snapshot(true)
+    }
+
+    fn read_snapshot(&self, slot_restore: bool) -> Result<PreviewInspection> {
         match self {
             Self::Sqlite(db) => {
                 let store = open_sqlite_read_only(db)?;
@@ -575,9 +602,22 @@ impl Backend {
                 })
             }
             Self::Postgres => {
-                let view = PostgresTasks::inspect_local_preview(
-                    &mut SocketEndpoint::from_env()?.connect(true)?,
-                )?;
+                let endpoint = SocketEndpoint::from_env()?;
+                let mut client = endpoint.connect(true)?;
+                let view = PostgresTasks::inspect_local_preview(&mut client)?;
+                // Configured named repair needs a SQL reader even though the
+                // operator owns and writes the local CAS.
+                if slot_restore
+                    && view.placement_revision.is_some()
+                    && !crate::private_postgres_reader::is_read_only_role(
+                        &mut client,
+                        endpoint.0.get_user().ok_or(Error::Postgres)?,
+                        endpoint.0.get_dbname().ok_or(Error::Postgres)?,
+                    )
+                    .map_err(|_| Error::Postgres)?
+                {
+                    return Err(Error::Postgres);
+                }
                 Ok(PreviewInspection {
                     tasks: view.tasks,
                     link: view.link,

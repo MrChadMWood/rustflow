@@ -20,7 +20,7 @@ from preview_matrix import POSTGRES_IMAGE
 READER = "stopped_ancestry_reader"
 TABLES = (
     "deployment", "invocation", "attempt", "acceptance", "worker",
-    "local_preview_v1", "preview_object_plan", "placement_head", "placement_policy",
+    "local_preview_v1", "preview_object_plan", "preview_all_done", "placement_head", "placement_policy",
     "outcome_outbox", "ordinary_deferral", "declared_write", "write_reservation",
     "protected_key", "once_guard",
 )
@@ -144,6 +144,17 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
             detail = page.locator("#detail")
             expect(detail.get_by_role("heading", name="Supplied DATA ancestry")).to_be_visible()
             expect(detail).to_contain_text("They do not prove actual code reads")
+            if ancestry.get("inactive_placed_named"):
+                expect(detail.locator("dt:text-is('Target state at export') + dd")).to_have_text("Inactive")
+                expect(detail.locator("dt:text-is('Target incarnation') + dd")).to_have_text(
+                    ancestry["deployment"]["incarnation"])
+                expect(detail).to_contain_text("Backup validation and artifact availability are not established")
+                expect(detail.get_by_text("Inactive copy incarnation", exact=True)).to_have_count(0)
+                if ancestry["root"]["task"] == "consumer":
+                    expect(detail.locator("h3:text-is('Attempts') + ul > li")).to_have_text([
+                        f"{node['attempt']}: accepted success (task {node['task']})" for node in ancestry["nodes"]
+                    ])
+                    expect(detail).not_to_contain_text("a_left")
             if "receipt_origin" in ancestry:
                 expect(detail.locator("dt:text-is('Inactive copy incarnation') + dd")).to_have_text(
                     ancestry["deployment"]["incarnation"])
@@ -184,6 +195,9 @@ def browse(directory, ancestry, root, pages, *, edge_labels=("clean → totals (
                     expect(section).to_contain_text(node["attempt"])
                     expect(section).to_contain_text(node["commit"])
                     expect(section).to_contain_text(node["outcome"])
+                    if revision := node.get("placement_revision"):
+                        expect(section.locator("dt:text-is('Historical placement revision') + dd")).to_have_text(revision)
+                        expect(detail).to_contain_text("They do not establish current worker liveness or permission to replay.")
                     if "control_only" in node:
                         expect(section.locator("dt:has-text('Control-only predecessors') + dd")).to_have_text(
                             ", ".join(node["control_only"]) or "None")

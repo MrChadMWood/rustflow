@@ -110,13 +110,16 @@ impl Window {
         artifact: bool,
     ) -> Result<Self> {
         self.check()?;
-        if cutoff != Some(self.until_ms)
-            && self.remaining() < SQL_RESERVE + if artifact { STAGING_LIMIT } else { RENEW_EVERY }
-        {
+        if self.needs_completion_renewal(cutoff, artifact) {
             self.renew(control, claim)
         } else {
             Ok(self)
         }
+    }
+
+    fn needs_completion_renewal(self, cutoff: Option<i64>, artifact: bool) -> bool {
+        cutoff != Some(self.until_ms)
+            && self.remaining() < SQL_RESERVE + if artifact { STAGING_LIMIT } else { RENEW_EVERY }
     }
 
     pub(super) fn verification_deadline(self) -> Instant {

@@ -196,9 +196,23 @@ def main(argv=None):
         "--ordinary-ancestry", action="append", nargs=3, metavar=("REVISION", "TASK", "ATTEMPT"),
         help="select exact supplied DATA ancestry for one accepted SQLite named-output consumer",
     )
-    export_sqlite.add_argument(
+    inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
+    inactive_ancestry.add_argument(
         "--inactive-linked-incarnation", action="append", metavar="INCARNATION",
         help="with --ordinary-ancestry, pin the inactive named-rerun target's original incarnation",
+    )
+    inactive_ancestry.add_argument(
+        "--inactive-placed-named-incarnation", action="append", metavar="INCARNATION",
+        help="with --ordinary-ancestry, pin the inactive configured named graph's original incarnation",
+    )
+    inactive_ancestry.add_argument(
+        "--inactive-attested-capture", action="append", nargs=4,
+        metavar=("NAMESPACE", "INCARNATION", "ARCHIVE_DIR", "BATCH_ID"),
+        help="select one original ACKed attested capture from an explicitly inactive SQLite deployment",
+    )
+    export_sqlite.add_argument(
+        "--attested-capture-pins", action="append", metavar="PROFILE",
+        help="with --inactive-attested-capture, pin the original capture and evaluation",
     )
     export_postgres = catalog_commands.add_parser(
         "export-postgres", help="publish a retained run from a dedicated PostgreSQL reader",
@@ -226,7 +240,9 @@ def main(argv=None):
     )
     publish_managed.add_argument("profile", metavar="PROFILE", help="absolute owner-private history profile")
     publish_managed.add_argument("request", metavar="REQUEST", help="absolute owner-private generation request")
-    publish_managed.add_argument("--capture-pins", metavar="PROFILE", help="exact checked cross-run delivery pins")
+    managed_selection = publish_managed.add_mutually_exclusive_group()
+    managed_selection.add_argument("--capture-pins", metavar="PROFILE", help="exact checked cross-run delivery pins")
+    managed_selection.add_argument("--attested-capture-pins", metavar="PROFILE", help="exact original attested capture and evaluation pins")
     capture = commands.add_parser(
         "capture", help="poll sources and retain accepted batches locally", allow_abbrev=False
     )
@@ -235,6 +251,9 @@ def main(argv=None):
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
         ("poll", "observe and accept an exact sealed orders snapshot window"),
+        ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
+        ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
+        ("run-linked", "run an ordinary DAG with an exact accepted capture as input"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
@@ -243,7 +262,20 @@ def main(argv=None):
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
-        if verb != "init":
+        if verb == "run-linked":
+            operation.add_argument("graph", metavar="DAG.py")
+            operation.add_argument("--plan", metavar="FILE", required=True)
+            operation.add_argument("--materialization", required=True)
+            operation.add_argument("--producer", metavar="TASK", required=True)
+            operation.add_argument("--db", required=True, help="fresh ordinary SQLite target")
+            operation.add_argument("--artifact-root", required=True, help="private target artifact directory")
+            operation.add_argument("--max-attempts", type=int, choices=(1,))
+        elif verb in ("ordinary-poll", "ordinary-receipt"):
+            operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
+            if verb == "ordinary-poll":
+                operation.add_argument("--snapshot", metavar="FILE", required=True)
+                operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
+        elif verb != "init":
             operation.add_argument("source", metavar="SOURCE", help="stable source name")
         if verb == "record":
             operation.add_argument("--expect-revision", type=int, required=True)
@@ -410,7 +442,7 @@ def main(argv=None):
             run = command
             run.epilog = (
                 "Runs with --postgres and --artifact-root support built-in JSON v1 task "
-                "objects without --max-attempts. With --placement, a task may opt in "
+                "objects. With --placement, a task may opt in "
                 "to one fixed-delay retry."
             )
             backend.add_argument(
@@ -428,7 +460,7 @@ def main(argv=None):
         )
         command.add_argument(
             "--max-attempts", type=int, choices=(1,),
-            help="stop after one attempt (unconfigured SQLite object plans with one worker)",
+            help="stop after one attempt (unconfigured local object plans with one worker)",
         )
         worker_selection = command.add_mutually_exclusive_group()
         worker_selection.add_argument("--workers", type=int, choices=(1, 2))
@@ -559,6 +591,15 @@ def main(argv=None):
         "--attempt-epoch", type=int, help="explain the policy recorded on this exact configured attempt",
     )
     _add_backend(inspect_placement, db_help="existing SQLite database")
+    placement_domain = commands.add_parser(
+        "placement-domain", help="inspect, drain or hand off a retained PostgreSQL scheduling domain",
+        allow_abbrev=False,
+    )
+    placement_domain.add_argument("operation", choices=("inspect", "drain", "handoff"))
+    placement_domain.add_argument("domain", metavar="DOMAIN")
+    placement_domain.add_argument("--postgres", action="store_true", required=True)
+    placement_domain.add_argument("--token", help="exact token from placement-domain inspect")
+    placement_domain.add_argument("--worker-incarnation", help="eligible accepted incarnation for handoff")
     cancel = commands.add_parser(
         "cancel", help="request cancellation of one stored task", allow_abbrev=False
     )
@@ -731,6 +772,19 @@ def main(argv=None):
                 operation.add_argument(operand, metavar=operand.upper(), nargs="?")
             else:
                 operation.add_argument(operand, metavar=operand.upper())
+    backfill = commands.add_parser(
+        "backfill", help="operate a durable local daily partition campaign", allow_abbrev=False
+    )
+    backfill_commands = backfill.add_subparsers(dest="operation", required=True)
+    for verb in ("init-target", "provision", "inspect", "queue", "stage", "apply", "hold", "recover", "cancel"):
+        operation = backfill_commands.add_parser(verb, allow_abbrev=False)
+        operation.add_argument("profile", metavar="TARGET" if verb == "init-target" else "PROFILE")
+        if verb in ("stage", "apply", "hold", "recover"):
+            operation.add_argument("index", type=int)
+        elif verb == "inspect":
+            operation.add_argument("index", nargs="?", type=int)
+        elif verb == "cancel":
+            operation.add_argument("reason")
     schedule = commands.add_parser(
         "schedule", help="provision or operate a SQLite schedule", allow_abbrev=False
     )
@@ -1043,12 +1097,23 @@ def main(argv=None):
                 options.run, options.revision, options.task, options.worker_incarnation, options.db,
                 postgres=options.postgres, attempt_epoch=options.attempt_epoch,
             )
+        elif options.command == "placement-domain":
+            request = local._placement_domain_request(
+                options.operation, options.domain, options.token, options.worker_incarnation,
+            )
         elif options.command == "observation":
             request = [
                 "observation", options.operation, options.workspace,
                 *(value for name in observation_operands[options.operation]
                   if (value := getattr(options, name)) is not None),
             ], None
+        elif options.command == "backfill":
+            args = ["__daily_backfill_operator", options.operation, options.profile]
+            if options.operation in ("stage", "apply", "hold", "recover", "inspect") and options.index is not None:
+                args.append(str(options.index))
+            elif options.operation == "cancel":
+                args.append(options.reason)
+            request = args, None
         elif options.command == "schedule":
             args = ["__daily_schedule_operator", options.operation, options.profile]
             if options.operation in ("inspect", "launch-task", "resolve-task", "skip-task"):
@@ -1076,6 +1141,8 @@ def main(argv=None):
             args = ["__catalog_publish_managed", options.profile, options.request]
             if options.capture_pins is not None:
                 args.extend(("--capture-pins", options.capture_pins))
+            if options.attested_capture_pins is not None:
+                args.extend(("--attested-capture-pins", options.attested_capture_pins))
             request = args, None
         elif options.command == "catalog" and options.operation == "check-sqlite":
             request = [
@@ -1102,13 +1169,25 @@ def main(argv=None):
             # The native argument stream uses section markers. A literal after
             # argparse's '--' must not turn into a section the caller did not select.
             if any(asset in ("--archive", "--invocations", "--observation",
-                             "--supplied-inputs", "--ordinary-ancestry", "--inactive-linked-incarnation")
+                             "--supplied-inputs", "--ordinary-ancestry", "--inactive-linked-incarnation",
+                             "--inactive-placed-named-incarnation", "--inactive-attested-capture",
+                             "--attested-capture-pins")
                    for asset in options.assets):
                 export_sqlite.error("expected asset keys")
             args = [
                 "__catalog_export_sqlite", os.path.abspath(options.db),
                 os.path.abspath(options.directory), options.run, *options.assets,
             ]
+            if options.inactive_attested_capture is not None or options.attested_capture_pins is not None:
+                if (options.inactive_attested_capture is None or len(options.inactive_attested_capture) != 1
+                        or options.attested_capture_pins is None or len(options.attested_capture_pins) != 1
+                        or options.assets or options.observation or options.invocations
+                        or options.ordinary_ancestry or options.supplied_inputs):
+                    export_sqlite.error("--inactive-attested-capture and --attested-capture-pins require one exact selection without other selectors")
+                [(namespace, incarnation, archive, batch)] = options.inactive_attested_capture
+                [pins] = options.attested_capture_pins
+                args.extend(("--inactive-attested-capture", namespace, incarnation, os.path.abspath(archive), batch,
+                             "--attested-capture-pins", os.path.abspath(pins)))
             if options.invocations is not None:
                 if len(options.invocations) != 1:
                     export_sqlite.error("select invocation points in one --invocations section")
@@ -1129,11 +1208,13 @@ def main(argv=None):
                     export_sqlite.error("--ordinary-ancestry requires one exact selection without other selectors")
                 [pins] = options.ordinary_ancestry
                 args.extend(("--ordinary-ancestry", *pins))
-            if options.inactive_linked_incarnation is not None:
-                if options.ordinary_ancestry is None or len(options.inactive_linked_incarnation) != 1:
-                    export_sqlite.error("--inactive-linked-incarnation requires one --ordinary-ancestry selection")
-                [incarnation] = options.inactive_linked_incarnation
-                args.extend(("--inactive-linked-incarnation", incarnation))
+            for flag, pins in (("--inactive-linked-incarnation", options.inactive_linked_incarnation),
+                               ("--inactive-placed-named-incarnation", options.inactive_placed_named_incarnation)):
+                if pins is not None:
+                    if options.ordinary_ancestry is None or len(pins) != 1:
+                        export_sqlite.error(f"{flag} requires one --ordinary-ancestry selection")
+                    [incarnation] = pins
+                    args.extend((flag, incarnation))
             if options.supplied_inputs is not None:
                 if len(options.supplied_inputs) != 1 or options.assets or options.observation or options.invocations:
                     export_sqlite.error("--supplied-inputs requires one exact selection without other selectors")
@@ -1160,7 +1241,25 @@ def main(argv=None):
                 args.append(os.path.abspath(options.snapshot))
             elif options.operation == "repair-landing":
                 args.append(os.path.abspath(options.file))
-            if options.operation != "init":
+            if options.operation == "run-linked":
+                graph = local._execution_plan(options.graph, allow_assets=False)
+                graph["artifacts"] = True
+                frame = local._encode(graph)
+                args.extend((
+                    os.path.abspath(options.plan), options.materialization, options.producer,
+                    os.path.abspath(options.db), os.path.abspath(options.artifact_root),
+                    os.path.abspath(sys.executable), "1" if options.max_attempts else "0",
+                ))
+            elif options.operation in ("ordinary-poll", "ordinary-receipt"):
+                args.append(os.path.abspath(options.plan))
+                if options.operation == "ordinary-poll":
+                    args.append(os.path.abspath(options.snapshot))
+                    if options.declaration is not None:
+                        from .capture import _read_declaration
+
+                        frame = _read_declaration(options.declaration)
+                        args.append("python-declaration")
+            elif options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":
                 args.extend((

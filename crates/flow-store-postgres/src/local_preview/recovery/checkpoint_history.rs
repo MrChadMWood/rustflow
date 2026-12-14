@@ -55,7 +55,7 @@ pub(in crate::local_preview) fn read(
     let tasks = read_tasks_at(tx, &history, Some(&root), None, captured_at_ms)?;
     if let Some(head) = head {
         let names = tasks.iter().map(|task| task.name.clone()).collect();
-        placed_json::validate_admissions(tx, &history, &names, head)?;
+        placed_json::validate_admissions(tx, &history, &names, &root.revision, head)?;
     }
     Ok(tasks)
 }

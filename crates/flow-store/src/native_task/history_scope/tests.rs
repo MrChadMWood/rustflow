@@ -28,6 +28,10 @@ impl Fixture {
     }
 
     fn new_format(format: SidecarFormat) -> Self {
+        Self::with_namespace(format, "scope-test")
+    }
+
+    fn with_namespace(format: SidecarFormat, namespace: &str) -> Self {
         let root = Scratch::new("history-scope");
         let paths = Locators {
             native: root.path().join("native.sqlite"),
@@ -38,7 +42,7 @@ impl Fixture {
         for dir in [&paths.archive, &paths.destination, &paths.control] {
             DirBuilder::new().mode(0o700).create(dir).unwrap();
         }
-        let store = SqliteTaskStore::initialize(&paths.native, "scope-test").unwrap();
+        let store = SqliteTaskStore::initialize(&paths.native, namespace).unwrap();
         let deployment = store.deployment().clone();
         Self {
             root,

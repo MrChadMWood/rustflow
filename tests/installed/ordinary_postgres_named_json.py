@@ -1,20 +1,22 @@
 """Exercise stock named JSON pairs and fanout on dedicated socket-only PostgreSQL."""
 
 import argparse
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import tempfile
+from time import monotonic
 
 from ordinary_named_outputs import DAG, MANIFEST, SOURCE
-from ordinary_named_fanout import fanout_sources
+from ordinary_named_fanout import SDK_PLACEMENT, check_placed_named_cancel, fanout_sources, repair_placed_slot
 from ordinary_linked_json import corrupt as corrupt_blob, stage_source
 from ordinary_postgres_placed_json_recovery import SDK_VALIDATE, identity, retained_rows
 from ordinary_recovery import copy_postgres
 from ordinary_rerun import check_effects
 from ordinary_yaml import Case
-from postgres_preview import Journey
+from postgres_preview import DSN, Journey, _hold_worker_commit_ready
 
 
 SDK = """\
@@ -205,6 +207,11 @@ def check_exact_resume(case):
     check_effects(case.cwd, {"producer": 1, "consumer": 1})
 
     before = case.snapshot()
+    placement = case.cwd / "placement.json"
+    placement.write_text('{"expected_revision":1,"profiles":{"worker":{}}}', encoding="utf-8")
+    assert not case.cli("refuse retrofit of unconfigured named pair", "resume", *case.execution,
+                        "--placement", placement, code=2, error="could not confirm placement")
+    assert case.snapshot() == before
     assert case.report("resume", *case.execution) == finished
     manifest = case.manifest if "--yaml" in case.authoring else ""
     assert case.sdk_report(case.source, case.cas, manifest) == finished
@@ -597,11 +604,366 @@ def third_consumer(value):
     check_effects(case.cwd, {})
 
 
+def check_placed_passive(pg, source, cwd, cas, authoring, report, config, *, faults, inspect_copy=None):
+    target = f"{source}_copy"
+    pg.sql("postgres", f"CREATE DATABASE {target}")
+
+    def invoke(db, verb, *args, code=0):
+        raw = pg.command(verb, [pg.flow, verb, "--postgres", *args], cwd=cwd,
+                         env=pg.flow_env(db), code=code)
+        if code == 2:
+            assert not raw
+            return None
+        return json.loads(raw)
+
+    active = identity(pg, source)
+    inactive = {**active, "active": False}
+    expected = ["--expect-incarnation", active["incarnation"]]
+    storage = ["--artifact-root", cas]
+    assert invoke(source, "recovery-status") == active
+    invoke(source, "recovery-validate", *expected, *storage, code=2)
+    assert invoke(source, "recovery-deactivate", *expected) == inactive
+    copy_postgres(pg, source, target)
+    original = retained_rows(pg, source)
+    assert retained_rows(pg, target) == original
+    assert invoke(target, "recovery-status") == inactive
+    before = pg.snapshot(target)
+    invoke(target, "recovery-validate", *expected, code=2)
+    invoke(target, "recovery-validate", "--expect-incarnation", "stale", *storage, code=2)
+    for output in report["tasks"]["producer"]["named_outputs"].values():
+        ref = output["artifact"]
+        blob = cas / ref["workspace_id"] / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
+        saved = blob.with_name("saved-" + blob.name)
+        blob.rename(saved)
+        try:
+            invoke(target, "recovery-validate", *expected, *storage, code=2)
+            blob.write_bytes(saved.read_bytes())
+            corrupt_blob(blob, saved.read_bytes())
+            invoke(target, "recovery-validate", *expected, *storage, code=2)
+        finally:
+            saved.replace(blob)
+    assert invoke(target, "recovery-validate", *expected, *storage) == inactive
+    sdk = [pg.flow.with_name("python"), "-I", "-c", SDK_VALIDATE, active["incarnation"], cas]
+    assert json.loads(pg.command("SDK validate placed named copy", sdk, cwd=cwd,
+                                 env=pg.flow_env(target))) == inactive
+    invoke(target, "recovery-copy", *expected, *storage, code=2)  # No rekey of configured history.
+    invoke(target, "recovery-activate", *expected, *storage, code=2)
+    config_data = json.loads(config.read_bytes())
+    config.write_text(json.dumps(config_data | {"expected_revision": report["placement_revision"]}))
+    invoke(target, "resume", *authoring, *storage, "--placement", config, code=2)
+    invoke(target, "resume-linked", *authoring, *storage, code=2)
+
+    paths = [*(arg for arg in authoring if isinstance(arg, Path)), config, cas]
+    pg.sql("postgres", f"ALTER DATABASE {source} WITH ALLOW_CONNECTIONS false")
+    try:
+        for path in paths:
+            path.rename(path.with_name(path.name + ".offline"))
+        assert invoke(target, "recovery-status") == inactive
+        assert invoke(target, "inspect") == report
+        sdk = [pg.flow.with_name("python"), "-I", "-c", SDK]
+        assert json.loads(pg.command("SDK inspect stopped placed named copy", sdk, cwd=cwd,
+                                     env=pg.flow_env(target))) == report
+        if report["tasks"].get("a_left", {}).get("status") == "cancelled":
+            for name in ("a_left", "consumer"):
+                pg.command("refuse cancellation on the inactive load", [pg.flow, "cancel", name, "--postgres"],
+                           cwd=cwd, env=pg.flow_env(target), code=2,
+                           error="local PostgreSQL configuration, connection or native store failed")
+        if inspect_copy:
+            inspect_copy(target)
+    finally:
+        pg.sql("postgres", f"ALTER DATABASE {source} WITH ALLOW_CONNECTIONS true")
+        cas.with_name(cas.name + ".offline").rename(cas)
+    assert pg.snapshot(target) == before and retained_rows(pg, target) == retained_rows(pg, source) == original
+
+    if faults:
+        remove = """DELETE FROM flow_native_v1.outcome_outbox WHERE commit_id IN
+            (SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'a_left');
+            DELETE FROM flow_native_v1.acceptance WHERE task = 'a_left'; """
+        mutations = [
+            ("wrong_admission", "UPDATE flow_native_v1.attempt SET placement_revision = 2 "
+             "WHERE task = 'producer'"),
+            ("crossed_slot", "UPDATE flow_native_v1.invocation SET inputs = "
+             "(SELECT inputs FROM flow_native_v1.invocation WHERE task = 'consumer') WHERE task = 'a_left'"),
+            ("bad_bundle", "UPDATE flow_native_v1.acceptance SET bundle = decode('00','hex') "
+             "WHERE task = 'producer'"),
+        ]
+        if report["tasks"]["a_left"]["status"] == "cancelled":
+            mutations.extend([
+                ("pending", "UPDATE flow_native_v1.invocation SET state = 'ready' WHERE task = 'a_left'"),
+                ("nonzero_cancellation", "UPDATE flow_native_v1.invocation SET epoch = 1 WHERE task = 'a_left'"),
+            ])
+        else:
+            mutations.extend([
+                ("held", remove + "UPDATE flow_native_v1.attempt SET state = 'held' WHERE task = 'a_left'; "
+                 "UPDATE flow_native_v1.invocation SET state = 'held' WHERE task = 'a_left'"),
+                ("cancelled_with_attempt", "UPDATE flow_native_v1.invocation SET state = 'cancelled', epoch = 0 WHERE task = 'a_left'"),
+            ])
+        for name, sql in mutations:
+            damaged = f"{source}_{name}"
+            pg.sql("postgres", f"CREATE DATABASE {damaged} TEMPLATE {target}")
+            pg.sql(damaged, sql)
+            snapshot = pg.snapshot(damaged)
+            invoke(damaged, "recovery-status", code=2)
+            invoke(damaged, "recovery-validate", *expected, *storage, code=2)
+            invoke(damaged, "inspect", code=2)
+            assert pg.snapshot(damaged) == snapshot
+
+
+def check_placed_fanout(case, *, yaml, damage=None, inspect_placed=None, inspect_copy=None):
+    config = case.cwd / "placement.json"
+    policy = {
+        "groups": {"left": {"tasks": ["a_left"]}},
+        "group_routes": {"left": ["reader"]},
+        "requires": {"a_left": ["decode"]},
+        "profiles": {
+            "writer": {"exclude": {"tasks": ["a_left"]}},
+            "reader": {"online": False, "capabilities": ["decode"], "allow": {"tasks": ["a_left"]}},
+        },
+        "retain_offline": True,
+    }
+
+    def execute(action, placement, *, sdk=False, code=0):
+        config.write_text(json.dumps(placement), encoding="utf-8")
+        if sdk:
+            raw = case.journey.command(
+                f"SDK configured named {action}",
+                [case.journey.flow.with_name("python"), "-I", "-c", SDK_PLACEMENT, action,
+                 case.source, "--postgres", case.cas, config, *([case.manifest] if yaml else [])],
+                cwd=case.cwd, env=case.env, code=code,
+            )
+        else:
+            raw = case.cli(f"configured named {action}", action, *case.execution,
+                           "--placement", config, code=code)
+        if code == 2:
+            assert not raw
+            return None
+        return json.loads(raw)
+
+    empty = case.snapshot()
+    execute("run", policy | {"requires": {"a_left": ["unavailable"]}}, code=2)
+    assert case.snapshot() == empty and not list(case.cas.iterdir())
+    check_effects(case.cwd, {})
+    initial = execute("run", policy, sdk=yaml, code=1)
+    assert initial["placement_revision"] == 1
+    assert initial["tasks"]["a_left"] == {"status": "pending"}
+    assert initial["tasks"]["consumer"]["value"] == 42
+    check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    receipts = case.receipts()
+    assert [row.split("|", 1)[0] for row in receipts] == ["consumer", "producer"]
+    checkpoint = case.snapshot()
+    assert not case.cli("refuse deactivation with offline pending consumer", "recovery-deactivate",
+                        "--postgres", "--expect-incarnation", identity(case.journey, case.pg)["incarnation"],
+                        code=2)
+
+    discover = ("discover-placement", "a_left", "--postgres")
+    paths = [case.source, case.manifest, config, case.cas]
+    for path in paths:
+        path.rename(path.with_name(path.name + ".offline"))
+    try:
+        assert case.report("inspect", "--postgres") == case.sdk_report() == initial
+        pending = json.loads(case.cli("offline discovery", *discover))
+        assert pending["placement_revision"] == 1 and pending["attempts"] == []
+        assert pending["compatible_registered_workers"] == []
+        assert [row["worker_slot"] for row in pending["current_workers"]] == ["writer"]
+        assert pending["offline_profiles"] == [
+            {"worker_slot": "reader", "compatible": True, "reasons": []},
+        ]
+    finally:
+        for path in paths:
+            path.with_name(path.name + ".offline").rename(path)
+    assert case.snapshot() == checkpoint
+
+    replacement = {key: value for key, value in policy.items() if key != "retain_offline"} | {
+        "expected_revision": 1,
+        "profiles": policy["profiles"] | {
+            "reader": policy["profiles"]["reader"] | {"online": True},
+        },
+    }
+    execute("resume", replacement | {"expected_revision": 2}, code=2)
+    execute("resume", replacement | {"requires": {}}, code=2)
+    weak = replacement["profiles"]["reader"] | {"capabilities": []}
+    execute("resume", replacement | {"profiles": replacement["profiles"] | {"reader": weak}}, code=2)
+    authored = case.manifest if yaml else case.source
+    exact_source = authored.read_bytes()
+    authored.write_bytes(exact_source + b"\n# exact authoring mismatch\n")
+    execute("resume", replacement, code=2)
+    authored.write_bytes(exact_source)
+    assert not case.cli("refuse unconfigured resume of placed graph", "resume", *case.execution, code=2)
+    assert case.snapshot() == checkpoint and case.receipts() == receipts
+
+    outputs = initial["tasks"]["producer"]["named_outputs"]
+
+    def blob(slot):
+        ref = outputs[slot]["artifact"]
+        return case.cas / ref["workspace_id"] / ("blob-" + ref["blob_digest"].removeprefix("sha256:"))
+
+    selected = blob("left")
+    exact = selected.read_bytes()
+    assert exact == b"false"
+    sibling = blob("right")
+    sibling_exact = sibling.read_bytes()
+    sibling.unlink()  # The already-settled sibling is not an input to this claim.
+    backup = case.cwd / "left.backup"
+    backup.write_bytes(exact)
+    (case.cwd / "sibling.backup").write_bytes(sibling_exact)
+    selected.unlink()
+    if damage == "corrupt":
+        selected.write_bytes(b"true ")
+        selected.chmod(0o400)
+
+    pg = case.journey
+    role = f"{case.pg}_repair"
+    writer = f"{role}_writer"
+    pg.sql(case.pg, f"""
+        CREATE ROLE {role} LOGIN;
+        CREATE ROLE {writer} LOGIN;
+        ALTER ROLE {role} SET default_transaction_read_only = on;
+        ALTER ROLE {writer} SET default_transaction_read_only = on;
+        REVOKE TEMPORARY ON DATABASE {case.pg} FROM PUBLIC;
+        GRANT CONNECT ON DATABASE {case.pg} TO {role}, {writer};
+        GRANT USAGE ON SCHEMA flow_native_v1 TO {role}, {writer};
+        GRANT SELECT ON ALL TABLES IN SCHEMA flow_native_v1 TO {role}, {writer};
+        GRANT INSERT ON flow_native_v1.invocation TO {writer};
+    """)
+
+    if not yaml and not damage:
+        # The ordinary writer may have a broad INSERT grant in other native
+        # fixtures. It still cannot claim an empty control-pin table, and
+        # the owner cannot add a pin after installation has committed.
+        reject_insert = """
+            DO $$
+            BEGIN
+                INSERT INTO flow_native_v1.preview_all_done
+                SELECT run, revision, task FROM flow_native_v1.invocation WHERE task = 'a_left';
+                RAISE EXCEPTION 'accepted a late control pin';
+            EXCEPTION WHEN SQLSTATE 'RF001' THEN
+                IF SQLERRM <> '{}' THEN RAISE; END IF;
+            END;
+            $$;
+        """
+        pg.sql(case.pg, f"""
+            {reject_insert.format('ordinary control pins require fresh local preview installation')}
+            GRANT INSERT ON flow_native_v1.preview_all_done TO {writer};
+            SET LOCAL ROLE {writer};
+            {reject_insert.format('ordinary control pins are immutable')}
+            RESET ROLE;
+            REVOKE INSERT ON flow_native_v1.preview_all_done FROM {writer};
+        """)
+        assert pg.sql(case.pg, "SELECT count(*) FROM flow_native_v1.preview_all_done").strip() == "0"
+
+    def role_env(user):
+        return case.env | {DSN: case.env[DSN].replace(" user=postgres ", f" user={user} ")}
+
+    def repair():
+        repair_placed_slot(case.cwd, pg.flow, pg.flow.with_name("python"), role_env(role),
+                           ["--postgres"], case.cas, [path for path in paths if path != case.cas],
+                           outputs, backup, case.snapshot, sdk_first=yaml, writable_env=role_env(writer))
+
+    if not damage:
+        repair()
+        assert case.report("inspect", "--postgres") == initial
+        assert json.loads(case.cli("discover after pending slot repair", *discover)) == pending
+        check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    final = execute("resume", replacement, sdk=not yaml, code=1 if damage else 0)
+    assert final["placement_revision"] == 2
+    assert all(final["tasks"][task] == initial["tasks"][task] for task in ("producer", "consumer"))
+    if damage:
+        assert final["tasks"]["a_left"]["stage"] == "input_read"
+    else:
+        assert final["tasks"]["a_left"]["value"] == 17
+    expected_effects = {"producer": 1, "consumer": 1} | ({} if damage else {"a_left": 1})
+    check_effects(case.cwd, expected_effects)
+    settled = case.receipts()
+    assert settled[1:] == receipts
+    admissions = """SELECT concat_ws('|', task, epoch, placement_revision, logical_id, worker)
+        FROM flow_native_v1.attempt JOIN flow_native_v1.worker ON worker = incarnation ORDER BY task"""
+    rows = case.journey.sql(case.pg, admissions).splitlines()
+    assert [row.rsplit("|", 1)[0] for row in rows] == [
+        "a_left|1|2|reader", "consumer|1|1|writer", "producer|1|1|writer",
+    ]
+    assert rows[1].rsplit("|", 1)[1] == rows[2].rsplit("|", 1)[1]
+    [attempt] = json.loads(case.cli("replacement discovery", *discover))["attempts"]
+    assert attempt["attempt_epoch"] == 1 and attempt["placement_revision"] == 2
+    assert attempt["worker_incarnation"] == rows[0].rsplit("|", 1)[1]
+    completed = case.snapshot()
+    execute("resume", replacement, code=2)
+    assert case.snapshot() == completed
+    if damage:
+        repair()
+        assert case.report("inspect", "--postgres") == final
+        replay = execute("resume", replacement | {"expected_revision": 2}, code=1)
+        assert replay["tasks"] == final["tasks"] and case.receipts() == settled
+        assert case.journey.sql(case.pg, admissions).splitlines() == rows
+        assert not case.cli("refuse placed named linked selection", "rerun", *case.execution,
+                            "--task", "a_left", "--dry-run", code=2, error="configured placement")
+        assert not case.cli("refuse failed named passive recovery", "recovery-status", "--postgres", code=2)
+    else:
+        sibling.write_bytes(sibling_exact)
+        sibling.chmod(0o400)
+        if inspect_placed is None:
+            check_placed_passive(case.journey, case.pg, case.cwd, case.cas, case.authoring,
+                                 final, config, faults=not yaml and inspect_copy is None, inspect_copy=inspect_copy)
+        else:
+            for path in paths:
+                path.rename(path.with_name(path.name + ".offline"))
+            inspect_placed(case)
+    check_effects(case.cwd, expected_effects)
+
+
+def check_acknowledgment(case, *, prepared_only):
+    pg = case.journey
+    offline = case.cwd / "offline"
+
+    def cut():
+        if not prepared_only:
+            case.cas.rename(offline)
+
+    with _hold_worker_commit_ready(
+        pg, "acceptance", route="named", commit_number=3 if prepared_only else 4, before_reply=cut,
+    ) as (directory, ready, retired):
+        start = monotonic()
+        raw = pg.command(
+            "withhold the named producer COMMIT acknowledgment",
+            [pg.flow, "run", *case.execution], cwd=case.cwd,
+            env=pg.flow_env(case.pg, address=f"host='{directory}'"),
+            code=2 if prepared_only else 1, timeout=10,
+        )
+        assert ready.is_set() and retired.wait(1) and monotonic() - start < 8
+    evidence = "SELECT convert_from(preview_completion,'UTF8') FROM flow_native_v1.attempt WHERE task='producer'"
+    pin = pg.sql(case.pg, evidence)
+    record = json.loads(pin)
+    assert record["format"] == "local-preview-completion-v1"
+    assert set(json.loads(record["canonical_bundle"])["returned"]["slots"]) == {"left", "right"}
+    original = case.receipts()
+    if prepared_only:
+        assert not raw and not original
+        pg.command("fence the unresolved original dispatch", [pg.flow, "cancel", "producer", "--postgres"],
+                   cwd=case.cwd, env=case.env)
+        final = case.report("resume", *case.execution, code=1)
+        assert final["tasks"]["producer"] == {"status": "held"}
+        assert final["tasks"]["consumer"] == {"status": "blocked"}
+        assert not case.receipts()
+        check_effects(case.cwd, {"producer": 1})
+    else:
+        first = json.loads(raw)
+        assert offline.is_dir() and first["tasks"]["producer"]["status"] == "succeeded"
+        assert first["tasks"]["consumer"] == {"status": "pending"}
+        assert len(original) == 1 and record["completion"]["commit"] == original[0].split("|")[1]
+        offline.rename(case.cas)
+        final = case.report("resume", *case.execution)
+        assert final["tasks"]["consumer"]["value"] == 42
+        assert original[0] in case.receipts()
+        check_effects(case.cwd, {"producer": 1, "consumer": 1})
+    assert case.report("inspect", "--postgres") == final
+    assert pg.sql(case.pg, evidence) == pin
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, nargs="?")
     parser.add_argument("--source-native", type=Path, help="matching source-built flow-local instead of a wheel")
     parser.add_argument("--image", default="postgres:16.4")
+    parser.add_argument("--acceptance-ack", action="store_true", help="only run prepared and final acknowledgment loss cases")
     args = parser.parse_args()
     if (args.wheel is None) == (args.source_native is None):
         parser.error("provide a wheel or a source-built executable")
@@ -615,6 +977,17 @@ def main():
         else:
             stage_source(journey.root, args.source_native.resolve(strict=True), journey.env)
         with journey.server(args.image):
+            if args.acceptance_ack:
+                check_acknowledgment(NamedCase(journey, "named_prepared_ack"), prepared_only=True)
+                check_acknowledgment(NamedCase(journey, "named_final_ack"), prepared_only=False)
+                print("PASS named PostgreSQL prepared and final acknowledgment loss")
+                return
+            for yaml in (False, True):
+                check_placed_named_cancel(
+                    journey.root / f"cancel-{yaml}", journey.flow, journey.flow.with_name("python"),
+                    journey.env, yaml=yaml, postgres=journey,
+                    passive=partial(check_placed_passive, journey),
+                )
             check_scope(NamedCase(journey, "named_scope"))
             for case in (NamedCase(journey, "named_python"), NamedCase(journey, "named_yaml", yaml=True)):
                 check_inactive(case, check_exact_resume(case))
@@ -626,7 +999,20 @@ def main():
             check_fanout(NamedCase(journey, "fanout_missing", fanout=True), yaml=False, bad_slot="left")
             check_fanout(NamedCase(journey, "fanout_corrupt", yaml=True, fanout=True),
                          yaml=True, bad_slot="left", corrupt=True)
-    print("PASS dedicated PostgreSQL named JSON pairs, fanout, exact slot repair and passive linked recovery")
+            pair = NamedCase(journey, "placed_pair", yaml=True)
+            config = pair.cwd / "placement.json"
+            config.write_text('{"profiles":{"reader":{}}}', encoding="utf-8")
+            report = pair.report("run", *pair.execution, "--placement", config)
+            assert report["placement_revision"] == 1 and report["tasks"]["consumer"]["value"] == 42
+            check_placed_passive(journey, pair.pg, pair.cwd, pair.cas, pair.authoring,
+                                 report, config, faults=False)
+            for name, yaml, damage in (
+                ("placed_python", False, None), ("placed_yaml", True, None),
+                ("placed_missing", False, "missing"), ("placed_corrupt", True, "corrupt"),
+            ):
+                check_placed_fanout(NamedCase(journey, name, yaml=yaml, fanout=True),
+                                    yaml=yaml, damage=damage)
+    print("PASS dedicated PostgreSQL named JSON: slot repair, cancellation, passive recovery, and unconfigured linked recovery")
 
 
 if __name__ == "__main__":

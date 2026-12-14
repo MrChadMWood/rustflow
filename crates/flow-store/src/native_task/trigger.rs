@@ -124,6 +124,8 @@ impl SqliteTaskStore {
 enum EvaluationKind<'a> {
     Detached,
     OrderedCapture,
+    #[cfg(target_os = "linux")]
+    DailyCampaign(&'a TriggerCursor),
     Schedule(
         (
             &'a flow_core::schedule::DailyCivilSchedule<'a>,
@@ -132,6 +134,26 @@ enum EvaluationKind<'a> {
     ),
     #[cfg(all(test, target_os = "linux"))]
     FreshSensor(&'a TriggerCursor),
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn accept_campaign_page(
+    tx: &Connection,
+    deployment: &Deployment,
+    original: &TriggerCursor,
+    evaluation: &TriggerEvaluation,
+) -> Result<TriggerCursor> {
+    let revision = evaluation
+        .validated_next_revision()
+        .ok_or(Rejection::Invalid)?;
+    accept_in_transaction(
+        tx,
+        deployment,
+        evaluation,
+        revision,
+        EvaluationKind::DailyCampaign(original),
+    )
+    .map(|(cursor, _)| cursor)
 }
 
 pub(super) fn accept_ordered_capture(
@@ -182,8 +204,17 @@ fn accept_in_transaction(
         super::ordered_consumption::is_sensor_trigger(trigger)
             == matches!(kind, EvaluationKind::OrderedCapture),
     )?;
+    use flow_core::partition::backfill_campaign::{TRIGGER_PREFIX, reserves_stage_request};
+    #[cfg(target_os = "linux")]
+    let campaign = matches!(kind, EvaluationKind::DailyCampaign(_));
+    #[cfg(not(target_os = "linux"))]
+    let campaign = false;
+    require(trigger.starts_with(TRIGGER_PREFIX) == campaign)?;
+    require(campaign || !evaluation.requests.iter().any(reserves_stage_request))?;
     let (original, allow_replay) = match kind {
         EvaluationKind::Detached | EvaluationKind::OrderedCapture => (None, true),
+        #[cfg(target_os = "linux")]
+        EvaluationKind::DailyCampaign(original) => (Some(original), true),
         EvaluationKind::Schedule((schedule, original)) => {
             require(schedule.trigger() == trigger)?;
             catalog::require_schedule_store(tx, deployment)?;

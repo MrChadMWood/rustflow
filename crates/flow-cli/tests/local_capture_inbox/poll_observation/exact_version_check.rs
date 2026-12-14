@@ -94,10 +94,15 @@ impl Journey<'_> {
             snapshot_pin: &blob_digest(snapshot),
             after,
             through,
+            schema: if after == 0 { schema(&V1) } else { schema(&V2) },
         };
         let (slot, outputs) = output("sample-landing", b"sample-business-fields-v1");
-        let mut poll = invocation(task, blob_digest(READER), String::new(), outputs.digest());
-        poll.inputs = plan.inputs(&poll.id);
+        let mut poll = invocation(
+            task,
+            blob_digest(STOCK_ORDINARY_ORDERS_POLL),
+            plan.capture().outcome_digest().unwrap(),
+            outputs.digest(),
+        );
         let commit = format!("{task}-commit");
         if task == "empty-poll" {
             poll.output_contract = EmptyCapture::contract_for(STREAM, plan.head.revision).unwrap();

@@ -6,6 +6,8 @@ pub(super) enum CompletionPin<'a> {
     Named(&'a flow_model::result_bundle::NamedReturnContract),
     NamedConsumer,
     NamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
+    #[cfg(target_os = "linux")]
+    PlacedNamedPreview(&'a flow_model::result_bundle::NamedReturnContract),
     LateReport,
     #[cfg(target_os = "linux")]
     MappedAdmission,
@@ -387,6 +389,7 @@ impl SqliteTaskStore {
             output_contract,
             pin,
             false,
+            false,
         )
     }
 
@@ -400,7 +403,49 @@ impl SqliteTaskStore {
         require(matches!(&pin, CompletionPin::ProtectedConsumption {
             gated_dispatch: true, gated_recipe: Some(recipe), ..
         } if super::ordered_consumption::is_ordered_recipe(recipe)))?;
-        Self::prepare_submission(invocation, None, &[], Some(writes), None, Some(pin), true)
+        Self::prepare_submission(
+            invocation,
+            None,
+            &[],
+            Some(writes),
+            None,
+            Some(pin),
+            true,
+            false,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_campaign_stage_submission(
+        invocation: &Invocation,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'_>> {
+        Self::prepare_submission(invocation, None, &[], None, None, None, true, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_campaign_apply_submission<'a>(
+        invocation: &'a Invocation,
+        writes: &'a flow_model::protected_admission::WriteSet,
+        pin: CompletionPin<'a>,
+    ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
+        require(matches!(
+            pin,
+            CompletionPin::ProtectedConsumption {
+                gated_dispatch: true,
+                gated_recipe: None,
+                ..
+            }
+        ))?;
+        Self::prepare_submission(
+            invocation,
+            None,
+            &[],
+            Some(writes),
+            None,
+            Some(pin),
+            false,
+            true,
+        )
     }
 
     /// Format-77 transaction only, after the caller has checked fenced sensor
@@ -428,9 +473,11 @@ impl SqliteTaskStore {
             None,
             Some(pin),
             true,
+            false,
         )
     }
 
+    #[allow(clippy::too_many_arguments, reason = "native submission route pins")]
     fn prepare_submission<'a>(
         invocation: &'a Invocation,
         placement: Option<&'a [u8]>,
@@ -439,6 +486,7 @@ impl SqliteTaskStore {
         output_contract: Option<&'a str>,
         pin: Option<CompletionPin<'a>>,
         sensor_root: bool,
+        campaign_apply: bool,
     ) -> Result<impl FnOnce(&Connection, &Deployment) -> Result<()> + use<'a>> {
         require(
             invocation.is_valid()
@@ -448,6 +496,16 @@ impl SqliteTaskStore {
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX)
                     == sensor_root,
         )?;
+        #[cfg(target_os = "linux")]
+        require(
+            invocation
+                .id
+                .run
+                .starts_with(super::backfill_campaign::APPLY_RUN_PREFIX)
+                == campaign_apply,
+        )?;
+        #[cfg(not(target_os = "linux"))]
+        require(!campaign_apply)?;
         #[cfg(not(target_os = "linux"))]
         let origin_required = false;
         #[cfg(target_os = "linux")]
@@ -504,23 +562,27 @@ impl SqliteTaskStore {
         let predecessors =
             canonical_predecessors(&invocation.id, predecessors).ok_or(Rejection::Invalid)?;
         let keys = serde_json::to_string(&predecessors).map_err(|_| Rejection::Invalid)?;
-        let named =
-            if let Some(CompletionPin::Named(contract) | CompletionPin::NamedPreview(contract)) =
-                &pin
-            {
-                require(
-                    (invocation.id.run == super::named_returns::LOCAL_RUN)
-                        == matches!(pin, Some(CompletionPin::NamedPreview(_)))
-                        && super::named_return_evidence::matches_invocation(contract, invocation)
-                        && placement.is_none()
-                        && predecessors.is_empty()
-                        && writes.is_none()
-                        && output_contract.is_none(),
-                )?;
-                Some(contract.canonical_bytes())
-            } else {
-                None
-            };
+        let named_pin = match &pin {
+            Some(CompletionPin::Named(contract)) => Some((*contract, false, false)),
+            Some(CompletionPin::NamedPreview(contract)) => Some((*contract, true, false)),
+            #[cfg(target_os = "linux")]
+            Some(CompletionPin::PlacedNamedPreview(contract)) => Some((*contract, true, true)),
+            _ => None,
+        };
+        let named = if let Some((contract, preview, placed)) = named_pin {
+            require(
+                (invocation.id.run == super::named_returns::LOCAL_RUN) == preview
+                    && super::named_return_evidence::matches_invocation(contract, invocation)
+                    && placement.is_some() == placed
+                    && (!placed || !origin_required)
+                    && predecessors.is_empty()
+                    && writes.is_none()
+                    && output_contract.is_none(),
+            )?;
+            Some(contract.canonical_bytes())
+        } else {
+            None
+        };
         let named_consumer = matches!(&pin, Some(CompletionPin::NamedConsumer));
         #[cfg(target_os = "linux")]
         let ordered_sensor = sensor_root
@@ -580,7 +642,8 @@ impl SqliteTaskStore {
                 | CompletionPin::FreshPreview(_)
                 | CompletionPin::PreviewMaterialization
                 | CompletionPin::PreviewMaterializationFollower
-                | CompletionPin::PreviewLocalTextCheck,
+                | CompletionPin::PreviewLocalTextCheck
+                | CompletionPin::PlacedNamedPreview(_),
             ) => (None, None, None, None, false, None),
             Some(
                 CompletionPin::LateReport

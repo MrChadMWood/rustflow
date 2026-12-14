@@ -7,6 +7,7 @@ use flow_model::{
     Error, Limits,
     partition::{MappingRelation, PartitionSubset, PinnedSpace, RelationBuilder, SubsetBuilder},
 };
+pub mod backfill_campaign;
 pub mod coverage;
 pub mod ports;
 pub mod predecessor;

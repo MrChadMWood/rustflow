@@ -1,16 +1,37 @@
 //! Install and replace placement for one ordinary preview graph.
 
 use super::{
+    local_named_input::NamedSubmission,
     local_preview::{NAMESPACE, OrdinaryInputBindings, TaskSnapshot, output_contract},
+    ordinary_inputs::StockNamed,
     preview_rerun_target::read_link,
     preview_retry::{validate_request, verify_pins},
     *,
 };
 use flow_model::{
     ordinary_object::ObjectPlan,
-    preview_submission::{PreviewSubmission, validate_preview_plan},
+    preview_submission::{PreviewSubmission, validate_named_preview_plan, validate_preview_plan},
 };
 use std::collections::BTreeMap;
+
+pub(super) fn stock_schema(schema: String) -> Result<String> {
+    const UNPLACED: &str = "AND placement IS NULL AND predecessors = '[]' AND scope_count = 0";
+    if schema.matches(UNPLACED).count() != 1 {
+        return Err(CommandError::Format);
+    }
+    Ok(schema.replacen(
+        UNPLACED,
+        "AND (placement IS NULL OR (run = 'local-preview-v1' AND origin_required = 0))
+        AND predecessors = '[]' AND scope_count = 0",
+        1,
+    ))
+}
+
+enum PlacedGraph<'a> {
+    Scalar(Option<&'a InvocationId>),
+    Objects(&'a ObjectPins<'a>, Option<&'a [TaskSnapshot]>),
+    Named(NamedSubmission<'a>, StockNamed),
+}
 
 impl SqliteTaskStore {
     /// Bind a fresh scalar/control graph or replace the policy for the exact
@@ -26,7 +47,13 @@ impl SqliteTaskStore {
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
     ) -> Result<(i64, BTreeMap<String, String>)> {
-        self.configure_preview(tasks, bindings, expected, snapshot, None, None)
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected,
+            snapshot,
+            PlacedGraph::Scalar(None),
+        )
     }
 
     /// Bind or replace the cohort for an exact authored scalar deferral root.
@@ -44,7 +71,13 @@ impl SqliteTaskStore {
                 .iter()
                 .any(|task| &task.invocation.id == root && task.predecessors.is_empty()),
         )?;
-        self.configure_preview(tasks, bindings, expected, snapshot, None, Some(root))
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected,
+            snapshot,
+            PlacedGraph::Scalar(Some(root)),
+        )
     }
 
     /// Read the exact retained object graph and task cut for CAS byte preflight.
@@ -60,7 +93,7 @@ impl SqliteTaskStore {
         let placements = encode_bindings(tasks, bindings)?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
-        let cut = verify_replacement(&tx, tasks, &placements, expected, Some(&pins), None)?;
+        let cut = verify_replacement(&tx, tasks, &placements, expected, Some(&pins), None, None)?;
         tx.commit()?;
         Ok(cut)
     }
@@ -82,8 +115,52 @@ impl SqliteTaskStore {
             bindings,
             expected.map(|(revision, _)| revision),
             snapshot,
-            Some((&pins, expected.map(|(_, cut)| cut))),
-            None,
+            PlacedGraph::Objects(&pins, expected.map(|(_, cut)| cut)),
+        )
+    }
+
+    /// Install or replace placement for the exact stock named JSON graph.
+    #[doc(hidden)]
+    pub fn configure_local_named_placement(
+        &mut self,
+        tasks: &[PreviewSubmission<'_>],
+        bindings: &BTreeMap<String, TaskPlacement>,
+        expected: Option<i64>,
+        snapshot: &PolicySnapshot,
+        named: NamedSubmission<'_>,
+    ) -> Result<(i64, BTreeMap<String, String>)> {
+        let (producer, contract, consumers) = named;
+        let plan = StockNamed::new(&producer.id, consumers)?;
+        require(
+            self.deployment.namespace == NAMESPACE
+                && flow_model::result_bundle::NamedReturnContract::is_builtin_pair(
+                    contract.slots(),
+                )
+                && plan.supports_placement(contract)
+                && tasks.len() == consumers.len() + 1
+                && tasks.iter().all(|task| {
+                    task.retry.is_none()
+                        && if task.invocation == producer {
+                            task.predecessors.is_empty()
+                                && super::named_return_evidence::matches_invocation(
+                                    contract, producer,
+                                )
+                                && producer.loss_policy == LossPolicy::Hold
+                        } else {
+                            task.predecessors == [producer.id.task.as_str()]
+                                && task.invocation.output_contract == output_contract()
+                                && consumers.iter().any(|(consumer, input)| {
+                                    task.invocation == *consumer && input.matches_edge(consumer)
+                                })
+                        }
+                }),
+        )?;
+        self.configure_preview(
+            tasks,
+            bindings,
+            expected,
+            snapshot,
+            PlacedGraph::Named(named, plan),
         )
     }
 
@@ -93,10 +170,18 @@ impl SqliteTaskStore {
         bindings: &BTreeMap<String, TaskPlacement>,
         expected: Option<i64>,
         snapshot: &PolicySnapshot,
-        objects: Option<(&ObjectPins<'_>, Option<&[TaskSnapshot]>)>,
-        root: Option<&InvocationId>,
+        graph: PlacedGraph<'_>,
     ) -> Result<(i64, BTreeMap<String, String>)> {
-        validate_preview_plan(tasks)?;
+        let (objects, root, named) = match graph {
+            PlacedGraph::Scalar(root) => (None, root, None),
+            PlacedGraph::Objects(pins, cut) => (Some((pins, cut)), None, None),
+            PlacedGraph::Named(submission, plan) => (None, None, Some((submission, plan))),
+        };
+        if let Some(((producer, _, _), _)) = &named {
+            validate_named_preview_plan(tasks, producer)?;
+        } else {
+            validate_preview_plan(tasks)?;
+        }
         require(
             expected.is_none_or(|revision| revision > 0)
                 && snapshot.tasks.len() == tasks.len()
@@ -108,7 +193,7 @@ impl SqliteTaskStore {
                     .iter()
                     .all(|(slot, facts)| slot == &facts.slot),
         )?;
-        if objects.is_none() {
+        if objects.is_none() && named.is_none() {
             let contract = output_contract();
             for task in tasks {
                 validate_request(&self.deployment, task.invocation, task.retry)?;
@@ -128,21 +213,24 @@ impl SqliteTaskStore {
                     expected,
                     objects.map(|(pins, _)| pins),
                     root.map(|root| (deployment, root)),
+                    named.as_ref().map(|(_, plan)| plan),
                 )?;
                 if objects.is_some_and(|(_, cut)| cut != Some(current.as_slice())) {
                     return Err(Rejection::Conflict.into());
                 }
             } else {
                 super::local_preview::require_fresh(tx)?;
-                for (task, placement) in tasks.iter().zip(&placements) {
-                    Self::prepare_bound_submission(
-                        task.invocation,
-                        Some(placement),
-                        task.predecessors,
-                        None,
-                        None,
-                        Some(placement::CompletionPin::FreshPreview(task.retry)),
-                    )?(tx, deployment)?;
+                if named.is_none() {
+                    for (task, placement) in tasks.iter().zip(&placements) {
+                        Self::prepare_bound_submission(
+                            task.invocation,
+                            Some(placement),
+                            task.predecessors,
+                            None,
+                            None,
+                            Some(placement::CompletionPin::FreshPreview(task.retry)),
+                        )?(tx, deployment)?;
+                    }
                 }
                 if let Some((pins, _)) = objects {
                     ordinary_object::insert(tx, graph_revision, &pins.digest, &pins.bytes)?;
@@ -163,6 +251,16 @@ impl SqliteTaskStore {
                     "INSERT INTO preview_placement VALUES (1, ?1, ?2, ?3)",
                     params![revision, graph_revision, tasks.len() as u32],
                 )?;
+                if let Some((submission, plan)) = named {
+                    let by_task = tasks
+                        .iter()
+                        .zip(&placements)
+                        .map(|(task, bytes)| (task.invocation.id.task.as_str(), bytes.as_slice()))
+                        .collect();
+                    Self::write_named_dependencies(tx, deployment, submission, Some(&by_task))?;
+                    plan.pin(tx)?;
+                    Self::read_local_preview(tx)?;
+                }
                 if let Some((pins, _)) = objects {
                     super::ordinary_inputs::pin(tx, graph_revision, pins.inputs)?;
                 }
@@ -237,6 +335,7 @@ fn verify_replacement(
     expected: i64,
     objects: Option<&ObjectPins<'_>>,
     deferral: Option<(&Deployment, &InvocationId)>,
+    named: Option<&StockNamed>,
 ) -> Result<Vec<TaskSnapshot>> {
     let (installed, head) = mode(tx)?.ok_or(Rejection::Conflict)?;
     let revision = &tasks[0].invocation.id.revision;
@@ -250,6 +349,8 @@ fn verify_replacement(
         || installed.graph_revision != *revision
         || usize::try_from(installed.task_count).ok() != Some(tasks.len())
         || !object_match
+        || super::named_returns::local_graph(tx)? != named.is_some()
+        || (named.is_some() && ordinary_inputs::read_named(tx)?.as_ref() != named)
     {
         return Err(Rejection::Conflict.into());
     }

@@ -9,6 +9,7 @@
 //! cannot silently skip inherited references.
 
 use super::{
+    backfill_campaign::history as campaign_history,
     local_preview::{NAMESPACE, TaskState, preview_artifact, preview_value_artifact},
     materialization::local_text_check::{PREVIEW_CHECK_RUN, capture},
     preview_rerun_target::read_validated_link,
@@ -125,6 +126,12 @@ impl SqliteTaskStore {
             if ordinary_deferral::present(copy)? {
                 return checkpoint_history::stage(copy, &source.deployment);
             }
+            if campaign_history::present(copy)? {
+                let tx = copy.unchecked_transaction()?;
+                let deployment = restore::stage_inactive_incarnation(&tx, &source.deployment)?;
+                tx.commit()?;
+                return Ok(deployment);
+            }
             Ok(source.deployment.clone())
         })
     }
@@ -158,7 +165,8 @@ impl SqliteTaskStore {
         ordinary_deferral::refuse_present(&tx)?;
         super::capture_event_time::refuse_restore(&tx)?;
         super::manual_orders_capture::refuse(&tx)?;
-        if super::ordered_consumption::present(&tx)?
+        if campaign_history::present(&tx)?
+            || super::ordered_consumption::present(&tx)?
             || super::preview_materialization::exists(&tx)?
             || capture::present(&tx, &self.deployment.namespace)?
             || super::preview_placement::mode(&tx)?.is_some()
@@ -249,14 +257,30 @@ pub(super) fn validate_inactive_named_link_metadata(
     Ok(())
 }
 
+pub(super) fn validate_inactive_attested_capture_metadata(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<()> {
+    require_inactive(conn, deployment, &deployment.incarnation)?;
+    validate_preview_schema(conn)?;
+    super::capture_event_time::read_recovery_history(conn, deployment)?;
+    Ok(())
+}
+
 fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
     validate_preview_schema(conn)?;
+    if campaign_history::present(conn)? {
+        let references = campaign_history::validate_history(conn, deployment)?;
+        restore::validate_campaign_preview_history(conn)?;
+        return Ok(PreviewEvidence::Artifacts(references));
+    }
     if super::manual_orders_capture::present(conn)? {
         return super::manual_orders_capture::read(conn, deployment)
             .map(PreviewEvidence::Artifacts);
     }
     if super::named_returns::local_graph(conn)? {
-        return validate_stock_named_graph(conn, deployment).map(PreviewEvidence::Artifacts);
+        return read_stock_named_graph(conn, deployment)
+            .map(|(_, references)| PreviewEvidence::Artifacts(references));
     }
     if super::capture_event_time::present(conn)? {
         let proof = super::capture_event_time::read_recovery_history(conn, deployment)?;
@@ -383,12 +407,16 @@ fn validate_linked_named_graph(
     ])
 }
 
-fn validate_stock_named_graph(
+fn read_stock_named_graph(
     conn: &Connection,
     deployment: &Deployment,
-) -> Result<Vec<ArtifactRef>> {
-    require(deployment.namespace == NAMESPACE && preview_retry::unconfigured_route(conn)?)?;
-    let (_, tasks) = SqliteTaskStore::read_local_preview(conn)?;
+) -> Result<(Vec<super::local_preview::TaskSnapshot>, Vec<ArtifactRef>)> {
+    require(deployment.namespace == NAMESPACE)?;
+    let placement = preview_placement::mode(conn)?;
+    if placement.is_none() {
+        require(preview_retry::unconfigured_route(conn)?)?;
+    }
+    let (revision, tasks) = SqliteTaskStore::read_local_preview(conn)?;
     // StockNamedSucceeded requires the sealed plan, a complete pinned bundle,
     // and verification of each retained consumer link when a receipt exists.
     let producer = tasks
@@ -398,11 +426,39 @@ fn validate_stock_named_graph(
     let TaskState::StockNamedSucceeded { bundle, .. } = &producer.state else {
         return Err(Rejection::Conflict.into());
     };
-    require(tasks.iter().filter(|row| row.name != producer.name).all(|row|
-        matches!(&row.state, TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary())
-    ))?;
-    validate_settled_stock_named_metadata(conn, deployment)?;
-    Ok(bundle.artifacts().cloned().collect())
+    let mut cancelled = 0;
+    for consumer in tasks.iter().filter(|row| row.name != producer.name) {
+        match &consumer.state {
+            TaskState::Succeeded { bundle, .. } if bundle.is_inline_ordinary() => {}
+            TaskState::Cancelled if placement.is_some() => cancelled += 1,
+            _ => return Err(Rejection::Conflict.into()),
+        }
+    }
+    require(cancelled == 0 || (cancelled == 1 && tasks.len() == 3))?;
+    if let Some((installed, head)) = &placement {
+        require(revision.as_deref() == Some(installed.graph_revision.as_str()))?;
+        let names = tasks.iter().map(|task| task.name.clone()).collect();
+        placed_objects::validate_admissions(
+            conn,
+            deployment,
+            &names,
+            &installed.graph_revision,
+            *head,
+        )?;
+    }
+    check_settled_stock_named_metadata(conn, deployment, placement.is_some())?;
+    let references = bundle.artifacts().cloned().collect();
+    Ok((tasks, references))
+}
+
+pub(super) fn read_inactive_placed_named_history(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<Vec<super::local_preview::TaskSnapshot>> {
+    require_inactive(conn, deployment, &deployment.incarnation)?;
+    validate_preview_schema(conn)?;
+    require(preview_placement::mode(conn)?.is_some())?;
+    Ok(read_stock_named_graph(conn, deployment)?.0)
 }
 
 /// Checks shared by stock named passive copy and selected source planning
@@ -411,22 +467,33 @@ pub(super) fn validate_settled_stock_named_metadata(
     conn: &Connection,
     deployment: &Deployment,
 ) -> Result<()> {
+    check_settled_stock_named_metadata(conn, deployment, false)
+}
+
+fn check_settled_stock_named_metadata(
+    conn: &Connection,
+    deployment: &Deployment,
+    placed: bool,
+) -> Result<()> {
+    // Only a placed cancellation may be at epoch zero. The native history
+    // scan below ties every attempt and acceptance to its invocation epoch.
     require(conn.query_row(
         "SELECT (SELECT count(*) FROM deployment_history) = 1
             AND EXISTS (SELECT 1 FROM deployment_history WHERE sequence = 1 AND incarnation = ?1)
             AND NOT EXISTS (SELECT 1 FROM worker WHERE deployment <> ?1)
             AND NOT EXISTS (SELECT 1 FROM preview_environment)
             AND NOT EXISTS (SELECT 1 FROM worker_checkpoint)
-            AND NOT EXISTS (SELECT 1 FROM invocation WHERE epoch <> 1)
+            AND NOT EXISTS (SELECT 1 FROM invocation
+                WHERE NOT (epoch = 1 OR (?2 AND state = 'cancelled' AND epoch = 0)))
             AND NOT EXISTS (SELECT 1 FROM attempt WHERE epoch <> 1 OR deployment <> ?1
                 OR state <> 'accepted' OR deadline <= 0 OR named_input IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM accepted a JOIN attempt t USING (run, revision, task, epoch)
                 WHERE a.commit_id <> 'local:' || t.id
                     OR (a.named_input IS NOT NULL) = a.named_bundle)",
-        [&deployment.incarnation],
+        params![&deployment.incarnation, placed],
         |row| row.get::<_, bool>(0),
     )?)?;
-    check_ordinary_graph(conn, false, false, true)?;
+    check_ordinary_graph(conn, placed, false, true)?;
     restore::validate_stock_named_history(conn)
 }
 

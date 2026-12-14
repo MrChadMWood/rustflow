@@ -18,6 +18,59 @@ not invariants to preserve.
 See [managed artifact references](../artifact-references.md) for the exact-byte
 verification and staging/acceptance boundary.
 
+### Fixed UTC daily campaign (R32-E)
+
+The SQLite campaign route stores one immutable compact registration plus a
+native trigger cursor. It accepts only the next bounded page, or an exact
+replay of an accepted page. Fresh pages stop once accepted request progress
+reaches the unsettled staging window; at most one page extends beyond that
+window. Registration creates no per-day rows.
+
+Issuing a fetch reservation atomically checks the registered pin, retained
+request, ordered frontier and configured concurrency. It links and acknowledges
+the original native trigger run and submits one ordinary task. Generic trigger
+acceptance and delivery refuse the campaign domain; generic claim cannot claim
+campaign tasks. The successful ordinary acceptance records one local verified
+artifact or exactly one typed completed-empty output. Consuming either always
+names the original immutable stage commit. Only the pinned local snapshot
+reader and content-addressed output route uses `RetrySafe`. A reader that
+has stopped without sending acceptance can return its fence immediately;
+otherwise normal lease expiry retires it. Neither path allocates another
+logical day reservation. A stale fence cannot accept and does not get
+destination authority. Definitively invalid authenticated rows retain a
+failed receipt that blocks ordered apply; a missing or mismatched export
+does not record definitive failure.
+
+The next unsettled nonempty day gets a separately gated protected operation.
+Its identity is derived from destination scope and civil day; its input
+selection binds the complete campaign, stage receipt and artifact. Only its
+original destination confirmation or audited reconciliation settles it. An
+empty day advances the same prefix with its typed stage receipt and no
+destination operation. Cancellation stops fresh admission while preserving
+granted attempts, exact confirmation, reconciliation and receipts. Campaign
+restart reopens the original active database. Installed SQLite recovery can
+also copy a fully settled, campaign-only workspace under a fresh **inactive**
+incarnation. It replays the pinned request pages from the initial cursor,
+checks their native run and stage bindings, rebuilds the original stage
+bundles and protected apply envelopes, checks ordered reservations and original
+destination receipts (including reconciled and nonempty no-change results),
+and verifies each referenced local CAS object before publishing. A
+completed-empty stage has its original receipt and no apply binding. Stopped
+inspection exposes this evidence in bounded pages without requiring the
+source, destination, CAS or running workers.
+
+Partial, failed, unresolved or mixed execution histories are outside this
+passive boundary. Both the original's deactivation and the new identity fence
+native writes; neither establishes physical stop. Activation remains refused
+until there is supported old-side fencing and an exact destination handoff.
+
+```sh
+cargo test --offline --locked -j 1 -p flow-store --test daily_backfill_campaign
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --large
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --stage-restart
+python3.13 -B tests/installed/daily_backfill_campaign.py "$INSTALLED_WHEEL" --restore
+```
+
 ### Stock named-slot selection (R32-M3-02)
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1
@@ -41,14 +94,17 @@ still requires all branches to have accepted success. This path does not
 authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits, configured placement and shared storage are outside it.
 
-The stock SQLite named fanout cannot currently compose with ordinary
-placement. Its producer's `invocation.named_returns` constraint requires
-`placement IS NULL`; when a policy is installed, native admission requires
-an exact invocation placement binding. The sealed stock named graph also
-refuses generic policy activation. A configured route needs a versioned store
-contract that can atomically pin the named graph and placement bindings and
-validate both at replacement, claim and inspection. The existing passive
-named recovery route accepts only unconfigured history.
+Stock Linux SQLite and dedicated Unix-socket PostgreSQL support a
+fresh configured named JSON graph.
+Its policy, real worker incarnations, exact invocation placement bindings,
+named contract and sealed slot selections publish in one transaction. The
+named root accepts a placement binding only inside a fresh configured preview
+install. Replacement compares the exact invocations, bindings and named graph
+against the accepted policy revision. Native named claims retain that revision
+and resolve the selected predecessor receipt through the same ordinary fence.
+Existing unconfigured named graphs still refuse generic activation and
+retrofitting; passive named recovery continues to accept only unconfigured
+history. Private named origins and versioned S3 are outside the configured route.
 
 ### Private SQLite exact upstream lineage (R32-M5-02)
 
@@ -328,7 +384,12 @@ mandatory invocation trigger is `close_object_graph_shared_ordered_v1`: the
 existing statement-level `BEFORE INSERT` graph closure, with the same function
 and no `close_object_graph` trigger alias. The common format gate requires the
 enabled successor trigger with its exact firing definition and function body,
-as well as the named acceptance and shared cutoff schema checks. Predecessor
+as well as the named acceptance and shared cutoff schema checks. Configured
+stock named JSON uses the `invocation_named_returns_v4` marker and the verified
+`protect_named_placement` trigger. It can bind a named producer only under a
+fresh local preview policy from a Unix-socket connection and guards named
+placement pins against later edits. The existing named slot manifest and
+placement policy keep their respective encodings. Predecessor
 cuts require the old trigger name and reject the new schema; the combined cut
 rejects old, missing, disabled, or changed markers. This is not a migration or
 an in-place upgrade; do not provision predecessor binaries or credentials in
@@ -456,7 +517,7 @@ neither stock capture route declares that deadline.
 The [source-built `asset freshness` candidate](../../formats/local-event-time-freshness-v1-candidate.md#passive-assessment)
 authenticates a genesis grant, an exact publication acceptance and member,
 and the retained prepared-Python producer. The stock wheel runs `flow-local`
-against the native task store. Stock format 87 admits the bounded
+against the native task store. Stock SQLite admits the bounded
 [`timestamped-sample-orders-v1` first-window route](../../runbooks/local-preview.md#assess-one-owner-attested-event-time-prefix)
 with both independent owner pins. The source snapshot and attestation go to a
 source hold; the pinned policy goes to a separate hold. Both use the normal

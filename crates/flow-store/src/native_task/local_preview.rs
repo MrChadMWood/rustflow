@@ -242,8 +242,17 @@ impl SqliteTaskStore {
 
     #[doc(hidden)]
     pub fn local_named_has_work(&self, revision: &str) -> Result<bool> {
+        self.local_named_has_work_except(revision, &BTreeSet::new())
+    }
+
+    #[doc(hidden)]
+    pub fn local_named_has_work_except(
+        &self,
+        revision: &str,
+        uncovered: &BTreeSet<String>,
+    ) -> Result<bool> {
         require(valid_digest(revision))?;
-        self.preview_has_work(Some(revision), &BTreeSet::new())
+        self.preview_has_work(Some(revision), uncovered)
     }
 
     fn preview_has_work(
@@ -267,14 +276,28 @@ impl SqliteTaskStore {
     pub fn local_preview_snapshot(&self) -> Result<Vec<TaskSnapshot>> {
         require(self.deployment.namespace == NAMESPACE)?;
         let tx = self.conn.unchecked_transaction()?;
-        if ordinary_deferral::present(&tx)?
-            && tx.query_row("SELECT NOT active FROM deployment", [], |row| {
-                row.get::<_, bool>(0)
-            })?
-        {
-            let tasks = super::preview_recovery::read_checkpoint_history(&tx, &self.deployment)?;
-            tx.commit()?;
-            return Ok(tasks);
+        if tx.query_row("SELECT NOT active FROM deployment", [], |row| {
+            row.get::<_, bool>(0)
+        })? {
+            let passive = if ordinary_deferral::present(&tx)? {
+                Some(super::preview_recovery::read_checkpoint_history(
+                    &tx,
+                    &self.deployment,
+                )?)
+            } else if super::preview_placement::installed(&tx)?.is_some()
+                && super::named_returns::local_graph(&tx)?
+            {
+                Some(super::preview_recovery::read_inactive_placed_named_history(
+                    &tx,
+                    &self.deployment,
+                )?)
+            } else {
+                None
+            };
+            if let Some(tasks) = passive {
+                tx.commit()?;
+                return Ok(tasks);
+            }
         }
         let (_, tasks, _) = Self::read_preview(&tx, Some((&self.deployment, None)), now(&tx)?)?;
         if tasks.is_empty() {
@@ -290,15 +313,28 @@ impl SqliteTaskStore {
     pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation> {
         require(self.deployment.namespace == NAMESPACE && valid_key(task))?;
         self.write(|tx, deployment| {
-            let (revision, tasks, _) = Self::read_preview(tx, Some((deployment, None)), now(tx)?)?;
-            if !tasks.iter().any(|row| row.name == task) {
+            let preview = Self::read_preview_with_inputs(tx, Some((deployment, None)), now(tx)?)?;
+            if !preview.tasks.iter().any(|row| row.name == task) {
                 return Ok(Cancellation::NotFound);
             }
             let id = InvocationId {
                 run: RUN.into(),
-                revision: revision.ok_or(CommandError::Format)?,
+                revision: preview.revision.ok_or(CommandError::Format)?,
                 task: task.into(),
             };
+            if preview
+                .stock_named
+                .is_some_and(|plan| plan.is_consumer(&id))
+                && super::preview_placement::installed(tx)?.is_some()
+            {
+                let stored = read_invocation(tx, &id)?.ok_or(CommandError::Format)?;
+                // A sealed configured consumer can be cancelled only before
+                // its first dispatch. Private claims and their fences stay
+                // subject to the existing route.
+                if stored.epoch == 0 && matches!(stored.state.as_str(), "ready" | "cancelled") {
+                    return cancel_stored(tx, deployment, stored);
+                }
+            }
             cancel_in_transaction(tx, deployment, &id)
         })
     }
@@ -382,7 +418,7 @@ impl SqliteTaskStore {
         }
         if named_graph
             && (objects.is_some()
-                || configured.is_some()
+                || (configured.is_some() && stock_named.is_none())
                 || control
                 || deadlines
                 || super::preview_rerun_target::read_link(tx)?.is_some())

@@ -24,12 +24,14 @@ SELECT i.run, i.revision, i.task,
              AND NOT EXISTS (SELECT 1 FROM flow_native_v1.preview_object_plan)
              AND EXISTS (SELECT 1 FROM flow_native_v1.placement_head
                          WHERE singleton AND revision IS NULL AND NOT installed_preview)))
- )) AND NOT EXISTS (
+ )) AND (j.task IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.unnest(i.predecessors) p(task)
     WHERE NOT COALESCE((
         SELECT a.succeeded FROM flow_native_v1.acceptance a
         WHERE (a.run, a.revision, a.task) = (i.run, i.revision, p.task)
     ), false)
-) AS eligible
+)) AS eligible,
+ CASE WHEN j.task IS NOT NULL THEN i.predecessors END AS control_parents
 FROM candidates i
+LEFT JOIN flow_native_v1.preview_all_done j USING (run, revision, task)
 ORDER BY i.run, i.revision, i.task

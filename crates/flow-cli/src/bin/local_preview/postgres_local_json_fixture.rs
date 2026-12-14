@@ -3,7 +3,7 @@
 use super::{PreviewStore, SocketEndpoint};
 use crate::runner::{
     AttemptResult, Error, Graph, Launch, Mode, Preparation, Publication, child, execute, finish,
-    object_reference, run, run_workers, wire::Plan,
+    object_reference, run, run_postgres_bound, wire::Plan,
 };
 use flow_model::{
     artifact_ref::ArtifactRef,
@@ -67,14 +67,14 @@ def consumer(value):
             Launch::new(2, None, None),
             &graph,
             Some(&cas),
-            |store, workers| run_workers(
-                &store,
+            |store, workers| run_postgres_bound(
+                &endpoint,
+                store,
                 &python,
                 workers,
                 &graph,
                 None,
                 Some(&cas),
-                |deployment| endpoint.open_worker(deployment),
             ),
         )
         .unwrap(),

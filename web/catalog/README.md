@@ -881,6 +881,22 @@ cargo test --offline --locked -p flow-store-postgres --lib \
   -- --ignored --exact
 ```
 
+### Export exact SQLite capture-linked ancestry (Linux)
+
+Follow the [capture-linked runbook](../../docs/runbooks/local-preview.md#publish-exact-ancestry-from-an-ordinary-sqlite-capture-linked-dag)
+to select one accepted downstream attempt using `--ordinary-ancestry`.
+The sealed `ordinary_ancestry` detail uses `target` edges for accepted task
+results in the selected graph and `retained-parent` edges for its capture
+alias. `parent.capture` identifies the original source cut and exact landing
+version; the original receipt appears in `parent.nodes`. Only accepted target
+attempts reached by the DATA traversal are listed. The browser validates the
+typed ancestry and recomputes the SQLite native selection cut before rendering.
+No source workspace, payload, or live service is needed.
+
+```sh
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_capture_ancestry_browser_test.py "$PREVIEW_WHEEL"
+```
+
 ### Export exact SQLite named-output ancestry (Linux)
 
 Use the stock Linux wheel with the original SQLite named pair or fanout, or
@@ -902,10 +918,26 @@ against the target's selected native cut before displaying the three separate
 receipts. Supplied data does not prove actual reads or authorize a retry. This
 view has no joined asset, archive, observation or other invocation evidence.
 
+On the settled active configured stock named JSON route, each selected
+receipt additionally has a decimal `placement_revision`. The exporter
+verifies each admission against that historical policy and worker registration;
+the producer keeps its own revision after replacement. The view does not
+establish worker liveness or permission to replay.
+
+For settled inactive configured named JSON, append
+`--inactive-placed-named-incarnation "$INCARNATION"` to the same exact
+SQLite selector, using the original incarnation. The view shows the
+same receipts and labels the target inactive. The metadata check is
+independent of earlier backup validation and does not read artifact bytes.
+One supported epoch-zero cancellation may coexist with a successful
+selection; only accepted attempts are rendered.
+
 With the exact wheel's Python version and prepared Playwright/Chromium:
 
 ```sh
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL"
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --placed
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --inactive-placed
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --linked
 ```
 
@@ -1053,15 +1085,26 @@ classified retries on the configured route verify the original audit and
 placement policy for every epoch in the prefix. On the named route, the
 verifier checks the sealed parameter and slot against the original accepted
 producer receipt. No archive, assets or other exact points are included.
+Settled active configured stock named JSON additionally verifies the selected
+producer and consumer admissions and shows both historical placement revisions.
+For its inactive, same-incarnation recovery view, add
+`"inactive_placed_named": true` inside `ordinary_ancestry`; do not combine
+it with `inactive_linked` or `receipt_origin_incarnation`. Grant the reviewed
+SELECT-only login `SELECT ON ALL TABLES IN SCHEMA flow_native_v1` in that
+dedicated database for the settled-history checks. The regular fresh-
+incarnation passive named route remains separate.
 
 Grant `SELECT` on `flow_native_v1` relations `deployment`, `invocation`,
 `attempt`, `acceptance`, `worker`, `local_preview_v1`, `preview_object_plan`,
-`placement_head`, `placement_policy`, `outcome_outbox`, `ordinary_deferral`,
+`preview_all_done`, `placement_head`, `placement_policy`, `outcome_outbox`, `ordinary_deferral`,
 `declared_write`, `write_reservation`, `protected_key`, and `once_guard`
 to the separate SELECT-only login, in addition to database `CONNECT` and
 schema `USAGE`. Add `SELECT` on `source_capture` for the named route; the
 named receipt verifier checks that it does not carry capture evidence.
-Some relations are read to rule out ineligible routes.
+Some relations are read to rule out ineligible routes. In particular, the
+reader needs `SELECT` on `preview_all_done` even when it is empty: this
+ancestry projection proves required-success control edges and refuses
+tolerant joins.
 
 The v1 run-detail page optionally carries `ordinary_ancestry`, using the
 same `{deployment, root, nodes, edges}` projection as `ordinary-upstream`
@@ -1106,6 +1149,8 @@ With the exact installed wheel's interpreter and prepared Playwright/Chromium:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL"
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_ancestry_browser_test.py "$PREVIEW_WHEEL" --retry
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --placed
+"$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --inactive-placed
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --inactive-linked
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/ordinary_named_ancestry_browser_test.py "$PREVIEW_WHEEL" --postgres --passive-copy
@@ -1508,6 +1553,40 @@ reads on real data. This fixture does not satisfy R32-H/P19/P20 or complete eith
 M5 task.
 
 ## Focused checks
+
+- [Original owner-attested capture](../../docs/runbooks/local-preview.md#publish-the-original-attested-assessment-for-stopped-catalog-inspection):
+  the managed SQLite exporter seals one original receipt and the existing passive
+  event-time report as `attested_capture.event_time`, alongside the separate
+  `attested_capture.acceptance_clock.accepted_ms` sample. The ordinary v1 run
+  detail binds it to the one original attempt, deployment and ACKed batch.
+  The browser checks the pinned assessment against the sealed time bounds
+  without using the browser clock or reopening the owner holds. Exercise the
+  exact wheel and then browse the detached files:
+
+  ```sh
+  "$WHEEL_PYTHON" -B tests/installed/incremental_capture.py "$WHEEL" \
+    --attested-catalog-output "$PRIVATE_DIR/catalog"
+  "$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
+    --attested-catalog "$PRIVATE_DIR/catalog"
+  ```
+
+  The installed test verifies publication after a later empty poll with the
+  original source files and landing CAS offline. Crossed evidence, caller
+  reports and missing or corrupt holds leave the published head unchanged.
+  Only sealed files leave the temporary installed fixture; Chromium inspects
+  the selected run via GET after the native workspace is gone.
+- [Inactive owner-attested capture copy](../../docs/runbooks/local-preview.md#copy-the-attested-capture-for-stopped-inspection):
+  the metadata-only SQLite exporter uses the same run detail with a verified
+  inactive deployment. The installed fixture moves the original workspace and
+  the copy's landing CAS offline before export; it verifies that crossed
+  identity, holds, or archive evidence cannot replace the detached head.
+
+  ```sh
+  "$WHEEL_PYTHON" -B tests/installed/incremental_capture.py "$WHEEL" \
+    --inactive-attested-catalog-output "$PRIVATE_DIR/catalog"
+  "$CATALOG_BROWSER_PYTHON" -B web/catalog/managed_native_browser_test.py \
+    --inactive-attested-catalog "$PRIVATE_DIR/catalog"
+  ```
 
 - [Installed exact-consumption inspection](installed-consumption-fixture.md)
   checks the separately installed native exporter and matching static files,

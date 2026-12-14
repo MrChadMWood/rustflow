@@ -1,7 +1,7 @@
 //! Dedicated Unix-socket owners for ordinary scalar and placed execution.
 
 use super::{
-    Error, Graph, Mode, Preparation, Publication, Result,
+    CohortMember, Error, Graph, Mode, Preparation, Publication, Result, Workers,
     admission::{Limits, LocalAdmission},
     all_succeeded,
     child::LEASE_MS,
@@ -9,28 +9,28 @@ use super::{
         Window,
         postgres::{CONTROL_FDS, EXCHANGE_BUDGET, ReservedControl},
     },
-    report,
+    placement, postgres_cohort, report, run_postgres_workers,
     store::SocketEndpoint,
 };
 use flow_model::{
     native_task::{
         Admission, Completion, Deployment, Fence, InvocationId, LossPolicy, Receipt, Rejection,
     },
-    result_bundle::ResultBundle,
+    result_bundle::{NamedReturnBundle, ResultBundle},
 };
 use flow_store::{
     native_artifacts::LocalArtifacts,
-    native_task::local_preview::{DeferralWork, TaskSnapshot},
+    native_task::local_preview::{DeferralWork, PreviewRerun, TaskSnapshot},
 };
 use flow_store_postgres::{
-    Error as PgError,
+    DomainGrant, Error as PgError, OwnedPlacement, PostgresTasks,
     owned_control::{Acceptance, Control, PreviewSchedule},
 };
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio_postgres::Config;
@@ -45,10 +45,92 @@ pub(super) struct Cohort {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Route {
+pub(super) enum Route {
     Scalar,
+    Bytes,
+    PlacedScalar,
     PlacedCheckpoint,
-    PlacedJson,
+    Json { placed: bool },
+}
+
+pub(super) fn run_owned(
+    endpoint: &SocketEndpoint,
+    python: &Path,
+    mode: Mode,
+    graph: &Graph<'_>,
+    config: &placement::Prepared,
+) -> Result<u8> {
+    let tasks = graph.submissions();
+    let domains = config.domains.as_ref().ok_or(Error::Contract)?;
+    let (store, revision) = match mode {
+        Mode::Run => {
+            PostgresTasks::validate_owned_local_preview(
+                &tasks,
+                &config.bindings,
+                &config.snapshot,
+                domains,
+            )
+            .map_err(|_| Error::PlacementConfig)?;
+            let mut store = endpoint.initialize()?;
+            let (revision, _) = store
+                .configure_owned_local_preview(&tasks, &config.bindings, &config.snapshot, domains)
+                .map_err(|_| Error::PlacementConflict)?;
+            (store, revision)
+        }
+        Mode::Resume => (
+            endpoint.open_read_only()?,
+            config.expected.ok_or(Error::PlacementConfig)?,
+        ),
+        Mode::LinkedResume => return Err(Error::Contract),
+    };
+    let owned = Arc::new(
+        store
+            .reopen_owned_local_preview(
+                &tasks,
+                &config.bindings,
+                &config.snapshot,
+                domains,
+                revision,
+            )
+            .map_err(|_| Error::PlacementConflict)?,
+    );
+    let mut active = BTreeMap::<&str, BTreeSet<String>>::new();
+    for domain in owned
+        .domains
+        .values()
+        .filter(|domain| !domain.state.draining)
+    {
+        let owner = domain.state.owner.as_deref().ok_or(Error::Native)?;
+        active
+            .entry(owner)
+            .or_default()
+            .extend(domain.members.iter().cloned());
+    }
+    let workers = Workers::Configured(
+        revision,
+        active
+            .into_iter()
+            .map(|(id, eligible)| CohortMember {
+                id: id.into(),
+                eligible,
+            })
+            .collect(),
+        BTreeSet::new(),
+    );
+    let mut cohort = postgres_cohort(endpoint, store, &workers, Route::PlacedScalar)?;
+    if cohort.workers.is_empty() {
+        // A stopped/dormant cohort has no command workers to sweep expired
+        // attempts. Resolve those via the ordinary recovery authority.
+        for expired in cohort.launcher.preview_expired(deadline())? {
+            cohort
+                .launcher
+                .recover_preview_expired(&expired, deadline())?;
+        }
+    }
+    for worker in &mut cohort.workers {
+        worker.owned = Some(Arc::clone(&owned));
+    }
+    run_postgres_workers(cohort, python, workers, graph, None, None)
 }
 
 impl Cohort {
@@ -61,6 +143,7 @@ impl Cohort {
         let (socket, config) = endpoint.owned_unix();
         let tasks = graph.submissions();
         let deadlines = graph.deadlines();
+        let all_done = graph.all_done();
         let checkpoint_root = graph.deferral_root();
         let inputs = (checkpoint_root.is_none()
             && deadlines.is_empty()
@@ -81,6 +164,7 @@ impl Cohort {
                     PreviewSchedule {
                         deadlines: &deadlines,
                         checkpoint_root,
+                        all_done: &all_done,
                     },
                     matches!(mode, Mode::Run),
                     until,
@@ -95,7 +179,10 @@ impl Cohort {
         let idle_resume = matches!(mode, Mode::Resume)
             && match checkpoint_root {
                 Some(root) => !launcher.preview_deferral_work(root, deadline())?.has_work,
-                None => !deadlines.is_empty() && !launcher.preview_has_work(deadline())?,
+                None => {
+                    (!deadlines.is_empty() || !all_done.is_empty())
+                        && !launcher.preview_has_work(deadline())?
+                }
             };
         let completed = if matches!(mode, Mode::Resume) && checkpoint_root.is_none() && !idle_resume
         {
@@ -115,18 +202,18 @@ impl Cohort {
         Self::attach_workers(&pool, &socket, &config, launcher, workers, Route::Scalar)
     }
 
-    pub(super) fn attach_placed(
+    pub(super) fn attach_bound(
         endpoint: &SocketEndpoint,
         deployment: Deployment,
         workers: usize,
-        placed_json: bool,
+        route: Route,
     ) -> Result<Self> {
         let (socket, config) = endpoint.owned_unix();
         let pool = capacity(workers)?;
-        let (route, name) = if placed_json {
-            (Route::PlacedJson, "rustflow-json-report")
+        let name = if matches!(route, Route::Json { .. }) {
+            "rustflow-json-report"
         } else {
-            (Route::PlacedCheckpoint, "rustflow-scalar-report")
+            "rustflow-scalar-report"
         };
         let launcher = ReservedControl::attach_with(&pool, None, |until| {
             Control::attach(
@@ -158,28 +245,31 @@ impl Cohort {
         })
     }
 
-    pub(super) fn report(&mut self) -> Result<u8> {
+    pub(super) fn report(&mut self, link: Option<&PreviewRerun>) -> Result<u8> {
         if let Some(snapshot) = self.completed.take() {
-            return Ok(u8::from(!report(snapshot, None, None)?));
+            return Ok(u8::from(!report(snapshot, link, None)?));
         }
-        let (revision, tasks) = if self.route == Route::Scalar {
-            (None, self.launcher.preview_snapshot(deadline())?)
-        } else {
-            let (revision, tasks) = if self.route == Route::PlacedJson {
-                self.launcher.placed_json_snapshot(deadline())?
-            } else {
-                self.launcher.placed_checkpoint_snapshot(deadline())?
-            };
-            (Some(revision), tasks)
+        let (revision, tasks) = match self.route {
+            Route::Scalar | Route::Bytes | Route::Json { placed: false } => {
+                return Ok(u8::from(!report(
+                    self.launcher.preview_snapshot(deadline())?,
+                    link,
+                    None,
+                )?));
+            }
+            Route::PlacedScalar => self.launcher.placed_scalar_snapshot(deadline())?,
+            Route::PlacedCheckpoint => self.launcher.placed_checkpoint_snapshot(deadline())?,
+            Route::Json { placed: true } => self.launcher.placed_json_snapshot(deadline())?,
         };
-        Ok(u8::from(!report(tasks, None, revision)?))
+        Ok(u8::from(!report(tasks, link, Some(revision))?))
     }
 }
 
-fn capacity(workers: usize) -> Result<LocalAdmission> {
+pub(super) fn capacity(workers: usize) -> Result<LocalAdmission> {
     let owners = 1 + 4 * workers as u64;
     LocalAdmission::new(Limits {
-        tasks: workers as u64,
+        // An all-offline cohort still needs its one status connection.
+        tasks: workers.max(1) as u64,
         stage_bytes: 0,
         fds: owners * CONTROL_FDS + 1,
         providers: 0,
@@ -191,6 +281,99 @@ fn capacity(workers: usize) -> Result<LocalAdmission> {
     .map_err(|_| Error::LeaseLost)
 }
 
+pub(super) struct NamedAcceptance {
+    renewal: ReservedControl,
+    acceptance: Acceptance,
+    readback: RefCell<Acceptance>,
+    pub(super) retired: bool,
+}
+
+impl NamedAcceptance {
+    pub(super) fn attach(endpoint: &SocketEndpoint, deployment: &Deployment) -> Result<Self> {
+        let pool = capacity(1)?;
+        let (socket, config) = endpoint.owned_unix();
+        let attach = |name| {
+            ReservedControl::attach_with(&pool, None, |until| {
+                Acceptance::attach(
+                    &socket,
+                    config.clone().application_name(name),
+                    deployment.clone(),
+                    until,
+                )
+            })
+        };
+        Ok(Self {
+            renewal: ReservedControl::attach_unix(
+                &pool,
+                &socket,
+                config.clone().application_name("rustflow-named-renewal"),
+                deployment.clone(),
+                None,
+            )?,
+            acceptance: attach("rustflow-named-acceptance")?,
+            readback: RefCell::new(attach("rustflow-named-readback")?),
+            retired: false,
+        })
+    }
+
+    pub(super) fn prepare<T>(
+        &mut self,
+        claim: &Admission,
+        started: Instant,
+        prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
+    ) -> Result<(T, Publication)> {
+        let ((result, artifact), window) =
+            self.renewal
+                .supervise_attempt(claim, started, LEASE_MS, None, |watch| {
+                    prepare(Preparation::Renewing(watch))
+                })?;
+        let window = self.renewal.for_completion(claim, window, None, artifact)?;
+        Ok((result, Publication::Fenced(window)))
+    }
+
+    pub(super) fn complete(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<(&NamedReturnBundle, &LocalArtifacts)>,
+        timing: Publication,
+    ) -> Result<Receipt> {
+        let Publication::Fenced(window) = timing else {
+            return Err(Error::LeaseLost);
+        };
+        window.check()?;
+        match self.acceptance.complete_preview_named(
+            completion,
+            bundle,
+            named,
+            window.verification_deadline(),
+            || window.io_deadline().min(deadline()),
+        ) {
+            Ok(receipt) => Ok(receipt),
+            Err(PgError::Artifact(_)) => Err(Error::Artifact),
+            Err(error) => {
+                self.retired = true;
+                Err(match error {
+                    PgError::Rejected(Rejection::Stale) => Error::CompletionStale,
+                    _ => Error::CompletionUnknown,
+                })
+            }
+        }
+    }
+
+    pub(super) fn retains_exact(
+        &self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<&NamedReturnBundle>,
+    ) -> bool {
+        matches!(
+            self.readback.borrow_mut().lookup_preview_named(completion, bundle, named, deadline()),
+            Ok(Some(receipt)) if receipt.completion == *completion
+        )
+    }
+}
+
 pub(super) struct Worker {
     commands: RefCell<Control>,
     renewal: RefCell<ReservedControl>,
@@ -198,6 +381,7 @@ pub(super) struct Worker {
     readback: RefCell<Acceptance>,
     retired: bool,
     route: Route,
+    owned: Option<Arc<OwnedPlacement>>,
 }
 
 impl Worker {
@@ -209,7 +393,7 @@ impl Worker {
         route: Route,
     ) -> Result<Self> {
         let config_for = |name| {
-            let route = if route == Route::PlacedJson {
+            let route = if matches!(route, Route::Json { .. }) {
                 "json"
             } else {
                 "scalar"
@@ -238,6 +422,7 @@ impl Worker {
             readback: RefCell::new(attach("readback")?),
             retired: false,
             route,
+            owned: None,
         })
     }
 
@@ -257,7 +442,7 @@ impl Worker {
     }
 
     pub(super) fn deferral_work(&mut self, root: &InvocationId) -> Result<DeferralWork> {
-        if self.route == Route::PlacedJson {
+        if matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         Ok(self
@@ -273,7 +458,7 @@ impl Worker {
         started: Instant,
         revision: Option<i64>,
     ) -> Result<Option<(Admission, Vec<u8>)>> {
-        if self.route == Route::PlacedJson {
+        if matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         self.commands
@@ -294,6 +479,12 @@ impl Worker {
     }
 
     pub(super) fn has_work(&mut self, offline_only: &BTreeSet<String>) -> Result<bool> {
+        if let Some(cohort) = &self.owned {
+            return Ok(self
+                .commands
+                .get_mut()
+                .owned_preview_has_work(cohort, deadline())?);
+        }
         Ok(self
             .commands
             .get_mut()
@@ -309,21 +500,57 @@ impl Worker {
     ) -> Result<Option<Admission>> {
         let until = started + EXCHANGE_BUDGET;
         let control = self.commands.get_mut();
+        if let Some(cohort) = &self.owned {
+            let Some((name, domain)) = cohort
+                .domains
+                .iter()
+                .find(|(_, domain)| domain.members.contains(&id.task))
+            else {
+                return Err(Error::Native);
+            };
+            if revision != Some(cohort.revision)
+                || domain.state.draining
+                || domain.state.owner.as_deref() != Some(worker)
+            {
+                return Ok(None);
+            }
+            return control
+                .claim_owned_ordinary(
+                    id,
+                    worker,
+                    LEASE_MS,
+                    DomainGrant {
+                        domain: name,
+                        placement_revision: cohort.revision,
+                        generation: domain.state.generation,
+                    },
+                    until,
+                )
+                .map_err(|_| Error::LeaseLost);
+        }
         match (self.route, revision) {
-            (Route::PlacedJson, Some(revision)) => {
+            (Route::PlacedScalar, Some(revision)) => {
+                control.claim_placed_scalar(id, worker, LEASE_MS, revision, until)
+            }
+            (Route::Json { placed: true }, Some(revision)) => {
                 control.claim_placed_json(id, worker, LEASE_MS, revision, until)
             }
             (Route::PlacedCheckpoint, Some(revision)) => {
                 control.claim_placed_checkpoint(id, worker, LEASE_MS, revision, until)
             }
-            (Route::Scalar, None) => control.claim_ordinary(id, worker, LEASE_MS, until),
+            (Route::Scalar | Route::Bytes | Route::Json { placed: false }, None) => {
+                control.claim_ordinary(id, worker, LEASE_MS, until)
+            }
             _ => return Err(Error::Contract),
         }
         .map_err(|_| Error::LeaseLost)
     }
 
     pub(super) fn placement_revision(&mut self) -> Result<i64> {
-        if self.route == Route::Scalar {
+        if matches!(
+            self.route,
+            Route::Scalar | Route::Bytes | Route::Json { placed: false }
+        ) {
             return Err(Error::Contract);
         }
         Ok(self
@@ -343,16 +570,15 @@ impl Worker {
         if cutoff.is_some_and(|cutoff| claim.lease_until_ms > cutoff) {
             return Err(Error::Native);
         }
-        let ((value, artifact), window) = self.renewal.borrow_mut().supervise_attempt(
-            claim,
-            started,
-            LEASE_MS,
-            Some(stop),
-            |watch| prepare(Preparation::Renewing(watch)),
-        )?;
-        if artifact && self.route != Route::PlacedJson {
+        let mut renewal = self.renewal.borrow_mut();
+        let ((value, artifact), window) =
+            renewal.supervise_attempt(claim, started, LEASE_MS, Some(stop), |watch| {
+                prepare(Preparation::Renewing(watch))
+            })?;
+        if artifact && !matches!(self.route, Route::Bytes | Route::Json { .. }) {
             return Err(Error::Contract);
         }
+        let window = renewal.for_completion(claim, window, cutoff, artifact)?;
         Ok((value, Publication::Fenced(window)))
     }
 
@@ -367,8 +593,10 @@ impl Worker {
         };
         let cutoff = exchange_deadline(watch.window()?)?;
         let mut commands = self.commands.borrow_mut();
-        if self.route == Route::PlacedJson {
-            commands.lookup_placed_json_predecessor(commit, with_bundle, cutoff)?
+        if let Route::Json { placed } = self.route {
+            commands.lookup_preview_json_predecessor(commit, with_bundle, placed, cutoff)?
+        } else if self.route == Route::Bytes {
+            commands.lookup_preview_bytes_predecessor(commit, with_bundle, cutoff)?
         } else {
             commands.lookup_preview_predecessor(commit, with_bundle, cutoff)?
         }
@@ -388,7 +616,7 @@ impl Worker {
         bytes: &[u8],
         timing: Publication,
     ) -> Result<()> {
-        if self.route == Route::PlacedJson {
+        if matches!(self.route, Route::Json { .. }) {
             return Err(Error::Contract);
         }
         let until = publication_deadline(timing)?;
@@ -418,26 +646,35 @@ impl Worker {
         timing: Publication,
     ) -> Result<Receipt> {
         let until = publication_deadline(timing)?;
-        let result = match (self.route == Route::PlacedJson, artifact) {
-            (true, Some((cas, Some(limit)))) => {
-                let Publication::Fenced(window) = timing else {
-                    return Err(Error::Contract);
-                };
-                self.acceptance.complete_placed_json_object(
+        let Publication::Fenced(window) = timing else {
+            return Err(Error::LeaseLost);
+        };
+        let result = match (self.route, artifact) {
+            (Route::Json { placed }, Some((cas, Some(limit)))) => {
+                self.acceptance.complete_preview_json_object(
                     completion,
                     bundle.ok_or(Error::Contract)?,
-                    cas,
-                    limit,
+                    (cas, limit),
+                    placed,
                     window.verification_deadline(),
                     || window.io_deadline().min(deadline()),
                 )
             }
-            (true, None) => self
+            (Route::Bytes, Some((cas, None))) => self.acceptance.complete_preview_bytes(
+                completion,
+                bundle.ok_or(Error::Contract)?,
+                cas,
+                window.verification_deadline(),
+                || window.io_deadline().min(deadline()),
+            ),
+            (Route::Json { placed }, None) => self
                 .acceptance
-                .complete_placed_json_inline(completion, bundle, until),
-            (false, None) => self
+                .complete_preview_json_inline(completion, bundle, placed, until),
+            (_, None) => self
                 .acceptance
-                .complete_preview_inline(completion, bundle, until),
+                .complete_installed_inline(completion, bundle, || {
+                    window.io_deadline().min(deadline())
+                }),
             _ => return Err(Error::Contract),
         };
         // A definite CAS refusal was made before sending an acceptance. Keep
@@ -466,8 +703,10 @@ impl Worker {
         bundle: Option<&ResultBundle>,
     ) -> bool {
         let mut readback = self.readback.borrow_mut();
-        let receipt = if self.route == Route::PlacedJson {
-            readback.lookup_placed_json(completion, bundle, deadline())
+        let receipt = if let Route::Json { placed } = self.route {
+            readback.lookup_preview_json(completion, bundle, placed, deadline())
+        } else if self.route == Route::Bytes {
+            readback.lookup_preview_bytes(completion, bundle, deadline())
         } else {
             readback.lookup_preview_inline(completion, bundle, deadline())
         };

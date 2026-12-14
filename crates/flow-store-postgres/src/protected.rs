@@ -8,6 +8,7 @@ use flow_model::{
 
 pub(super) enum ClaimRoute<'a> {
     Ordinary,
+    OwnedOrdinary(owned_domain::DomainGrant<'a>),
     #[cfg(target_os = "linux")]
     StockNamed {
         expected: &'a Invocation,
@@ -213,7 +214,12 @@ impl<'a> ClaimRequest<'a> {
             &Invocation,
             &mut Option<local_preview::stock_named::Resolved>,
         )> = None;
+        let mut domain = None;
         let (protected, once_only, gated) = match route {
+            ClaimRoute::OwnedOrdinary(grant) => {
+                domain = Some(grant);
+                (None, false, false)
+            }
             ClaimRoute::DeferredOrdinary(bytes) => {
                 checkpoint = Some(bytes);
                 (None, false, false)
@@ -232,6 +238,9 @@ impl<'a> ClaimRequest<'a> {
         };
         let ordered = protected.as_ref().is_some_and(|claim| claim.ordered);
         let policy = placement::lock_head_state(tx, false)?;
+        if !owned_domain::admits(tx, &policy, id, worker_incarnation, domain)? {
+            return Ok(None);
+        }
         let slot = placement::registered_slot(tx, deployment, worker_incarnation)?;
         let Some(invocation) = lock_invocation(tx, id)? else {
             return Ok(None);
@@ -304,6 +313,8 @@ impl<'a> ClaimRequest<'a> {
         };
         let predecessors = if materialization {
             preview_materialization::claim_predecessors(tx, deployment, &invocation, &policy)?
+        } else if invocation.all_done.ok_or(Error::Invariant)? {
+            local_preview::claim_control(tx, deployment, &invocation, &policy)?
         } else {
             predecessors::successful(tx, id, &invocation.predecessors)?
         };

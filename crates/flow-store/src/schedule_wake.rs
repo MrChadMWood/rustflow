@@ -10,8 +10,8 @@ pub use caller_files::{
 };
 
 use flow_core::schedule::{
-    DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS, PendingScheduleOccurrence,
-    PendingSchedulePage, ScheduleAdmission, ScheduleWake,
+    CivilCadence, DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
+    PendingScheduleOccurrence, PendingSchedulePage, ScheduleAdmission, ScheduleWake,
 };
 use flow_model::{
     Error,
@@ -19,10 +19,22 @@ use flow_model::{
     native_trigger::{TriggerCursor, TriggerEvaluation},
 };
 
+/// A SQLite monthly profile can span 64 inclusive civil days. Its full
+/// discovery scan must cover that many revisions when wakes settle one day each.
+pub fn sqlite_schedule_discovery_limit(cadence: CivilCadence) -> u32 {
+    match cadence {
+        CivilCadence::Monthly { .. } => 64,
+        _ => MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
+    }
+}
+
 /// Native store adapter; callers must use trusted schedule and wake inputs.
 pub trait DailyWakeStore {
     type Error;
     fn wake_deployment(&self) -> &Deployment;
+    fn max_discovery_evaluations(&self, _schedule: &DailyCivilSchedule<'_>) -> u32 {
+        MAX_SCHEDULE_DISCOVERY_EVALUATIONS
+    }
     fn accept_daily_wake(
         &mut self,
         schedule: &DailyCivilSchedule<'_>,
@@ -186,10 +198,7 @@ impl PreparedWake {
         limit: u32,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,
     ) -> Result<WakeProgress, WakeError<S::Error>> {
-        self.binding.check(store, schedule)?;
-        if after < 0 || !(1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit) {
-            return Err(WakeError::Input(Error("INVALID_DAILY_WAKE_DISCOVERY")));
-        }
+        self.check_discovery(store, schedule, after, limit)?;
         if self.evaluation().is_some() {
             let fresh = store
                 .accept_daily_wake(schedule, self)
@@ -212,6 +221,20 @@ impl PreparedWake {
                     occurrence,
                 }),
         })
+    }
+
+    fn check_discovery<S: DailyWakeStore>(
+        &self,
+        store: &S,
+        schedule: &DailyCivilSchedule<'_>,
+        after: i64,
+        limit: u32,
+    ) -> Result<(), WakeError<S::Error>> {
+        self.binding.check(store, schedule)?;
+        if after < 0 || !(1..=store.max_discovery_evaluations(schedule)).contains(&limit) {
+            return Err(WakeError::Input(Error("INVALID_DAILY_WAKE_DISCOVERY")));
+        }
+        Ok(())
     }
 
     /// Positive exact evidence only. A miss is inconclusive and does not

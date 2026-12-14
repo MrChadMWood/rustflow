@@ -603,7 +603,8 @@ pair, resolving the original pair can then find that admission. This is
 native identity evidence, not evidence that the original caller did the write.
 
 The [stock ordinary catch-up profile](trigger-launch-binding.md#catch-up-and-drain-queued-days)
-uses this procedure for up to 16 consecutive days. SQLite refuses a later
+uses this procedure for up to 16 consecutive days, or up to 64 for ordinary
+monthly day-of-month registration. SQLite refuses a later
 ordinary occurrence while an earlier request remains pending, even if an
 explicit discovery seek started at a newer page.
 

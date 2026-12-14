@@ -1,17 +1,15 @@
-"""DB-host launch binding contract, internal to a trusted deployment owner.
+"""DB-host launch binding and native-owner provisioning for trusted operators."""
 
-There is deliberately no loader, subprocess connector, or default importer.
-"""
-
+import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from tools.deployment_assignment import (
-    AssignmentError, DbHostRegistration, LaunchAssignment, RegistrationAck, _key,
+    AssignmentError, DbHostRegistration, LaunchAssignment, RegistrationAck, _key, _live,
 )
-from tools.deployment_maintenance import ServiceRun
+from tools.deployment_maintenance import ServiceRun, SqlEpochAdmission
 
 
 class SynchronousImport(Protocol):
@@ -145,6 +143,43 @@ class RetainedDbHostRegistrationOwner:
         )
         return {"plan_sha256": reg.plan_sha256, "invocation": reg.invocation, "worker": ack.worker,
                 "predecessors": reg.predecessors, "decoder_sha256": self.decoder_sha256}
+
+
+def stage_native_retained_registration(
+    admission, *, previous, current, original_slot, target, registration,
+    previous_postmaster_us, postmaster_us, role_oid, logical_worker, decoder_sha256,
+    deadlines, plan_bytes, prepared, cutoff_ns,
+):
+    """Provision one reserved native-owner slot; do not debit or release it in Python."""
+    def digest(data):
+        return "sha256:" + hashlib.sha256(data).hexdigest()
+
+    if (type(admission) is not SqlEpochAdmission or type(registration) is not DbHostRegistration
+            or registration.slot != 0 or registration.predecessors != 1
+            or type(plan_bytes) is not bytes or not 0 < len(plan_bytes) <= 128 * 1024
+            or digest(plan_bytes) != registration.plan_sha256
+            or type(prepared) is not bytes or not 0 < len(prepared) <= 4096):
+        raise AssignmentError("invalid native retained registration inputs")
+    _live(cutoff_ns)
+    with admission._lock() as root:
+        runs, closed = admission._history(root)
+        if admission._epochs != 2 or runs != [previous, current] or closed:
+            raise AssignmentError("native retained registration requires the confirmed successor")
+        registration.validate(admission._store(1, current)._plan, 0)
+        binding = admission._store(0, previous).read_binding(original_slot)
+        config = _encode_scope({
+            "version": 1, "previous": asdict(previous), "current": asdict(current),
+            "cutoff_ns": cutoff_ns, "reserved_starts": 1, "decoder_sha256": decoder_sha256,
+            "prepared_sha256": digest(prepared),
+            "scope": {
+                "registration": _scope(target, registration),
+                "previous_postmaster_us": previous_postmaster_us, "postmaster_us": postmaster_us,
+                "role_oid": role_oid, "worker": logical_worker, "deadlines": deadlines, "binding": binding,
+            },
+        })
+        admission._root._write(root, "retained-launch-plan", plan_bytes)
+        admission._root._write(root, "retained-prepared", prepared)
+        admission._root._write(root, "retained-registration", config)
 
 
 def _scope(target, pins):

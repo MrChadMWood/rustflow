@@ -3,6 +3,7 @@ use crate::native_task::CatalogAcceptedRun;
 use catalog::Boundary;
 use serde_json::json;
 
+mod attested_capture;
 mod restore_handoff;
 mod retention;
 

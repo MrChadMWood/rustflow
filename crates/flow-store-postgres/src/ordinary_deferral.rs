@@ -26,7 +26,15 @@ impl PostgresTasks {
     ) -> Result<(), Error> {
         validate_plan(tasks, deadlines, root)?;
         self.command(|tx| {
-            local_preview::submit_plan_in(tx, &self.deployment, tasks, None, deadlines, Some(root))
+            local_preview::submit_plan_in(
+                tx,
+                &self.deployment,
+                tasks,
+                None,
+                deadlines,
+                Some(root),
+                &[],
+            )
         })
     }
 
@@ -107,6 +115,9 @@ pub(super) fn end(
         return Ok(prior.ack);
     }
     let (attempt, now) = active_fence(tx, Some(&invocation), fence)?;
+    if attempt.preview_completion.is_some() {
+        return Err(Rejection::Conflict.into());
+    }
     let eligible_at_ms = now
         .checked_add(i64::from(delay_ms))
         .ok_or(Error::Invariant)?;

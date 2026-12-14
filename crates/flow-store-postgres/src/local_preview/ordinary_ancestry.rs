@@ -14,7 +14,7 @@ impl PostgresTasks {
         let mut tx = read_transaction(client)?;
         require_preview_server(&mut tx)?;
         let deployment = preview_deployment(&mut tx)?;
-        let graph = read_ordinary_ancestry_at(&mut tx, &deployment, task, attempt, None)?;
+        let graph = read_ordinary_ancestry_at(&mut tx, &deployment, task, attempt, None, false)?;
         tx.commit()?;
         Ok(graph)
     }
@@ -30,23 +30,36 @@ pub(crate) fn read_ordinary_ancestry_at(
     task: &str,
     attempt: &str,
     catalog: Option<(&InvocationId, &CatalogAcceptedRun)>,
+    inactive_placed: bool,
 ) -> Result<OrdinaryAncestry, Error> {
-    if let Some(named) = stock_named::read(tx, deployment)? {
+    // The projection below proves required-success control edges.
+    if predecessors::has_controls(tx)? {
+        return Err(Error::UnsupportedFormat);
+    }
+    let head = placement::read_head_state(tx)?.preview_revision()?;
+    if let Some(named) = stock_named::read_execution(tx, deployment)? {
         let root = named.consumer_id(task)?;
         validate(catalog.is_none_or(|(selected, _)| selected == &root))?;
         let tasks = read_tasks_with_objects(tx, deployment, Some(&root), None)?;
         let (producer, _, _) = named.accepted_argument(tx, deployment, &root)?;
         let binding = named.ancestry_binding(&root)?;
-        return OrdinaryAncestry::project_named(deployment, root, attempt, &tasks, binding, |id| {
-            let named_producer = named.is_producer(id);
-            let completion = accepted(tx, deployment, id, None, named_producer)?;
-            if named_producer {
-                validate(completion == producer.completion)?;
-            }
-            check_catalog_receipt(catalog, completion)
-        });
+        return OrdinaryAncestry::project_named(
+            deployment,
+            root,
+            attempt,
+            &tasks,
+            binding,
+            inactive_placed,
+            |id| {
+                let named_producer = named.is_producer(id);
+                let (completion, revision) = accepted(tx, deployment, id, head, named_producer)?;
+                if named_producer {
+                    validate(completion == producer.completion)?;
+                }
+                Ok((check_catalog_receipt(catalog, completion)?, revision))
+            },
+        );
     }
-    let head = placement::read_head_state(tx)?.preview_revision()?;
     let objects = ordinary_object::read(tx, deployment)?;
     let inputs = ordinary_inputs::read(tx, deployment, objects.as_ref())?;
     let link = rerun_target::read_validated_link(tx)?;
@@ -57,7 +70,7 @@ pub(crate) fn read_ordinary_ancestry_at(
     if let Some(link) = link {
         validate(inputs.is_none() && link.objects.is_some())?;
         return OrdinaryAncestry::project_linked(deployment, task, attempt, &tasks, &link, |id| {
-            let completion = accepted(tx, deployment, id, head, false)?;
+            let (completion, _) = accepted(tx, deployment, id, head, false)?;
             if let Some((selected, run)) = catalog {
                 OrdinaryAncestry::bind_named_linked_catalog_receipt(
                     &link,
@@ -79,7 +92,8 @@ pub(crate) fn read_ordinary_ancestry_at(
         validate(selected == &root && bindings.get(task).is_some_and(|inputs| !inputs.is_empty()))?;
     }
     OrdinaryAncestry::project(deployment, root, attempt, &tasks, &bindings, |id| {
-        check_catalog_receipt(catalog, accepted(tx, deployment, id, head, false)?)
+        let (completion, _) = accepted(tx, deployment, id, head, false)?;
+        check_catalog_receipt(catalog, completion)
     })
 }
 
@@ -103,7 +117,7 @@ fn accepted(
     id: &InvocationId,
     head: Option<i64>,
     named_producer: bool,
-) -> Result<Completion, Error> {
+) -> Result<(Completion, Option<i64>), Error> {
     let commit: String = tx.query_opt(
         "SELECT c.commit_id FROM flow_native_v1.acceptance c
          JOIN flow_native_v1.outcome_outbox o USING (commit_id)
@@ -125,10 +139,10 @@ fn accepted(
     if completion.fence.deployment != *deployment {
         return Err(Rejection::Conflict.into());
     }
-    if let Some(head) = head {
-        verify_admissions(tx, deployment, &completion, head)?;
-    }
-    Ok(completion)
+    let revision = head
+        .map(|head| verify_admissions(tx, deployment, &completion, head))
+        .transpose()?;
+    Ok((completion, revision))
 }
 
 fn verify_admissions(
@@ -136,7 +150,7 @@ fn verify_admissions(
     deployment: &Deployment,
     completion: &Completion,
     head: i64,
-) -> Result<(), Error> {
+) -> Result<i64, Error> {
     let fence = &completion.fence;
     let id = &fence.invocation;
     validate(completion.commit == format!("local:{}", fence.attempt))?;
@@ -182,5 +196,6 @@ fn verify_admissions(
             row.try_get::<_, Option<i64>>(8)?.unwrap_or(0),
         );
     }
-    validate(epoch == fence.epoch)
+    validate(epoch == fence.epoch)?;
+    Ok(revision)
 }

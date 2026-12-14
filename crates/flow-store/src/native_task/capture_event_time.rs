@@ -29,6 +29,8 @@ pub const TASK: &str = "poll-attested";
 
 mod recovery;
 pub(super) use recovery::{RestorableCapture, read_recovery_history};
+mod catalog;
+pub use catalog::CatalogAttestedCaptureSelection;
 
 fn capture_hold_root(path: &Path) -> Result<&Path> {
     require(path.is_absolute() && path.file_name().is_some_and(|name| name == "native.sqlite"))?;
@@ -371,17 +373,46 @@ impl SqliteTaskStore {
                 && flow_model::asset::content_ref(materialization, "materialization").is_ok(),
         )?;
         let tx = self.conn.unchecked_transaction()?;
-        let (batch, receipt) =
-            Self::select_capture_landing_at(&tx, &self.deployment, source, revision, commit)?;
-        let capture = batch.capture;
-        let LandingProof { output, attachment } =
-            Self::read_prefix_attachment_at(&tx, &capture, &receipt)?;
-        require(output.id == materialization)?;
+        let (capture, receipt, proof) =
+            self.select_event_time_at(&tx, source, revision, commit, materialization)?;
         tx.commit()?;
-        let freshness = if let Some(attachment) = &attachment {
+        proof.report(self, &capture, &receipt, evaluated_at, deadline)
+    }
+
+    fn select_event_time_at(
+        &self,
+        tx: &Connection,
+        source: &str,
+        revision: i64,
+        commit: &str,
+        materialization: &str,
+    ) -> Result<(EmptyCapture, Receipt, LandingProof)> {
+        let (batch, receipt) =
+            Self::select_capture_landing_at(tx, &self.deployment, source, revision, commit)?;
+        let proof = Self::read_prefix_attachment_at(tx, &batch.capture, &receipt)?;
+        require(proof.output.id == materialization)?;
+        Ok((batch.capture, receipt, proof))
+    }
+}
+
+struct LandingProof {
+    output: NativeMaterialization,
+    attachment: Option<Attachment>,
+}
+
+impl LandingProof {
+    fn report(
+        &self,
+        store: &SqliteTaskStore,
+        capture: &EmptyCapture,
+        receipt: &Receipt,
+        evaluated_at: u64,
+        deadline: Instant,
+    ) -> Result<Value> {
+        let freshness = if let Some(attachment) = &self.attachment {
             let evidence = &attachment.evidence;
             let operands = evidence
-                .assess(self.capture_hold_root()?, &output, deadline, false)
+                .assess(store.capture_hold_root()?, &self.output, deadline, false)
                 .map_err(CommandError::Artifact)?;
             require(operands.policy.evaluated_at == evaluated_at)?;
             json!({
@@ -400,19 +431,14 @@ impl SqliteTaskStore {
         Ok(json!({
             "version": 1, "basis": "owner_attested_event_time_prefix", "evaluated_at": evaluated_at,
             "evidence": {
-                "source": source, "revision": revision.to_string(), "schema": capture.schema,
-                "window": capture.window, "cursor": capture.next_cursor, "materialization": materialization,
-                "result": output.check_subject().result_id, "receipt": receipt,
-                "closure_commitment": attachment.as_ref().map(|value| value.commitment.as_str()),
+                "source": capture.source, "revision": capture.revision().ok_or(CommandError::Format)?.to_string(),
+                "schema": capture.schema, "window": capture.window, "cursor": capture.next_cursor,
+                "materialization": self.output.id, "result": self.output.check_subject().result_id, "receipt": receipt,
+                "closure_commitment": self.attachment.as_ref().map(|value| value.commitment.as_str()),
             },
             "freshness": freshness,
         }))
     }
-}
-
-struct LandingProof {
-    output: NativeMaterialization,
-    attachment: Option<Attachment>,
 }
 
 #[derive(Serialize, Deserialize)]

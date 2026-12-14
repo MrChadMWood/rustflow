@@ -49,8 +49,9 @@ use `inspect` to read it, not `run` to reopen it.
 
 A source file declares synchronous tasks with `@task` or
 `@task(inputs={"parameter": "upstream_task"})`. In the mapping, each key is a
-function parameter and each value names the task that supplies its input. Use
-only imports, function definitions, and an optional docstring at module scope.
+function parameter and each value names the task that supplies its input.
+Module scope admits imports, function definitions, an optional docstring, and
+the optional literal `infer_inputs` setting.
 Inputs and successful returns are `None`, `bool`, or signed 64-bit integers.
 Run only trusted Python source and imports; the preview is not a sandbox.
 
@@ -76,6 +77,46 @@ succeed. Failure does not roll back effects already made by user code.
 
 For a flat graph declared separately from its Python implementation,
 see [ordinary YAML authoring](ordinary-yaml.md).
+
+### Bind tasks by reference or parameter name
+
+Use a bare task name in `inputs` or `after` instead of a string. Both forms
+resolve to the same declarations in `flow plan`. An input also establishes
+execution ordering; `after` waits without passing a value.
+
+```python
+from flow_sdk.local import task
+
+infer_inputs = True
+
+@task(inputs={"value": produce}, after=[prepare])
+def consume(value, offset, scaling=1):
+    return (value + offset) * scaling
+
+@task
+def produce():
+    return 41
+
+@task
+def offset():
+    return 1
+
+@task
+def prepare():
+    return None
+```
+
+Planning discovers all registered tasks in the file before resolving names.
+Bare names are references to those tasks; calls, attribute lookups, and
+references to imported functions or helpers are not allowed.
+Inference is off by default. Set `infer_inputs=True` or `infer_inputs=False`
+on a task to override the module setting. Only required unbound data
+parameters are inferred. Python literal defaults, such as `scaling=1`, and
+arguments supplied by existing execution contracts keep their meaning.
+An explicit binding always wins, even if it is invalid; planning rejects it
+without trying inference. Multiple named outputs require an explicit slot,
+for example `inputs={"value": {"task": produce, "output": "right"}}`.
+Neither planning nor inspection runs task bodies.
 
 ### Pass a Python object between tasks
 
@@ -148,7 +189,8 @@ legacy bytes route does not apply to managed objects.
 ### Run a control join after a known failure
 
 `after` normally requires successful completion. For a control-only join in an
-ordinary SQLite DAG, opt in to `all_done`:
+unconfigured scalar Python DAG on SQLite or dedicated-socket PostgreSQL, opt
+in to `all_done`:
 
 ```python
 @task(after=["extract", "validate"], trigger_rule="all_done")
@@ -163,10 +205,11 @@ does not erase a parent's failure or make the whole run succeed. Exact-source
 resume preserves the rule and accepted receipts.
 
 The join itself cannot declare inputs, retries, or assets. The preview refuses
-other trigger rules and does not combine `all_done` with PostgreSQL, artifact
-mode, configured placement, materialization, linked rerun or resume, or
-deadlines anywhere in the plan. The same rule is available in
-[ordinary scalar YAML](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
+other trigger rules and does not combine `all_done` with artifact mode,
+configured placement, materialization, linked rerun or resume, or deadlines
+anywhere in the plan. PostgreSQL also excludes asset declarations and passive
+restore of these graphs. The same rule is available in
+[ordinary scalar YAML on SQLite](ordinary-yaml.md#run-a-control-only-join-after-a-definitive-failure).
 
 ### Configure task placement
 
@@ -329,6 +372,9 @@ store. `resume` requires the original source and artifact root. Each pending
 consumer receives only its selected slot from the original producer receipt
 and has a separate consumer receipt. With two consumers, missing or corrupt
 bytes fail the affected consumer at `input_read` before its body runs.
+To use [configured placement](ordinary-placement.md#retain-work-for-offline-profiles),
+start a fresh local SQLite run with two JSON v1 slots. Use distinct slots when
+both consumers are present.
 The other consumer can still succeed if its selected bytes verify.
 Restore missing bytes before resuming a pending consumer you want to run;
 restoring bytes does not retry a consumer that has already recorded failure.
@@ -836,6 +882,132 @@ flow capture fetch ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" > retained.batch
 ```
 
+#### Run an owner-issued ordinary orders poll
+
+On local Linux SQLite, an owner can issue a `sample-orders-v1` poll before the
+task reads its source. Use a private capture workspace and an owner-private
+regular JSON plan:
+
+```json
+{
+  "version": 1,
+  "deployment": {"namespace": "<workspace namespace>", "incarnation": "<incarnation>"},
+  "expected_revision": 0,
+  "after": 0,
+  "through": 1,
+  "snapshot_sha256": "sha256:<sealed snapshot digest>",
+  "schema": "sha256:<expected orders schema digest>",
+  "coverage": "batch"
+}
+```
+
+Take `deployment` from `flow capture init`. The stock reader supports the
+declared v1 or v2 orders columns and reads the sealed interval `(after,
+through]`, with the current predecessor revision and cursor. Its schema digest
+is SHA-256 of compact JSON `["fixture-order-columns-v1",columns]`, in the
+snapshot's declared column order. Set coverage to `batch` or `empty` when
+issuing the plan. The installed stock `extract-orders` task must observe that
+coverage and schema; a regular task return is not capture authority.
+
+```sh
+flow capture ordinary-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
+flow capture ordinary-receipt ./orders-capture --plan poll.json
+```
+
+The snapshot must be an owner-private regular file. The native claim binds
+the issued window and acceptance evidence before the task reads the snapshot
+(up to 4 KiB). Exact acceptance advances the source and retains its original
+receipt plus the landing reference or explicit empty evidence. Select the
+accepted inputs at a fixed cut using `capture pending`; a later empty poll
+does not clear backlog or confirm consumption.
+
+Keep the original plan for stopped inspection. `ordinary-receipt` reads
+native evidence without the snapshot or CAS. An exact repeat of an accepted
+poll returns the same receipt. A held or unsettled attempt has no repeat
+authority; absence of an acknowledgement does not establish rollback.
+This route does not enable arbitrary Python capture declarations, schedule
+admission, or restore/activation of an ordinary capture deployment.
+
+#### Declare the owner-issued poll in Python
+
+Use the standalone stock capture declaration:
+
+```python
+from flow_sdk.capture import orders_snapshot
+from flow_sdk.local import task
+
+@task
+def extract_orders():
+    return orders_snapshot()
+```
+
+To issue this task, set `version` to `2` in the private orders plan above and
+add `declaration_sha256`, the `sha256:` digest of the exact UTF-8 Python file,
+including comments and whitespace. The other source and coverage pins still
+come from the owner. The installed CLI checks the declaration without
+importing it and passes those same bytes for native verification before
+claim. The declaration selects the stock reader; the native task reads the
+owner-pinned snapshot and records capture. Calling `orders_snapshot()` from
+an ordinary `flow run` body cannot publish capture evidence.
+
+```sh
+flow capture ordinary-poll ./orders-capture --plan poll.json \
+  --snapshot sealed-orders.json --declaration extract.py
+flow capture ordinary-receipt ./orders-capture --plan poll.json
+```
+
+The task keeps the same native identity at that source predecessor as the
+version-1 stock poll. Changing the declaration or switching plan versions
+cannot replace an existing accepted or held task at that position. After
+restart, the original version-2 plan is enough to inspect the receipt even
+with the declaration, snapshot, and CAS offline. No source is read if the
+original attempt is unsettled, and no fresh claim is granted. This declaration
+supports the one stock reader and its existing coverage contracts; arbitrary
+Python extraction functions and graph declarations are outside this route.
+
+#### Supply an accepted landing to an ordinary DAG
+
+On SQLite, identify a nonempty stock orders landing by its original owner plan
+and exact materialization ID from `ordinary-receipt`. In the consumer Python
+DAG, declare a JSON input producer as a root, then name it in the downstream
+task's ordinary `inputs`. The root is a placeholder: linked execution supplies
+the accepted landing, and never submits or runs that root.
+
+```python
+from flow_sdk.local import task
+
+@task(output_codec="json")
+def captured():
+    raise RuntimeError("requires linked capture input")
+
+@task(inputs={"rows": captured})
+def count_orders(rows):
+    return len(rows)
+```
+
+```sh
+flow capture run-linked ./orders-capture consumer.py --plan poll.json \
+  --materialization "$MATERIALIZATION" --producer captured \
+  --db consumer.sqlite --artifact-root "$PWD/consumer-cas"
+flow inspect --db consumer.sqlite
+```
+
+Use a fresh target database and a separate private target artifact directory.
+The command reads the original native capture receipt and its exact landing
+from the source workspace, verifies the object, and stages the same bytes in
+the target CAS. The retained link records the original receipt and artifact.
+An empty poll cannot supply rows or replace an earlier accepted landing. The
+downstream task can transform the supplied JSON as ordinary input; its result
+does not attest a source read, advance the source, or confirm a destination.
+
+For a deliberate stop after one attempt, pass `--max-attempts 1`. Inspect
+the target and continue with `flow resume-linked consumer.py --db
+consumer.sqlite --artifact-root "$PWD/consumer-cas"`. The target uses the
+retained exact input and does not need the original source workspace or
+declaration. Missing target bytes refuse dispatch. After an uncertain run,
+inspect the existing target; an absent response does not authorize repeating
+an attempted task.
+
 #### Assess one exact capture landing's recency
 
 Use the same revision, commit and materialization pins for a stock Linux SQLite
@@ -933,6 +1105,49 @@ no post-accept attachment or hold release.
 The regular `--at-ms`/`--max-age-ms` query remains available for acceptance
 recency. This is a manual first-window route for this bounded source.
 
+##### Publish the original attested assessment for stopped catalog inspection
+
+Use the active capture deployment and its original immutable holds to export.
+Enroll its `native.sqlite` in a [managed local history scope](#export-retained-sqlite-history).
+Archive the first attested acceptance on its own, before accepting later polls:
+
+```sh
+flow history export-next "$history_profile" --limit 1 --run local-preview-inbox-capture-v1
+```
+
+Use that acknowledged manifest's `batch_id` as the single `batches` entry in
+the managed request. Set `run` to `local-preview-inbox-capture-v1` and `assets`
+to `[]`, supply a new `generation` and the normal `expected` predecessor pin
+(or `null` for the first publication). The selected ACK batch must contain
+only the original acceptance.
+
+Create an absolute owner-private pins file containing exactly `source`
+(`"timestamped-sample-orders-v1"`), integer `revision` (`1`), `commit`,
+`materialization`, and integer `evaluated_at` (the policy's Unix second).
+Use the commit and materialization from the original poll receipt:
+
+```sh
+flow catalog publish-managed "$history_profile" "$generation_request" \
+  --attested-capture-pins "$capture_pins"
+```
+
+Publication reopens the accepted receipt and verifies the original retained
+snapshot, attestation and policy with the same proof as `flow capture
+freshness`. The original input files and landing CAS may be offline at export.
+Crossed pins or missing or corrupt retained holds refuse a new publication
+without changing the served head. An already completed publication can
+acknowledge its exact retained request without reassessing the holds.
+
+Serve the published files on static HTTP and open the capture run under
+**Runs**. The browser needs no database, source, holds, CAS, or RustFlow
+process. It shows the original landing and receipt, the owner's observation
+and exclusive prefix bound, and the assessment at the policy-pinned second.
+The original native acceptance clock sample appears separately; recency is
+not evaluated in this view. There are no actual-read, version-check,
+consumption, or activation claims. Managed publication uses the active
+deployment; the passive copy below continues to support `flow capture
+freshness` under the original incarnation.
+
 ##### Copy the attested capture for stopped inspection
 
 The first attested landing and any settled completed-empty successors of that
@@ -964,6 +1179,33 @@ rechecks the same proof. Stopped inspection reports the original receipt,
 incarnation, cut, and verdict. The copy cannot be activated, accept work,
 or release either hold. Unsettled capture, unrelated invocations and mixed
 scheduled history are outside this copy route.
+
+To export the validated inactive copy, keep its two private holds and a trusted
+retained archive directory containing the original singleton ACK's manifest
+and exact Parquet file. Use the same attested pins file as for the active
+export. Prepare a separate, existing dedicated static directory with no
+managed history enrollment:
+
+```sh
+flow catalog export-sqlite "$restored/native.sqlite" "$static_dir" \
+  local-preview-inbox-capture-v1 \
+  --inactive-attested-capture "$namespace" "$old" "$retained_archive" "$batch_id" \
+  --attested-capture-pins "$capture_pins"
+```
+
+The export verifies the explicit inactive deployment, settled attested history,
+original receipt and SQL ACK from one read-only SQLite snapshot. It checks both
+copy-local holds and the exact archived bytes. The original database, original
+input files and landing CAS may be offline at export; retain the archive inputs
+until export completes. The selected file's inactive identity does not certify
+how the file was created: use the target from `recovery-copy` and
+`recovery-validate`. This metadata-only export grants no activation,
+acknowledgement, or archive retention authority.
+
+Use the same static browser to open the run with the copy database, holds and
+archive offline. The run labels the source as inactive and retains the original
+assessment and separate acceptance clock. A crossed selection or missing or
+corrupt proof leaves the previously served catalog head in place.
 
 The Linux preview creates a new owner-private directory with `native.sqlite`
 and `cas/` under a trusted parent on persistent local storage. Each directory
@@ -1166,6 +1408,136 @@ requires the CAS. After an unconfirmed wake, resolve the original handoff.
 An admitted attempt without a receipt remains subject to the existing
 hold-on-loss policy and cannot be relaunched by wake or resolve.
 
+#### Run a fixed UTC daily backfill campaign
+
+`flow backfill` operates one durable SQLite campaign with a compact UTC
+epoch-day range, one stage per day and ordered one-day applies. The local
+adapter reads immutable JSON key/value updates from owner-private files and
+applies them to a separate SQLite destination. `flow capture init WORKSPACE`
+creates the native workspace; `flow backfill init-target TARGET` creates a
+private destination and returns its identity. Keep both databases and the CAS
+in place across restarts.
+
+Create a mode-0600 profile with the absolute `workspace`, `source`, and
+`target_path` paths, `destination_identity` from `init-target`, and an exact
+`target_scope` (`namespace` from the workspace, `consumer`, `target`,
+`target_incarnation`, `generation`). The `campaign` object specifies:
+
+```json
+{
+  "version": 1,
+  "name": "orders-history",
+  "first_day": 20000,
+  "last_day": 20999,
+  "source_snapshot": "sha256:<immutable source root>",
+  "reprocessing": "all_selected",
+  "ordering": "previous_day_from_scope_origin",
+  "admission": {
+    "request_page_days": 17,
+    "max_active_fetches": 2,
+    "max_unsettled_stage_days": 3,
+    "max_stage_bytes_per_day": 1048576,
+    "max_unsettled_stage_bytes": 3145728
+  }
+}
+```
+
+This scope starts at the selected first day of a provisioned destination.
+`all_selected` requests every member of that immutable campaign; it does not
+reauthorize an earlier destination operation. Fetch claims are independently
+bounded and can overlap. The staging window reserves one full per-day byte
+allowance for each position even when later fetches finish first. The byte
+budget bounds unsettled work, not accepted history retained in the CAS.
+The native envelope permits 1–64 requests per evaluation; the selected total
+is independent of that page size.
+
+Number the source slices from zero in UTC day order. The file `N.json` is an
+array of distinct `{"key":"order-1","value":3}` rows (`[]` means completed
+empty). Verify each slice against the campaign's immutable SHA-256 tree.
+The leaf hashes the UTF-8 bytes `rustflow/utc-snapshot-leaf/v1<NUL>DAY<NUL>DIGEST`
+where `DIGEST` is the `sha256:` digest of the exact day file. Each internal
+node hashes `rustflow/utc-snapshot-node/v1<NUL>LEFT<NUL>RIGHT` with child
+digests in left/right order. Pad the leaf list to a power of two; the padding
+is outside selected membership. Each mode-0600 `N.proof.json` stores
+`{"siblings":[...]}` in leaf-to-root order. The cursor and pins do not need
+to scan or regenerate the source tree.
+
+```sh
+flow backfill provision "$profile"
+flow backfill inspect "$profile" 0
+flow backfill queue "$profile"
+flow backfill stage "$profile" 0
+flow backfill apply "$profile" 0
+```
+
+Advance the request frontier with `queue` when it reaches the staging
+window. Read selected membership in bounded pages using `inspect` and its
+`next` index. Distinct `stage` invocations may run concurrently within the
+reported policy. Reopen an interrupted fetch with the same `stage PROFILE
+INDEX` command. A missing or substituted slice, unavailable proof, or
+storage error returns the attempt's fence when the read has stopped and
+acceptance has not started. If the process was lost, its successor waits
+for the original 60-second stage lease to expire. It claims the same
+reserved day under a new epoch; the old epoch cannot accept. After
+acceptance, `stage` reopens the original receipt with the source and CAS
+offline. Authenticated bytes that fail row validation instead record an
+immutable failed stage, release the active fetch slot, and block apply at
+that day.
+
+The active limit counts reserved fetch days, including a day waiting to
+recover, and allows one live fence per reserved day. The staged budget
+continues to reserve one allowance per unsettled window position.
+Lease expiry does not kill an old process. In particular, the budgets are
+not a hard bound on stale-process memory, temporary CAS writes, or
+retained CAS history. A stale process has only the same immutable input
+and content-addressed CAS write; it cannot accept the stage or apply.
+
+Apply can only advance the first unsettled day. A
+nonempty accepted no-change update still requires a durable destination
+receipt; completed empty has separate stage evidence and no apply.
+After an uncertain dispatch use `hold` and `recover` with the original
+index. `recover` uses the original durable destination confirmation and
+does not reapply the input. `cancel PROFILE REASON` closes fresh admissions;
+it does not stop an already authorized process or erase its evidence.
+Stock scheduled catch-up and retained-occurrence selection remain available
+for their original schedule-owned decisions; they are not campaign paging.
+
+##### Restore and inspect a fully settled campaign
+
+Read the original incarnation with `recovery-status`. After all selected days
+have settled and the execution processes are stopped, deactivate the original
+workspace and copy it to a fresh private workspace directory:
+
+```sh
+flow recovery-deactivate --db "$workspace/native.sqlite" --expect-incarnation "$old"
+flow recovery-copy --db "$workspace/native.sqlite" --expect-incarnation "$old" \
+  --target-db "$restored/native.sqlite" --artifact-root "$workspace/cas"
+flow recovery-validate --db "$restored/native.sqlite" --expect-incarnation "$new" \
+  --artifact-root "$workspace/cas"
+flow backfill inspect "$restored_profile" 0
+```
+
+Use the new incarnation returned by `recovery-copy` for `$new`. In the private
+restored profile, change only `workspace` to the new directory. Follow
+`next` to read subsequent pages. Each settled member shows its original stage
+receipt and explicit coverage. Nonempty members also show the original apply
+receipt and destination confirmation, including `changed_rows: 0` for
+confirmed no-change. Inspection works with the source, destination and CAS
+offline. Copy and validation require the referenced CAS bytes; copy does not
+duplicate them or the destination. The supported copy contains only fully
+settled installed campaign execution. It cannot claim work or dispatch an
+apply, and campaign activation is refused. Deactivation fences RustFlow
+authority; it does not establish that an external process stopped or perform
+the destination handoff.
+
+For a public-command workload driver, `inspect`, `queue`, `stage`, and `apply`
+are sufficient to drive the complete local campaign. This adapter has no
+public remote source or controlled source-latency option, bulk stage/apply
+command, or import of pre-staged receipts from a separate run. A driver can
+time those commands, but cannot isolate network prefetch or reuse a full
+pre-staged range for the merge-only benchmark without a separately supported
+adapter and workload setup.
+
 #### Run an ordinary daily task
 
 For one owner-approved scalar Python task, use a schedule profile
@@ -1188,11 +1560,17 @@ CLI's Python interpreter and claims the original invocation. After a lost
 reply, `resolve-task` reports an exact accepted result, a retained hold, or an
 inconclusive lookup without authorizing another execution.
 
-For catch-up, provision the full range of up to 16 civil days once. Keep
+For catch-up, provision the full range once using inclusive `first_day` and
+`last_day`. The ordinary SQLite limit is 16 civil days, or 64 for monthly
+day-of-month profiles. For example, `"cadence": {"kind":"monthly","day":31}`
+schedules January 31 and March 31 in a range containing both dates, with no
+February occurrence or rollover. Keep
 the original plan and input pins, and give each explicit wake its own
 empty, mode-0700 `commands_dir`. Set `wake.after_revision` to `0` and
-`wake.evaluation_limit` to at least the number of days in the range. One
-wake examines at most one page and admits at most one root.
+`wake.evaluation_limit` to at least the number of days in the range and no
+more than the registration limit for that cadence. Set `wake.page_days`
+between 1 and 64. One wake examines at most one evaluation page and admits
+at most one root.
 After a lost wake reply, `flow schedule pending "$profile" --limit 1` lists
 retained queued occurrences without starting a wake. Entries include the
 original evaluation ID, request key and civil epoch day. Pass each `next`
@@ -1271,6 +1649,15 @@ produced a request in that evaluation. Missed days, civil gaps, duplicates, and
 days with no retained request are refused. Use the owner-private schedule
 profile with `ordinary_root` and the exact `definition`, `inputs`, and
 `output_contract` values returned under `target` by `provision-task`.
+
+These are preview-route limits. The 16-day daily registration fits a scan that
+starts from the first evaluation on each wake so it cannot miss the oldest
+pending request, even if each evaluation covers only one day. The four-member
+selection fixes the scope of inspect, launch, skip, and atomic cancellation.
+Neither limit is a general backfill policy or a measurement of platform
+capacity. The installed route has no campaign-level parallelism option.
+The [adopted campaign contract](../architecture/r3.2/SEMANTIC-DETAILS.md)
+calls for lazy paging and a declared maximum of active work.
 
 Use `flow schedule wake-once "$profile" --evaluate-only` to retain the
 next evaluation without admitting a run. Use a fresh private `commands_dir`
@@ -1404,9 +1791,9 @@ to daily or weekly, requires a separate registration.
 
 The same owner commands apply: `wake-once --evaluate-only`, `resolve`,
 `pending`, `inspect-day`, and `backfill-select`, `backfill-inspect`,
-`backfill-launch` and `backfill-skip`. The inclusive registration range
-still covers at most 16 **civil days**, so it can contain at most one monthly
-occurrence. It does not automatically extend to future months. Evaluations
+`backfill-launch` and `backfill-skip`. A monthly registration covers up to
+64 inclusive **civil days**, so one registration can have multiple
+occurrences. It does not automatically extend to future months. Evaluations
 retain other dates as `not_scheduled` without a request; they count toward
 `page_days`. On the selected date, the pinned TZif gap, earlier-fold and
 inclusive cutoff rules apply. Only a retained request can be selected. Keep
@@ -1954,6 +2341,22 @@ consumers. The named edge shows the selected consumer's slot and original
 producer receipt. A producer attempt cannot
 select the named view.
 
+Settled configured stock named JSON uses the same exact profile. The view
+includes each selected receipt's historical placement revision, even if the
+consumer and its producer were admitted under different revisions. Export
+requires the active target and rechecks the original admissions under their
+recorded policies. It does not establish current worker liveness or replay
+authority.
+
+For a settled configured named target after
+[passive validation](ordinary-recovery.md#passive-validation-of-configured-postgresql-json),
+point the same SELECT-only profile at the inactive database. Keep the
+original `deployment_incarnation`, put `"inactive_placed_named": true`
+inside `ordinary_ancestry`, and omit `receipt_origin_incarnation` and
+`inactive_linked`. Export rechecks inactive metadata and historical
+placement only. An epoch-zero cancelled consumer has no attempt to select;
+its accepted sibling can still be selected.
+
 For the exact stock JSON [selected rerun](ordinary-rerun.md#recover-one-failed-named-slot-consumer),
 point the profile at the **active target** database and pin its incarnation,
 revision and fresh accepted attempt. Omit `receipt_origin_incarnation`. Grant
@@ -2180,6 +2583,39 @@ execution, without returning a partial graph. The limits are 64 tasks and 512
 DATA edges. The graph records supplied inputs; it does not
 prove a task read the value or establish asset or OpenLineage relationships.
 
+#### Publish exact ancestry from an ordinary SQLite capture-linked DAG
+
+After [`flow capture run-linked`](#supply-an-accepted-landing-to-an-ordinary-dag)
+and any `flow resume-linked` have accepted the downstream result you want to
+inspect, obtain the exact target revision, task and accepted attempt:
+
+```sh
+flow catalog ordinary-upstream "$TARGET_DB" "$TASK" "$ATTEMPT"
+flow catalog export-sqlite "$TARGET_DB" "$SNAPSHOT" local-preview-v1 \
+  --ordinary-ancestry "$REVISION" "$TASK" "$ATTEMPT"
+```
+
+Use the original active SQLite target database and an existing dedicated
+static directory. The root must reach the retained capture through supplied
+DATA inputs. Each traversed target result is matched to its immutable accepted
+attempt in the same read-only cut. Control-only predecessors are labeled
+separately, and unrelated accepted tasks are outside this selection. Crossed,
+unknown, or inconsistent evidence refuses before switching the serving head.
+
+The capture alias in the target DAG points to the original, namespaced capture
+receipt and accepted landing, including the source cursor revision, window and
+schema digests, binding, coordinate, and exact materialization and artifact
+identifiers. The original graph revision is separate from the capture's native
+invocation revision. Ordinary downstream results are identified by their own
+accepted commits and outcome digests.
+
+The original source workspace, authoring files and CAS are unnecessary for
+export. After export, take the target database offline and serve only the
+static tree. Open the run's **Supplied DATA ancestry** to trace each selected
+input back to its supplying receipt. This view describes supplied values,
+without proving actual reads, declared asset relationships, confirmed
+consumption or scheduling authority.
+
 #### Publish one exact SQLite named-output consumer's ancestry
 
 From the original stock SQLite named pair or fanout, use
@@ -2210,6 +2646,20 @@ authoring files and all RustFlow processes offline, open the run page.
 **Supplied DATA ancestry** shows the producer slot, consumer parameter and the
 two exact accepted receipts. The general attempt list may include the sibling
 consumer; its binding and receipt are outside the selected ancestry.
+For settled configured stock named JSON, the same selector also shows the
+producer and consumer's historical placement revisions. In an offline
+replacement, the later consumer may have a different revision from the
+producer whose slot it was supplied. Both receipts remain under the same
+deployment. This configured selector requires the active, settled database
+at export and does not grant replay or establish current worker liveness.
+For a settled inactive configured copy, append
+`--inactive-placed-named-incarnation "$INCARNATION"` to the exact SQLite
+selector, pinning the original incarnation. It rechecks the inactive
+metadata and shows the same historical placement revisions. A cancelled
+consumer with no attempt does not appear in the attempt list; select its
+successful sibling. This view does not attest to earlier backup validation
+or current artifact availability.
+
 On the linked target page, the attempt list contains only the fresh target
 attempt. The ancestry section separately shows the target result, the retained
 parent producer and slot, and the original failed attempt under the parent
@@ -2658,21 +3108,25 @@ commit and comparing its fence, outcome, and exact result bundle. That result
 can unblock dependent tasks without any second acceptance call. An unresolved
 dispatch stays held after its last lease expires; the runner does not cancel a possibly newer
 attempt, resubmit the completion, or rerun the body based on a missing reply.
-An unconfirmed completion with no visible receipt is not proof of rollback;
-this runner does not durably spool the unconfirmed completion for replay.
+An unconfirmed completion with no visible receipt is not proof of rollback.
+The SQLite runner does not durably retain a prepared envelope for later
+resolution. The supported PostgreSQL routes below retain their original
+prepared completion before sending final acceptance.
 Explicit `RetryTask` classification remains a separate durable retry decision.
-An unconfigured scalar Python task on SQLite or dedicated PostgreSQL can explicitly opt into
-[retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
-This permits a new attempt after lease expiry on the original invocation.
+An unconfigured scalar task on SQLite or a scalar task on dedicated PostgreSQL
+can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss).
+This can permit a new attempt on the original invocation after lease expiry.
+A durable prepared PostgreSQL completion without a receipt still holds the
+original attempt.
 
 SQLite `materialize` reuses this supervisor for its bounded one-shot graph.
 The native materialization claim and atomic required-output acceptance still
 govern publication; an accepted ordinary prerequisite is resolved from its
 exact receipt. This route does not expose materialization retry or resume.
-The [dedicated local PostgreSQL scalar DAG](postgres-preview.md#renewal-and-lost-replies)
-uses the same supervisor with separate bounded PostgreSQL command owners.
-Other PostgreSQL shapes, configured placement, linked reruns, and ordinary
-`run` with legacy artifact returns retain their lease-bound exchange.
+The [dedicated local PostgreSQL routes](postgres-preview.md#renewal-and-lost-replies)
+use the same supervisor for unconfigured and placed scalar returns, legacy byte returns, local JSON,
+linked execution, configured checkpoints, stock named returns and the
+one-shot materialization graph.
 
 There are no per-task CPU, memory, process-count, filesystem, or network quotas
 on this route. Process groups and isolated Python imports are not a sandbox;

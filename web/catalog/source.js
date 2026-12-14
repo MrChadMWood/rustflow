@@ -175,6 +175,81 @@ async function linkedNamedAncestry(run, cut) {
     return cuts.includes(cut);
 }
 
+async function linkedCaptureAncestry(run, cut) {
+    const v = run.ordinary_ancestry;
+    const parent = v.parent;
+    const capture = parent.capture;
+    const key = s => nativeKey(s) && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(s);
+    const sameDeployment = (a, b) => shape(a, "namespace", "incarnation")
+        && a.namespace === b.namespace && a.incarnation === b.incarnation;
+    if (!(shape(parent, "deployment", "revision", "nodes", "capture")
+        && shape(parent.deployment, "namespace", "incarnation")
+        && entityId(parent.deployment.namespace) && parent.deployment.namespace !== v.deployment.namespace
+        && nativeKey(parent.deployment.incarnation)
+        && digest(parent.revision) && parent.revision !== v.root.revision
+        && Array.isArray(parent.nodes) && parent.nodes.length === 1
+        && shape(capture, "alias", "source", "cursor_revision", "next_cursor", "window", "schema",
+            "asset", "binding", "coordinate", "materialization", "blob_digest")
+        && key(capture.alias) && capture.source === "sample-orders-v1"
+        && positiveI64(capture.cursor_revision)
+        && [capture.next_cursor, capture.window, capture.schema, capture.blob_digest].every(digest)
+        && contentRef(capture.asset, "landing") && contentRef(capture.binding, "asset_binding")
+        && contentRef(capture.coordinate, "asset_coordinate")
+        && contentRef(capture.materialization, "materialization"))) return false;
+    const [producer] = parent.nodes;
+    const sourceRun = `ordinary-orders-capture-v1:${BigInt(capture.cursor_revision) - 1n}`;
+    if (!(shape(producer, "invocation", "deployment", "attempt", "epoch", "commit", "outcome")
+        && invocationId(producer.invocation) && producer.invocation.run === sourceRun
+        && producer.invocation.task === "extract-orders" && digest(producer.invocation.revision)
+        && sameDeployment(producer.deployment, parent.deployment)
+        && producer.epoch === 1 && nativeKey(producer.attempt)
+        && producer.commit === `${sourceRun}:accepted` && digest(producer.outcome)
+        && list(v.nodes, 64, n => shape(n, "task", "attempt", "commit", "outcome", "control_only", "deployment",
+            ...(n != null && Object.hasOwn(n, "retained_control_only") ? ["retained_control_only"] : []))
+            && key(n.task) && n.task !== capture.alias && nativeKey(n.attempt)
+            && n.commit === `local:${n.attempt}` && digest(n.outcome)
+            && list(n.control_only, 64, k => key(k) && k !== capture.alias && k !== n.task)
+            && (!Object.hasOwn(n, "retained_control_only") || (Array.isArray(n.retained_control_only)
+                && n.retained_control_only.length === 1 && n.retained_control_only[0] === capture.alias))
+            && sameDeployment(n.deployment, v.deployment))
+        && v.nodes[0]?.task === v.root.task
+        && list(v.edges, 512, e => shape(e, "consumer", "input", "upstream", "upstream_scope")
+            && [e.consumer, e.input, e.upstream].every(key))
+        && run.attempts.length === v.nodes.length)) return false;
+    const nodes = new Map(v.nodes.map(n => [n.task, n]));
+    const inputs = new Map(v.nodes.map(n => [n.task, new Map()]));
+    if (nodes.size !== v.nodes.length || new Set(v.nodes.map(n => n.attempt)).size !== nodes.size) return false;
+    for (const e of v.edges) {
+        const bindings = inputs.get(e.consumer);
+        if (!bindings || bindings.has(e.input) || nodes.get(e.consumer).control_only.includes(e.upstream)
+            || nodes.get(e.consumer).retained_control_only?.includes(e.upstream)
+            || !(e.upstream_scope === "retained-parent" ? e.upstream === capture.alias
+                : e.upstream_scope === "target" && nodes.has(e.upstream))) return false;
+        bindings.set(e.input, e.upstream);
+    }
+    const visited = new Set();
+    const pending = new Set();
+    function visit(task) {
+        if (pending.has(task)) return false;
+        if (visited.has(task)) return true;
+        pending.add(task);
+        if (task !== capture.alias && !Array.from(inputs.get(task).values()).every(visit)) return false;
+        pending.delete(task);
+        visited.add(task);
+        return true;
+    }
+    if (!(visit(v.root.task) && visited.has(capture.alias) && visited.size === nodes.size + 1)) return false;
+    const sorted = [...v.nodes].sort((a, b) => a.task < b.task ? -1 : 1);
+    if (!sorted.every((n, i) => run.attempts[i].id === n.attempt
+        && run.attempts[i].status === `accepted success (task ${n.task})`)) return false;
+    const materialization = await sha256(new TextEncoder().encode(
+        `rustflow/native-materialization/v1\0${parent.deployment.namespace}\0${producer.commit}\0${capture.coordinate}`));
+    if (capture.materialization !== `materialization:sha256:${materialization}`) return false;
+    const receipts = sorted.map(n => [v.root.revision, n.task, n.commit, n.outcome, "Succeeded"]);
+    const selection = ["rustflow.sqlite-accepted-catalog/1", v.deployment, run, receipts, [], []];
+    return await sha256(new TextEncoder().encode(canonical(selection))) === cut;
+}
+
 async function ordinaryAncestry(run, root) {
     const v = run.ordinary_ancestry;
     const {native, indexes} = root;
@@ -182,12 +257,19 @@ async function ordinaryAncestry(run, root) {
     const passive = v != null && Object.hasOwn(v, "receipt_origin");
     const linked = v != null && Object.hasOwn(v, "parent");
     const inactiveLinked = v != null && Object.hasOwn(v, "inactive_linked");
+    const inactivePlaced = v != null && Object.hasOwn(v, "inactive_placed_named");
     if (passive) fields.push("receipt_origin");
     if (linked) fields.push("parent");
     if (inactiveLinked) fields.push("inactive_linked");
-    const node = n => shape(n, "task", "attempt", "commit", "outcome", "control_only")
+    if (inactivePlaced) fields.push("inactive_placed_named");
+    const placed = Array.isArray(v?.nodes)
+        && v.nodes.some(n => n != null && Object.hasOwn(n, "placement_revision"));
+    const nodeFields = ["task", "attempt", "commit", "outcome", "control_only"];
+    if (placed) nodeFields.push("placement_revision");
+    const node = n => shape(n, ...nodeFields)
         && [n.task, n.attempt, n.commit].every(nativeKey) && digest(n.outcome)
-        && list(n.control_only, 64, nativeKey);
+        && list(n.control_only, 64, nativeKey)
+        && (!placed || (positiveI64(n.placement_revision) && n.commit === `local:${n.attempt}`));
     const edge = e => (shape(e, "consumer", "input", "upstream")
         || shape(e, "consumer", "input", "upstream", "upstream_slot"))
         && Object.values(e).every(nativeKey);
@@ -200,11 +282,18 @@ async function ordinaryAncestry(run, root) {
         && v.deployment.namespace === native.workspace && v.deployment.incarnation === native.incarnation
         && invocationId(v.root) && v.root.run === run.id && digest(v.root.revision)
         && Array.isArray(run.attempts)
-        && (!inactiveLinked || (linked && v.inactive_linked === true)))) return false;
-    if (linked) return !passive && await linkedNamedAncestry(run, native.read_cut);
+        && (!inactiveLinked || (linked && v.inactive_linked === true))
+        && (!inactivePlaced || (placed && !linked && !passive && v.inactive_placed_named === true)))) return false;
+    if (linked) {
+        if (passive || !v.parent || typeof v.parent !== "object") return false;
+        return Object.hasOwn(v.parent, "capture")
+            ? !inactiveLinked && await linkedCaptureAncestry(run, native.read_cut)
+            : await linkedNamedAncestry(run, native.read_cut);
+    }
     if (!(list(v.nodes, 64, node) && v.nodes[0]?.task === v.root.task
         && list(v.edges, 512, edge) && v.edges.some(e => e.consumer === v.root.task))) return false;
     const named = v.edges.some(e => Object.hasOwn(e, "upstream_slot"));
+    if (placed && (!named || passive)) return false;
     if (passive && !(named && shape(v.receipt_origin, "namespace", "incarnation")
         && v.receipt_origin.namespace === native.workspace && nativeKey(v.receipt_origin.incarnation)
         && v.receipt_origin.incarnation !== native.incarnation)) return false;
@@ -459,6 +548,56 @@ function captureRecency(v, batch) {
     // Check the sealed values agree; the assessment never uses a browser clock.
     return deadline === accepted + age
         && v.status === (at < accepted ? "unknown" : at < deadline ? "fresh" : "stale");
+}
+
+function attestedCapture(point, run, root) {
+    if (!shape(point, "event_time", "acceptance_clock")
+        || !shape(point.acceptance_clock, "accepted_ms")
+        || !positiveI64(point.acceptance_clock.accepted_ms)
+        || run.id !== "local-preview-inbox-capture-v1"
+        || root.native?.cut_kind !== "selected-native-sha256"
+        || root.archives.length !== 1 || root.observation !== null
+        || root.indexes.asset.length || root.indexes.observed.length
+        || root.indexes.run.length !== 1
+        || root.indexes.run[0].first !== run.id || root.indexes.run[0].last !== run.id
+        || run.source_url !== null || run.lineage !== null) return false;
+    const report = point.event_time;
+    const second = value => uint(value) && value <= 253402300799;
+    if (!shape(report, "version", "basis", "evaluated_at", "evidence", "freshness")
+        || report.version !== 1 || report.basis !== "owner_attested_event_time_prefix"
+        || !second(report.evaluated_at)) return false;
+    const {evidence: e, freshness: f, evaluated_at: evaluatedAt} = report;
+    if (!shape(e, "source", "revision", "schema", "window", "cursor", "materialization",
+        "result", "receipt", "closure_commitment")
+        || e.source !== "timestamped-sample-orders-v1" || e.revision !== "1"
+        || ![e.schema, e.window, e.cursor, e.closure_commitment].every(digest)
+        || !contentRef(e.materialization, "materialization") || !contentRef(e.result, "result")
+        || !shape(e.receipt, "completion")) return false;
+    const c = e.receipt.completion;
+    if (!shape(c, "fence", "commit", "status", "outcome") || c.status !== "Succeeded"
+        || !digest(c.outcome)
+        || !shape(c.fence, "deployment", "invocation", "worker_incarnation", "attempt", "epoch")) return false;
+    const {deployment, invocation, attempt, epoch, worker_incarnation: worker} = c.fence;
+    if (!shape(deployment, "namespace", "incarnation")
+        || deployment.namespace !== root.native.workspace || deployment.incarnation !== root.native.incarnation
+        || !invocationId(invocation) || invocation.run !== run.id || invocation.task !== "poll-attested"
+        || !digest(invocation.revision) || c.commit !== `${run.id}:${invocation.revision}`
+        || !nativeKey(attempt) || !nativeKey(worker) || !uint(epoch) || !epoch
+        || run.attempts?.length !== 1 || run.attempts[0].id !== attempt
+        || run.attempts[0].status !== "accepted success (task poll-attested)") return false;
+    if (!shape(f, "assessment", "snapshot_sha256", "attestation_sha256", "policy_sha256",
+        "observed_at", "complete_before", "required_before", "expires_at")
+        || ![f.snapshot_sha256, f.attestation_sha256, f.policy_sha256].every(digest)
+        || ![f.observed_at, f.complete_before, f.required_before, f.expires_at].every(second)
+        || f.complete_before > f.observed_at || f.required_before >= f.expires_at) return false;
+    const a = f.assessment;
+    if (evaluatedAt < f.observed_at || f.observed_at >= f.expires_at) {
+        return shape(a, "status", "reason") && a.status === "UNKNOWN"
+            && a.reason === "OBSERVATION_OUTSIDE_EVALUATION_WINDOW";
+    }
+    const reaches = f.complete_before >= f.required_before;
+    return shape(a, "status", "reaches_horizon") && a.reaches_horizon === reaches
+        && a.status === (evaluatedAt >= f.expires_at ? "EXPIRED" : reaches ? "FRESH" : "SHORT");
 }
 
 function captureCheck(c, confirmation) {
@@ -728,6 +867,7 @@ export async function openCatalog() {
             const hasOrderedPass = runField("ordered_pass");
             const hasPackedHistory = runField("packed_history");
             const hasOrdinaryAncestry = runField("ordinary_ancestry");
+            const hasAttestedCapture = runField("attested_capture");
             const hasSuppliedInputs = kind === "asset" && v !== null && typeof v === "object"
                 && Object.hasOwn(v, "supplied_inputs");
             const fields = ["id", "label", "source_url", kind === "run" ? "attempts" : "partitions", "status", "lineage"];
@@ -741,6 +881,7 @@ export async function openCatalog() {
             if (hasOrderedPass) fields.push("ordered_pass");
             if (hasPackedHistory) fields.push("packed_history");
             if (hasOrdinaryAncestry) fields.push("ordinary_ancestry");
+            if (hasAttestedCapture) fields.push("attested_capture");
             const pairedObservation = kind === "observed" && Array.isArray(root.observation);
             if (pairedObservation) fields.push("observation_source");
             if (hasSuppliedInputs) fields.push("supplied_inputs");
@@ -786,6 +927,8 @@ export async function openCatalog() {
                 && orderedPass(v.ordered_pass, v.consumption_evidence, id, root), "Invalid ordered PASS detail");
             if (hasIndependentDelivery) check(fields.length === 7
                 && await independentDelivery(v.independent_delivery, id, root), "Invalid independent delivery detail");
+            if (hasAttestedCapture) check(fields.length === 7 && attestedCapture(v.attested_capture, v, root),
+                "Invalid attested capture detail");
             return v;
         },
     });

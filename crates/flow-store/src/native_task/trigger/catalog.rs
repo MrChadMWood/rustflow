@@ -5,7 +5,7 @@ use super::{
     dispatch::{insert_run, mark_delivered, read_binding},
     *,
 };
-use crate::schedule_wake::{DailyWakeStore, PreparedWake};
+use crate::schedule_wake::{DailyWakeStore, PreparedWake, sqlite_schedule_discovery_limit};
 use flow_core::schedule::{
     CivilCadence, DailyCivilSchedule, MAX_SCHEDULE_DISCOVERY_EVALUATIONS,
     PendingScheduleOccurrence, PendingSchedulePage, ScheduleAdmission, admission_evidence,
@@ -164,7 +164,10 @@ impl SqliteTaskStore {
         limit: u32,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<PendingSchedulePage> {
-        require(disposition::ordinary_scalar(schedule.target()))?;
+        require(
+            disposition::ordinary_scalar(schedule.target())
+                && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit),
+        )?;
         self.discover_daily(schedule, after_revision, limit, charge)
     }
 
@@ -178,7 +181,9 @@ impl SqliteTaskStore {
         limit: u32,
         charge: &mut impl FnMut(usize) -> std::result::Result<(), flow_model::Error>,
     ) -> Result<PendingSchedulePage> {
-        require(after_revision >= 0 && (1..=MAX_SCHEDULE_DISCOVERY_EVALUATIONS).contains(&limit))?;
+        require(
+            after_revision >= 0 && (1..=self.max_discovery_evaluations(schedule)).contains(&limit),
+        )?;
         let tx = self.conn.unchecked_transaction()?;
         require_active(&tx, &self.deployment)?;
         let trigger = schedule.trigger();
@@ -296,9 +301,12 @@ impl SqliteTaskStore {
         schedule: &DailyCivilSchedule<'_>,
         publish: Option<String>,
     ) -> Result<()> {
-        require(!super::super::ordered_consumption::is_sensor_trigger(
-            schedule.trigger(),
-        ))?;
+        require(
+            !super::super::ordered_consumption::is_sensor_trigger(schedule.trigger())
+                && !schedule
+                    .trigger()
+                    .starts_with(flow_core::partition::backfill_campaign::TRIGGER_PREFIX),
+        )?;
         #[cfg(all(test, target_os = "linux"))]
         let sensor_fixture = matches!(self.schema, super::super::NativeSchema::SensorFixture);
         self.write(|tx, deployment| {
@@ -668,6 +676,10 @@ impl SqliteTaskStore {
 impl DailyWakeStore for SqliteTaskStore {
     type Error = CommandError;
 
+    fn max_discovery_evaluations(&self, schedule: &DailyCivilSchedule<'_>) -> u32 {
+        sqlite_schedule_discovery_limit(schedule.cadence())
+    }
+
     fn wake_deployment(&self) -> &super::super::Deployment {
         &self.deployment
     }
@@ -917,6 +929,8 @@ pub(super) fn require_generic_delivery(
         return Err(Rejection::Conflict.into());
     }
     if reserves_schedule_delivery(request)
+        || trigger.starts_with(flow_core::partition::backfill_campaign::TRIGGER_PREFIX)
+        || flow_core::partition::backfill_campaign::reserves_stage_request(request)
         || super::super::ordered_consumption::is_sensor_trigger(trigger)
         || read_registration(tx, trigger)?.is_some()
     {
@@ -1099,7 +1113,7 @@ pub(in crate::native_task) fn validate_schedule_history_with_passive_exception(
     Ok(())
 }
 
-pub(super) fn require_schedule_store(
+pub(in crate::native_task) fn require_schedule_store(
     tx: &Connection,
     deployment: &super::super::Deployment,
 ) -> Result<()> {

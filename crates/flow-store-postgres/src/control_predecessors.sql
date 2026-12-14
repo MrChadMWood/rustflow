@@ -1,0 +1,32 @@
+-- Only the current ordinary acceptance and its ended dispatch can settle a parent.
+-- Match the field order used by receipt(), with a bounded scalar bundle afterward.
+SELECT a.run, a.revision, a.task, t.worker, t.id, t.epoch,
+       w.deployment, a.commit_id, a.succeeded, a.outcome,
+       CASE WHEN octet_length(a.bundle) <= 512 THEN a.bundle END, a.bundled
+FROM flow_native_v1.acceptance a
+JOIN flow_native_v1.invocation i USING (run, revision, task)
+JOIN flow_native_v1.attempt t
+  ON (t.run, t.revision, t.task, t.id, t.epoch) = (a.run, a.revision, a.task, a.attempt, i.epoch)
+JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+JOIN flow_native_v1.deployment d ON d.singleton AND d.active AND d.incarnation = w.deployment
+WHERE a.run = $1 AND a.revision = $2 AND a.task = ANY($3)
+  AND i.state = 'complete' AND t.state = 'complete' AND t.deadline_ms > 0
+  AND i.definition = i.revision AND i.output_contract = $4
+  AND i.placement IS NULL AND NOT i.retry_safe AND i.scope_count = 0
+  AND i.protected_binding IS NULL AND i.required_outputs IS NULL AND i.capture_contract IS NULL
+  AND i.consumption_contract IS NULL AND i.protected_consumption IS NULL
+  AND NOT i.gated_dispatch AND NOT i.once_only AND NOT i.checkpoint_v1
+  AND i.deadline_at_ms IS NULL AND NOT i.named_only AND i.named_returns IS NULL
+  AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+  AND NOT a.reconciled AND NOT a.captured AND NOT a.named_bundle
+  AND a.consumption IS NULL AND a.cutoff_accepted_at_ms IS NULL
+  AND a.bundled = a.succeeded AND a.bundled = (a.bundle IS NOT NULL)
+  AND (t.epoch = 1 OR (t.epoch = 2 AND EXISTS (
+      SELECT 1 FROM flow_native_v1.attempt f
+      JOIN flow_native_v1.worker fw ON fw.incarnation = f.worker AND fw.deployment = w.deployment
+      WHERE (f.run, f.revision, f.task, f.epoch) = (a.run, a.revision, a.task, 1)
+        AND f.state = 'retry_scheduled' AND f.placement_revision IS NULL AND f.dispatch_gate IS NULL
+        AND f.retry_eligible_ms - i.ordinary_retry_delay_ms = f.retry_recorded_ms
+        AND f.retry_eligible_ms < t.deadline_ms
+  )))
+ORDER BY a.task

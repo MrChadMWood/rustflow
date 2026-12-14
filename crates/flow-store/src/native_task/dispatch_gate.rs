@@ -54,6 +54,20 @@ impl SqliteTaskStore {
             if !protected::gated_route(tx, &fence.invocation)? {
                 return Ok(false);
             }
+            #[cfg(target_os = "linux")]
+            if fence
+                .invocation
+                .run
+                .starts_with(super::backfill_campaign::APPLY_RUN_PREFIX)
+                && !super::backfill_campaign::apply_allowed(
+                    tx,
+                    deployment,
+                    &fence.invocation,
+                    false,
+                )?
+            {
+                return Ok(false);
+            }
             let GateDecision::Advance(next) =
                 decide(gate(tx, &fence.attempt)?, GateCommand::Authorize)
             else {

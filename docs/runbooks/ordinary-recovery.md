@@ -5,13 +5,13 @@ local Unix socket. Recovery covers unconfigured scalar/control DAGs, linked
 targets and bounded local artifacts. Settled configured JSON and trusted
 pickle graphs and settled ordinary named-output graphs support passive copy and
 validation on SQLite, as does the bounded typed manual orders capture below.
-Configured JSON
-also supports passive validation of an offline dump/load on local PostgreSQL.
+Configured JSON, including settled configured named JSON, also supports
+passive validation of an offline dump/load on local PostgreSQL.
 Settled unconfigured linked JSON also supports passive PostgreSQL validation,
 and a settled [selected named-slot consumer](#passive-copy-of-a-settled-sqlite-linked-named-consumer)
 supports passive SQLite copy and validation. Settled scalar checkpoints support inactive
-copies under fresh incarnations on both stores, as do stock named JSON pairs
-and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
+copies under fresh incarnations on both stores, as do unconfigured stock
+named JSON pairs and fanout on dedicated PostgreSQL. Remote workers, S3, high availability
 and protected-operation reconciliation are outside this runbook.
 
 Choose one authoritative destination. Keep the source fenced, stop its runner
@@ -30,9 +30,9 @@ tasks keep their original results. By default an interrupted dispatch becomes
 held after its lease expires; a fresh runner can still run eligible independent
 tasks.
 
-For an unconfigured scalar Python DAG on SQLite or dedicated Unix-socket
-PostgreSQL, an author can explicitly permit a task to run again after losing a
-dispatched attempt:
+For an unconfigured scalar DAG on SQLite or a scalar DAG on dedicated Unix-socket
+PostgreSQL (with or without placement), an author can explicitly permit a task
+to run again after losing a dispatched attempt:
 
 ```python
 from flow_sdk.local import task
@@ -57,8 +57,10 @@ This declaration does not enable retries for a classified failure and cannot
 be combined with `retry` or `deadline_at_ms` on the same task. It does not
 authorize selected reexecution, replay of a prepared acceptance, or recovery
 of an uncertain protected destination apply. Plans using assets, managed
-output codecs, artifacts, configured placement, `all_done`, or deferral are
-outside this option. For an [ordinary YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),
+output codecs, artifacts, `all_done`, or deferral are outside this option.
+Supply the replacement placement file to resume a configured run. A prepared
+completion with no confirmed receipt remains held even under `retry_safe`.
+For an [ordinary YAML DAG](ordinary-yaml.md#opt-in-to-recovery-after-losing-a-running-task),
 declare `loss_policy: retry_safe` and resume with both original files.
 The opt-in covers resuming the original database after runner loss; copy and
 restore with the opt-in are outside this journey. PostgreSQL recovery
@@ -130,12 +132,38 @@ named tasks make the graph ineligible.
 
 If you have an exact backup for a missing slot, use
 [`artifact-restore --slot`](ordinary-rerun.md#restore-one-named-output-slot)
-before retrying the copy.
+before retrying an unconfigured copy.
 
 Recovery does not import the source or decode the objects. `flow inspect`
 reports the retained pair with both authoring files and the CAS offline.
 The destination contains only SQLite metadata; keep the original CAS
 separately. Activation and resume on either inactive database are refused.
+
+### Passive recovery of configured named JSON
+
+On stock SQLite and dedicated Unix-socket PostgreSQL, one configured stock
+producer with two required JSON slots and one or two scalar consumers is
+eligible after all tasks succeed. A fanout is also eligible if exactly one
+consumer was [cancelled before dispatch](ordinary-cancel.md#configured-stock-named-json-consumers)
+at epoch zero with no attempt or receipt, and the producer and independent
+sibling both succeeded. This includes a sibling that completed under an exact
+replacement policy. Status, deactivation and validation match each original
+attempt to its admission policy and worker registration, and check each
+consumer's binding to its selected producer slot. Pending, held, failed,
+crossed, damaged, or any other cancellation history is refused.
+
+On SQLite, use the named copy commands above. On PostgreSQL, follow the
+[configured offline dump and load](#passive-validation-of-configured-postgresql-json)
+and validate the isolated load under the **original** incarnation. The
+PostgreSQL `recovery-copy` rekey command refuses configured named history.
+Copy and validation require exact bytes for **both** named slots in the
+trusted local artifact root, including the cancelled consumer's slot.
+
+After verification, `flow inspect` can read either backend's inactive copy
+with source, placement file and CAS offline. The copy retains the original
+inactive incarnation, producer bundle, successful consumer receipts, and the
+policy and admission history. A cancelled consumer remains cancelled with no
+attempt or receipt. Activation, ordinary resume, and linked resume are refused.
 
 ### Passive copy of a settled SQLite linked named consumer
 
@@ -304,6 +332,12 @@ not include CAS bytes, and a missing or corrupt object refuses validation.
 The load keeps the original incarnation and remains inactive;
 `recovery-activate` refuses it. Neither the source nor the loaded copy can run
 more tasks through this passive workflow.
+
+For SELECT-only validation of configured, linked, or named PostgreSQL JSON
+copies, grant the reviewed login `CONNECT` to the copy, `USAGE` on
+`flow_native_v1`, and `SELECT` on the native tables. This includes the empty
+`preview_all_done` relation, which the validator reads to exclude tolerant
+control graphs. Validation needs no native write grants.
 
 ### Passive validation of linked PostgreSQL JSON
 

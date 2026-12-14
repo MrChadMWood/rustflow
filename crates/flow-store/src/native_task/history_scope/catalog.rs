@@ -5,7 +5,9 @@ use crate::native_task::{
     CatalogAcceptedRun, CatalogCaptureWindowSelection, CatalogCrossRunCaptureDeliverySelection,
     CatalogExportCaptureDelivery, CatalogOrderedPass, CatalogOrderedPassSelection,
     CatalogSuppliedInputSelection, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, TransactionBehavior,
-    outbox::load_batch, require,
+    capture_event_time::{self, CatalogAttestedCaptureSelection},
+    outbox::load_batch,
+    require,
 };
 use flow_model::{
     identity::is_event_id,
@@ -251,6 +253,7 @@ struct Candidate {
 }
 
 type Publication = std::result::Result<ObjectPin, CatalogPublicationError>;
+type ResumeValidation<'a> = &'a dyn Fn(&SqliteTaskStore) -> Result<()>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Boundary {
@@ -312,6 +315,7 @@ impl ScopeGuard {
                 Ok((run, ()))
             },
             |read, (), manifests| render(read, manifests),
+            None,
             boundary,
         )
     }
@@ -347,6 +351,7 @@ impl ScopeGuard {
                 )
             },
             render,
+            None,
             |_| Ok(()),
         )
     }
@@ -392,6 +397,7 @@ impl ScopeGuard {
             |read, (window, confirmation, hold), manifests| {
                 render((read, window, confirmation, hold), manifests)
             },
+            None,
             |_| Ok(()),
         )
     }
@@ -425,7 +431,56 @@ impl ScopeGuard {
             &request,
             |reader| reader.read_catalog_ordered_pass(&request.run, &request.batches, selection),
             render,
+            None,
             |_| Ok(()),
+        )
+    }
+
+    /// Seal one owner-attested original and its singleton ACKed batch, with
+    /// no delivery, backlog, evaluation commit, or other capture selected.
+    pub fn publish_attested_capture_catalog(
+        &mut self,
+        request: &CatalogRequest,
+        profile_digest: &str,
+        selection: &CatalogAttestedCaptureSelection,
+        render: impl FnOnce(CatalogAcceptedRun, Value, &[Vec<u8>]) -> Result<CatalogCandidate>,
+    ) -> Publication {
+        self.attested_capture_catalog(request, profile_digest, selection, render, |_| Ok(()))
+    }
+
+    pub(super) fn attested_capture_catalog(
+        &self,
+        request: &CatalogRequest,
+        profile_digest: &str,
+        selection: &CatalogAttestedCaptureSelection,
+        render: impl FnOnce(CatalogAcceptedRun, Value, &[Vec<u8>]) -> Result<CatalogCandidate>,
+        boundary: impl FnMut(Boundary) -> Result<()>,
+    ) -> Publication {
+        let [batch] = request.batches.as_slice() else {
+            return Err(CommandError::Format.into());
+        };
+        require(
+            self.opened.format == SidecarFormat::Managed
+                && request.run == capture_event_time::RUN
+                && request.checked_capture_profile.is_none()
+                && request.assets.is_empty()
+                && request.observation.is_none()
+                && request.packed_layout.is_none()
+                && request.supplied_inputs.is_none(),
+        )?;
+        let request = CatalogRequest {
+            checked_capture_profile: Some(profile_digest.into()),
+            ..request.clone()
+        };
+        self.catalog_with(
+            &request,
+            |reader| reader.read_attested_capture_catalog(selection, batch),
+            render,
+            Some(&|reader| {
+                reader.read_attested_capture_catalog(selection, batch)?;
+                Ok(())
+            }),
+            boundary,
         )
     }
 
@@ -434,6 +489,7 @@ impl ScopeGuard {
         request: &CatalogRequest,
         read_snapshot: impl FnOnce(&SqliteTaskStore) -> Result<(CatalogAcceptedRun, T)>,
         render: impl FnOnce(CatalogAcceptedRun, T, &[Vec<u8>]) -> Result<CatalogCandidate>,
+        before_resume: Option<ResumeValidation<'_>>,
         mut boundary: impl FnMut(Boundary) -> Result<()>,
     ) -> Publication {
         request.validate()?;
@@ -529,6 +585,13 @@ impl ScopeGuard {
         self.opened.control.sync_all().map_err(io_error)?;
         if new_intent {
             boundary(Boundary::Intent)?;
+        } else if let Some(reverify) = before_resume
+            && !complete
+            && !head_matches(dst, Some(&candidate.root))?
+        {
+            // A retained intent can still become visible. Reopen any external
+            // evidence required for its head switch without rendering again.
+            reverify(&reader)?;
         }
 
         let batches = request

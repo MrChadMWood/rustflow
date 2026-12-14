@@ -161,8 +161,10 @@ pub(crate) fn publish_catalog(args: &[OsString]) -> Result<Value, Error> {
     const REQUEST: Error = Error("INVALID_MANAGED_CATALOG_REQUEST");
     let (profile, request, capture_pins) = match args {
         [profile, request] => (profile, request, None),
-        [profile, request, flag, pins] if flag == "--capture-pins" => {
-            (profile, request, Some(pins))
+        [profile, request, flag, pins]
+            if flag == "--capture-pins" || flag == "--attested-capture-pins" =>
+        {
+            (profile, request, Some((flag, pins)))
         }
         _ => return Err(REQUEST),
     };
@@ -179,9 +181,13 @@ pub(crate) fn publish_catalog(args: &[OsString]) -> Result<Value, Error> {
     let (paths, deployment, scope) = Profile::read(Path::new(profile))?.authority();
     let native = paths.native.clone();
     let mut guard = acquire(paths, &deployment, &scope.ok_or(CONFIG)?)?;
-    if let Some(pins) = capture_pins {
-        capture_window::publish_managed(&native, &mut guard, &request, Path::new(pins))
-    } else {
-        managed::acknowledgment(&request, managed::publish(&mut guard, &request))
+    match capture_pins {
+        Some((flag, pins)) if flag == "--attested-capture-pins" => {
+            managed::publish_attested_capture(&mut guard, &request, Path::new(pins))
+        }
+        Some((_, pins)) => {
+            capture_window::publish_managed(&native, &mut guard, &request, Path::new(pins))
+        }
+        None => managed::acknowledgment(&request, managed::publish(&mut guard, &request)),
     }
 }

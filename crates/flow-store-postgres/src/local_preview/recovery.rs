@@ -48,7 +48,12 @@ impl Preview {
         tx: &mut Transaction<'_>,
     ) -> Result<BTreeMap<String, ArtifactRef>, Error> {
         if self.named_json {
-            Ok(named_json::read(tx, &self.deployment, self.active)?.references)
+            let cut = if let Some(head) = self.placed {
+                named_json::read_placed(tx, &self.deployment, head)?
+            } else {
+                named_json::read(tx, &self.deployment, self.active)?
+            };
+            Ok(cut.references)
         } else if self.checkpoint {
             checkpoint_history::read(tx, &self.deployment, self.active)?;
             Ok(BTreeMap::new())
@@ -193,7 +198,7 @@ fn stage_named_json_copy(
     let mut tx = read_transaction(client)?;
     let preview = recovery_identity(&mut tx)?;
     require_inactive(&preview.deployment, expected, preview.active)?;
-    if !preview.named_json {
+    if !preview.named_json || preview.placed.is_some() {
         return Err(Error::UnsupportedFormat);
     }
     let cut = named_json::read(&mut tx, &preview.deployment, false)?;
@@ -281,12 +286,14 @@ fn recovery_identity(tx: &mut Transaction<'_>) -> Result<Preview, Error> {
     let cutoff = has_cutoff_evidence(tx)?;
     let checkpoint = ordinary_deferral::has_evidence(tx)?;
     let named_json = stock_named::present(tx)?;
-    if outbox::local_history_bound(tx)?
+    if head.owned_domains
+        || outbox::local_history_bound(tx)?
         || ordered_consumption::present(tx)?
         || has_loss_recovery(tx)?
+        || predecessors::has_controls(tx)?
         || (cutoff && (placed.is_some() || rerun_target::check_link_presence(tx)?))
         || (checkpoint && (rerun_target::check_link_presence(tx)? || ordinary_object::exists(tx)?))
-        || (named_json && (placed.is_some() || cutoff || checkpoint))
+        || (named_json && (cutoff || checkpoint))
     {
         return Err(Error::UnsupportedFormat);
     }
@@ -383,6 +390,16 @@ pub(crate) fn validate_inactive_named_link_metadata(
     validate(preview.deployment == *target && !preview.active && preview.linked_json)?;
     validate(rerun_target::read_link(tx)?.is_some_and(|link| link.named_input.is_some()))?;
     linked_json::validate_settled(tx, target)?;
+    Ok(())
+}
+
+pub(crate) fn validate_inactive_placed_named_metadata(
+    tx: &mut Transaction<'_>,
+    target: &Deployment,
+) -> Result<(), Error> {
+    let preview = recovery_identity(tx)?;
+    validate(preview.deployment == *target && !preview.active && preview.named_json)?;
+    named_json::read_placed(tx, target, preview.placed.ok_or(Rejection::Conflict)?)?;
     Ok(())
 }
 

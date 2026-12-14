@@ -4,7 +4,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
        f.state = 'retry_scheduled' AS scheduled, f.retry_recorded_ms, f.retry_eligible_ms,
        CASE WHEN octet_length(a.bundle) <= CASE WHEN $6::text IS NULL AND NOT a.named_bundle THEN 512 ELSE $7::int END
             THEN a.bundle END AS bundle,
-       i.output_contract = $5 AS artifacts, i.checkpoint_v1,
+       i.output_contract = $5 AS artifacts, i.checkpoint_v1, j.task IS NOT NULL AS all_done,
+       t.preview_completion IS NOT NULL AS prepared_completion,
        (f.state IS NOT DISTINCT FROM 'deferred' OR EXISTS (
             SELECT 1 FROM flow_native_v1.ordinary_deferral d
             WHERE (d.run,d.revision,d.task) = (i.run,i.revision,i.task)
@@ -17,7 +18,8 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                                          ELSE i.output_contract = $6 END
         AND (NOT i.retry_safe OR (
             $8::boolean AND i.output_contract = $1 AND i.deadline_at_ms IS NULL
-            AND i.ordinary_retry_delay_ms IS NULL AND NOT i.named_only AND i.named_returns IS NULL
+            AND i.ordinary_retry_delay_ms IS NULL AND NOT i.checkpoint_v1
+            AND NOT i.named_only AND i.named_returns IS NULL
             AND (SELECT count(*) FROM flow_native_v1.attempt p
                  WHERE (p.run, p.revision, p.task) = (i.run, i.revision, i.task)
                    AND p.epoch < i.epoch AND p.state = 'expired') = greatest(i.epoch - 1, 0)))
@@ -26,7 +28,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
         AND i.capture_contract IS NULL AND i.consumption_contract IS NULL
         AND i.protected_consumption IS NULL AND NOT i.gated_dispatch AND NOT i.once_only
         AND (i.deadline_at_ms IS NULL OR (i.deadline_at_ms > 0 AND (
-            $6::text IS NOT NULL OR ($8::boolean AND i.output_contract = $1
+            $6::text IS NOT NULL OR ($8::boolean AND $4::bigint IS NULL AND i.output_contract = $1
                 AND (i.epoch <= 1 OR i.checkpoint_v1) AND NOT i.retry_safe AND i.ordinary_retry_delay_ms IS NULL
                 AND NOT i.named_only AND i.named_returns IS NULL))))
         AND NOT EXISTS (SELECT 1 FROM flow_native_v1.declared_write d
@@ -58,6 +60,7 @@ SELECT i.run, i.revision, i.task, i.inputs, i.predecessors, i.epoch, i.ordinary_
                  ELSE a.cutoff_accepted_at_ms > 0 AND a.cutoff_accepted_at_ms < t.deadline_ms
                       AND t.deadline_ms <= i.deadline_at_ms END IS TRUE) AS ordinary_acceptance
 FROM flow_native_v1.invocation i
+LEFT JOIN flow_native_v1.preview_all_done j USING (run, revision, task)
 LEFT JOIN flow_native_v1.attempt t
     ON (t.run, t.revision, t.task, t.epoch) = (i.run, i.revision, i.task, i.epoch)
 LEFT JOIN flow_native_v1.attempt f

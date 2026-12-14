@@ -53,11 +53,38 @@ on refusal. A task exception fails the task without accepting a value; its
 required dependents are blocked, but independent tasks can still succeed.
 Effects already made by a failing task are not rolled back.
 
+An unconfigured scalar Python task can use
+[`@task(after=[...], trigger_rule="all_done")`](local-preview.md#run-a-control-join-after-a-known-failure)
+to run once every named parent has committed a scalar success or a definitive
+ordinary failure. The join takes no inputs. An unfinished retry, a hold, a
+cancellation, or a blocked parent cannot satisfy it. Use `flow resume
+dag.py --postgres`, or `local.resume(..., postgres=True)`, with the exact
+original source and database. Success-only consumers stay blocked by failed
+parents, and the run still reports incomplete if any task failed. This route
+excludes YAML, placement, artifacts, linked execution, ancestry projection
+and passive restore.
+
+The native store pins `all_done` during the schema owner's fresh local
+installation transaction. The `preview_all_done` relation is empty for other
+graphs; a worker with ordinary write grants cannot use that empty table to
+add a rule. Give inspection, ancestry, repair and recovery readers only the
+required `SELECT` grants, including `SELECT` on `preview_all_done` even when
+it is empty. Worker roles do not need write grants on this relation. The
+database owner remains trusted to administer the schema;
+changing native records or disabling its guards outside RustFlow bypasses
+these guarantees.
+
 After `flow run` has exited, leave PostgreSQL running. A fresh `flow inspect`
 reads retained state without the DAG source, starting any workers, or rerunning
 tasks. It returns `0` on a successful read even if a task failed. A second
 `flow run` against the same database is refused; inspect it instead. To start
 another run, provision another empty dedicated database.
+
+To verify this control-join route against a composed wheel:
+
+```sh
+TMPDIR=/tmp/opencode python3 -B tests/installed/control_all_done.py "$wheel" --postgres --image postgres:16.4
+```
 
 [Authored checkpoint deferral](ordinary-resume.md#resume-an-authored-checkpoint)
 is available for one scalar Python root on this socket route, with or without
@@ -65,6 +92,26 @@ configured placement. For configured resume, supply the complete replacement
 profile and its current expected revision.
 The continuation needs the original database and source; a future wake returns
 incomplete and can be resumed after the reported eligibility time.
+
+## Stop and resume an ordinary JSON graph
+
+For a fresh, unconfigured built-in JSON v1 graph, use an empty dedicated
+database, an existing private local CAS directory, and one worker:
+
+```sh
+flow run dag.py --postgres --artifact-root /absolute/private/cas --max-attempts 1
+flow inspect --postgres
+flow resume dag.py --postgres --artifact-root /absolute/private/cas
+```
+
+An incomplete bounded run prints its report and exits 1. The SDK equivalents
+are `local.run` and `local.resume` with `postgres=True` and `artifact_root=...`;
+pass `max_attempts=1` to bound either command and catch `LocalRunIncomplete`
+to read its report. Resume uses the original source, database and required
+CAS bytes. It reuses accepted producer receipts and leaves uncertain attempts
+under the normal recovery hold. The bound applies to this command only; it
+does not cancel a dispatch or permit it to be repeated. Configured placement
+and pre-provisioned first launch do not accept this option.
 
 ## Pre-provision one ordinary JSON first run
 
@@ -123,38 +170,52 @@ off the launch path, with no total throughput gain demonstrated.
 
 ## Renewal and lost replies
 
-Unconfigured scalar, configured checkpoint, and configured built-in JSON `flow run` and `flow resume`
-use a renewable 35-second
-lease, refreshed about every 10 seconds while the same attempt prepares and
-executes. The child exchange and supervision have independent limits described
+Unconfigured and placed scalar returns, legacy byte returns, unconfigured and placed built-in JSON,
+linked execution, stock named returns, configured checkpoints and one-shot
+materialization use a renewable 35-second lease, refreshed about every 10
+seconds while the same attempt prepares and executes. The child exchange,
+artifact staging and supervision have independent limits described
 under [Linux process controls](local-preview.md#linux-process-and-resource-controls).
 An explicit retry remains a separate, fenced decision after a known task
 failure. An unknown claim or retry reply does not authorize a new dispatch.
 
 Allow four PostgreSQL connections per worker plus one for launch and final
-status (nine total for two workers). Each worker attaches dedicated command,
-renewal, acceptance, and exact readback sessions before any task is claimed.
+status (nine total for two workers). Reserve dedicated command, renewal,
+acceptance, and exact readback sessions before dispatch.
 Startup and SQL commands have client deadlines. The same healthy sessions serve
 successive attempts; these workers do not reconnect after a timed-out command.
 Closing the local connection does not prove that PostgreSQL rolled back or
 exited.
 
+After any required artifact verification, the runner commits the exact
+completion envelope on the live original attempt before sending the final
+acceptance transaction. The envelope includes its fence, stable commit key,
+outcome and canonical result metadata. The envelope does not store task code
+or the bytes of externally stored objects. If the preparation acknowledgment is missing,
+the runner does not send final acceptance.
+
 If acceptance's reply is lost, the worker may confirm the exact original
 receipt and result from its readback connection. It retires after that attempt.
 Other workers may continue; if queued work remains after the cohort exits, use
-`flow resume dag.py --postgres` with the original source. For configured JSON,
-also supply the same artifact root and the replacement placement file. If exact readback
+`flow resume dag.py --postgres` with the original source. For configured runs,
+supply the replacement placement file, and keep the same artifact root for JSON.
+Replacement changes future claims; the old worker can finish only its original
+admission while that fence remains live. If exact readback
 cannot confirm the reply, the runner exits with an error. Use `flow inspect
 --postgres` to see retained state. An absent receipt is inconclusive; it
 does not authorize repeating an effect. The default loss policy holds an
-unresolved dispatch after its last lease expires.
+unresolved dispatch after its last lease expires. A durable prepared
+completion without an acceptance stays held even when the author opted into
+retry-safe recovery for lost dispatches. Inspection checks a retained receipt
+against its original prepared envelope without loading source or reading the
+artifact payload. It cannot resend the completion or authorize another attempt.
 
 After an abrupt child exit, `inspect` can show the task and its dependents as
 pending while the original lease is still live. Inspection leaves that state
 unchanged. `flow resume dag.py --postgres` with the exact original source can
 settle the expired attempt into a hold. Its dependents remain blocked, and
-independent work that was still queued can run. An unconfigured scalar Python
-task can explicitly opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss),
+independent work that was still queued can run. A scalar task can explicitly
+opt into [retry-safe loss recovery](ordinary-recovery.md#resume-after-ordinary-runner-loss),
 which admits a fresh attempt of the same invocation after expiry. A selected
 `rerun` cannot bypass a hold.
 
@@ -179,6 +240,60 @@ activation of that copy is refused.
 
 Configured scalar runs, unconfigured JSON, linked runs, and materialization
 retain their separate execution limits.
+
+## Own fixed scalar scheduling domains
+
+On dedicated socket-only PostgreSQL, add `domains` to a scalar placement
+file to opt in. Assign each task to exactly one domain using tasks or existing
+group selectors. Every domain must have a configured profile compatible with
+all its tasks, and `owner_slot` must name one of those profiles.
+
+```json
+{
+  "groups": {"pipeline": {"tasks": ["extract", "load"]}},
+  "profiles": {"original": {}, "replacement": {}},
+  "domains": {
+    "pipeline": {
+      "members": {"groups": [{"name": "pipeline", "scope": "recursive"}]},
+      "owner_slot": "original"
+    }
+  }
+}
+```
+
+Start with `flow run dag.py --postgres --placement owned.json`. On reopen,
+use the same source, domain declarations and profiles, with the inspected
+`placement_revision` added to the file as `expected_revision`. `flow resume`
+uses the applied ownership it reads at startup. Editing the file cannot change
+the owner, the domain membership, or the eligibility of retained work.
+
+Inspect the domain in a separate process, even with the source and placement
+file offline:
+
+```sh
+flow placement-domain inspect pipeline --postgres
+flow placement-domain drain pipeline --postgres --token "$token"
+flow placement-domain handoff pipeline --postgres --token "$token" \
+  --worker-incarnation "$replacement"
+```
+
+`$token` is the exact `token` from inspection; `$replacement` is an
+incarnation ID from `eligible_registered_workers`. Drain keeps the token
+valid for handoff, stops fresh admission, and lets admitted attempts renew
+and complete on their original fences. After those attempts complete or
+ordinary recovery settles them, handoff advances the generation once. If the
+operator reply is uncertain, inspect again. A task held for recovery stays
+held. Run `flow resume` again to use the replacement grant.
+
+A compatible initial profile declared offline queues its domain without
+dispatch. An operator can hand it to a compatible already accepted worker
+using its inspected token. This route keeps the roster fixed; it does not
+enroll an offline profile or activate an inactive copy. Without `domains`,
+placement is shared as before.
+
+The SDK uses the same placement mapping with `run` and `resume`. The
+source-free equivalents are `inspect_placement_domain`,
+`drain_placement_domain`, and `handoff_placement_domain`.
 
 ## Place built-in JSON objects on the same host
 
@@ -226,6 +341,19 @@ missing or corrupt selected bytes before dispatch. With two consumers the
 affected branch settles as `input_read` before its body runs, and the other
 branch can finish with its own verified slot. An exact resume keeps all settled
 receipts, including an `input_read` failure.
+
+On a fresh dedicated Unix-socket database, the same JSON shape also supports
+[configured placement](ordinary-placement.md#retain-work-for-offline-profiles).
+An offline consumer can stay pending while the producer and online sibling
+finish. Resume with the original source and artifact root and the exact
+accepted placement revision. The admitted consumer verifies just its selected
+slot. Placed named runs support stopped `inspect` and `discover-placement`.
+Once all tasks succeed, or one fanout consumer is cancelled before dispatch
+and the producer and independent sibling succeed, use
+[passive validation of the configured offline load](ordinary-recovery.md#passive-recovery-of-configured-named-json).
+Use the same slot repair command below for configured named JSON, with the
+[read-only role and CAS owner requirements](ordinary-rerun.md#restore-one-named-output-slot).
+Linked rerun and named-only rekey remain for unconfigured runs.
 
 `inspect` needs only PostgreSQL and reports the retained references and codecs.
 Use `flow catalog ordinary-upstream --postgres CONSUMER ATTEMPT` for the
@@ -516,6 +644,9 @@ python3 -B tests/installed/postgres_preview.py "$wheel" --renewal
 python3 -B tests/installed/ordinary_postgres_placed_json_renewal.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_rerun.py "$wheel"
 python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel"
+python3 -B tests/installed/ordinary_postgres_lifecycle.py "$wheel" --lifetime
+python3 -B tests/installed/ordinary_placement.py "$wheel" --postgres --prepared
+python3 -B tests/installed/ordinary_postgres_named_json.py "$wheel" --acceptance-ack
 python3 -B tests/installed/ordinary_postgres_artifact.py "$wheel"
 python3 -B tests/installed/ordinary_subset_materialization.py "$wheel" --postgres
 ```

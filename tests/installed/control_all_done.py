@@ -1,7 +1,8 @@
-"""Verify failure-tolerant, control-only joins against an installed SQLite wheel."""
+"""Verify failure-tolerant control-only joins on an installed local backend."""
 
 import argparse
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -28,7 +29,19 @@ JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
 SECRET = "G1_SENTINEL_EXCEPTION_81C2E9"  # Already guarded by the shared probes.
 FAIL = f'raise ValueError("{SECRET}")'
 RETRY = "raise RetryTask()"
-UNSUPPORTED = "all_done execution requires unconfigured scalar SQLite run or resume"
+UNSUPPORTED = "all_done execution requires unconfigured scalar run or resume"
+SDK = """\
+import json
+import sys
+from flow_sdk import local
+
+try:
+    report = getattr(local, sys.argv[1])(sys.argv[2], postgres=True)
+except local.LocalRunIncomplete as incomplete:
+    print(json.dumps(incomplete.report))
+    raise SystemExit(1)
+print(json.dumps(report))
+"""
 
 DAG = f'''\
 """{SOURCE_SENTINEL}"""
@@ -40,6 +53,12 @@ from flow_sdk.local import RetryTask, task
 def record(name):
     with Path(name + ".effect").open("a", encoding="utf-8") as effect:
         effect.write(name + "\\n")
+
+
+@task
+def a_independent():
+    record("a_independent")
+    return -9
 
 
 @task
@@ -89,6 +108,7 @@ YAML = """\
 schema_version: 1
 dag_id: control_all_done
 producers:
+  a_independent: {callable: tasks.a_independent}
   a_parent: {callable: tasks.a_parent}
   b_parent: {callable: tasks.b_parent}
   cleanup:
@@ -124,23 +144,39 @@ def receipts(db):
         }
 
 
-def check_receipts(db, expected):
-    rows = receipts(db)
+def postgres_receipts(journey, db):
+    return dict(json.loads(journey.sql(db, """
+        SELECT coalesce(json_agg(json_build_array(a.task, json_build_array(
+            a.commit_id, a.outcome, a.succeeded, encode(a.bundle, 'hex'),
+            a.run, a.revision, a.attempt, t.epoch, t.worker, w.deployment))), '[]')
+        FROM flow_native_v1.acceptance a
+        JOIN flow_native_v1.attempt t ON t.id = a.attempt
+        JOIN flow_native_v1.worker w ON w.incarnation = t.worker
+    """)))
+
+
+def check_receipts(read_receipts, expected):
+    rows = read_receipts()
     require(rows.keys() == expected.keys(), "unexpected accepted native tasks")
     for name, accepted in expected.items():
-        commit, digest, succeeded, bundle = rows[name]
+        commit, digest, succeeded, bundle, *fence = rows[name]
         require(
             commit
             and digest
             and succeeded == accepted
-            and (bundle is not None) == accepted,
+            and (bundle is not None) == accepted
+            and all(fence),
             f"{name}: wrong native receipt or result presence",
         )
     return rows
 
 
 def check_effects(cwd, attempts, *, joined, cancelled=False):
-    expected = {"a_parent": "a_parent\n", "b_parent": "b_parent\n" * attempts}
+    expected = {
+        "a_independent": "a_independent\n",
+        "a_parent": "a_parent\n",
+        "b_parent": "b_parent\n" * attempts,
+    }
     if joined:
         expected["cleanup"] = "cleanup\n"
     if cancelled:
@@ -149,24 +185,26 @@ def check_effects(cwd, attempts, *, joined, cancelled=False):
     require(actual == expected, "unexpected task effects or repeated execution")
 
 
-def check_case(journey, name, *, yaml=False):
+def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     cancelled = name == "cancelled"
     retry = name in ("retry_exhausts", "retry_succeeds", "cancelled")
     b_succeeds = name in ("retry_succeeds", "cancelled")
     a_fails = name == "retry_succeeds"
     held = name == "held"
     cwd, source = case(journey, f"yaml_{name}" if yaml else name)
-    storage, env, snapshot = storage_for(journey, cwd, False)
-    db = storage[1]
+    storage, env, snapshot = storage_for(journey, cwd, postgres)
+    db = f"control_dag_{cwd.name}" if postgres else storage[1]
+    read_receipts = (lambda: postgres_receipts(journey, db)) if postgres else (lambda: receipts(db))
+    delay_ms = 12_000 if postgres else DELAY_MS
 
     dag, declaration = DAG, YAML
     if retry:
         dag = dag.replace(
             "@task\ndef b_parent",
-            f'@task(retry={{"delay_ms": {DELAY_MS}}})\ndef b_parent',
+            f'@task(retry={{"delay_ms": {delay_ms}}})\ndef b_parent',
         )
         declaration = declaration.replace(
-            "callable: tasks.b_parent}", f"callable: tasks.b_parent, retry: {{delay_ms: {DELAY_MS}}}}}",
+            "callable: tasks.b_parent}", f"callable: tasks.b_parent, retry: {{delay_ms: {delay_ms}}}}}",
         )
         if a_fails:
             # The definitive failure must not alone release cleanup.
@@ -186,7 +224,8 @@ def check_case(journey, name, *, yaml=False):
         # The retry then succeeds, isolating cancellation as cleanup's blocker.
         declaration = declaration.replace("after: [b_parent, a_parent]", "after: [cancel_parent, a_parent]")
         declaration += "  cancel_parent: {callable: tasks.cancel_parent, after: [b_parent]}\n"
-        dag += '\n\ndef cancel_parent():\n    record("cancel_parent")\n'
+        dag = dag.replace(JOIN, JOIN.replace('"b_parent"', '"cancel_parent"'))
+        dag += '\n\n@task(after=["b_parent"])\ndef cancel_parent():\n    record("cancel_parent")\n'
     manifest = cwd / "dag.yaml"
     source_args = [source]
     plan_args = []
@@ -198,27 +237,39 @@ def check_case(journey, name, *, yaml=False):
     source.write_text(dag, encoding="utf-8")
 
     def invoke(label, *argv, code=0, error=None):
+        if sdk and argv[0] in ("run", "resume") and code in (0, 1):
+            command = [journey.flow.with_name("python"), "-I", "-c", SDK, *argv[:2]]
+        else:
+            command = [journey.flow, *argv]
         return journey.command(
-            label, [journey.flow, *argv], cwd=cwd, env=env, code=code, error=error
+            label, command, cwd=cwd, env=env, code=code, error=error
         )
 
     def reopen(report):
         before = snapshot()
+        data = "\n".join(before).encode() if postgres else b"".join(before.values())
         for token in journey.sentinels:
             require(
-                all(token.encode() not in data for data in before.values()),
+                token.encode() not in data,
                 "source or diagnostics leaked into retained run files",
             )
         source.unlink()
         if yaml:
             manifest.unlink()
-        actual = invoke("source-free inspect", "inspect", *storage)
+        if postgres:
+            journey.sql("postgres", f"ALTER DATABASE {db} SET default_transaction_read_only = on")
+        try:
+            actual = invoke("source-free inspect", "inspect", *storage)
+        finally:
+            if postgres:
+                journey.sql("postgres", f"ALTER DATABASE {db} RESET default_transaction_read_only")
         require(json.loads(actual) == json.loads(report), "reopened report differs")
         require(snapshot() == before, "passive inspection wrote to the run")
         source.write_text(dag, encoding="utf-8")
         if yaml:
             manifest.write_text(declaration, encoding="utf-8")
 
+    empty = snapshot()
     plan = json.loads(invoke("static all_done plan", "plan", *source_args, *plan_args))
     join = next(task for task in plan["tasks"] if task["name"] == "cleanup")
     require(
@@ -231,9 +282,10 @@ def check_case(journey, name, *, yaml=False):
         },
         "planner did not preserve a control-only all_done declaration",
     )
-    require(not list(cwd.glob("run.sqlite*")), "planning initialized the store")
+    require(snapshot() == empty, "planning initialized the store")
 
     expected = {
+        "a_independent": ("succeeded", -9),
         "a_parent": FAILED if a_fails else ("succeeded", False),
         "required_success": BLOCKED if a_fails or held else PENDING,
         "data_consumer": BLOCKED if a_fails or held else PENDING,
@@ -241,13 +293,14 @@ def check_case(journey, name, *, yaml=False):
     }
     if cancelled:
         expected["cancel_parent"] = PENDING
-    accepted = {"a_parent": not a_fails}
+    accepted = {"a_independent": True, "a_parent": not a_fails}
     started = now_ms()
-    first = invoke("initial DAG", "run", *source_args, *storage, code=2 if held else 1)
+    concurrency = ("--workers", "2") if postgres and name == "definitive_failure" else ()
+    first = invoke("initial DAG", "run", *source_args, *storage, *concurrency, code=2 if held else 1)
     resume = ("resume", *source_args, *storage)
     if retry:
-        deadline = pending(first, "b_parent", expected, started, DELAY_MS)
-        retained = check_receipts(db, accepted)
+        deadline = pending(first, "b_parent", expected, started, delay_ms)
+        retained = check_receipts(read_receipts, accepted)
         check_effects(cwd, 1, joined=False)
         reopen(first)
         require(now_ms() < deadline, "inspection already consumed the retry window")
@@ -257,7 +310,7 @@ def check_case(journey, name, *, yaml=False):
             json.loads(early) == json.loads(first), "early resume changed the report"
         )
         require(
-            check_receipts(db, accepted) == retained, "early resume changed receipts"
+            check_receipts(read_receipts, accepted) == retained, "early resume changed receipts"
         )
         check_effects(cwd, 1, joined=False)
 
@@ -266,10 +319,10 @@ def check_case(journey, name, *, yaml=False):
                 invoke("cancel queued parent", "cancel", "cancel_parent", *storage),
                 "cancel_parent", "cancelled_before_dispatch",
             )
-            require(check_receipts(db, accepted) == retained, "cancel changed receipts")
+            require(check_receipts(read_receipts, accepted) == retained, "cancel changed receipts")
         if b_succeeds:
             (cwd / "ready").touch()
-        wait_until_eligible(deadline)
+        wait_until_eligible(deadline, max_delay_ms=delay_ms)
         before = snapshot()
         source.write_text(
             dag.replace('record("cleanup")', 'record("changed")'), encoding="utf-8"
@@ -307,7 +360,28 @@ def check_case(journey, name, *, yaml=False):
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)
             manifest.write_text(declaration, encoding="utf-8")
+        elif postgres:
+            source.write_text(dag.replace(', trigger_rule="all_done"', ""), encoding="utf-8")
+            edited_plan = json.loads(invoke("plan PostgreSQL success-only join", "plan", *source_args))
+            require(
+                edited_plan["tasks"] == [
+                    {key: value for key, value in entry.items() if key != "trigger_rule"}
+                    for entry in plan["tasks"]
+                ],
+                "rule edit did not produce a valid required-success join",
+            )
+            require(not invoke(
+                "refuse eligible PostgreSQL resume with a success-only join",
+                *resume, code=2, error="resume plan does not match the retained ordinary DAG",
+            ).strip(), "changed-rule refusal returned a report")
+            require(snapshot() == before, "changed-rule refusal mutated the store")
+            check_effects(cwd, 1, joined=False)
+            source.write_text(dag, encoding="utf-8")
         finished = invoke("resume with exact source after eligibility", *resume, code=1)
+    elif postgres and held:
+        require(not first.strip(), "unconfirmed PostgreSQL loss returned a run report")
+        retained = check_receipts(read_receipts, accepted)
+        finished = invoke("resume lost Hold attempt", *resume, code=1)
     else:
         retained = {}
         finished = first
@@ -326,7 +400,8 @@ def check_case(journey, name, *, yaml=False):
     if cancelled:
         accepted.update(required_success=True, data_consumer=True)
         expected["cancel_parent"] = CANCELLED
-    rows = check_receipts(db, accepted)
+    rows = check_receipts(read_receipts, accepted)
+    before_final_resume = snapshot()
     require(
         all(rows[key] == value for key, value in retained.items()),
         "resume replaced a receipt",
@@ -338,11 +413,34 @@ def check_case(journey, name, *, yaml=False):
         == json.loads(finished),
         "repeated resume changed the report",
     )
+    if postgres:
+        require(snapshot() == before_final_resume, "settled resume changed the native snapshot")
     reopen(finished)
-    require(check_receipts(db, accepted) == rows, "final reopen changed receipts")
+    require(check_receipts(read_receipts, accepted) == rows, "final reopen changed receipts")
     check_effects(cwd, 2 if retry else 1, joined=joined, cancelled=cancelled)
 
-    if name == "definitive_failure":
+    if postgres:
+        states = json.loads(journey.sql(db, """
+            SELECT json_object_agg(i.task, json_build_array(i.state, i.epoch, j.task IS NOT NULL))
+            FROM flow_native_v1.invocation i
+            LEFT JOIN flow_native_v1.preview_all_done j USING (run, revision, task)
+        """))
+        require(states["cleanup"] == (["complete", 1, True] if joined else ["ready", 0, True]),
+                "join used the wrong rule or dispatch epoch")
+        if not cancelled:
+            require(states["required_success"] == ["ready", 0, False],
+                    "default control consumer was dispatched")
+            require(states["data_consumer"] == ["ready", 0, False],
+                    "success-only data consumer was dispatched")
+        else:
+            require(states["cancel_parent"] == ["cancelled", 0, False],
+                    "cancelled parent had a dispatch")
+        if held:
+            require(states["b_parent"] == ["held", 1, False],
+                    "lost attempt did not retain its original hold")
+        if name == "definitive_failure":
+            check_postgres_refused(journey, db, invoke, source, snapshot)
+    elif name == "definitive_failure":
         check_rerun_refused(journey, cwd, source_args, db, snapshot)
 
 
@@ -350,6 +448,31 @@ def bare_functions(dag):
     return "".join(
         line for line in dag.splitlines(keepends=True) if not line.startswith("@task")
     ).replace("from flow_sdk.local import RetryTask, task", "from flow_sdk.local import RetryTask")
+
+
+def check_postgres_refused(journey, db, invoke, source, snapshot):
+    before = snapshot()
+    target = "control_dag_link_refused"
+    journey.sql("postgres", f"CREATE DATABASE {target}")
+    target_before = journey.snapshot(target)
+    for destination in (("--dry-run",), ("--target-database", target)):
+        require(not invoke(
+            "refuse linked rerun of a PostgreSQL all_done graph",
+            "rerun", source, "--postgres", "--task", "cleanup", "--include-upstream",
+            *destination, code=2, error=UNSUPPORTED,
+        ).strip(), "linked rerun refusal returned a report")
+    require(not invoke(
+        "refuse linked resume of a PostgreSQL all_done graph",
+        "resume-linked", source, "--postgres", code=2, error=UNSUPPORTED,
+    ).strip(), "linked resume refusal returned a report")
+    incarnation = journey.sql(db, "SELECT incarnation FROM flow_native_v1.deployment").strip()
+    for command in (("recovery-status",), ("recovery-deactivate", "--expect-incarnation", incarnation)):
+        require(not invoke(
+            "refuse passive restore of a PostgreSQL all_done graph",
+            *command, "--postgres", code=2, error="recovery",
+        ).strip(), "recovery refusal returned a report")
+    require(journey.snapshot(target) == target_before, "linked refusal initialized its target")
+    require(snapshot() == before, "unsupported operation changed retained state")
 
 
 def check_rerun_refused(journey, cwd, source_args, db, snapshot):
@@ -441,7 +564,6 @@ def check_preflight(journey, site_packages):
             DSN: f"host='{cwd / 'absent' / journey.secret}' user=postgres dbname=postgres",
         }
         for verb in ("run", "resume"):
-            refuse(f"PostgreSQL {verb}", DAG, verb, source, "--postgres", env=pg)
             cfg = {"profiles": {"worker": {"capabilities": []}}}
             if verb == "resume":
                 cfg["expected_revision"] = 1
@@ -464,6 +586,9 @@ def check_preflight(journey, site_packages):
                 "--artifact-root",
                 artifact_root,
             )
+            for option, value in (("--placement", placement), ("--artifact-root", artifact_root)):
+                refuse(f"PostgreSQL {option} {verb}", DAG, verb, source,
+                       "--postgres", option, value, env=pg)
         for args in (
             [*storage, "--artifact-root", artifact_root],
             ["--dry-run", "--asset", "example:result"],
@@ -537,36 +662,44 @@ def check_yaml_preflight(journey):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
-    wheel = parser.parse_args().wheel.resolve()
+    parser.add_argument("--postgres", action="store_true", help="use a dedicated socket-only PostgreSQL 16 fixture")
+    parser.add_argument("--image", default="postgres:16.4", help="cached image for --postgres")
+    args = parser.parse_args()
+    wheel = args.wheel.resolve()
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         parser.error("use a Linux CPython interpreter compatible with the wheel")
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing .whl file outside this checkout")
 
+    backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
         with tempfile.TemporaryDirectory(prefix="rf-all-done-") as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
-            journey = Journey(root, None)
+            docker = shutil.which("docker") if args.postgres else None
+            require(not args.postgres or docker is not None, "Docker with cached PostgreSQL 16 is required")
+            journey = Journey(root, docker)
             journey.install(wheel)
             journey.sentinels += (SOURCE_SENTINEL, PATH_SENTINEL)
             site_packages = install_import_probe(journey)
             check_preflight(journey, site_packages)
             check_yaml_preflight(journey)
-            for name in (
-                "definitive_failure",
-                "retry_exhausts",
-                "retry_succeeds",
-                "held",
-            ):
-                check_case(journey, name)
-                check_case(journey, name, yaml=True)
-            check_case(journey, "cancelled", yaml=True)
+            if args.postgres:
+                with journey.server(args.image, expected_major=16):
+                    check_case(journey, "definitive_failure", postgres=True)
+                    check_case(journey, "retry_succeeds", postgres=True, sdk=True)
+                    check_case(journey, "held", postgres=True)
+                    check_case(journey, "cancelled", postgres=True)
+            else:
+                for name in ("definitive_failure", "retry_exhausts", "retry_succeeds", "held"):
+                    check_case(journey, name)
+                    check_case(journey, name, yaml=True)
+                check_case(journey, "cancelled", yaml=True)
     except (AssertionError, OSError, subprocess.TimeoutExpired, ValueError) as error:
-        print(f"FAIL installed all_done control DAG (SQLite): {error}", file=sys.stderr)
+        print(f"FAIL installed all_done control DAG ({backend}): {error}", file=sys.stderr)
         return 1
 
-    print(f"PASS installed all_done control DAG (SQLite): {wheel}")
+    print(f"PASS installed all_done control DAG ({backend}): {wheel}")
     return 0
 
 

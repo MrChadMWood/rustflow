@@ -48,6 +48,7 @@ def main():
                 (
                     "wheel_installed_ordinary_monthly_uses_real_dates_and_replays_original_dispositions",
                     "wheel_installed_ordinary_monthly_proves_gap_fold_and_cutoff",
+                    "wheel_installed_ordinary_monthly_drains_a_multi_month_registration",
                 ),
             ),
             (

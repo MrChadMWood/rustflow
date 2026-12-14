@@ -9,7 +9,8 @@ resolution remain read-only.
 
 Use an active SQLite workspace with a valid workspace namespace, an
 owner-private handoff directory, and a v1 schedule profile for up to 16
-consecutive civil days (inclusive `first_day` and `last_day`). The profile's
+consecutive civil days (inclusive `first_day` and `last_day`), or up to 64
+for an ordinary monthly day-of-month schedule. The profile's
 `task` selects the owner-approved task; add this field to the existing
 [schedule profile](schedule-preparation.md):
 
@@ -62,7 +63,11 @@ Keep the deployment, trigger, calendar, range, and ordinary plan and input
 pins the same. Specify an observation cut in `wake.observed_utc` and the
 number of civil days to examine in `wake.page_days` (1–64). Use
 `wake.after_revision: 0` and an `evaluation_limit` at least as large as the
-registered range, up to 16. This bounded scan sees the oldest pending
+registered range: up to 64 for an ordinary monthly schedule and up to 16
+for other cadences. A monthly profile uses `{"kind":"monthly","day":31}`
+under `cadence` to schedule the 31st only in months that have one. Off-cadence
+days settle without a request; a shorter month never rolls into the next.
+This bounded scan sees the oldest pending
 request even when earlier wakes recorded just one day per page. Each step
 accepts at most one page and admits at most one root.
 

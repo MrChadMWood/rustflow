@@ -327,6 +327,7 @@ impl PreviewRerun {
         self.supplied_inputs = Some(PreviewLinkedInputs {
             bindings,
             parent_receipts,
+            owned_capture: None,
         });
         Ok(())
     }

@@ -38,16 +38,32 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(anchor, "Original receipt incarnation", ancestry.receipt_origin.incarnation);
     }
     const retained = ancestry.parent;
+    const capture = retained?.capture;
     if (retained) {
         field(anchor, "Target incarnation", ancestry.deployment.incarnation);
-        field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
-        field(anchor, "Retained parent revision", retained.revision);
+        if (capture) {
+            field(anchor, "Capture namespace", retained.deployment.namespace);
+            field(anchor, "Capture incarnation", retained.deployment.incarnation);
+            field(anchor, "Original graph revision", retained.revision);
+        } else {
+            field(anchor, "Retained parent incarnation", retained.deployment.incarnation);
+            field(anchor, "Retained parent revision", retained.revision);
+        }
     }
-    if (ancestry.inactive_linked) {
+    if (ancestry.inactive_placed_named) {
+        field(anchor, "Target incarnation", ancestry.deployment.incarnation);
+    }
+    if (ancestry.inactive_linked || ancestry.inactive_placed_named) {
         field(anchor, "Target state at export", "Inactive");
         add(parent, "p", "Retained metadata under the original target incarnation. Backup validation and artifact availability are not established by this view.");
     }
     add(parent, "p", "These are supplied inputs for this exact attempt. They do not prove actual code reads.");
+    if (capture) {
+        add(parent, "p", "Capture and task receipts identify supplied versions at this cut. They do not establish declared asset relationships, confirmed consumption, or permission to schedule or replay.");
+    }
+    if (ancestry.nodes[0].placement_revision) {
+        add(parent, "p", "Placement revisions identify historical admissions. They do not establish current worker liveness or permission to replay.");
+    }
     list(parent, "Supplied inputs", ancestry.edges, (li, edge) => {
         const upstream = edge.upstream_slot ? `${edge.upstream} (slot ${edge.upstream_slot})` : edge.upstream;
         add(li, "span", `${upstream} → ${edge.consumer} (${edge.input})`);
@@ -59,10 +75,30 @@ function showOrdinaryAncestry(parent, ancestry) {
         field(pins, "Attempt", node.attempt);
         field(pins, "Commit", node.commit);
         field(pins, "Outcome digest", node.outcome);
+        if (node.placement_revision) field(pins, "Historical placement revision", node.placement_revision);
         if (node.control_only) field(pins, "Control-only predecessors", node.control_only.join(", ") || "None");
+        if (node.retained_control_only) field(pins, "Retained control-only predecessors", node.retained_control_only.join(", "));
+        return pins;
     };
-    list(parent, retained ? "Accepted target result" : "Accepted DATA receipts", ancestry.nodes, showReceipt);
-    if (retained) {
+    list(parent, retained && !capture ? "Accepted target result" : "Accepted DATA receipts", ancestry.nodes, showReceipt);
+    if (capture) {
+        list(parent, "Original accepted capture", retained.nodes, (li, node) => {
+            const pins = showReceipt(li, node);
+            field(pins, "Graph input alias", capture.alias);
+            field(pins, "Capture run", node.invocation.run);
+            field(pins, "Capture definition revision", node.invocation.revision);
+            field(pins, "Source", capture.source);
+            field(pins, "Accepted cursor revision", capture.cursor_revision);
+            field(pins, "Cursor digest", capture.next_cursor);
+            field(pins, "Window digest", capture.window);
+            field(pins, "Schema digest", capture.schema);
+            field(pins, "Landing asset", capture.asset);
+            field(pins, "Landing binding", capture.binding);
+            field(pins, "Landing coordinate", capture.coordinate);
+            field(pins, "Materialization version", capture.materialization);
+            field(pins, "Artifact digest", capture.blob_digest);
+        });
+    } else if (retained) {
         list(parent, "Retained parent producer receipt", retained.nodes, showReceipt);
         list(parent, "Original failed attempt (input_read)", [retained.original_failure], showReceipt);
     }
@@ -256,6 +292,48 @@ function showReconciledSensor(parent, v) {
     add(section, "p", "Completed-empty evidence not selected.");
     add(section, "p", "The correction’s exact evidence misses do not prove non-consumption or permit retry.");
     add(section, "p", "Retained evidence is limited to these scopes and this cut. Independent destination finality was not checked.");
+}
+
+function showAttestedCapture(parent, point) {
+    const {event_time: report, acceptance_clock: clock} = point;
+    const {evidence, freshness, evaluated_at: evaluatedAt} = report;
+    const {completion} = evidence.receipt;
+    const section = add(parent, "section", "");
+    const title = "Original owner-attested capture";
+    section.setAttribute("aria-label", title);
+    add(section, "h3", title);
+    const fields = (heading, entries) => {
+        add(section, "h4", heading);
+        const values = add(section, "dl", "");
+        for (const [label, value] of entries) field(values, label, String(value));
+    };
+    fields("Original acceptance and capture window", [
+        ["Capture source", evidence.source], ["Source revision", evidence.revision],
+        ["Capture window", evidence.window], ["Source schema", evidence.schema],
+        ["Cursor", evidence.cursor], ["Original receipt commit", completion.commit],
+        ["Original attempt", completion.fence.attempt], ["Outcome digest", completion.outcome],
+        ["Materialization", evidence.materialization], ["Result", evidence.result],
+        ["Accepted closure commitment", evidence.closure_commitment],
+    ]);
+    fields("Owner testimony and observation window", [
+        ["Source snapshot SHA-256", freshness.snapshot_sha256],
+        ["Owner attestation SHA-256", freshness.attestation_sha256],
+        ["Owner policy SHA-256", freshness.policy_sha256],
+        ["Owner observed at (Unix seconds)", freshness.observed_at],
+        ["Owner claims complete before (exclusive Unix seconds)", freshness.complete_before],
+        ["Policy expires at (exclusive Unix seconds)", freshness.expires_at],
+    ]);
+    fields("Pinned event-time prefix assessment", [
+        ["Evaluated at (Unix seconds)", evaluatedAt],
+        ["Required complete before (exclusive Unix seconds)", freshness.required_before],
+        ["Status at pinned evaluation", freshness.assessment.status],
+        ["Assessment detail", freshness.assessment.reason
+            ?? (freshness.assessment.reaches_horizon ? "Reaches required prefix" : "Short of required prefix")],
+    ]);
+    fields("Native materialization recency", [
+        ["Accepted (Unix ms)", clock.accepted_ms], ["Recency status", "Not evaluated"],
+    ]);
+    add(section, "p", "The acceptance clock does not establish event-time freshness. This view shows owner testimony and a pinned policy assessment; it does not establish actual reads, version checks, consumption, or activation authority.");
 }
 
 function showCaptureWindow(parent, point) {
@@ -502,6 +580,7 @@ async function start() {
                 });
             });
             else if (v.reconciled_sensor) showReconciledSensor(detail, v.reconciled_sensor);
+            else if (v.attested_capture) showAttestedCapture(detail, v.attested_capture);
             else {
                 list(detail, "Attempts", v.attempts, (li, a) => add(li, "span", `${a.id}: ${a.status}`));
                 showInvocations(detail, v.invocation_evidence);

@@ -10,9 +10,73 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
     pub checkpoint_root: Option<&'a InvocationId>,
+    pub all_done: &'a [String],
+}
+
+fn require_placed_scalar(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+) -> Result<(), Error> {
+    local_preview::require_unlinked_preview(tx, deployment)?;
+    if ordinary_deferral::root(tx)?.is_some()
+        || ordinary_object::exists(tx)?
+        || local_preview::stock_named::present(tx)?
+    {
+        return Err(Rejection::Conflict.into());
+    }
+    Ok(())
 }
 
 impl Control {
+    /// A reopened cohort may finish old admissions, but it cannot adopt new
+    /// grants. Ignore ready work whose original owner was drained or replaced.
+    pub fn owned_preview_has_work(
+        &mut self,
+        cohort: &OwnedPlacement,
+        until: Instant,
+    ) -> Result<bool, Error> {
+        self.snapshot(until, |tx, deployment| {
+            let current = owned_domain::read_placement(tx)?;
+            if current.revision != cohort.revision {
+                return Ok(false);
+            }
+            let mut uncovered = BTreeSet::new();
+            let mut admitting = false;
+            for (name, domain) in &cohort.domains {
+                if !domain.state.draining
+                    && domain.state.owner.is_some()
+                    && current
+                        .domains
+                        .get(name)
+                        .is_some_and(|now| now.state == domain.state)
+                {
+                    admitting = true;
+                } else {
+                    uncovered.extend(domain.members.iter().cloned());
+                }
+            }
+            if admitting {
+                local_preview::has_work_in(tx, deployment, &uncovered)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+
+    /// Claim from an explicitly owned ordinary domain with a bounded exchange.
+    /// A stale or draining grant is a miss and does not hand out a task fence.
+    pub fn claim_owned_ordinary(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        grant: DomainGrant<'_>,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        let request = owned_domain::claim_request(id, worker, lease_ms, grant)?;
+        self.command(until, |tx, deployment| request.decide(tx, deployment))
+    }
+
     /// Bind a launcher owner before any worker can claim. Fresh schema and
     /// plan commit together; resume verifies the supplied exact graph and the
     /// active incarnation in one read-only snapshot.
@@ -28,8 +92,12 @@ impl Control {
         let PreviewSchedule {
             deadlines,
             checkpoint_root,
+            all_done,
         } = schedule;
-        if let Some(root) = checkpoint_root {
+        if !all_done.is_empty() {
+            validate(deadlines.is_empty() && checkpoint_root.is_none())?;
+            local_preview::validate_control_plan(tasks, all_done)?;
+        } else if let Some(root) = checkpoint_root {
             validate(inputs.is_none())?;
             ordinary_deferral::validate_plan(tasks, deadlines, root)?;
         } else {
@@ -67,6 +135,7 @@ impl Control {
                         inputs,
                         deadlines,
                         checkpoint_root,
+                        all_done,
                     )?;
                     Ok(deployment)
                 },
@@ -87,6 +156,7 @@ impl Control {
                         inputs,
                         deadlines,
                         checkpoint_root,
+                        all_done,
                     )?;
                     Ok(deployment)
                 },
@@ -192,7 +262,7 @@ impl Control {
         until: Instant,
     ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
         self.snapshot(until, |tx, deployment| {
-            ordinary_object::placed_json(tx, deployment)?;
+            ordinary_object::preview_json(tx, deployment, true)?;
             let revision = placement::read_head(tx)?.ok_or(Error::Invariant)?;
             Ok((revision, local_preview::snapshot_in(tx, deployment)?))
         })
@@ -218,6 +288,41 @@ impl Control {
                 .ok_or(Error::Invariant)?;
             validate(ordinary_deferral::root(tx)?.is_some())?;
             Ok((head, local_preview::snapshot_in(tx, deployment)?))
+        })
+    }
+
+    pub fn placed_scalar_snapshot(
+        &mut self,
+        until: Instant,
+    ) -> Result<(i64, Vec<TaskSnapshot>), Error> {
+        self.snapshot(until, |tx, deployment| {
+            let revision = placement::read_head_state(tx)?
+                .preview_revision()?
+                .ok_or(Rejection::Conflict)?;
+            require_placed_scalar(tx, deployment)?;
+            Ok((revision, local_preview::snapshot_in(tx, deployment)?))
+        })
+    }
+
+    pub fn claim_placed_scalar(
+        &mut self,
+        id: &InvocationId,
+        worker: &str,
+        lease_ms: u32,
+        revision: i64,
+        until: Instant,
+    ) -> Result<Option<Admission>, Error> {
+        validate(id.run == RUN && revision > 0)?;
+        let Some(request) = ordinary_claim(id, worker, lease_ms)? else {
+            return Ok(None);
+        };
+        self.command(until, |tx, deployment| {
+            let head = placement::lock_head_state(tx, false)?;
+            if head.preview_revision()? != Some(revision) {
+                return Ok(None);
+            }
+            require_placed_scalar(tx, deployment)?;
+            request.decide(tx, deployment)
         })
     }
 
@@ -259,7 +364,7 @@ impl Control {
         };
         self.command(until, |tx, deployment| {
             let head = placement::lock_head_state(tx, false)?;
-            ordinary_object::placed_json(tx, deployment)?;
+            ordinary_object::preview_json(tx, deployment, true)?;
             // Replacement is a harmless miss, not a denied claim that would
             // retire the command session before the worker can observe the head.
             if head.preview_revision()? != Some(revision) {
@@ -270,7 +375,22 @@ impl Control {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn lookup_placed_json_predecessor(
+    pub fn lookup_preview_json_predecessor(
+        &mut self,
+        commit: &str,
+        with_bundle: bool,
+        placed: bool,
+        until: Instant,
+    ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
+        validate(valid_key(commit))?;
+        self.snapshot(until, |tx, deployment| {
+            ordinary_object::preview_json(tx, deployment, placed)?;
+            checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn lookup_preview_bytes_predecessor(
         &mut self,
         commit: &str,
         with_bundle: bool,
@@ -278,8 +398,8 @@ impl Control {
     ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
         validate(valid_key(commit))?;
         self.snapshot(until, |tx, deployment| {
-            ordinary_object::placed_json(tx, deployment)?;
-            checkpoint::lookup_placed_json_predecessor(tx, deployment, commit, with_bundle)
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
         })
     }
 }

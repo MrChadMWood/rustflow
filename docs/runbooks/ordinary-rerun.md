@@ -409,13 +409,29 @@ its trusted local Unix socket. Private named graphs and shared storage are
 outside this route.
 
 The command verifies the backup against the accepted length, digest, and
-slot-specific byte limit. It needs neither authoring file, decodes no bytes,
-and does not read or restore a separate sibling object or change receipts.
+slot-specific byte limit. It needs neither authoring file nor a placement file,
+decodes no bytes, and does not read or restore a separate sibling object or
+change receipts.
 Identical content shares the same CAS entry. An exact backup of the selected
 slot can unblock resume with the original authoring files. On SQLite,
 restoring a missing unselected slot can also make a
 [passive copy](ordinary-recovery.md#passive-copy-of-a-settled-sqlite-named-pair)
 of a settled pair verifiable.
+
+The same command works for a configured stock JSON pair or fanout. Run it as
+the owner of the existing local CAS. On dedicated Unix-socket PostgreSQL, use
+a read-only role with `CONNECT` on the database, `USAGE` on `flow_native_v1`,
+and `SELECT` on its tables, including the empty `preview_all_done` control-pin
+table. The role must have no administrative privileges,
+role memberships, database `CREATE` or `TEMP`, schema `CREATE`, or native
+write grants. A database owner or writable role is refused for configured
+named slot repair even if its session defaults to read-only.
+
+Repair before admitting a pending consumer. The command leaves the accepted
+placement revision unchanged and creates no attempt. To run the pending
+consumer, separately [resume with a compatible replacement](ordinary-placement.md#retain-work-for-offline-profiles)
+using the original authoring and current expected revision. A consumer that
+already recorded a definitive `input_read` failure stays failed after repair.
 
 ### Recompute instead of restoring
 

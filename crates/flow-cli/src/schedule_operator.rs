@@ -242,7 +242,7 @@ fn execute_operation(
     let hourly = config.hourly();
     let wake_input = if wake {
         let input = config.wake.as_ref().ok_or(INVALID)?;
-        Some((input, input.page_periods(hourly)?))
+        Some((input, input.page_periods(config.cadence())?))
     } else {
         None
     };

@@ -448,6 +448,14 @@ impl SqliteTaskStore {
             let consumed = confirmation.map(|value| value.canonical_json());
             let fence = &completion.fence;
             #[cfg(target_os = "linux")]
+            let campaign_stage = stock
+                && super::backfill_campaign::validate_stage_completion(tx, completion, bundle, local_artifact)?;
+            #[cfg(not(target_os = "linux"))]
+            let campaign_stage = false;
+            if campaign_stage {
+                require(capture.is_none() && confirmation.is_none() && named.is_none() && private.is_none())?;
+            }
+            #[cfg(target_os = "linux")]
             if stock && super::capture_event_time::selected(&fence.invocation) != capture_prefix.is_some() {
                 return Err(Rejection::Conflict.into());
             }
@@ -648,7 +656,7 @@ impl SqliteTaskStore {
                 let generic_coverage = preview_check.is_none();
                 #[cfg(not(target_os = "linux"))]
                 let generic_coverage = true;
-                if generic_coverage {
+                if generic_coverage && !campaign_stage {
                     super::coverage::validate_completion(tx, completion, bundle, &deployment.namespace)?;
                 }
             }
@@ -719,6 +727,10 @@ impl SqliteTaskStore {
             #[cfg(not(target_os = "linux"))]
             let inserted = insert_accepted!("", "");
             inserted?;
+            #[cfg(target_os = "linux")]
+            if campaign_stage {
+                super::backfill_campaign::record_stage_completion(tx, completion)?;
+            }
             #[cfg(all(test, target_os = "linux"))]
             if let Some(evidence) = &sensor {
                 evidence.bind(tx, completion)?;

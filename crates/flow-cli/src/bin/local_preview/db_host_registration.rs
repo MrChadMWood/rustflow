@@ -1,25 +1,52 @@
-//! Test-only importer for the live DB-host assignment callback. No installed
-//! entry, persisted grant, or general registration command.
+//! DB-host lowering and guarded native registration shared by the private owners.
 
-use super::*;
+#[cfg(not(test))]
+use super::prepared_record::PreparedOrdinary;
+#[cfg(test)]
+use super::{Graph, recovery::prepared_ordinary::PreparedOrdinary};
+use super::{plan_invocation, wire::Plan};
+#[cfg(test)]
+use flow_model::native_task::TaskCommands;
+use flow_model::{
+    identity::blob_digest,
+    native_task::{Deployment, InvocationId},
+    preview_submission::PreviewSubmission,
+};
+#[cfg(test)]
+use flow_store_postgres::owned_control::register_db_host_once;
 use flow_store_postgres::{
     Error as PostgresError,
     owned_control::{
         RegistrationPins, RegistrationSelection, RetainedRegistration, StartupAllowance,
-        register_db_host_once, register_retained_db_host_once,
+        register_retained_db_host_once,
     },
 };
 use rustix::time::{ClockId, clock_gettime};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+#[cfg(test)]
+use std::io::{self, Read};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
+#[path = "db_host_custody.rs"]
+mod custody;
+#[cfg(test)]
 #[path = "db_host_native_owner.rs"]
 mod native_owner;
+#[cfg(all(not(test), feature = "operator-db-host-registration"))]
+#[path = "db_host_retained_owner.rs"]
+pub(crate) mod retained_owner;
 
 const MAX_LAUNCH: usize = 128 * 1024;
+#[cfg(test)]
 const MAX_SCOPE: usize = 4096;
+#[cfg(test)]
 const FIXTURE_REQUEST_BYTES: u64 = (6 * (MAX_LAUNCH + MAX_SCOPE) + 128) as u64;
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FixtureRequest {
@@ -78,6 +105,7 @@ struct RetainedImportPins {
     binding: [String; 4],
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetainedFixtureRequest {
@@ -89,6 +117,7 @@ struct RetainedFixtureRequest {
 
 /// Safe application-side entry of the proposed synchronous ABI. The caller
 /// owns the live debit/epoch guard; none of these data can authorize an import.
+#[cfg(test)]
 fn import(
     scope: &[u8],
     exact_plan: &[u8],
@@ -132,6 +161,7 @@ fn local_cutoff(cutoff_ns: u64) -> std::result::Result<Instant, &'static str> {
         .ok_or("refused")
 }
 
+#[cfg(test)]
 fn import_retained(
     scope: &[u8],
     exact_plan: &[u8],
@@ -143,11 +173,38 @@ fn import_retained(
         return Err("refused");
     }
     let pins: RetainedImportPins = serde_json::from_slice(scope).map_err(|_| "refused")?;
+    register_retained(&pins, exact_plan, original, until)
+}
+
+fn register_retained(
+    pins: &RetainedImportPins,
+    exact_plan: &[u8],
+    original: &[u8],
+    until: Instant,
+) -> std::result::Result<RegistrationSelection, &'static str> {
     let plan = pins.registration.plan(exact_plan)?;
-    let graph = Graph::new(&plan).map_err(|_| "refused")?;
-    let objects = graph.objects.as_ref().ok_or("refused")?;
-    let prepared =
-        recovery::prepared_ordinary::PreparedOrdinary::decode(original).map_err(|_| "refused")?;
+    let objects = plan.object_plan().ok_or("refused")?;
+    let revision = plan.digest().map_err(|_| "refused")?;
+    let contract = objects.digest();
+    let tasks = plan
+        .topological()
+        .map_err(|_| "refused")?
+        .into_iter()
+        .map(|task| {
+            plan_invocation::lower(task, &revision, &contract)
+                .map(|invocation| (invocation, task.predecessors(), task.retry))
+                .map_err(|_| "refused")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let submissions: Vec<_> = tasks
+        .iter()
+        .map(|(invocation, predecessors, retry)| PreviewSubmission {
+            invocation,
+            predecessors,
+            retry: *retry,
+        })
+        .collect();
+    let prepared = PreparedOrdinary::decode(original).map_err(|_| "refused")?;
     let (completion, bundle) = prepared.envelope();
     if pins.binding.each_ref().map(String::as_str)
         != [
@@ -170,8 +227,8 @@ fn import_retained(
             original: completion,
             bundle,
         },
-        &graph.submissions(),
-        objects,
+        &submissions,
+        &objects,
         &pins.deadlines,
         until,
     )
@@ -239,7 +296,7 @@ fn initialize_fixture_database() {
         .options("-c statement_timeout=3000 -c lock_timeout=2000")
         .connect(postgres::NoTls)
         .unwrap();
-    let store = PostgresTasks::initialize_local_preview(client).unwrap();
+    let store = super::PostgresTasks::initialize_local_preview(client).unwrap();
     println!(
         "DB_HOST_REGISTRATION {}",
         serde_json::to_string(store.deployment()).unwrap()

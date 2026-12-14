@@ -4,8 +4,8 @@ use flow_model::{Error, identity, native_history::OutcomeBatch, native_task::Inv
 use flow_store::{
     native_history::HistoryArchive,
     native_task::{
-        CatalogAcceptedRun, CatalogSuppliedInputs, MAX_CATALOG_BATCHES, OrdinaryAncestry,
-        SqliteTaskStore,
+        CatalogAcceptedRun, CatalogAncestryScope, CatalogSuppliedInputs, MAX_CATALOG_BATCHES,
+        OrdinaryAncestry, SqliteTaskStore,
         history_scope::{CatalogFrontend, UnregisteredGuard},
     },
 };
@@ -18,6 +18,17 @@ use std::{
 };
 
 const IO: Error = Error("CATALOG_DESTINATION_FAILED");
+const INACTIVE_LINKED: &str = "--inactive-linked-incarnation";
+const INACTIVE_PLACED_NAMED: &str = "--inactive-placed-named-incarnation";
+#[cfg(target_os = "linux")]
+const INACTIVE_ATTESTED_CAPTURE: &str = "--inactive-attested-capture";
+
+fn has_ordinary_ancestry(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        arg == "--ordinary-ancestry" || arg == INACTIVE_LINKED || arg == INACTIVE_PLACED_NAMED
+    })
+}
+
 const ARCHIVE_UNAVAILABLE: Error = Error("CATALOG_ARCHIVE_UNAVAILABLE");
 const PUBLICATION_UNKNOWN: Error = Error("CATALOG_PUBLICATION_UNKNOWN");
 const FRONTEND: CatalogFrontend = CatalogFrontend {
@@ -116,11 +127,7 @@ pub(super) fn execute(args: &[OsString]) -> Result<Value, Error> {
     let [verb, db, destination, run, rest @ ..] = args else {
         return Err(Error("INVALID_ARGUMENTS"));
     };
-    if verb == "export-sqlite"
-        && rest
-            .iter()
-            .any(|arg| arg == "--ordinary-ancestry" || arg == "--inactive-linked-incarnation")
-    {
+    if verb == "export-sqlite" && has_ordinary_ancestry(rest) {
         return export_sqlite(Path::new(db), Path::new(destination), run, rest, false);
     }
     if verb == "export-sqlite"
@@ -194,10 +201,11 @@ fn export_sqlite(
     rest: &[OsString],
     installed: bool,
 ) -> Result<Value, Error> {
-    if rest
-        .iter()
-        .any(|arg| arg == "--ordinary-ancestry" || arg == "--inactive-linked-incarnation")
-    {
+    #[cfg(target_os = "linux")]
+    if installed && rest.iter().any(|arg| arg == INACTIVE_ATTESTED_CAPTURE) {
+        return export_inactive_attested_capture(db, destination, run, rest);
+    }
+    if has_ordinary_ancestry(rest) {
         let [flag, revision, task, attempt, inactive @ ..] = rest else {
             return Err(Error("INVALID_ARGUMENTS"));
         };
@@ -206,10 +214,15 @@ fn export_sqlite(
         }
         let [run, revision, task, attempt] = [run, revision, task, attempt]
             .map(|word| word.to_str().ok_or(Error("INVALID_ARGUMENTS")));
-        let inactive_incarnation = match inactive {
-            [] => None,
-            [flag, incarnation] if flag == "--inactive-linked-incarnation" => {
-                Some(incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?)
+        let scope = match inactive {
+            [] => CatalogAncestryScope::Active,
+            [flag, incarnation] if flag == INACTIVE_LINKED => CatalogAncestryScope::InactiveLinked(
+                incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+            ),
+            [flag, incarnation] if flag == INACTIVE_PLACED_NAMED => {
+                CatalogAncestryScope::InactivePlacedNamed(
+                    incarnation.to_str().ok_or(Error("INVALID_ARGUMENTS"))?,
+                )
             }
             _ => return Err(Error("INVALID_ARGUMENTS")),
         };
@@ -221,7 +234,7 @@ fn export_sqlite(
         let store =
             SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
         let (read, ancestry) = store
-            .read_catalog_export_with_ordinary_ancestry(&root, attempt?, inactive_incarnation)
+            .read_catalog_export_with_ordinary_ancestry(&root, attempt?, scope)
             .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
         drop(store);
         return export_selected_with_invocations(
@@ -342,6 +355,67 @@ fn export_sqlite(
     )
 }
 
+#[cfg(target_os = "linux")]
+fn export_inactive_attested_capture(
+    db: &Path,
+    destination: &Path,
+    run: &OsString,
+    args: &[OsString],
+) -> Result<Value, Error> {
+    use flow_model::native_task::{Deployment, valid_digest};
+    use flow_runtime::operator_recovery::unix_inbox::trusted_parents;
+    use flow_store::native_task::capture_event_time::{CatalogAttestedCaptureSelection, RUN};
+
+    const INVALID: Error = Error("INVALID_ATTESTED_CAPTURE_PINS");
+    let [scope, namespace, incarnation, archive, batch, flag, pins] = args else {
+        return Err(INVALID);
+    };
+    if scope != INACTIVE_ATTESTED_CAPTURE || run != RUN || flag != "--attested-capture-pins" {
+        return Err(INVALID);
+    }
+    let expected = Deployment {
+        namespace: namespace.to_str().ok_or(INVALID)?.into(),
+        incarnation: incarnation.to_str().ok_or(INVALID)?.into(),
+    };
+    let batch = batch
+        .to_str()
+        .filter(|id| valid_digest(id))
+        .ok_or(INVALID)?;
+    let uid = rustix::process::geteuid().as_raw();
+    let archive = Path::new(archive);
+    trusted_parents(&archive.join("manifest"), uid).map_err(|_| ARCHIVE_UNAVAILABLE)?;
+    trusted_parents(&destination.join("catalog-v1.json"), uid).map_err(|_| IO)?;
+    let destination = fs::canonicalize(destination).map_err(|_| IO)?;
+    let copy_root = db.parent().ok_or(INVALID)?;
+    if [copy_root, archive]
+        .into_iter()
+        .any(|path| path.starts_with(&destination) || destination.starts_with(path))
+    {
+        return Err(IO);
+    }
+    let pins: CatalogAttestedCaptureSelection =
+        crate::private_operator_config::read_private_config(Path::new(pins), uid, 4096)
+            .map_err(|_| INVALID)?;
+    let store = SqliteTaskStore::open_read_only(db).map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
+    let (read, point) = store
+        .read_inactive_attested_capture_catalog(&expected, &pins, batch)
+        .map_err(|_| Error("CATALOG_SELECTION_UNAVAILABLE"))?;
+    drop(store);
+    export_selected_with_invocations(
+        NativeBackend::Sqlite,
+        &destination,
+        RUN,
+        read,
+        Some(archive),
+        None,
+        Details {
+            attested_capture: Some(point),
+            inactive_attested_capture: true,
+            ..Details::default()
+        },
+    )
+}
+
 /// Installed entry point for the exact joined delivery publication.
 #[cfg(target_os = "linux")]
 #[allow(dead_code, reason = "installed flow-local entry point")]
@@ -374,6 +448,8 @@ pub(crate) struct Details {
     capture_lineage: Option<Value>,
     supplied_inputs: Option<CatalogSuppliedInputs>,
     ordinary_ancestry: Option<OrdinaryAncestry>,
+    attested_capture: Option<Value>,
+    inactive_attested_capture: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -579,6 +655,17 @@ fn project_with_invocations(
     if let Some(point) = details.capture_lineage {
         run_detail["capture_lineage"] = point;
     }
+    let exact_attested_capture = details.attested_capture.is_some();
+    if let Some(point) = details.attested_capture {
+        run_detail["status"] = if details.inactive_attested_capture {
+            json!(
+                "Original attested acceptance from an inactive SQLite deployment; overall run state not evaluated"
+            )
+        } else {
+            json!("One original attested acceptance; overall run state not evaluated")
+        };
+        run_detail["attested_capture"] = point;
+    }
     let exact_ancestry = details.ordinary_ancestry.is_some();
     if let Some(ancestry) = details.ordinary_ancestry {
         run_detail["ordinary_ancestry"] =
@@ -673,6 +760,8 @@ fn project_with_invocations(
             "One exact materialization and evaluation selection, shown by native binding and coordinate. Only verdicts for that version are shown; otherwise Unknown. Native lineage and schema not evaluated."
         } else if exact_capture_window {
             "One exact source capture window and independently scoped pending page. General native lineage, checks and schemas not evaluated."
+        } else if exact_attested_capture {
+            "Original attested source prefix at the pinned evaluation second. No actual reads, version checks, consumption or general lineage evaluated."
         } else if independent_delivery {
             "One exact accepted source input and two independently scoped ordered deliveries. Independent destination finality, backlog, checks and general lineage not evaluated."
         } else if supplied_inputs.is_some() {
@@ -699,6 +788,7 @@ fn project_with_invocations(
         scope = if exact_check
             || exact_consumption
             || exact_capture_window
+            || exact_attested_capture
             || exact_ancestry
             || independent_delivery
         {

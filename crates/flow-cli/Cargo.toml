@@ -22,6 +22,12 @@ path = "src/bin/flow-shared-worker.rs"
 required-features = ["operator-shared-worker"]
 
 [[bin]]
+name = "flow-db-host-registration"
+path = "src/bin/flow-db-host-registration.rs"
+required-features = ["operator-db-host-registration"]
+test = false
+
+[[bin]]
 name = "flow-observation-reader"
 path = "src/bin/flow-observation-reader.rs"
 required-features = ["operator-observation-reader"]
@@ -60,6 +66,8 @@ remote-pg-inventory-test = ["flow-store-postgres/remote-pg-startup"]
 sqlite-deferral-worker-test = []
 operator-publication-owner = ["flow-store-postgres/unix-control-test"]
 operator-shared-worker = ["operator-publication-owner", "flow-store-postgres/remote-pg-startup"]
+# Private installed DB-host owner, without fixture or remote worker authority.
+operator-db-host-registration = ["flow-store-postgres/retained-registration"]
 operator-observation-reader = ["flow-runtime/operator-observation-reader"]
 # Compiles only the ignored Linux static publication fixture, not a CLI route.
 sqlite-reconciled-sensor-static-fixture = ["flow-store/sqlite-sensor-settled-reader-fixture"]

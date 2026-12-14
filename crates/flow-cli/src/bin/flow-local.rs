@@ -1,6 +1,9 @@
 //! Linux native ordinary-task preview. Do not route through the legacy CLI.
 
 #[cfg(target_os = "linux")]
+#[path = "../backfill_operator.rs"]
+mod backfill_operator;
+#[cfg(target_os = "linux")]
 #[path = "../capture_batch.rs"]
 mod capture_batch;
 #[cfg(target_os = "linux")]
@@ -95,6 +98,7 @@ fn main() -> std::process::ExitCode {
         Some("__catalog_publish_managed") => history_operator::publish_catalog,
         Some("__catalog_ordinary_upstream") => ordinary_ancestry::execute,
         Some("__daily_schedule_operator") => schedule_task::execute,
+        Some("__daily_backfill_operator") => backfill_operator::execute,
         Some("__daily_root_wheel_fixture") => trigger_launch_wheel::execute,
         Some("__named_sqlite_operator") => named_operator::execute,
         Some("__named_sqlite_status") => named_operator::status,

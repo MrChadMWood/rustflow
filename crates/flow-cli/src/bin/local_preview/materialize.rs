@@ -1,8 +1,10 @@
 //! Explicit required outputs over the native scoped publication commands.
 
 use super::{
-    Args, AttemptResult, Backend, Entry, Error, MAX_ARTIFACT_BYTES, Mode, Plan, Result,
-    SocketEndpoint, StagedReply, child, exchange, finish, prepare_attempt, store,
+    Args, AttemptResult, Backend, Entry, Error, MAX_ARTIFACT_BYTES, Mode, OutcomeWriter, Plan,
+    Preparation, Publication, Result, SocketEndpoint, StagedReply, child, exchange, finish,
+    lease::postgres::{EXCHANGE_BUDGET, ReservedControl},
+    prepare_attempt, scalar_postgres, store,
     wire::{AttemptReply, Scalar, Task, WireValue},
     write_response,
 };
@@ -22,7 +24,7 @@ use flow_store::{
         },
     },
 };
-use flow_store_postgres::PostgresTasks;
+use flow_store_postgres::{PostgresTasks, owned_control::Acceptance};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -74,7 +76,14 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                 let mut store = store::initialize_sqlite(db)?;
                 store.submit_preview_materialization(&publication)?;
                 let control = store::open_sqlite_worker(db, store.deployment())?;
-                execute_completed_empty(store, Some(control), &publication, task, &plan, &python)?
+                execute_completed_empty(
+                    store,
+                    Renewal::Standard(control),
+                    &publication,
+                    task,
+                    &plan,
+                    &python,
+                )?
             }
             Backend::Postgres => {
                 let endpoint = SocketEndpoint::from_env()?;
@@ -83,7 +92,8 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     endpoint.connect(false)?,
                     &publication,
                 )?;
-                execute_completed_empty(store, None, &publication, task, &plan, &python)?
+                let renewal = Renewal::postgres(&endpoint, &store)?;
+                execute_completed_empty(store, renewal, &publication, task, &plan, &python)?
             }
         };
         let report =
@@ -180,7 +190,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             }
             let control = store::open_sqlite_worker(db, store.deployment())?;
             execute(
-                (store, Some(control)),
+                (store, Renewal::Standard(control)),
                 &publication,
                 task,
                 inputs,
@@ -232,8 +242,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
                     &bindings,
                 )?
             };
+            let renewal = Renewal::postgres(&endpoint, &store)?;
             execute(
-                (store, None),
+                (store, renewal),
                 &publication,
                 task,
                 inputs,
@@ -352,9 +363,77 @@ fn validate_semantic_yield(
 
 type MaterializationOrder<'a> = (Vec<&'a Task>, &'a Task, Vec<&'a Task>);
 
+enum Renewal<S> {
+    Standard(S),
+    Postgres(Box<MaterializationOwners>),
+}
+
+struct MaterializationOwners {
+    renewal: ReservedControl,
+    acceptance: Acceptance,
+    readback: std::cell::RefCell<Acceptance>,
+}
+
+impl Renewal<PostgresTasks> {
+    fn postgres(endpoint: &SocketEndpoint, store: &PostgresTasks) -> Result<Self> {
+        let pool = scalar_postgres::capacity(1)?;
+        let (socket, config) = endpoint.owned_unix();
+        let attach = |name| {
+            ReservedControl::attach_with(&pool, None, |until| {
+                Acceptance::attach_materialization(
+                    &socket,
+                    config.clone().application_name(name),
+                    store.deployment().clone(),
+                    until,
+                )
+            })
+        };
+        Ok(Self::Postgres(Box::new(MaterializationOwners {
+            renewal: ReservedControl::attach_materialization(
+                &pool,
+                &socket,
+                config
+                    .clone()
+                    .application_name("rustflow-materialization-renewal"),
+                store.deployment().clone(),
+            )?,
+            acceptance: attach("rustflow-materialization-acceptance")?,
+            readback: std::cell::RefCell::new(attach("rustflow-materialization-readback")?),
+        })))
+    }
+}
+
+impl<S: TaskCommands + Send> Renewal<S> {
+    fn prepare<T>(
+        &mut self,
+        claim: &Admission,
+        started: Instant,
+        prepare: impl FnOnce(Preparation<'_>) -> Result<(T, bool)>,
+    ) -> Result<(T, Publication)> {
+        match self {
+            Self::Standard(control) => {
+                prepare_attempt(Some(control), claim, started, None, prepare)
+            }
+            Self::Postgres(owners) => {
+                let ((value, artifact), window) = owners.renewal.supervise_attempt(
+                    claim,
+                    started,
+                    child::LEASE_MS,
+                    None,
+                    |watch| prepare(Preparation::Renewing(watch)),
+                )?;
+                let window = owners
+                    .renewal
+                    .for_completion(claim, window, None, artifact)?;
+                Ok((value, Publication::Fenced(window)))
+            }
+        }
+    }
+}
+
 fn execute_completed_empty<S: MaterializationStore + Send>(
     mut store: S,
-    mut control: Option<S>,
+    mut control: Renewal<S>,
     publication: &PreviewMaterialization,
     task: &Task,
     plan: &Plan,
@@ -370,7 +449,7 @@ where
         .claim_materialization(id, &worker)?
         .ok_or(Error::Materialization)?;
     let entry = member(plan, task, publication.invocation.clone());
-    let prepared = prepare_attempt(control.as_mut(), &claim, started, None, |timing| {
+    let prepared = control.prepare(&claim, started, |timing| {
         let reply = exchange(
             &store,
             child::Launch::Direct(python),
@@ -393,7 +472,7 @@ where
     let (bundle, timing) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            if !matches!(error, Error::LeaseLost) {
+            if !matches!(error, Error::LeaseLost | Error::LeaseRenewalStale) {
                 store.hold_completed_empty(&claim.fence)?;
             }
             return Err(Error::Materialization);
@@ -412,12 +491,13 @@ where
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
     timing.check()?;
-    let response = if let Some(bundle) = &bundle {
-        store.accept_completed_empty(&completion, bundle)
-    } else {
-        store.complete(&completion).map_err(Error::from)
+    let mut writer = CompletionWriter {
+        store: &mut store,
+        renewal: &mut control,
+        kind: CompletionKind::Empty,
     };
-    timing.confirm(&store, &completion, bundle.as_ref(), response)?;
+    let response = writer.write_outcome(&completion, bundle.as_ref(), None, timing);
+    timing.confirm(&writer, &completion, bundle.as_ref(), response)?;
     Ok(completion)
 }
 
@@ -583,7 +663,7 @@ struct Prerequisites<'a> {
 
 #[allow(clippy::too_many_arguments)]
 fn execute<S: MaterializationStore + Send>(
-    (mut store, mut control): (S, Option<S>),
+    (mut store, mut control): (S, Renewal<S>),
     publication: &PreviewMaterialization,
     producer: &Task,
     prerequisites: Prerequisites<'_>,
@@ -614,7 +694,7 @@ where
                 None => publication.invocation.clone(),
             };
             completion = publish(
-                (&mut store, control.as_mut()),
+                (&mut store, &mut control),
                 &worker,
                 publication,
                 invocation,
@@ -634,7 +714,7 @@ where
                 publication.follower(&task.name)
             };
             let outcome = run_member(
-                (&mut store, control.as_mut()),
+                (&mut store, &mut control),
                 &worker,
                 invocation,
                 task,
@@ -660,7 +740,7 @@ fn member<'a>(plan: &'a Plan, task: &'a Task, invocation: Invocation) -> Entry<'
 }
 
 fn run_member<S: MaterializationStore + Send>(
-    (store, control): (&mut S, Option<&mut S>),
+    (store, control): (&mut S, &mut Renewal<S>),
     worker: &str,
     invocation: Invocation,
     task: &Task,
@@ -679,7 +759,7 @@ where
         return Ok(FollowerOutcome::Blocked);
     };
     let entry = member(plan, task, invocation);
-    let result = prepare_attempt(control, &claim, started, None, |timing| {
+    let result = control.prepare(&claim, started, |timing| {
         let result = super::execute(
             store,
             child::Launch::Direct(python),
@@ -698,13 +778,25 @@ where
     let (value, failure, timing) = match result {
         Ok((AttemptResult::Finished(value, None), timing)) => (Some(value), None, timing),
         Ok((AttemptResult::Failed(failure), timing)) => (None, failure, timing),
-        Err(Error::LeaseLost) => return Err(Error::Materialization),
+        Err(Error::LeaseLost | Error::LeaseRenewalStale) => return Err(Error::Materialization),
         _ => {
             store.cancel(&entry.invocation.id)?;
             return Err(Error::Materialization);
         }
     };
-    finish(store, &claim, value.clone(), failure, cas, None, timing)?;
+    finish(
+        &mut CompletionWriter {
+            store,
+            renewal: control,
+            kind: CompletionKind::Member,
+        },
+        &claim,
+        value.clone(),
+        failure,
+        cas,
+        None,
+        timing,
+    )?;
     Ok(match value {
         Some(ReturnValue::Artifact(reference)) => FollowerOutcome::Artifact {
             artifact: reference.to_value(),
@@ -816,9 +908,86 @@ macro_rules! materialization_store {
 materialization_store!(SqliteTaskStore, claim);
 materialization_store!(PostgresTasks, claim_preview_materialization);
 
+enum CompletionKind {
+    Member,
+    Empty,
+    Output { mixed: bool },
+}
+
+struct CompletionWriter<'a, S> {
+    store: &'a mut S,
+    renewal: &'a mut Renewal<S>,
+    kind: CompletionKind,
+}
+
+impl<S: MaterializationStore> OutcomeWriter for CompletionWriter<'_, S>
+where
+    Error: From<S::Error>,
+{
+    fn write_outcome(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        artifact: Option<(&LocalArtifacts, Option<u64>)>,
+        timing: Publication,
+    ) -> Result<Receipt> {
+        if let Renewal::Postgres(owners) = self.renewal {
+            let Publication::Fenced(window) = timing else {
+                return Err(Error::LeaseLost);
+            };
+            window.check()?;
+            return owners
+                .acceptance
+                .complete_preview_materialization(
+                    completion,
+                    bundle,
+                    artifact.map(|(cas, _)| cas),
+                    window.verification_deadline(),
+                    || window.io_deadline().min(Instant::now() + EXCHANGE_BUDGET),
+                )
+                .map_err(|error| match error {
+                    flow_store_postgres::Error::Rejected(
+                        flow_model::native_task::Rejection::Stale,
+                    ) => Error::CompletionStale,
+                    _ => Error::CompletionUnknown,
+                });
+        }
+        match (&self.kind, bundle) {
+            (CompletionKind::Empty, Some(bundle)) => {
+                self.store.accept_completed_empty(completion, bundle)
+            }
+            (CompletionKind::Output { mixed }, Some(bundle)) => {
+                let (cas, _) = artifact.ok_or(Error::Artifact)?;
+                if *mixed {
+                    self.store
+                        .accept_mixed(completion, bundle, cas, timing.verification_deadline())
+                } else {
+                    self.store
+                        .accept_local(completion, bundle, cas, timing.verification_deadline())
+                }
+            }
+            _ => self
+                .store
+                .write_outcome(completion, bundle, artifact, timing),
+        }
+    }
+
+    fn retains_original(&self, completion: &Completion, bundle: Option<&ResultBundle>) -> bool {
+        match &*self.renewal {
+            Renewal::Postgres(owners) => matches!(
+                owners.readback.borrow_mut().lookup_preview_materialization(
+                    completion, bundle, Instant::now() + EXCHANGE_BUDGET,
+                ),
+                Ok(Some(receipt)) if receipt.completion == *completion
+            ),
+            Renewal::Standard(_) => self.store.retains_original(completion, bundle),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish<S: MaterializationStore + Send>(
-    (store, control): (&mut S, Option<&mut S>),
+    (store, control): (&mut S, &mut Renewal<S>),
     worker: &str,
     publication: &PreviewMaterialization,
     invocation: Invocation,
@@ -839,7 +1008,7 @@ where
         return Ok(None);
     };
     let entry = member(plan, task, invocation);
-    let prepared = prepare_attempt(control, &claim, started, None, |timing| {
+    let prepared = control.prepare(&claim, started, |timing| {
         let reply = exchange(
             store,
             child::Launch::Direct(python),
@@ -905,7 +1074,9 @@ where
     });
     let (bundle, timing) = match prepared {
         Ok(prepared) => prepared,
-        Err(Error::LeaseLost | Error::Materialization) => return Err(Error::Materialization),
+        Err(Error::LeaseLost | Error::LeaseRenewalStale | Error::Materialization) => {
+            return Err(Error::Materialization);
+        }
         Err(error) => {
             // No retry route: cancellation fences acceptance and retains the
             // scope without claiming that the task stopped.
@@ -921,7 +1092,6 @@ where
     };
     let commit = format!("local:{}", claim.fence.attempt);
     timing.check()?;
-    let deadline = timing.verification_deadline();
     let completion = Completion {
         fence: claim.fence,
         commit,
@@ -934,14 +1104,15 @@ where
             .as_ref()
             .map_or_else(failed_outcome, ResultBundle::outcome_digest),
     };
-    let response = match &bundle {
-        Some(bundle) if publication.mixed_empty_asset().is_some() => {
-            store.accept_mixed(&completion, bundle, cas, deadline)
-        }
-        Some(bundle) => store.accept_local(&completion, bundle, cas, deadline),
-        None => store.complete(&completion).map_err(Error::from),
+    let mut writer = CompletionWriter {
+        store,
+        renewal: control,
+        kind: CompletionKind::Output {
+            mixed: publication.mixed_empty_asset().is_some(),
+        },
     };
-    timing.confirm(store, &completion, bundle.as_ref(), response)?;
+    let response = writer.write_outcome(&completion, bundle.as_ref(), Some((cas, None)), timing);
+    timing.confirm(&writer, &completion, bundle.as_ref(), response)?;
     Ok(Some(completion))
 }
 

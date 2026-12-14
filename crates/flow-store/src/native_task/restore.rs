@@ -196,6 +196,33 @@ pub(super) fn fresh_incarnation(conn: &Connection) -> Result<String> {
     Ok(conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?)
 }
 
+/// Record a new passive identity without rebinding any original admissions.
+/// The caller owns the transaction around this cut and its validation.
+#[cfg(target_os = "linux")]
+pub(super) fn stage_inactive_incarnation(
+    tx: &Connection,
+    source: &Deployment,
+) -> Result<Deployment> {
+    let incarnation = fresh_incarnation(tx)?;
+    require_unrecorded(tx, &incarnation)?;
+    require(
+        tx.execute(
+            "INSERT INTO deployment_history (incarnation,generation_floor)
+         SELECT ?1,highwater FROM write_generation
+         WHERE (SELECT count(*) FROM deployment_history) = 1",
+            [&incarnation],
+        )? == 1,
+    )?;
+    require(tx.execute(
+        "UPDATE deployment SET incarnation = ?1 WHERE NOT active AND (namespace,incarnation) = (?2,?3)",
+        params![incarnation, source.namespace, source.incarnation],
+    )? == 1)?;
+    Ok(Deployment {
+        namespace: source.namespace.clone(),
+        incarnation,
+    })
+}
+
 fn activate_with_incarnation(
     tx: &Connection,
     namespace: &str,
@@ -335,6 +362,11 @@ pub(super) fn validate_checkpoint_preview_history(conn: &Connection) -> Result<(
     validate_history_at(conn, None, None, None, Some(PassivePreview::Checkpoint))
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn validate_campaign_preview_history(conn: &Connection) -> Result<()> {
+    validate_history_at(conn, None, None, None, Some(PassivePreview::DailyCampaign))
+}
+
 /// The passive named-pair reader has already checked its exact local projection.
 #[cfg(target_os = "linux")]
 pub(super) fn validate_stock_named_history(conn: &Connection) -> Result<()> {
@@ -348,6 +380,8 @@ enum PassivePreview {
     ManualOrders,
     #[cfg(target_os = "linux")]
     Checkpoint,
+    #[cfg(target_os = "linux")]
+    DailyCampaign,
     #[cfg(target_os = "linux")]
     StockNamed,
 }
@@ -367,6 +401,10 @@ fn validate_history_at(
     let stock_named_preview = matches!(passive, Some(PassivePreview::StockNamed));
     #[cfg(not(target_os = "linux"))]
     let stock_named_preview = false;
+    #[cfg(target_os = "linux")]
+    let campaign_preview = matches!(passive, Some(PassivePreview::DailyCampaign));
+    #[cfg(not(target_os = "linux"))]
+    let campaign_preview = false;
     #[cfg(target_os = "linux")]
     if !checkpoint_preview {
         super::ordinary_deferral::refuse_present(conn)?;
@@ -419,6 +457,7 @@ fn validate_history_at(
             super::capture_event_time::refuse_restore(conn)?;
         }
         super::checkpoint::validate_landing_clocks(conn)?;
+        require(campaign_preview == super::backfill_campaign::history::present(conn)?)?;
     }
     super::write_scope::validate_history(conn)?;
     let namespace: String = conn.query_row("SELECT namespace FROM deployment", [], |r| r.get(0))?;
@@ -475,7 +514,7 @@ fn validate_history_at(
     super::once_recovery::validate_history(conn, &namespace)?;
     super::non_start::validate_history(conn, &namespace)?;
     super::repeat::validate_history(conn, &namespace)?;
-    super::coverage::validate_history(conn, &namespace)?;
+    super::coverage::validate_history(conn, &namespace, campaign_preview)?;
     super::consumption::validate_history(conn, &namespace, ordered.is_some())?;
     super::combined_provenance::validate_history(conn, &namespace)?;
     super::reconciliation::validate_history(conn, &namespace)?;

@@ -153,6 +153,30 @@ Chromium provisioned for Playwright and the cached `postgres:16.4` fixture
 image. Local H/I/J verifies the supported same-host subsets; it does not qualify
 independently provisioned workers or the full A–K release.
 
+Add `--installed-supplements` to that same exact-cut command to run the following
+checks after the maintained matrix and after local H/I/J if that is enabled:
+
+- On both Python lanes, run the installed OpenLineage observation and indexed
+  producer modules (only the staged-native snapshot test is skipped), plus the
+  full ordinary deferral lifecycle. Each lane uses a fresh offline venv.
+- On CPython 3.14, run the paired `--json-objects --json-width 4 --smoke
+  --exact-resume` check on SQLite (expected native format 89) and dedicated
+  PostgreSQL. This fixture requires the pinned cached `postgres:16.4` image
+  regardless of the gate's `--pg-image`. It checks two deliberate execution
+  stops and exact continuation; timings are diagnostic only.
+
+Use Btrfs for `--tmp-dir` with this option. Run
+`--list --installed-supplements` to include these checks in the inventory.
+The option reuses the gate's wheels and checks both wheel and source-archive
+hashes against each lane's `SHA256SUMS` before and after its checks, including
+on failure. The lane retains separate install, observation, deferral, and
+paired fixture logs, plus `paired-exact-resume.json` on 3.14 after the fixture
+succeeds. Child execution and JSON evidence failures are reported separately.
+Results apply to the recorded source and artifact hashes only. From the
+checkout, see `docs/development/openlineage-observation.md`,
+`docs/development/ordinary-sqlite-deferral.md`, and
+`benchmarks/ordinary-scalar-durability.md` for the standalone commands.
+
 Omit `--tmp-dir` to use the system temporary directory (normally honoring
 `TMPDIR`); use an existing short external path when socket path limits require it. Use a
 trusted Linux x86-64 host, a Python 3.11+ runner, ordinary GIL-enabled CPython

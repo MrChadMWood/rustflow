@@ -48,6 +48,51 @@ pub(crate) fn publish(
     }
 }
 
+#[cfg(not(test))]
+#[allow(dead_code, reason = "installed entry point lives in flow-local")]
+pub(crate) fn publish_attested_capture(
+    guard: &mut ScopeGuard,
+    request: &CatalogRequest,
+    pins: &Path,
+) -> Result<Value, Error> {
+    use flow_store::native_task::capture_event_time::CatalogAttestedCaptureSelection;
+
+    const INVALID: Error = Error("INVALID_ATTESTED_CAPTURE_PINS");
+    let bytes = crate::private_operator_config::read_private_file(
+        pins,
+        rustix::process::geteuid().as_raw(),
+        4096,
+    )
+    .map_err(|_| INVALID)?;
+    let pins: CatalogAttestedCaptureSelection =
+        serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    let digest = identity::blob_digest(
+        &[b"rustflow/catalog-attested-capture/1\0".as_slice(), &bytes].concat(),
+    );
+    let published = guard.publish_attested_capture_catalog(
+        request,
+        &digest,
+        &pins,
+        |read, point, manifests| {
+            let projection = project_with_invocations(
+                NativeBackend::Sqlite,
+                &request.generation,
+                &request.run,
+                &read,
+                manifests.to_vec(),
+                None,
+                Details {
+                    attested_capture: Some(point),
+                    ..Details::default()
+                },
+            )
+            .map_err(|_| CommandError::Format)?;
+            candidate(&request.generation, projection)
+        },
+    );
+    acknowledgment(request, published)
+}
+
 pub(super) fn candidate(
     generation: &str,
     projection: Projection,

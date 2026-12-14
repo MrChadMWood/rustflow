@@ -18,9 +18,13 @@ pub(crate) struct CaptureBatch {
 }
 
 impl CaptureBatch {
+    pub(crate) fn output_contract(source: &str) -> Result<MaterializedOutputContract, Error> {
+        MaterializedOutputContract::new(vec![stock_capture_landing_slot(source)])
+    }
+
     pub(crate) fn new(namespace: &str, source: &str, artifact: ArtifactRef) -> Result<Self, Error> {
         let slot = stock_capture_landing_slot(source);
-        let outputs = MaterializedOutputContract::new(vec![slot.clone()])?;
+        let outputs = Self::output_contract(source)?;
         let bundle = ResultBundle::new(
             namespace,
             ProposedOutcome::Succeeded {

@@ -1,9 +1,10 @@
 //! Stock ordinary input maps. The invocation digest remains the binding authority.
 
 use super::*;
+use flow_model::{ordinary_object::CodecId, result_bundle::NamedReturnContract};
 use local_preview::{MAX_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, input_bindings_digest};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_BYTES: usize = 1024 * 1024;
 
@@ -61,8 +62,26 @@ enum NamedPlan {
 }
 
 impl StockNamed {
+    pub(super) fn supports_placement(&self, contract: &NamedReturnContract) -> bool {
+        contract
+            .slots()
+            .values()
+            .all(|codec| codec.id == CodecId::Json)
+            && self
+                .consumers
+                .values()
+                .map(|binding| &binding.slot)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == self.consumers.len()
+    }
+
     pub(super) fn is_producer(&self, id: &InvocationId) -> bool {
         id.run == RUN && id.revision == self.revision && id.task == self.producer
+    }
+
+    pub(super) fn is_consumer(&self, id: &InvocationId) -> bool {
+        id.run == RUN && id.revision == self.revision && self.consumers.contains_key(&id.task)
     }
     pub(super) fn new(
         producer: &InvocationId,
@@ -135,12 +154,13 @@ impl StockNamed {
         require(producer.is_valid() && (1..=2).contains(&self.consumers.len()))?;
         let contract = named_returns::read_contract(tx, &producer)?.ok_or(CommandError::Format)?;
         let root = read_invocation(tx, &producer)?.ok_or(CommandError::Format)?;
+        let placed = super::preview_placement::mode(tx)?.is_some();
         require(
             root.invocation.inputs == input_bindings_digest(&BTreeMap::new())?
                 && root.invocation.loss_policy == LossPolicy::Hold
-                && flow_model::result_bundle::NamedReturnContract::is_builtin_pair(
-                    contract.slots(),
-                )
+                && NamedReturnContract::is_builtin_pair(contract.slots())
+                && root.placement.is_some() == placed
+                && (!placed || self.supports_placement(&contract))
                 && !executable_origin::guarded(tx, &producer)?
                 && tx.query_row(
                     "SELECT count(*) = ?1 FROM (SELECT 1 FROM invocation LIMIT 4)",
@@ -148,7 +168,7 @@ impl StockNamed {
                     |row| row.get(0),
                 )?,
         )?;
-        preview_retry::verify_pins(tx, &root.invocation, &[], None, None)?;
+        preview_retry::verify_pins(tx, &root.invocation, &[], None, root.placement.as_deref())?;
         for (name, binding) in &self.consumers {
             let consumer = id(name);
             require(
@@ -164,7 +184,8 @@ impl StockNamed {
                 &contract,
                 &binding.slot,
             )?;
-            input.verify_pins(tx, &follower.invocation)?;
+            require(follower.placement.is_some() == placed)?;
+            input.verify_pins(tx, &follower.invocation, follower.placement.as_deref())?;
             input.verify_accepted(tx, &consumer)?;
         }
         Ok(())

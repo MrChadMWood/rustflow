@@ -46,7 +46,7 @@ DAG = ("from flow_sdk.local import task\n" + SOURCE).replace(
     ' "right": {"id": "json", "max_bytes": 48}})\ndef producer(',
 ).replace(
     "def consumer(",
-    '@task(inputs={"value": {"task": "producer", "output": "right"}})\ndef consumer(',
+    '@task(inputs={"value": {"task": producer, "output": "right"}})\ndef consumer(',
 )
 
 MANIFEST = """\

@@ -40,6 +40,8 @@ mod ordinary_deferral;
 mod ordinary_object;
 mod ordinary_retry;
 mod outbox;
+mod owned_domain;
+pub use owned_domain::{DomainGrant, DomainSpec, DomainState, OwnedDomain, OwnedPlacement};
 #[cfg(all(
     unix,
     any(test, feature = "unix-control", feature = "remote-pg-startup")
@@ -48,6 +50,7 @@ mod outbox;
 pub mod owned_control;
 mod placement;
 mod predecessors;
+mod preview_completion;
 mod preview_materialization;
 mod protected;
 mod reconciliation;
@@ -265,7 +268,12 @@ fn ready_page(
         if !id.is_valid() {
             return Err(Error::Invariant);
         }
-        if row.try_get::<_, bool>(3)? {
+        if row.try_get::<_, bool>(3)?
+            && match row.try_get::<_, Option<Vec<String>>>(4)? {
+                Some(parents) => predecessors::all_done(tx, &id, &parents)?.is_some(),
+                None => true,
+            }
+        {
             ready.push(id);
         }
     }
@@ -335,6 +343,7 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
         .query_one(
             "SELECT to_regclass('flow_native_v1.deployment_incarnation') IS NOT NULL
                AND to_regclass('flow_native_v1.preview_object_plan') IS NOT NULL
+               AND to_regclass('flow_native_v1.preview_all_done') IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
                    WHERE tgrelid = to_regclass('flow_native_v1.invocation') AND tgname = 'close_object_graph')
                AND 3 = (SELECT count(*) FROM pg_catalog.pg_trigger
@@ -349,9 +358,17 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                   WHERE attrelid = to_regclass('flow_native_v1.placement_head')
                     AND attname = 'installed_preview' AND NOT attisdropped)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+                  WHERE attrelid = to_regclass('flow_native_v1.placement_head')
+                    AND attname = 'owned_domains' AND NOT attisdropped)
+               AND to_regclass('flow_native_v1.scheduling_domain') IS NOT NULL
+               AND to_regclass('flow_native_v1.scheduling_domain_member') IS NOT NULL
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+                  WHERE attrelid = to_regclass('flow_native_v1.scheduling_domain')
+                    AND attname = 'initial_slot' AND NOT attisdropped)
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.invocation')
-                   AND conname = 'invocation_named_returns_v3' AND contype = 'c' AND convalidated)
+                   AND conname = 'invocation_named_returns_v4' AND contype = 'c' AND convalidated)
                AND to_regclass('flow_native_v1.trigger_logical_run') IS NOT NULL
                AND to_regclass('flow_native_v1.catalog_task_cut') IS NOT NULL
                AND to_regclass('flow_native_v1.history_batch') IS NOT NULL
@@ -413,6 +430,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
                    AND conname = 'attempt_state_v3' AND contype = 'c' AND convalidated)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.attempt')
+                   AND conname = 'attempt_preview_completion_v1' AND contype = 'c' AND convalidated)
                AND 14 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
@@ -437,7 +457,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass($6) AND t.tgname = $1
           AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR ($1 <> 'protect_invocation_loss_policy'
+          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_all_done','keep_preview_completion')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
@@ -451,7 +471,31 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
               THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
     )";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 7] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 10] = [
+        (
+            "keep_preview_completion",
+            "flow_native_v1.keep_preview_completion()",
+            17,
+            "CREATE TRIGGER keep_preview_completion AFTER UPDATE ON flow_native_v1.attempt FOR EACH ROW WHEN (((old.preview_completion IS NOT NULL) AND (old.preview_completion IS DISTINCT FROM new.preview_completion))) EXECUTE FUNCTION flow_native_v1.keep_preview_completion()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.attempt",
+        ),
+        (
+            "protect_preview_all_done",
+            "flow_native_v1.protect_preview_all_done()",
+            62,
+            "CREATE TRIGGER protect_preview_all_done BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON flow_native_v1.preview_all_done FOR EACH STATEMENT EXECUTE FUNCTION flow_native_v1.protect_preview_all_done()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.preview_all_done",
+        ),
+        (
+            "protect_named_placement",
+            "flow_native_v1.protect_named_placement()",
+            23,
+            "CREATE TRIGGER protect_named_placement BEFORE INSERT OR UPDATE ON flow_native_v1.invocation FOR EACH ROW EXECUTE FUNCTION flow_native_v1.protect_named_placement()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.invocation",
+        ),
         (
             "protect_invocation_loss_policy",
             "flow_native_v1.protect_invocation_loss_policy()",
@@ -600,6 +644,7 @@ struct LockedInvocation {
     ordinary: bool,
     deadline_at_ms: Option<i64>,
     checkpoint_v1: bool,
+    all_done: Option<bool>,
 }
 
 fn cap_lease(lease_until_ms: i64, cutoff: Option<i64>) -> i64 {
@@ -618,14 +663,25 @@ fn read_invocation(
     id: &InvocationId,
     lock: bool,
 ) -> Result<Option<LockedInvocation>, Error> {
+    // Claim reads the control pin with the locked invocation. Generic passive
+    // invocation lookups do not need access to the preview control relation.
+    let (control, lock_clause) = if lock {
+        (
+            "EXISTS (SELECT 1 FROM flow_native_v1.preview_all_done j
+                     WHERE (j.run, j.revision, j.task) = (i.run, i.revision, i.task))",
+            " FOR UPDATE",
+        )
+    } else {
+        ("NULL::boolean", "")
+    };
     let row = tx.query_opt(
         &format!("SELECT definition, inputs, output_contract, retry_safe, state, epoch, placement, predecessors,
                 protected_binding IS NOT NULL, gated_dispatch, once_only, ordinary_retry_delay_ms,
                 NOT retry_safe AND scope_count = 0 AND protected_binding IS NULL
                 AND required_outputs IS NULL AND capture_contract IS NULL AND consumption_contract IS NULL
                 AND protected_consumption IS NULL AND NOT gated_dispatch AND NOT once_only,
-                deadline_at_ms, checkpoint_v1
-         FROM flow_native_v1.invocation WHERE (run, revision, task) = ($1, $2, $3){}", if lock { " FOR UPDATE" } else { "" }),
+                deadline_at_ms, checkpoint_v1, {control}
+         FROM flow_native_v1.invocation i WHERE (run, revision, task) = ($1, $2, $3){lock_clause}"),
         &params(id),
     )?;
     row.map(|row| {
@@ -652,6 +708,7 @@ fn read_invocation(
             ordinary: row.try_get(12)?,
             deadline_at_ms: row.try_get(13)?,
             checkpoint_v1: row.try_get(14)?,
+            all_done: row.try_get(15)?,
         })
     })
     .transpose()
@@ -662,6 +719,7 @@ struct LockedAttempt {
     worker: String,
     deadline: i64,
     deployment: String,
+    preview_completion: Option<Vec<u8>>,
 }
 
 fn lock_attempt(
@@ -671,7 +729,7 @@ fn lock_attempt(
     let [run, rev, task] = params(&invocation.invocation.id);
     let row = tx
         .query_opt(
-            "SELECT a.id, a.worker, a.deadline_ms, w.deployment
+            "SELECT a.id, a.worker, a.deadline_ms, w.deployment, a.preview_completion
              FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
              WHERE (a.run, a.revision, a.task, a.epoch) = ($1, $2, $3, $4) AND a.state = 'active'
              FOR UPDATE OF a",
@@ -683,6 +741,7 @@ fn lock_attempt(
         worker: row.get(1),
         deadline: row.get(2),
         deployment: row.get(3),
+        preview_completion: row.try_get(4)?,
     })
 }
 
@@ -739,7 +798,8 @@ const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epo
                               w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled, ac.named_bundle,
        (CASE WHEN i.deadline_at_ms IS NULL THEN ac.cutoff_accepted_at_ms IS NULL
           ELSE ac.cutoff_accepted_at_ms > 0 AND ac.cutoff_accepted_at_ms < a.deadline_ms
-               AND a.deadline_ms <= i.deadline_at_ms END) IS TRUE AS cutoff_valid
+               AND a.deadline_ms <= i.deadline_at_ms END) IS TRUE AS cutoff_valid,
+       a.preview_completion
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.invocation i ON (ac.run, ac.revision, ac.task) = (i.run, i.revision, i.task)
@@ -909,8 +969,10 @@ fn recover_expired_in(
         return Ok(Recovery::NotExpired);
     }
     let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
-        LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
-        LossPolicy::Hold => ("held", "held", Recovery::Held),
+        LossPolicy::RetrySafe if attempt.preview_completion.is_none() => {
+            ("ready", "expired", Recovery::Ready)
+        }
+        LossPolicy::RetrySafe | LossPolicy::Hold => ("held", "held", Recovery::Held),
     };
     end_attempt(tx, id, &attempt.id, attempt_state, state)?;
     Ok(recovery)

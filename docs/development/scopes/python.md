@@ -65,6 +65,32 @@ The test checks the exact bindings and receipts, one attempt per task, and
 passive replay without a worker. This is development S18 evidence, not installed
 or default public authority to seal, dispatch, or recover mapped work.
 
+### Dependency authoring
+
+`flow_sdk.local` discovers a flat source graph without executing it. Strings
+and bare task references in `inputs` and `after` resolve to the same task or
+explicit output names. A module's literal `infer_inputs = True` setting can
+be overridden by each `@task(infer_inputs=...)`. Ordinary YAML can set the same
+Boolean on the manifest or a task; it lowers into the same static Python
+planner. Only the resolved bindings are emitted in the plan. The isolated
+verifier and worker derive them from the retained source again.
+
+In the graph SDK, `DAG("name", infer_inputs=True)` enables the same opt-in
+for required unbound keyword parameters; `@task(infer_inputs=False)` opts
+out. Inference matches canonical invocation names in the current task group
+(or at the graph root when ungrouped). Decorator `inputs` and `after` accept
+canonical task path strings and registered `Task` declarations. A
+declaration with multiple invocations needs a concrete reference such as
+`call.output("rows")` for data or `call` for ordering. Existing invocation
+arguments can still supply explicit values and concrete output, configuration
+or context references. A decorator input and an invocation argument for the
+same parameter are a duplicate declaration.
+
+Discovery happens before finalizing dependency requests. Defaults and
+injected parameters retain their existing behavior; no annotation is used
+for inference. Output types and ordinary successful values, including false,
+null and empty collections, keep the existing handoff and codec semantics.
+
 ### Ordinary object handoff: first implementation cut
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`
@@ -127,10 +153,15 @@ the original database, complete source, and CAS. It checks the retained plan and
 required accepted inputs before registering a worker, then dispatches only
 never-dispatched work. Held or unresolved attempts are not repeated. Both CLI
 and SDK inspection read the retained codec and reference without source, worker
-processes, or CAS bytes. PostgreSQL object execution does not admit retries,
-deadlines, attempt cuts, YAML, asset or extended routes, pickle/custom
-decoding, rerun, linked resume, or database restore. It does not launch a shared
-provider or authorize cross-host access.
+processes, or CAS bytes. This unconfigured PostgreSQL route does not admit
+retries, deadlines, assets, pickle or custom codecs. It does not launch a
+shared provider or authorize cross-host access.
+
+For unconfigured local JSON `run` and `resume`, `--workers 1 --max-attempts 1`
+uses the existing per-command attempt budget. After the attempt completes, the
+runner reports the retained frontier without claiming another task. It does not
+change the retained plan, receipt protocol, or recovery rules. See the
+[operator commands](../../runbooks/postgres-preview.md#stop-and-resume-an-ordinary-json-graph).
 
 [Configured placement](../../runbooks/local-preview.md#place-a-python-json-object-graph)
 uses the same tagged JSON plan and CAS with a complete placement file in place
@@ -472,7 +503,7 @@ The reviewed Definition constructor is separate from installed dispatch. The
 uses `tasks.NAME` for undecorated functions in one source file. Its passive
 ordinary projection carries normalized codec descriptors and exact slot
 bindings. The SDK lowers them into the same static declarations and stock
-format-87 plan used for Python-authored pairs with independent JSON and trusted
+SQLite plan used for Python-authored pairs with independent JSON and trusted
 pickle v1 slots. It pins the exact manifest
 digest in the lowered source alongside the original Python bytes.
 The ordinary single `result`

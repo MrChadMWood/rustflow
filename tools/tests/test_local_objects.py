@@ -157,9 +157,8 @@ class ObjectTests(unittest.TestCase):
             for call in (
                 lambda: local.run(self.source, self.db),
                 lambda: local.run(self.source, postgres=True),
-                lambda: local.run(self.source, postgres=True, artifact_root=self.root, max_attempts=1),
                 lambda: local.resume(self.source, postgres=True),
-                lambda: local.resume(self.source, postgres=True, artifact_root=self.root, max_attempts=1),
+                lambda: local.resume(self.source, postgres=True, artifact_root=self.root, max_attempts=1, workers=2),
                 lambda: local.resume_linked(self.source, postgres=True),
                 lambda: local.rerun(
                     self.source, tasks=["root", "echo"], postgres=True, dry_run=True,
@@ -218,6 +217,17 @@ class ObjectTests(unittest.TestCase):
         self.source.write_text(_SOURCE)
         with patch.object(local, "environment", side_effect=AssertionError):
             for command in ("run", "resume"):
+                unbounded_args, unbounded_plan = local._run_request(
+                    self.source, None, 1, postgres=True, artifact_root=self.root, command=command,
+                )
+                args, frame = local._run_request(
+                    self.source, None, 1, postgres=True, artifact_root=self.root,
+                    command=command, max_attempts=1,
+                )
+                budget = args.index("--max-attempts")
+                self.assertEqual(args[budget + 1], "1")
+                self.assertEqual(args[:budget] + args[budget + 2:], unbounded_args)
+                self.assertEqual(frame, unbounded_plan)
                 configured = {"profiles": {"local": {}}}
                 if command == "resume":
                     configured["expected_revision"] = 1

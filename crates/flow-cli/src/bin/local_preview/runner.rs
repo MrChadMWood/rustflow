@@ -10,9 +10,11 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
+#[cfg(test)]
+use flow_store::native_task::local_preview::RUN;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
-    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
+    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
@@ -54,10 +56,15 @@ mod named;
 #[path = "object_io.rs"]
 mod object_io;
 #[cfg(feature = "operator-shared-worker")]
+#[path = "operator_shared_receipt.rs"]
+pub(crate) mod operator_shared_receipt;
+#[cfg(feature = "operator-shared-worker")]
 #[path = "operator_worker.rs"]
 pub(crate) mod operator_worker;
 #[path = "placement.rs"]
 mod placement;
+#[path = "plan_invocation.rs"]
+mod plan_invocation;
 #[cfg(test)]
 #[path = "port_origin.rs"]
 mod port_origin;
@@ -123,6 +130,7 @@ pub(crate) enum Error {
     Materialization,
     PlacementConfig,
     PlacementConflict,
+    DomainConflict,
     PlacementImpossible(String),
     PlacementOffline(String),
     PlacementRetentionUnsupported,
@@ -182,11 +190,12 @@ impl Error {
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
             Self::PlacementConfig => "invalid ordinary placement configuration",
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
+            Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
             Self::PlacementImpossible(task) => return format!("impossible configuration: no compatible profile for {task}").into(),
             Self::PlacementOffline(task) => return format!("offline capacity: no online compatible profile for {task}").into(),
             Self::PlacementRetentionUnsupported => "retain_offline requires a fresh configured ordinary scalar or supported local object run without checkpoints or assets",
             Self::PlacementDenied(_) => "native claim denied by configured placement",
-            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control and built-in JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
+            Self::PlacementUnsupported => "configured placement supports ordinary scalar/control, built-in JSON and stock named JSON on local SQLite or dedicated-socket PostgreSQL, and trusted pickle on local SQLite",
             Self::PlacementNotConfigured => "no installed ordinary placement policy",
             Self::PlacementInvocationMissing => "no matching retained invocation",
             Self::PlacementAttemptMissing => "no matching configured attempt for this worker",
@@ -275,6 +284,7 @@ enum Args {
         backend: Backend,
         task: String,
     },
+    PlacementDomain(placement::domain_operator::Command),
     InspectRetained {
         name: String,
     },
@@ -368,6 +378,9 @@ impl Args {
                         .ok_or(Error::Usage)?,
                 );
                 (None, None)
+            }
+            Some("placement-domain") => {
+                return placement::domain_operator::Command::parse(args).map(Self::PlacementDomain);
             }
             Some("inspect-environment") => {
                 if args.next().as_deref() != Some(std::ffi::OsStr::new("--db")) {
@@ -1124,6 +1137,7 @@ fn command() -> Result<u8> {
             })?;
             Ok(0)
         }
+        Args::PlacementDomain(command) => command.execute(),
         Args::InspectRetained { name } => {
             let evidence = crate::named_operator::inspect_retained(&name)
                 .map_err(Error::RetainedInspection)?;
@@ -1210,14 +1224,14 @@ fn command() -> Result<u8> {
                 return Ok(0);
             };
             let target = endpoint.initialize_rerun(&link)?;
-            run_workers(
-                &target,
+            run_postgres_bound(
+                &endpoint,
+                target,
                 &python,
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
                 cas.as_ref(),
-                |deployment| endpoint.open_worker(deployment),
             )
         }
         Args::Rerun {
@@ -1300,7 +1314,7 @@ fn command() -> Result<u8> {
                 Workers::Unconfigured(workers),
                 &graph,
                 Some(&link),
-                cas.as_ref(),
+                (cas.as_ref(), None),
                 |deployment| store::open_sqlite_worker(&db, deployment),
             )
         }
@@ -1355,7 +1369,9 @@ fn command() -> Result<u8> {
             }
             if ((plan.has_objects() || plan.has_named()) && artifact_root.is_none())
                 || (stop_after_attempt
-                    && (!(plan.has_objects() || plan.has_named()) || workers != 1 || pg_local_json))
+                    && (!(plan.has_objects() || plan.has_named())
+                        || workers != 1
+                        || (pg_local_json && plan.placement.is_some())))
                 || (pg_local_json
                     && (!matches!(mode, Mode::Run | Mode::Resume)
                         || !plan.is_json_object_plan()
@@ -1365,11 +1381,18 @@ fn command() -> Result<u8> {
             {
                 return Err(Error::Contract);
             }
-            if (plan.has_all_done() || (plan.has_extended_retry() && !plan.has_objects()))
-                && (!matches!(backend, Backend::Sqlite(_))
-                    || plan.placement.is_some()
+            if (plan.has_all_done()
+                && (plan.placement.is_some()
                     || plan.artifacts
-                    || artifact_root.is_some())
+                    || artifact_root.is_some()
+                    || (matches!(backend, Backend::Postgres)
+                        && plan.tasks.iter().any(|task| !task.assets.is_empty()))))
+                || (plan.has_extended_retry()
+                    && !plan.has_objects()
+                    && (!matches!(backend, Backend::Sqlite(_))
+                        || plan.placement.is_some()
+                        || plan.artifacts
+                        || artifact_root.is_some()))
             {
                 return Err(Error::Contract);
             }
@@ -1381,6 +1404,19 @@ fn command() -> Result<u8> {
             }
             if plan.repair_source.is_some() {
                 return Err(Error::RepairMismatch);
+            }
+            if plan
+                .placement
+                .as_ref()
+                .is_some_and(placement::Config::has_owned_domains)
+                && (!matches!(backend, Backend::Postgres)
+                    || plan.artifacts
+                    || plan.has_objects()
+                    || plan.has_named()
+                    || plan.has_deferral()
+                    || artifact_root.is_some())
+            {
+                return Err(Error::PlacementUnsupported);
             }
             if plan.has_deferral() {
                 authored_deferral::verify(&python, &plan)?;
@@ -1397,8 +1433,8 @@ fn command() -> Result<u8> {
                 .placement
                 .as_ref()
                 .map(|config| {
-                    let placed_objects = plan
-                        .is_placed_object_plan(matches!(backend, Backend::Sqlite(_)))
+                    let placed_objects = (plan.has_named()
+                        || plan.is_placed_object_plan(matches!(backend, Backend::Sqlite(_))))
                         && artifact_root.is_some()
                         && !stop_after_attempt;
                     if (!placed_objects && (plan.artifacts || artifact_root.is_some()))
@@ -1440,7 +1476,7 @@ fn command() -> Result<u8> {
                                 workers,
                                 &graph,
                                 None,
-                                cas.as_ref(),
+                                (cas.as_ref(), None),
                                 |deployment| store::open_sqlite_worker(&db, deployment),
                             )
                         },
@@ -1448,6 +1484,10 @@ fn command() -> Result<u8> {
                 }
                 Backend::Postgres => {
                     let endpoint = SocketEndpoint::from_env()?;
+                    if let Some(owned) = prepared.as_ref().filter(|config| config.domains.is_some())
+                    {
+                        return scalar_postgres::run_owned(&endpoint, &python, mode, &graph, owned);
+                    }
                     if let Some(incarnation) = expected_incarnation {
                         let cas = artifact_store(&plan, artifact_root.as_deref(), false)?;
                         let store = PostgresTasks::launch_preprovisioned_local_json(
@@ -1461,14 +1501,14 @@ fn command() -> Result<u8> {
                             &graph.input_bindings(),
                         )
                         .map_err(|_| Error::PostgresFirstRun)?;
-                        return run_workers(
-                            &store,
+                        return run_postgres_bound(
+                            &endpoint,
+                            store,
                             &python,
                             Workers::Unconfigured(workers),
                             &graph,
                             None,
                             cas.as_ref(),
-                            |deployment| endpoint.open_worker(deployment),
                         );
                     }
                     if prepared.is_none()
@@ -1483,7 +1523,6 @@ fn command() -> Result<u8> {
                     }
                     let cas =
                         artifact_store(&plan, artifact_root.as_deref(), matches!(mode, Mode::Run))?;
-                    let placed_json = pg_local_json && prepared.is_some();
                     let placed_checkpoint = graph.deferral_root().is_some() && prepared.is_some();
                     run(
                         match mode {
@@ -1503,26 +1542,23 @@ fn command() -> Result<u8> {
                         &graph,
                         cas.as_ref(),
                         |store, workers| {
-                            if placed_json || placed_checkpoint {
-                                let deployment = store.deployment().clone();
-                                drop(store);
-                                run_postgres_placed(
+                            if placed_checkpoint {
+                                let cohort = postgres_cohort(
                                     &endpoint,
-                                    deployment,
-                                    &python,
-                                    workers,
-                                    &graph,
-                                    cas.as_ref(),
-                                )
+                                    store,
+                                    &workers,
+                                    scalar_postgres::Route::PlacedCheckpoint,
+                                )?;
+                                run_postgres_workers(cohort, &python, workers, &graph, None, None)
                             } else {
-                                run_workers(
-                                    &store,
+                                run_postgres_bound(
+                                    &endpoint,
+                                    store,
                                     &python,
                                     workers,
                                     &graph,
                                     None,
                                     cas.as_ref(),
-                                    |deployment| endpoint.open_worker(deployment),
                                 )
                             }
                         },
@@ -1639,7 +1675,11 @@ fn restore_artifact(
     backend: &Backend,
     root: &Path,
 ) -> Result<u8> {
-    let view = backend.snapshot()?;
+    let view = if slot.is_some() {
+        backend.snapshot_for_slot_restore()?
+    } else {
+        backend.snapshot()?
+    };
     let state = view
         .tasks
         .into_iter()
@@ -1648,7 +1688,7 @@ fn restore_artifact(
     let report = match (slot, view.placement_revision, state) {
         (
             Some(slot),
-            None,
+            placement,
             Some(TaskState::StockNamedSucceeded {
                 bundle, contract, ..
             }),
@@ -1657,6 +1697,9 @@ fn restore_artifact(
             // contract (JSON-only on PostgreSQL). Repair opens only this slot.
             let artifact = bundle.proposal().slots().get(slot).ok_or(Error::Artifact)?;
             let codec = contract.slots().get(slot).ok_or(Error::Artifact)?;
+            if placement.is_some() && (view.link.is_some() || codec.id != CodecId::Json) {
+                return Err(Error::Artifact);
+            }
             restore_artifact_bytes(artifact, path, root, NAMESPACE, codec.max_bytes)?;
             serde_json::json!({
                 "version": 1,
@@ -1887,24 +1930,42 @@ fn resume_linked(
         Backend::Sqlite(db) => continue_linked(
             store::open_sqlite_read_only(&db)?,
             python,
-            workers,
             &plan,
             &Graph::new(&plan)?,
             repaired.as_deref(),
             cas.as_ref(),
-            |deployment| store::open_sqlite_worker(&db, deployment),
+            |target, graph, link| {
+                run_workers(
+                    &target,
+                    python,
+                    Workers::Unconfigured(workers),
+                    graph,
+                    Some(link),
+                    (cas.as_ref(), None),
+                    |deployment| store::open_sqlite_worker(&db, deployment),
+                )
+            },
         ),
         Backend::Postgres => {
             let endpoint = SocketEndpoint::from_env()?;
             continue_linked(
                 endpoint.open_read_only()?,
                 python,
-                workers,
                 &plan,
                 &Graph::new_postgres_local_json(&plan)?,
                 repaired.as_deref(),
                 cas.as_ref(),
-                |deployment| endpoint.open_worker(deployment),
+                |target, graph, link| {
+                    run_postgres_bound(
+                        &endpoint,
+                        target,
+                        python,
+                        Workers::Unconfigured(workers),
+                        graph,
+                        Some(link),
+                        cas.as_ref(),
+                    )
+                },
             )
         }
     }
@@ -1918,16 +1979,14 @@ fn supports_linked_objects(plan: &Plan, postgres: bool) -> bool {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn continue_linked<S: PreviewStore + Send>(
     target: S,
     python: &Path,
-    workers: usize,
     plan: &Plan,
     original: &Graph<'_>,
     edited: Option<&str>,
     cas: Option<&LocalArtifacts>,
-    open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
+    execute: impl FnOnce(S, &Graph<'_>, &PreviewRerun) -> Result<u8>,
 ) -> Result<u8>
 where
     Error: From<S::Error>,
@@ -1957,15 +2016,7 @@ where
     } else if cas.is_some() {
         preflight_artifacts(&target.snapshot()?, &graph, cas)?;
     }
-    run_workers(
-        &target,
-        python,
-        Workers::Unconfigured(workers),
-        &graph,
-        Some(&link),
-        cas,
-        open_worker,
-    )
+    execute(target, &graph, &link)
 }
 
 fn run<S: PreviewStore + Send>(
@@ -1980,17 +2031,13 @@ where
     Error: From<S::Error>,
 {
     let tasks = graph.submissions();
-    let mut all_done: Vec<_> = graph
-        .entries
-        .iter()
-        .filter(|entry| entry.task.trigger_rule.is_some())
-        .map(|entry| entry.task.name.clone())
-        .collect();
-    all_done.sort_unstable();
+    let all_done = graph.all_done();
     let deadlines = graph.deadlines();
     let workers = match launch {
         Launch::Configured(mut placement) => {
-            let (revision, incarnations) = if let Some(objects) = &graph.objects {
+            let (revision, incarnations) = if let Some(named) = &graph.named {
+                named.configure(&mut store, graph, &tasks, &placement)?
+            } else if let Some(objects) = &graph.objects {
                 let cut = placement
                     .expected
                     .map(|expected| -> Result<_> {
@@ -2177,7 +2224,7 @@ fn run_workers<S: PreviewStore + Send>(
     workers: Workers,
     graph: &Graph<'_>,
     link: Option<&PreviewRerun>,
-    cas: Option<&LocalArtifacts>,
+    (cas, named_endpoint): (Option<&LocalArtifacts>, Option<&SocketEndpoint>),
     open_worker: impl Fn(&Deployment) -> Result<S> + Sync,
 ) -> Result<u8>
 where
@@ -2186,19 +2233,24 @@ where
     let deployment = store.deployment();
     let configured = matches!(workers, Workers::Configured(..));
     let deferral = graph.deferral_root();
-    let renewable = graph.named.is_some()
-        || S::ORDINARY_RENEWAL
-            && deferral.is_none()
-            && (graph.objects.is_some() || (!configured && link.is_none() && !graph.artifacts));
+    let renewable = named_endpoint.is_none()
+        && (graph.named.is_some()
+            || S::ORDINARY_RENEWAL
+                && deferral.is_none()
+                && (graph.objects.is_some()
+                    || (!configured && link.is_none() && !graph.artifacts)));
     let worker_error = run_worker_cohort(
         workers.members(),
         |worker, stop| {
             let store = open_worker(deployment)?;
             // Ordinary SQLite reserves one control connection before any claim.
             let control = renewable.then(|| open_worker(deployment)).transpose()?;
+            let named = named_endpoint
+                .map(|endpoint| scalar_postgres::NamedAcceptance::attach(endpoint, deployment))
+                .transpose()?;
             work(
                 WorkerDb::Standard(store),
-                control,
+                (control, named),
                 python,
                 graph,
                 worker,
@@ -2237,23 +2289,59 @@ fn run_postgres_scalar(
     graph: &Graph<'_>,
 ) -> Result<u8> {
     let cohort = scalar_postgres::Cohort::open(endpoint, mode, graph, workers)?;
-    run_postgres_workers(cohort, python, Workers::Unconfigured(workers), graph, None)
+    run_postgres_workers(
+        cohort,
+        python,
+        Workers::Unconfigured(workers),
+        graph,
+        None,
+        None,
+    )
 }
 
-fn run_postgres_placed(
+fn postgres_cohort(
     endpoint: &SocketEndpoint,
-    deployment: Deployment,
+    store: PostgresTasks,
+    workers: &Workers,
+    route: scalar_postgres::Route,
+) -> Result<scalar_postgres::Cohort> {
+    let count = workers.members().len();
+    let deployment = store.deployment().clone();
+    drop(store);
+    scalar_postgres::Cohort::attach_bound(endpoint, deployment, count, route)
+}
+
+fn run_postgres_bound(
+    endpoint: &SocketEndpoint,
+    store: PostgresTasks,
     python: &Path,
     workers: Workers,
     graph: &Graph<'_>,
+    link: Option<&PreviewRerun>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
-    let Workers::Configured(_, members, _) = &workers else {
-        return Err(Error::Contract);
+    let placed = matches!(workers, Workers::Configured(..));
+    let route = if graph.named.is_some() {
+        return run_workers(
+            &store,
+            python,
+            workers,
+            graph,
+            link,
+            (cas, Some(endpoint)),
+            |deployment| endpoint.open_worker(deployment),
+        );
+    } else if graph.objects.is_some() {
+        scalar_postgres::Route::Json { placed }
+    } else if placed {
+        scalar_postgres::Route::PlacedScalar
+    } else if graph.artifacts {
+        scalar_postgres::Route::Bytes
+    } else {
+        scalar_postgres::Route::Scalar
     };
-    let cohort =
-        scalar_postgres::Cohort::attach_placed(endpoint, deployment, members.len(), cas.is_some())?;
-    run_postgres_workers(cohort, python, workers, graph, cas)
+    let cohort = postgres_cohort(endpoint, store, &workers, route)?;
+    run_postgres_workers(cohort, python, workers, graph, link, cas)
 }
 
 fn run_postgres_workers(
@@ -2261,6 +2349,7 @@ fn run_postgres_workers(
     python: &Path,
     workers: Workers,
     graph: &Graph<'_>,
+    link: Option<&PreviewRerun>,
     cas: Option<&LocalArtifacts>,
 ) -> Result<u8> {
     // All sessions are attached before any native claim is issued, including
@@ -2276,7 +2365,7 @@ fn run_postgres_workers(
         |(owner, worker), stop| {
             work::<PostgresTasks>(
                 WorkerDb::Postgres(Box::new(owner)),
-                None,
+                (None, None),
                 python,
                 graph,
                 worker,
@@ -2288,11 +2377,11 @@ fn run_postgres_workers(
     ) {
         if cas.is_none() && !uncertain(&error) {
             // Preserve the scalar route's bounded report on definitive refusal.
-            cohort.report()?;
+            cohort.report(link)?;
         }
         return Err(error);
     }
-    cohort.report()
+    cohort.report(link)
 }
 
 fn run_worker_cohort<W: Send>(
@@ -2420,23 +2509,7 @@ impl<'a> Graph<'a> {
         let mut entries = Vec::new();
         let mut by_name = BTreeMap::new();
         for task in plan.topological()? {
-            // The full plan revision pins control edges; this pin is only for
-            // keyword bindings, with the same encoding for data-only plans.
-            let invocation = Invocation {
-                id: InvocationId {
-                    run: RUN.into(),
-                    revision: revision.clone(),
-                    task: task.name.clone(),
-                },
-                definition: revision.clone(),
-                inputs: flow_store::native_task::local_preview::input_bindings_digest(&task.inputs)
-                    .map_err(|_| Error::Contract)?,
-                output_contract: contract.clone(),
-                loss_policy: match task.loss_policy {
-                    Some(wire::AuthoredLossPolicy::RetrySafe) => LossPolicy::RetrySafe,
-                    None => LossPolicy::Hold,
-                },
-            };
+            let invocation = plan_invocation::lower(task, &revision, &contract)?;
             by_name.insert(task.name.as_str(), entries.len());
             entries.push(Entry {
                 task,
@@ -2471,6 +2544,17 @@ impl<'a> Graph<'a> {
                     .map(|cutoff| (entry.task.name.clone(), cutoff))
             })
             .collect()
+    }
+
+    fn all_done(&self) -> Vec<String> {
+        let mut joins: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.task.trigger_rule.is_some())
+            .map(|entry| entry.task.name.clone())
+            .collect();
+        joins.sort_unstable();
+        joins
     }
 
     fn input_bindings(&self) -> OrdinaryInputBindings {
@@ -2932,7 +3016,7 @@ where
 
 fn work<S: PreviewStore + Send>(
     mut store: WorkerDb<S>,
-    mut control: Option<S>,
+    (mut control, mut named_acceptance): (Option<S>, Option<scalar_postgres::NamedAcceptance>),
     python: &Path,
     graph: &Graph<'_>,
     worker: Worker<'_>,
@@ -2965,10 +3049,15 @@ where
         .named
         .as_ref()
         .map(|_| graph.entries[0].invocation.id.revision.as_str());
-    let stop_on_error = revision.is_some() || managed || renewable || deferral.is_some();
+    let stop_on_error = revision.is_some()
+        || managed
+        || renewable
+        || named_acceptance.is_some()
+        || deferral.is_some();
     let mut exchange_error = None;
     loop {
         if store.retired()
+            || named_acceptance.as_ref().is_some_and(|owned| owned.retired)
             || (stop_on_error && stop.load(Ordering::Relaxed))
             || (revision.is_some() && store.local_preview_placement_revision()? != revision)
         {
@@ -3015,14 +3104,22 @@ where
                 let WorkerDb::Standard(store) = &mut store else {
                     return Err(Error::Contract);
                 };
-                let Some(attempt) = named.claim(store, index, entry, &worker)? else {
-                    continue;
+                let attempt = match named.claim(store, index, entry, &worker) {
+                    Ok(Some(attempt)) => attempt,
+                    Ok(None) => continue,
+                    Err(Error::PlacementDenied(PlacementDenial::WorkerNotAccepted))
+                        if revision.is_some()
+                            && store.local_preview_placement_revision()? != revision =>
+                    {
+                        return Ok(exchange_error);
+                    }
+                    Err(error) => return Err(error),
                 };
                 ran = true;
                 named.execute(
                     attempt,
                     store,
-                    control.as_mut(),
+                    (control.as_mut(), named_acceptance.as_mut()),
                     entry,
                     (python, cas.ok_or(Error::Artifact)?),
                     started,
@@ -3126,7 +3223,7 @@ where
                 }
             };
             if let Err(error) = result {
-                if postgres {
+                if postgres || named_acceptance.is_some() {
                     // The bounded owner retires. The cohort only stops other
                     // workers when this was not a definitive stale refusal.
                     return Ok(Some(error));
@@ -3169,9 +3266,9 @@ where
             let has_work = match deferred_graph_has_work {
                 Some(has_work) => has_work,
                 None => match (named_revision, &mut store) {
-                    (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => {
-                        store.sqlite()?.local_named_has_work(revision)?
-                    }
+                    (Some(revision), WorkerDb::Standard(store)) if S::ORDINARY_RENEWAL => store
+                        .sqlite()?
+                        .local_named_has_work_except(revision, offline_only)?,
                     (_, store) => store.has_work(offline_only)?,
                 },
             };

@@ -288,7 +288,7 @@ pub(super) fn validate_accepted_storage(
     if !row.try_get::<_, bool>("cutoff_valid")? {
         return Err(Error::Invariant);
     }
-    let accepted = receipt(row.clone(), namespace);
+    let accepted = preview_completion::checked_receipt(row.clone(), namespace)?;
     let named: bool = row.try_get("named_bundle")?;
     let Some(contract) = read_contract(tx, &accepted.completion.fence.invocation)? else {
         return if named {

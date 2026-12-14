@@ -79,6 +79,47 @@ owned-domain path must obtain the complete candidate cohort and availability
 from trusted deployment inputs and demonstrate durable queueing while common
 capacity is offline, followed by admission under current owner and task fences.
 
+### Fixed owned domains for native PostgreSQL scalar admission
+
+`PostgresTasks::configure_owned_local_preview` installs a fresh scalar graph
+and its accepted placement policy in one transaction. Each `DomainSpec` selects
+tasks through the existing task/group selectors and names an initial logical
+owner slot. Every invocation must belong to exactly one domain in owned mode.
+The placement backend uses `explain_domain_coverage` over exact definition
+revisions, hard routes, capabilities, and all configured online and offline
+profiles. An initial slot that cannot cover the entire domain is refused; a
+compatible offline slot leaves the domain queued without an admitting owner.
+Shared configuration uses the existing API and has no domain settings.
+
+The backend stores immutable domain membership for this graph. Workers use
+the accepted placement revision and `owned_domain` state to construct a
+`DomainGrant` for `owned_control::Control::claim_owned_ordinary`. The claim
+takes the placement lock and verifies the domain, owner incarnation and
+generation under a shared domain lock before the ordinary claim predicates.
+A stale grant, a draining domain or an ordinary claim without a grant returns a
+miss. A candidate from the ready list is only a hint.
+
+`drain_owned_domain` stops admission under the expected generation.
+`handoff_owned_domain` requires that same draining generation, no active task
+in the domain, and a replacement incarnation accepted under the graph's policy
+and eligible for the whole domain. It publishes the next generation. A valid
+attempt can renew and complete during drain using only its existing fence;
+task expiry, cancellation, receipts, predecessor checks and holds retain their
+ordinary meaning. The operator can read the domain after an uncertain reply.
+
+The [installed owned scalar route](../runbooks/postgres-preview.md#own-fixed-scalar-scheduling-domains)
+reopens the exact retained plan, domain selections, initial logical slots and
+accepted profiles. It captures the applied grants once for its cohort. A
+drained or replaced cohort cannot acquire the new grant by refreshing its
+ready list. Source-free operator commands bind edits to an inspected deployment
+incarnation, placement revision, domain and generation.
+
+The graph membership and accepted profile roster remain fixed. Handoff
+selects an already accepted incarnation; enrolling a previously offline slot,
+changing capabilities or membership, and inactive copy activation need
+domain-aware policy replacement and restore. Shared policy replacement and
+preview restore refuse owned graphs.
+
 ## Prebound SQLite and PostgreSQL commands
 
 `SqliteTaskStore::submit_placed` and `PostgresTasks::submit_placed` add a trusted,

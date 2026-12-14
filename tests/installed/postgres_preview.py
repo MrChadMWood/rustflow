@@ -530,7 +530,7 @@ def _exact_bytes(stream, length):
 
 @contextmanager
 def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
-                              before_reply=None, withhold=True):
+                              before_reply=None, withhold=True, idle_timeout=15):
     """Intercept one idle ReadyForQuery on the selected native worker session."""
     ready = Event()
     retired = Event()
@@ -540,8 +540,8 @@ def _hold_worker_commit_ready(journey, role, *, route="scalar", commit_number=2,
 
     def exchange(client):
         with client, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as upstream:
-            client.settimeout(15)
-            upstream.settimeout(15)
+            client.settimeout(idle_timeout)
+            upstream.settimeout(idle_timeout)
             upstream.connect(str(journey.socket_file))
             header = _exact_bytes(client, 4)
             length = int.from_bytes(header, "big")
@@ -640,7 +640,8 @@ def consumer(value):
     assert value is False
     return None
 """, encoding="utf-8")
-    with _hold_worker_commit_ready(journey, "acceptance") as (directory, ready, retired):
+    # Attachment, prepared evidence, then the actual acceptance.
+    with _hold_worker_commit_ready(journey, "acceptance", commit_number=3) as (directory, ready, retired):
         start = monotonic()
         stdout = journey.command(
             "bounded accepted ACK loss",
@@ -652,6 +653,8 @@ def consumer(value):
         require(monotonic() - start < 8, "acceptance waited for backend cleanup")
         check_report(stdout, {"producer": ("succeeded", False), "consumer": ("pending", NO_VALUE)})
     original = journey.sql(db, "SELECT commit_id FROM flow_native_v1.acceptance WHERE task = 'producer'")
+    prepared = journey.sql(db, "SELECT preview_completion FROM flow_native_v1.attempt WHERE task = 'producer'")
+    require(prepared.strip(), "the original receipt has no durable prepared envelope")
     stdout = journey.command("resume on fresh owners", [
         journey.flow, "resume", source, "--postgres", "--workers", "2",
     ], cwd=cwd, env=journey.flow_env(db))
@@ -662,6 +665,8 @@ def consumer(value):
         and journey.sql(db, "SELECT count(*) FROM flow_native_v1.attempt").strip() == "2",
         "ACK recovery changed the original commit or repeated its body",
     )
+    require(journey.sql(db, "SELECT preview_completion FROM flow_native_v1.attempt WHERE task = 'producer'") == prepared,
+            "resume changed the original prepared envelope")
 
 
 def check_scalar_renewal_ack(journey):
