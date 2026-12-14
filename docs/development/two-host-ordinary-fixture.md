@@ -60,7 +60,33 @@ object endpoint, producer files, or publisher rights.
 `tools.cross_host_restart.installed_receipt_snapshot` projects this output from
 an already successful caller into the existing replacement evidence shape;
 the operator still supplies the independently retained binding, observed
-service run and actual transport/start observations.
+service run and actual transport/start observations. Use the same projection
+for the producer's independently retained receipt and the replacement readback;
+the receipt digest is SHA-256 over its sorted, compact JSON record.
+
+### Local evidence (13 December 2026)
+
+On `acc5fd90397e43958cbb8f1f7fa6de801354553e`, the exact-source CPython
+3.14.7 wheel, Cargo-installed operator programs and fixture helper passed
+`installed_shared_worker_postgres` (30.77 s; operator install 1m26s, wheel
+build 3m37s). The same active PostgreSQL 16.4 deployment and cached versioned
+MinIO served both workers. After removing the producer's attempt directory and
+venv, the original scoped receipt reopened over TLS; a crossed attempt refused,
+and the original SSH forced publisher refused its exact spent request. The
+replacement used its own SDK installation, read the original version despite
+an equal-byte latest version and accepted a distinct result. Removing the
+pinned version in the disposable negative case refused before the task body
+and issued no PUT or publication. The launcher reaped its children; the fixture
+retired its relays and disposable services.
+
+The earlier `bc17650f` joined run reached producer acceptance and old-publisher
+refusal, then failed at the mapped recovery caller's pathname check (23.07 s).
+The one-shot unlinked descriptor preserves owner-private recovery configuration
+without relying on the host root UID being mapped. The separate installed
+publisher TLS/HTTPS fixture on `bc17650f` passed both its positive and withheld
+publication-reply cases (43.94 s). The withheld reply left a prepared record
+with no native receipt and no permission to repeat. That fault run used the
+fixture native caller, not the new installed receipt command.
 
 Run from the fixture checkout:
 

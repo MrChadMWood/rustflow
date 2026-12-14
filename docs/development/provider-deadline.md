@@ -2,9 +2,11 @@
 
 ## First installed shared deployment
 
-This is the selected support boundary for one installed ordinary object handoff,
-not current command support. Shared dispatch remains disabled. The adopted
-requirements are compatible workers without producer-private paths, authenticated
+This is the selected boundary for one operator-installed ordinary object handoff.
+The [two-host fixture note](two-host-ordinary-fixture.md#boundary-decision-trusted-ordinary-workers)
+names the installed commands and distinguishes the local witness from live
+independent-host provisioning. No public shared dispatch selector is enabled.
+The adopted requirements are compatible workers without producer-private paths, authenticated
 access to PostgreSQL and reachable versioned storage, exact accepted references,
 fenced transitions, honest uncertainty and inactive restore. The dedicated
 deployment, finite admission budget and operator maintenance barrier below are
@@ -527,9 +529,11 @@ GET is attempted. This is limited to the internal operator fixture.
 
 The cut remains an internal operator integration: no public dispatch selector,
 production bootstrap/SSH account installer or cross-host qualification. The
-disposable fixture stages the qualified SDK wheel in a new venv and uses
+disposable fixture stages the same-source SDK wheel in separate task venvs and uses
 local setup for the exact plan and registrations, then exercises both installed
-programs against PostgreSQL and HTTPS versioned storage.
+programs against PostgreSQL and HTTPS versioned storage. It also uses the
+installed `--receipt-stdio` mode under the recovery identity, without task,
+provider or publisher authority.
 
 For the successor exact-cut run (only after the coordinator releases the
 fixture resources), build all three artifacts from the clean successor
