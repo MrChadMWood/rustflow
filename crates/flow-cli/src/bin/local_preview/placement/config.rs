@@ -25,6 +25,8 @@ pub(in crate::runner) struct Config {
     pub(super) group_routes: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, deserialize_with = "unique_map")]
     pub(super) requires: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub(super) prefer: BTreeMap<String, String>,
     #[serde(deserialize_with = "object_map")]
     pub(super) profiles: BTreeMap<String, Profile>,
     #[serde(default, deserialize_with = "domains")]

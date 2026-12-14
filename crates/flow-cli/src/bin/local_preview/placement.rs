@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "placement/config.rs"]
 mod config;
 pub(super) use config::Config;
+#[path = "placement/preference.rs"]
+mod preference;
+pub(super) use preference::{Preference, RankedWorker};
 #[path = "placement/domain_operator.rs"]
 pub(super) mod domain_operator;
 
@@ -32,6 +35,7 @@ pub(super) struct Prepared {
     pub bindings: BTreeMap<String, TaskPlacement>,
     pub snapshot: PolicySnapshot,
     pub eligible: BTreeMap<String, BTreeSet<String>>,
+    pub preference: Option<Preference>,
     pub offline_only: BTreeSet<String>,
     pub domains: Option<BTreeMap<String, DomainSpec>>,
 }
@@ -120,6 +124,10 @@ impl Config {
             .filter(|profile| profile.online)
             .count();
         if online_count > 2
+            || (!self.prefer.is_empty() && self.domains.is_some())
+            || self.prefer.iter().any(|(name, slot)| {
+                !graph.by_name.contains_key(name.as_str()) || !self.profiles.contains_key(slot)
+            })
             || self
                 .requires
                 .keys()
@@ -335,11 +343,13 @@ impl Config {
                 snapshot.offline_profiles.insert(slot.clone(), facts);
             }
         }
+        let preference = Preference::new(&eligible, &self.prefer);
         Ok(Prepared {
             expected: self.expected_revision,
             bindings,
             snapshot,
             eligible,
+            preference,
             offline_only,
             domains: self.domains.as_ref().map(|domains| {
                 domains
