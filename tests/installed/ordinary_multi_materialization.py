@@ -24,6 +24,11 @@ PAYLOADS = {
     "ns:b": bytes(range(255, -1, -1)) * 4,
 }
 FIRST = min(PAYLOADS)
+STAGING_ERROR = (
+    "materialization output staging failed in the local artifact store; no batch was accepted; "
+    "the producer may have effects, inspect materialization before taking further action"
+)
+UNKNOWN_ERROR = "no usable materialization report; outcome unknown"
 
 
 def check_report(report, asset, status):
@@ -216,12 +221,12 @@ def check_journey(root, flow, env, pg=None):
     operator = root / "operator"
     operator.mkdir()
 
-    def invoke(label, args, db, cwd=operator, *, code=0):
+    def invoke(label, args, db, cwd=operator, *, code=0, error=None):
         backend = ["--postgres"] if pg else ["--db", db]
         argv = [flow, *args, *backend]
         if pg:
-            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code)
-        return command(label, argv, cwd, env, code=code)
+            return pg.command(label, argv, cwd=cwd, env=pg.flow_env(db), code=code, error=error)
+        return command(label, argv, cwd, env, code=code, error=error)
 
     def snapshot(db):
         return pg.snapshot(db) if pg else db_snapshot(db, ignore_empty_wal=True)
@@ -275,8 +280,13 @@ def check_journey(root, flow, env, pg=None):
             "second-install-refused": "in_flight",
         }.get(mode, "failed")
         code = {"succeeded": 0, "failed": 1, "held": 2, "in_flight": 2}[status]
+        diagnostic = {
+            "loss": UNKNOWN_ERROR,
+            "second-install-refused": STAGING_ERROR,
+        }.get(mode)
         stdout = invoke(
-            mode, ["materialize", source, "--artifact-root", cas], db, cwd, code=code
+            mode, ["materialize", source, "--artifact-root", cas], db, cwd,
+            code=code, error=diagnostic,
         )
         if code == 2:
             require(
@@ -305,7 +315,10 @@ def check_journey(root, flow, env, pg=None):
             )
             before = snapshot(db)
             require(
-                not invoke(mode, ["materialize", source, "--artifact-root", cas], db, cwd, code=2)
+                not invoke(
+                    mode, ["materialize", source, "--artifact-root", cas], db, cwd,
+                    code=2, error=UNKNOWN_ERROR,
+                )
                 and snapshot(db) == before,
                 "a second materialize changed the original native attempt",
             )

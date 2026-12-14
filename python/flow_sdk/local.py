@@ -118,6 +118,9 @@ _MATERIALIZATION_STATUSES = ("pending", "in_flight", "held", "failed", "succeede
 _MATERIALIZATION_UNKNOWN = (
     "; outcome unknown, inspect materialization before taking further action"
 )
+_MATERIALIZATION_STAGING_DIAGNOSTIC = (
+    "materialization output staging failed in the local artifact store"
+)
 _CANCEL_DISPOSITIONS = ("cancelled_before_dispatch", "held", "already_accepted")
 _NATIVE = Path(__file__).with_name("_bin") / "flow-local"
 _DISTRIBUTION = "rustflow-local-preview"
@@ -3554,12 +3557,22 @@ def materialize(
     args = _execution_args("materialize", backend, 1)
     frame = _encode(plan)
     try:
-        result = _native((args, frame), capture=True)
+        result = _native((args, frame), capture=True, diagnostic=True)
     except LocalCommandError:
         # The subprocess boundary can fail while exchanging the plan or reply.
         raise LocalCommandError(
             f"cannot obtain a materialization report from the local engine{_MATERIALIZATION_UNKNOWN}"
         ) from None
+    # Expose only the exact bundled engine diagnostic, never child or OS details.
+    if (
+        result.returncode == 2
+        and not result.stdout
+        and result.stderr == f"flow-local: {_MATERIALIZATION_STAGING_DIAGNOSTIC}\n".encode("ascii")
+    ):
+        raise LocalCommandError(
+            f"{_MATERIALIZATION_STAGING_DIAGNOSTIC}; no batch was accepted; "
+            "the producer may have effects, inspect materialization before taking further action"
+        )
     return _materialization_report(
         result,
         (selected or declared)[0],

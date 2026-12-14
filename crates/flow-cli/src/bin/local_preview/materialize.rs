@@ -1053,7 +1053,7 @@ where
                         timing.check()?;
                         let reference = cas
                             .install(bytes.as_slice(), MAX_ARTIFACT_BYTES, deadline)
-                            .map_err(|_| Error::Materialization)?;
+                            .map_err(|_| Error::MaterializationStaging)?;
                         Ok((asset, reference))
                     })
                     .collect::<Result<BTreeMap<_, _>>>()?;
@@ -1074,6 +1074,9 @@ where
     });
     let (bundle, timing) = match prepared {
         Ok(prepared) => prepared,
+        // Staging may have installed blobs, and the producer already ran.
+        // Leave the original reservation untouched without accepting an outcome.
+        Err(Error::MaterializationStaging) => return Err(Error::MaterializationStaging),
         Err(Error::LeaseLost | Error::LeaseRenewalStale | Error::Materialization) => {
             return Err(Error::Materialization);
         }

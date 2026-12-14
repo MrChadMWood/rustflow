@@ -679,6 +679,16 @@ exits with status 1; the SDK raises `LocalRunIncomplete` with this report.
 After an uncertain outcome, `inspect-materialization` can read retained producer
 evidence but does not report follower status.
 
+If the local artifact store fails to stage a producer output, `flow materialize`
+exits with status 2, reports the staging failure on stderr, and emits no
+completion report. The SDK raises `LocalCommandError` with the same diagnostic.
+Earlier blobs may already exist, but no output in that batch reaches native
+acceptance. The original reservation remains in force. Inspect the original
+asset state; the diagnostic does not prove the producer had no effects or
+authorize another attempt. The staging detail is available from the failed
+command; `inspect-materialization` reads the retained producer state and
+accepted evidence, without reconstructing the staging failure.
+
 ### Restore missing bytes for one materialization
 
 On SQLite or dedicated local PostgreSQL 16, use this command for one accepted

@@ -25,7 +25,7 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-def command(label, args, cwd, env, *, code=0):
+def command(label, args, cwd, env, *, code=0, error=None):
     result = subprocess.run(
         args, cwd=cwd, env=env, capture_output=True, timeout=120, check=False
     )
@@ -40,6 +40,8 @@ def command(label, args, cwd, env, *, code=0):
         result.returncode == code,
         f"{label}: expected exit {code}, got {result.returncode}\nstdout: {stdout}\nstderr: {stderr}",
     )
+    if error is not None:
+        require(error in stderr, f"{label}: unexpected refusal diagnostic: {stderr}")
     return stdout
 
 

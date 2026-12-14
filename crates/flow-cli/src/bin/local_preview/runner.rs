@@ -128,6 +128,7 @@ pub(crate) enum Error {
     #[cfg(any(test, feature = "operator-shared-worker"))]
     RetainedDecoder,
     Materialization,
+    MaterializationStaging,
     PlacementConfig,
     PlacementConflict,
     DomainConflict,
@@ -188,6 +189,7 @@ impl Error {
             Self::Output => "could not write local report",
             Self::Artifact => "local artifacts require an exact artifact-enabled plan and verified bytes in a trusted root",
             Self::Materialization => "materialization could not be confirmed; inspect the exact asset and do not assume the task did not run",
+            Self::MaterializationStaging => "materialization output staging failed in the local artifact store",
             Self::PlacementConfig => "invalid ordinary placement configuration",
             Self::PlacementConflict => "could not confirm placement activation; inspect the current revision and check the exact source and capability requirements",
             Self::DomainConflict => "placement domain operation not confirmed; inspect the current domain, token and eligible workers",
