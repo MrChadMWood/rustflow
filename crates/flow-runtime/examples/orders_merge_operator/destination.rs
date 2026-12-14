@@ -6,6 +6,7 @@ use flow_runtime::{
     operator_recovery::unix_inbox::trusted_parents,
     orders_target::{self, DECLARATION_FORMAT, ORDERED_PAIR, ORDERS_SCHEMA, Observation},
 };
+use flow_store::destination_inbox::orders::merge::conditional_upsert;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     fs,
@@ -233,12 +234,7 @@ impl Writer {
         if !may_start() {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        let changed = tx.execute(
-            "INSERT INTO orders VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET body = excluded.body
-             WHERE orders.body IS NOT excluded.body",
-            [payload],
-        )?;
+        let changed = conditional_upsert(&tx, payload)?;
         let observation = if let Some(target) = &self.0.initial_observation_target {
             // Read back the actual bounded table in the effect transaction.
             // There is exactly one row in this adapter's observed table.

@@ -14,8 +14,7 @@ const INVALID: Error = Error("INVALID_ORDERS_TARGET_OBSERVATION");
 const BODY_LIMIT: usize = 1024 * 1024;
 pub const ORDERED_PAIR: u32 = 0x52464d50; // RFMP
 pub const DECLARATION_FORMAT: u32 = 1; // SQLite user_version
-pub const ORDERS_SCHEMA: &str =
-    "CREATE TABLE orders (id INTEGER PRIMARY KEY, body BLOB NOT NULL) STRICT";
+pub use flow_store::destination_inbox::orders::merge::ORDERS_SCHEMA;
 
 /// A content version of the observed orders table (one row), not a version
 /// of the entire destination database or a transform declaration.

@@ -20,7 +20,7 @@ mod capture_order;
 mod ordered_consumption;
 pub use flow_store::native_task::OrderedCaptureBoundary;
 pub use ordered_consumption::{
-    LOCAL_ORDERS_INBOX, OrderedConsumptionPins, OrderedConsumptionStatus,
+    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, OrderedConsumptionPins, OrderedConsumptionStatus,
 };
 mod catalog_task;
 mod checkpoint;

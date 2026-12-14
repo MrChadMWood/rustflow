@@ -284,8 +284,11 @@ def main(argv=None):
                 operation.add_argument("--declaration", metavar="PYTHON", help="Python task pinned by a version-2 owner plan")
         elif verb.startswith("ordered-"):
             operation.add_argument("--plan", metavar="FILE", required=True)
-            operation.add_argument("--normalize-orders", action="store_true",
-                                   help="use the fixed nullable-currency orders destination")
+            destination_mode = operation.add_mutually_exclusive_group()
+            destination_mode.add_argument("--normalize-orders", action="store_true",
+                                          help="append fixed nullable-currency audit rows")
+            destination_mode.add_argument("--merge-orders", action="store_true",
+                                          help="merge one order into the fixed local business row")
             if verb in ("ordered-init", "ordered-deliver", "ordered-reconcile"):
                 operation.add_argument("--destination", metavar="INBOX", required=True)
             if verb != "ordered-init":
@@ -1354,12 +1357,12 @@ def main(argv=None):
                         args.append("python-declaration")
             elif options.operation.startswith("ordered-"):
                 reader = getattr(options, "reader", None)
-                if options.normalize_orders:
+                if options.normalize_orders or options.merge_orders:
                     if options.operation != "ordered-init" and reader is None:
-                        raise ValueError("--normalize-orders requires the exact historical --reader")
-                    args.extend(("normalize-orders", reader or ""))
+                        raise ValueError("orders normalization or merge requires the exact historical --reader")
+                    args.extend(("merge-orders" if options.merge_orders else "normalize-orders", reader or ""))
                 elif reader is not None:
-                    raise ValueError("--reader requires --normalize-orders")
+                    raise ValueError("--reader requires --normalize-orders or --merge-orders")
                 args.append(os.path.abspath(options.plan))
                 if options.operation != "ordered-init":
                     args.extend((options.target_incarnation, str(options.cut),

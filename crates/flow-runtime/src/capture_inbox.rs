@@ -63,7 +63,7 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
     dispatch: Dispatch<'_, '_>,
     artifacts: &LocalArtifacts,
     deadline: Instant,
-    reader_pins: Option<&orders::ReaderPins>,
+    orders: Option<orders::Selection<'_>>,
     reserve: impl FnOnce(
         &mut S,
         &Dispatch<'_, '_>,
@@ -77,10 +77,10 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
         )));
     }
     let scope = binding.scope.digest();
-    let (writer, recovery) = if let Some(pins) = reader_pins {
+    let (writer, recovery) = if let Some(orders) = orders {
         (
-            InboxWriter::open_orders(binding.path, &scope, binding.writes.clone(), pins),
-            InboxRecovery::open_orders(binding.path, &scope, binding.writes.clone(), pins),
+            InboxWriter::open_orders(binding.path, &scope, binding.writes.clone(), orders),
+            InboxRecovery::open_orders(binding.path, &scope, binding.writes.clone(), orders),
         )
     } else {
         (
@@ -109,11 +109,12 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
                 return false;
             }
             let limit = flow_model::native_task::STOCK_ORDERS_SNAPSHOT_LIMIT;
-            let Some(pins) = reader_pins else {
+            let Some(orders) = orders else {
                 return artifacts
                     .copy_verified(&input.artifact, io::sink(), limit, deadline)
                     .is_ok();
             };
+            let pins = orders.pins;
             if batch.batch.capture.schema != pins.source_schema || batch.reader != pins.reader {
                 return false;
             }
@@ -125,7 +126,9 @@ pub fn dispatch_ordered_local_inbox<S: GatedConsumptionCommands>(
                 return false;
             }
             destination.orders = orders_landing::normalize(&bytes, pins);
-            destination.orders.is_some()
+            destination.orders.as_ref().is_some_and(|batch| {
+                orders.target != orders::Target::Merge || batch.rows.len() == 1
+            })
         },
         reserve,
     )

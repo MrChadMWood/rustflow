@@ -391,6 +391,10 @@ impl ConsumptionScope {
         &self.target
     }
 
+    pub fn consumer(&self) -> &str {
+        &self.consumer
+    }
+
     fn protected_keys<'a>(
         &self,
         operation: &str,

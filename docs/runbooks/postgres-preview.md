@@ -663,6 +663,29 @@ observation against the original terminal receipt before confirming PostgreSQL
 progress, including when the source and CAS are offline. There is no
 policy-driven DDL, inferred target schema or general transform runner.
 
+#### Confirm a no-op against the fixed local business row
+
+Use `ordered-init --merge-orders` with a fresh destination and the first
+nonempty plan. Supply `--merge-orders` and the original `--reader orders-v1`
+or `--reader orders-v2` on delivery, status, recovery and reconciliation.
+This provisions one fixed SQLite business row for a single order ID. It
+normalizes the same fields as the audit adapter but compares business
+values (`order_id`, `units`, nullable `currency`), not the source sequence.
+A distinct nonempty capture of equal values therefore delivers once with
+`changed_rows = 0`. SQLite's fixed conditional upsert produces that count;
+the same transaction retains the original operation receipt, observed schema,
+and before/after business versions. PostgreSQL advances that exact consumed
+input without publishing a target materialization.
+
+The merge has its own consumer, target incarnation and write resource.
+The append-only inbox can continue independently while a merge is held.
+After a lost acknowledgment, reconcile with the original attempt and hold
+generation as above. Readback checks the exact retained reader, scope and
+historical effect against the receipt without running the merge again or
+reading mutable current business values. The predecessor rule then permits
+the next capture. This adapter has no arbitrary table provisioning, deletes,
+multiple business keys, or external destination credentials.
+
 The source and destination roles are separate contracts on one host; this
 preview does not provision separate OS identities. The fixed SQLite inbox
 effect excludes SQL merges, warehouse or HTTP writes, arbitrary Python

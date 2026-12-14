@@ -82,6 +82,14 @@ impl PostgresTasks {
         operation: &str,
         writes: &WriteSet,
     ) -> Result<(), Error> {
+        validate(
+            ordered_consumption::local_orders_kind(
+                request.target,
+                request.consumer,
+                Some(&invocation.id.run),
+            )?
+            .is_none(),
+        )?;
         let selection = self.plan_capture_inputs(request)?;
         let pin = contract_digest(&selection, operation).map_err(Error::Selection)?;
         validate(invocation.inputs == selection.digest() && invocation.output_contract == pin)?;
@@ -128,6 +136,14 @@ impl PostgresTasks {
         writes: &WriteSet,
         gated_dispatch: bool,
     ) -> Result<ProtectedAdmission, Error> {
+        validate(
+            ordered_consumption::local_orders_kind(
+                request.target,
+                request.consumer,
+                Some(&invocation.id.run),
+            )?
+            .is_none(),
+        )?;
         let selection = self.plan_protected_inputs(request)?;
         let intent = ProtectedConsumptionIntent::for_selection(&selection, operation)
             .map_err(Error::Selection)?;
@@ -167,8 +183,12 @@ impl PostgresTasks {
                 && valid_key(&completion.commit)
                 && completion.status == OutcomeStatus::Succeeded,
         )?;
-        let local = request.target == LOCAL_ORDERS_INBOX;
-        validate((completion.fence.invocation.run == LOCAL_ORDERS_INBOX) == local)?;
+        let local = ordered_consumption::local_orders_kind(
+            request.target,
+            request.consumer,
+            Some(&completion.fence.invocation.run),
+        )?
+        .is_some();
         let selection = if local {
             self.plan_protected_inputs(request)?
         } else {
@@ -263,6 +283,11 @@ pub(super) fn held_attempt(
         namespace,
     )?
     .ok_or(Error::Invariant)?;
+    ordered_consumption::local_orders_kind(
+        intent.scope().target(),
+        intent.scope().consumer(),
+        Some(&id.run),
+    )?;
     let hold = hold::details(tx, namespace, id, false)?.ok_or(Error::Invariant)?;
     protected::validate_attempt_keys(tx, id, hold.summary.epoch, binding, namespace)?;
     let fence = Fence {
@@ -287,7 +312,8 @@ impl ProtectedConsumptionCommands for PostgresTasks {
         request: &CaptureSelectionRequest<'_>,
     ) -> Result<CaptureSelection, Error> {
         validate(request.exact_inputs.is_some())?;
-        if request.target == LOCAL_ORDERS_INBOX {
+        if ordered_consumption::local_orders_kind(request.target, request.consumer, None)?.is_some()
+        {
             validate(request.is_valid())?;
             return self.inspect(|tx| {
                 let page = Self::read_capture_batches_for(
@@ -428,6 +454,11 @@ pub(super) fn validate_completion(
         return Ok(false);
     };
     let expected = confirmation.contract_digest();
+    let kind = ordered_consumption::local_orders_kind(
+        confirmation.scope().target(),
+        confirmation.scope().consumer(),
+        Some(&invocation.id.run),
+    )?;
     if pinned != Some(expected.as_str())
         || invocation.output_contract != expected
         || invocation.inputs != confirmation.selection_digest()
@@ -442,6 +473,9 @@ pub(super) fn validate_completion(
         &invocation.output_contract,
         &completion.fence.deployment.namespace,
     )?;
+    if kind.is_some() && intent.is_none() {
+        return Err(Rejection::Conflict.into());
+    }
     if intent
         .as_ref()
         .is_some_and(|intent| !intent.matches_confirmation(confirmation))
