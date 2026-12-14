@@ -48,6 +48,7 @@ mod outbox;
 pub mod owned_control;
 mod placement;
 mod predecessors;
+mod preview_completion;
 mod preview_materialization;
 mod protected;
 mod reconciliation;
@@ -419,6 +420,9 @@ fn check_format(tx: &mut impl TransactionSql) -> Result<(), Error> {
                AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
                  WHERE conrelid = to_regclass('flow_native_v1.attempt')
                    AND conname = 'attempt_state_v3' AND contype = 'c' AND convalidated)
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                 WHERE conrelid = to_regclass('flow_native_v1.attempt')
+                   AND conname = 'attempt_preview_completion_v1' AND contype = 'c' AND convalidated)
                AND 14 = (SELECT count(*) FROM pg_catalog.pg_attribute
                  WHERE attrelid = to_regclass('flow_native_v1.invocation')
                    AND attname IN ('predecessors', 'scope_count', 'required_outputs', 'capture_contract', 'consumption_contract', 'protected_binding', 'protected_consumption', 'gated_dispatch', 'once_only', 'ordinary_retry_delay_ms', 'named_only', 'named_returns', 'deadline_at_ms', 'checkpoint_v1') AND NOT attisdropped)
@@ -443,7 +447,7 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
         WHERE t.tgrelid = to_regclass($6) AND t.tgname = $1
           AND t.tgfoid = to_regprocedure($2) AND NOT t.tgisinternal
-          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_all_done')
+          AND (t.tgenabled = 'A' OR ($1 NOT IN ('protect_invocation_loss_policy','protect_named_placement','protect_preview_all_done','keep_preview_completion')
               AND t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica'))
           AND t.tgtype = $3 AND t.tgconstraint = 0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred
           AND t.tgnargs = 0 AND octet_length(t.tgargs) = 0 AND t.tgattr::text = ''
@@ -457,7 +461,15 @@ fn check_format_triggers(tx: &mut impl TransactionSql) -> Result<(), Error> {
           AND CASE WHEN coalesce(octet_length(t.tgqual::text),0) <= 2048 AND octet_length(t.tgargs) = 0
               THEN pg_catalog.pg_get_triggerdef(t.oid, false) COLLATE \"C\" = $5 ELSE false END
     )";
-    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 9] = [
+    const REQUIRED: [(&str, &str, i16, &str, &str, &str); 10] = [
+        (
+            "keep_preview_completion",
+            "flow_native_v1.keep_preview_completion()",
+            17,
+            "CREATE TRIGGER keep_preview_completion AFTER UPDATE ON flow_native_v1.attempt FOR EACH ROW WHEN (((old.preview_completion IS NOT NULL) AND (old.preview_completion IS DISTINCT FROM new.preview_completion))) EXECUTE FUNCTION flow_native_v1.keep_preview_completion()",
+            include_str!("task_v1.sql"),
+            "flow_native_v1.attempt",
+        ),
         (
             "protect_preview_all_done",
             "flow_native_v1.protect_preview_all_done()",
@@ -697,6 +709,7 @@ struct LockedAttempt {
     worker: String,
     deadline: i64,
     deployment: String,
+    preview_completion: Option<Vec<u8>>,
 }
 
 fn lock_attempt(
@@ -706,7 +719,7 @@ fn lock_attempt(
     let [run, rev, task] = params(&invocation.invocation.id);
     let row = tx
         .query_opt(
-            "SELECT a.id, a.worker, a.deadline_ms, w.deployment
+            "SELECT a.id, a.worker, a.deadline_ms, w.deployment, a.preview_completion
              FROM flow_native_v1.attempt a JOIN flow_native_v1.worker w ON w.incarnation = a.worker
              WHERE (a.run, a.revision, a.task, a.epoch) = ($1, $2, $3, $4) AND a.state = 'active'
              FOR UPDATE OF a",
@@ -718,6 +731,7 @@ fn lock_attempt(
         worker: row.get(1),
         deadline: row.get(2),
         deployment: row.get(3),
+        preview_completion: row.try_get(4)?,
     })
 }
 
@@ -774,7 +788,8 @@ const LOOKUP: &str = "SELECT ac.run, ac.revision, ac.task, a.worker, a.id, a.epo
                               w.deployment, ac.commit_id, ac.succeeded, ac.outcome, ac.captured, ac.bundle, ac.consumption, ac.reconciled, ac.named_bundle,
        (CASE WHEN i.deadline_at_ms IS NULL THEN ac.cutoff_accepted_at_ms IS NULL
           ELSE ac.cutoff_accepted_at_ms > 0 AND ac.cutoff_accepted_at_ms < a.deadline_ms
-               AND a.deadline_ms <= i.deadline_at_ms END) IS TRUE AS cutoff_valid
+               AND a.deadline_ms <= i.deadline_at_ms END) IS TRUE AS cutoff_valid,
+       a.preview_completion
     FROM flow_native_v1.acceptance ac
     JOIN flow_native_v1.attempt a ON ac.attempt = a.id
     JOIN flow_native_v1.invocation i ON (ac.run, ac.revision, ac.task) = (i.run, i.revision, i.task)
@@ -944,8 +959,10 @@ fn recover_expired_in(
         return Ok(Recovery::NotExpired);
     }
     let (state, attempt_state, recovery) = match invocation.invocation.loss_policy {
-        LossPolicy::RetrySafe => ("ready", "expired", Recovery::Ready),
-        LossPolicy::Hold => ("held", "held", Recovery::Held),
+        LossPolicy::RetrySafe if attempt.preview_completion.is_none() => {
+            ("ready", "expired", Recovery::Ready)
+        }
+        LossPolicy::RetrySafe | LossPolicy::Hold => ("held", "held", Recovery::Held),
     };
     end_attempt(tx, id, &attempt.id, attempt_state, state)?;
     Ok(recovery)
@@ -960,7 +977,7 @@ fn lookup_receipt(
         return Ok(None);
     };
     named_returns::validate_accepted(tx, &row, namespace)?;
-    Ok(Some(receipt(row, namespace)))
+    Ok(Some(preview_completion::checked_receipt(row, namespace)?))
 }
 
 fn cancel_locked(

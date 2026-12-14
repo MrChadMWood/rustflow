@@ -290,4 +290,18 @@ impl Control {
             checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
         })
     }
+
+    #[cfg(target_os = "linux")]
+    pub fn lookup_preview_bytes_predecessor(
+        &mut self,
+        commit: &str,
+        with_bundle: bool,
+        until: Instant,
+    ) -> Result<Option<(Receipt, Option<flow_model::result_bundle::ResultBundle>)>, Error> {
+        validate(valid_key(commit))?;
+        self.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_json_predecessor(tx, deployment, commit, with_bundle)
+        })
+    }
 }

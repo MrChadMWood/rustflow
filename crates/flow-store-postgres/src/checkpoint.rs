@@ -445,6 +445,76 @@ pub(super) fn prepare_preview_json<'a>(
 }
 
 #[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub(super) fn prepare_preview_named<'a>(
+    completion: &'a Completion,
+    bundle: Option<&'a ResultBundle>,
+    named: Option<NamedEvidence<'a>>,
+) -> Result<PreparedAcceptance<'a>, Error> {
+    PreparedAcceptance::new(completion, None, bundle, None, Evidence::StockNamed, named)
+}
+
+#[cfg(feature = "unix-control")]
+pub(super) fn prepare_preview_materialization<'a>(
+    completion: &'a Completion,
+    bundle: Option<&'a ResultBundle>,
+) -> Result<PreparedAcceptance<'a>, Error> {
+    validate(
+        completion.fence.invocation.run == preview_materialization::RUN
+            && match bundle {
+                Some(bundle) => {
+                    bundle.workspace() == NAMESPACE
+                        && bundle.status() == completion.status
+                        && bundle.outcome_digest() == completion.outcome
+                }
+                None => {
+                    completion.status == OutcomeStatus::Failed
+                        && completion.outcome == failed_outcome()
+                }
+            },
+    )?;
+    let route = match bundle {
+        Some(bundle) if preview_outputs(bundle).is_some() => Evidence::VerifiedLocalMaterialization,
+        Some(bundle) if preview_materialization::mixed_reference(bundle).is_some() => {
+            Evidence::VerifiedLocalMixed
+        }
+        Some(bundle) if bundle::local_return(bundle).is_some() => Evidence::VerifiedLocalReturn,
+        Some(bundle) if !(bundle.is_inline_ordinary() || bundle.empty_outputs().is_some()) => {
+            return Err(Rejection::Invalid.into());
+        }
+        _ => Evidence::Standard,
+    };
+    PreparedAcceptance::new(completion, None, bundle, None, route, None)
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+pub(super) fn lookup_preview_named(
+    tx: &mut impl TransactionSql,
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+    named: Option<&flow_model::result_bundle::NamedReturnBundle>,
+) -> Result<Option<Receipt>, Error> {
+    let bytes = bundle
+        .map(ResultBundle::canonical_bytes)
+        .or_else(|| named.map(|bundle| bundle.canonical_bytes()));
+    let receipt = replay_completion(
+        tx,
+        &deployment.namespace,
+        completion,
+        None,
+        bytes,
+        None,
+        named.map(|_| named_returns::Storage::LocalPreview),
+    )?;
+    if receipt.is_some() {
+        local_preview::stock_named::check_completion(
+            tx, deployment, completion, bundle, named, true,
+        )?;
+    }
+    Ok(receipt)
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
 pub(super) fn lookup_preview_json_predecessor(
     tx: &mut impl TransactionSql,
     deployment: &Deployment,
@@ -533,6 +603,28 @@ pub(super) fn replay_s3_return(
 }
 
 impl<'a> PreparedAcceptance<'a> {
+    #[cfg(all(
+        unix,
+        any(test, feature = "unix-control", feature = "remote-pg-startup")
+    ))]
+    pub(super) fn retain_preview(
+        &self,
+        tx: &mut impl TransactionSql,
+        deployment: &Deployment,
+    ) -> Result<(), Error> {
+        validate(self.capture.is_none() && self.confirmation.is_none())?;
+        preview_completion::retain(
+            tx,
+            deployment,
+            self.completion,
+            self.bundle.map(ResultBundle::canonical_bytes).or_else(|| {
+                self.named
+                    .as_ref()
+                    .map(|named| named.bundle().canonical_bytes())
+            }),
+        )
+    }
+
     fn new(
         completion: &'a Completion,
         capture: Option<&'a EmptyCapture>,
@@ -729,6 +821,9 @@ impl<'a> PreparedAcceptance<'a> {
         }
         // Sample the database clock *after* the source lock wait, not before it.
         let (attempt, _) = active_fence(tx, invocation.as_ref(), &completion.fence)?;
+        if !preview_completion::agrees(attempt.preview_completion.as_deref(), completion, bytes)? {
+            return Err(Rejection::Conflict.into());
+        }
         let invocation = invocation.as_ref().ok_or(Error::Invariant)?;
         local_preview::stock_named::check_completion(
             tx,
@@ -964,6 +1059,9 @@ fn replay_completion(
         || row.try_get::<_, Option<&str>>(12)? != consumption
         || row.try_get::<_, bool>("reconciled")?
     {
+        return Err(Rejection::Conflict.into());
+    }
+    if !preview_completion::agrees(row.try_get("preview_completion")?, requested, bundle)? {
         return Err(Rejection::Conflict.into());
     }
     let expects_named = named_storage.is_some();

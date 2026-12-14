@@ -765,6 +765,7 @@ fn read_tasks_at(
         let invocation: &str = row.try_get("invocation_state")?;
         let attempt: Option<&str> = row.try_get("attempt_state")?;
         let commit: Option<&str> = row.try_get("commit_id")?;
+        let has_prepared: bool = row.try_get("prepared_completion")?;
         let policy = ordinary_retry::decode_policy(row.try_get("ordinary_retry_delay_ms")?)?;
         let retry_safe: bool = row.try_get("retry_safe")?;
         let all_done: bool = row.try_get("all_done")?;
@@ -847,7 +848,7 @@ fn read_tasks_at(
             {
                 TaskState::InFlight
             }
-            (_, "active", Some("active"), None) if retry_safe => TaskState::Queued,
+            (_, "active", Some("active"), None) if retry_safe && !has_prepared => TaskState::Queued,
             (_, "held" | "cancel_held", Some("expired"), None) if retry_safe => TaskState::Held,
             (_, "active", Some("active"), None)
             | (_, "held" | "cancel_held", Some("held"), None)
@@ -860,6 +861,9 @@ fn read_tasks_at(
                 let outcome: &str = row.try_get("outcome")?;
                 let bytes: Option<&[u8]> = row.try_get("bundle")?;
                 if !row.try_get::<_, bool>("ordinary_acceptance")? {
+                    return Err(Error::Invariant);
+                }
+                if has_prepared && lookup_receipt(tx, commit, NAMESPACE)?.is_none() {
                     return Err(Error::Invariant);
                 }
                 let producer = named.as_ref().filter(|plan| plan.is_producer(&id));

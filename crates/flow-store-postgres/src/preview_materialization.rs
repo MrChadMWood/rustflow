@@ -1002,7 +1002,7 @@ fn accepted(
 ) -> Result<(Completion, Option<Vec<u8>>), Error> {
     let row = tx.query_one(LOOKUP, &[&commit])?;
     let bytes = row.try_get(11)?;
-    let completed = receipt(row, NAMESPACE).completion;
+    let completed = preview_completion::checked_receipt(row, NAMESPACE)?.completion;
     let fence = &completed.fence;
     if !valid_key(commit)
         || !valid_digest(&completed.outcome)
@@ -1015,6 +1015,37 @@ fn accepted(
         return Err(Error::Invariant);
     }
     Ok((completed, bytes))
+}
+
+#[cfg(all(unix, feature = "unix-control"))]
+pub(super) fn verify_local_bytes(
+    bundle: &ResultBundle,
+    artifacts: Option<&LocalArtifacts>,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let mut remaining = MAX_ARTIFACT_BYTES;
+    let mut verify = |reference: &ArtifactRef| {
+        artifacts
+            .ok_or(Rejection::Invalid)?
+            .verify_durable(reference, remaining, deadline)
+            .map_err(Error::Artifact)?;
+        remaining = remaining
+            .checked_sub(reference.byte_count())
+            .ok_or(Error::Invariant)?;
+        Ok::<_, Error>(())
+    };
+    if let Some(outputs) = preview_outputs(bundle) {
+        for output in outputs {
+            let Coverage::Materialized(reference) = &output.coverage else {
+                return Err(Error::Invariant);
+            };
+            verify(reference)?;
+        }
+    } else if let Some(reference) = mixed_reference(bundle).or_else(|| bundle::local_return(bundle))
+    {
+        verify(reference)?;
+    }
+    Ok(())
 }
 
 fn ordinary_state(

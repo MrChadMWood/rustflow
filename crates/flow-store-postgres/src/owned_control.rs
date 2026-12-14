@@ -120,6 +120,35 @@ fn within<T>(
 }
 
 impl Control {
+    /// The create-only materialization route uses the same native lease
+    /// decision, but deliberately does not attach as an ordinary preview.
+    #[cfg(feature = "unix-control")]
+    pub fn attach_materialization(
+        path: &Path,
+        config: &Config,
+        deployment: Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
+        let mut session = Session::connect_peer(PeerStartup::legacy_fixture(path, config), until)?;
+        session.transaction(
+            until,
+            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+            READ_SETTINGS,
+            |tx| {
+                inspect_deployment(tx, &deployment)?;
+                check_format(tx)?;
+                if !preview_materialization::has_marker(tx)? {
+                    return Err(Error::UnsupportedFormat);
+                }
+                Ok(())
+            },
+        )?;
+        Ok(Self {
+            deployment,
+            session: Some(session),
+        })
+    }
+
     #[cfg(any(test, feature = "unix-control"))]
     pub fn attach(
         path: &Path,

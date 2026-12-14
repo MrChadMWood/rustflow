@@ -14,6 +14,67 @@ pub struct CompletionDeadlines {
 }
 
 impl Acceptance {
+    #[cfg(feature = "unix-control")]
+    pub fn attach_materialization(
+        path: &Path,
+        config: &Config,
+        deployment: Deployment,
+        until: Instant,
+    ) -> Result<Self, Error> {
+        Control::attach_materialization(path, config, deployment, until).map(Self)
+    }
+
+    #[cfg(feature = "unix-control")]
+    pub fn complete_preview_materialization(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        artifacts: Option<&flow_store::native_artifacts::LocalArtifacts>,
+        artifact_deadline: Instant,
+        sql_deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
+        let prepared = checkpoint::prepare_preview_materialization(completion, bundle)?;
+        self.0.snapshot(sql_deadline(), |tx, deployment| {
+            let head = placement::read_head_state(tx)?;
+            preview_materialization::verify_route(
+                tx,
+                deployment,
+                &completion.fence.invocation,
+                &head,
+            )?;
+            Ok(())
+        })?;
+        if let Some(bundle) = bundle {
+            preview_materialization::verify_local_bytes(bundle, artifacts, artifact_deadline)?;
+        }
+        self.0.command(sql_deadline(), |tx, deployment| {
+            prepared.retain_preview(tx, deployment)
+        })?;
+        self.0.command(sql_deadline(), |tx, deployment| {
+            prepared.decide(tx, deployment)
+        })
+    }
+
+    #[cfg(feature = "unix-control")]
+    pub fn lookup_preview_materialization(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        until: Instant,
+    ) -> Result<Option<Receipt>, Error> {
+        checkpoint::prepare_preview_materialization(completion, bundle)?;
+        self.0.snapshot(until, |tx, deployment| {
+            let head = placement::read_head_state(tx)?;
+            preview_materialization::verify_route(
+                tx,
+                deployment,
+                &completion.fence.invocation,
+                &head,
+            )?;
+            checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
+        })
+    }
+
     pub fn defer_ordinary_preview(
         &mut self,
         fence: &Fence,
@@ -79,6 +140,26 @@ impl Acceptance {
         })
     }
 
+    /// Installed inline completion: retain the exact envelope on the live
+    /// fence before the final transaction, including when no CAS is configured.
+    #[cfg(feature = "unix-control")]
+    pub fn complete_installed_inline(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
+        let prepared = checkpoint::prepare_preview_inline(&self.0.deployment, completion, bundle)?;
+        self.0.command(deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            prepared.retain_preview(tx, deployment)
+        })?;
+        self.0.command(deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            prepared.decide(tx, deployment)
+        })
+    }
+
     /// Resolve a missing ACK using the exact original envelope on an
     /// independently attached owner. A miss cannot establish rollback.
     pub fn lookup_preview_inline(
@@ -103,6 +184,10 @@ impl Acceptance {
         until: Instant,
     ) -> Result<Receipt, Error> {
         let prepared = checkpoint::prepare_preview_json(completion, bundle, false)?;
+        self.0.command(until, |tx, deployment| {
+            ordinary_object::preview_json(tx, deployment, placed)?;
+            prepared.retain_preview(tx, deployment)
+        })?;
         self.0.command(until, |tx, deployment| {
             ordinary_object::preview_json(tx, deployment, placed)?;
             prepared.decide(tx, deployment)
@@ -132,8 +217,14 @@ impl Acceptance {
             .map_err(Error::Artifact)?;
         self.0.command(sql_deadline(), |tx, deployment| {
             ordinary_object::preview_json(tx, deployment, placed)?;
-            prepared.decide(tx, deployment)
-        })
+            prepared.retain_preview(tx, deployment)
+        })?;
+        self.0
+            .command(sql_deadline(), |tx, deployment| {
+                ordinary_object::preview_json(tx, deployment, placed)?;
+                prepared.decide(tx, deployment)
+            })
+            .map_err(after_preparation)
     }
 
     /// Read-only reconciliation of the original receipt and canonical bundle.
@@ -151,6 +242,118 @@ impl Acceptance {
         self.0.snapshot(until, |tx, deployment| {
             ordinary_object::preview_json(tx, deployment, placed)?;
             checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn complete_preview_bytes(
+        &mut self,
+        completion: &Completion,
+        bundle: &ResultBundle,
+        artifacts: &flow_store::native_artifacts::LocalArtifacts,
+        artifact_deadline: Instant,
+        sql_deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
+        use flow_store::native_task::local_preview::{MAX_ARTIFACT_BYTES, preview_artifact};
+        let prepared = checkpoint::prepare_preview_json(completion, Some(bundle), true)?;
+        let reference = preview_artifact(bundle).ok_or(Rejection::Invalid)?;
+        self.0.snapshot(sql_deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            let pins = read_invocation(tx, &completion.fence.invocation, false)?
+                .ok_or(Rejection::Stale)?;
+            bundle::validate_artifact_invocation(tx, &pins)
+        })?;
+        artifacts
+            .verify_durable(reference, MAX_ARTIFACT_BYTES, artifact_deadline)
+            .map_err(Error::Artifact)?;
+        self.0.command(sql_deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            prepared.retain_preview(tx, deployment)
+        })?;
+        self.0
+            .command(sql_deadline(), |tx, deployment| {
+                prepared.decide(tx, deployment)
+            })
+            .map_err(after_preparation)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn lookup_preview_bytes(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        until: Instant,
+    ) -> Result<Option<Receipt>, Error> {
+        self.0.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_result(tx, deployment, completion, bundle)
+        })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn complete_preview_named(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<(
+            &flow_model::result_bundle::NamedReturnBundle,
+            &flow_store::native_artifacts::LocalArtifacts,
+        )>,
+        artifact_deadline: Instant,
+        sql_deadline: impl Fn() -> Instant,
+    ) -> Result<Receipt, Error> {
+        use flow_store::artifact_verification::named_returns::NamedReturnStorage;
+        use named_returns::evidence::Evidence;
+
+        let contract = if named.is_some() {
+            Some(self.0.snapshot(sql_deadline(), |tx, deployment| {
+                local_preview::require_preview(tx, deployment)?;
+                named_returns::read_contract(tx, &completion.fence.invocation)?
+                    .ok_or_else(|| Rejection::Conflict.into())
+            })?)
+        } else {
+            None
+        };
+        let named = if let Some(((bundle, cas), contract)) = named.zip(contract.as_ref()) {
+            Some(Evidence::Verified(
+                NamedReturnStorage::default()
+                    .with_local(cas)
+                    .verify(
+                        &self.0.deployment.namespace,
+                        contract,
+                        bundle,
+                        flow_model::ordinary_object::MAX_OBJECT_BYTES,
+                        artifact_deadline,
+                    )
+                    .map_err(Error::Artifact)?,
+            ))
+        } else {
+            None
+        };
+        let prepared = checkpoint::prepare_preview_named(completion, bundle, named)?;
+        self.0.command(sql_deadline(), |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            prepared.retain_preview(tx, deployment)
+        })?;
+        self.0
+            .command(sql_deadline(), |tx, deployment| {
+                local_preview::require_preview(tx, deployment)?;
+                prepared.decide(tx, deployment)
+            })
+            .map_err(after_preparation)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-control"))]
+    pub fn lookup_preview_named(
+        &mut self,
+        completion: &Completion,
+        bundle: Option<&ResultBundle>,
+        named: Option<&flow_model::result_bundle::NamedReturnBundle>,
+        until: Instant,
+    ) -> Result<Option<Receipt>, Error> {
+        self.0.snapshot(until, |tx, deployment| {
+            local_preview::require_preview(tx, deployment)?;
+            checkpoint::lookup_preview_named(tx, deployment, completion, bundle, named)
         })
     }
 
@@ -209,5 +412,15 @@ impl Acceptance {
         self.0
             .command(until, |tx, deployment| exact.replay(tx, deployment))
             .map(Some)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-control"))]
+fn after_preparation(error: Error) -> Error {
+    // Only verification before preparation may become a new output-write
+    // failure. At this point the original envelope is already immutable.
+    match error {
+        Error::Artifact(_) => Rejection::Conflict.into(),
+        error => error,
     }
 }
