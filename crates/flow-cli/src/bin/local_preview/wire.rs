@@ -643,13 +643,26 @@ impl Plan {
             Some(OrdinaryExecution::Postgres) => self.tasks.iter().all(|task| task.retry.is_none()),
             None => false,
         };
+        let managed = matches!(ordinary, Some(OrdinaryExecution::Sqlite))
+            && self.placement.is_some()
+            && self.artifacts
+            && root.output_codec.is_none()
+            && root.retry.is_none()
+            && !root.inputs.contains_key("checkpoint")
+            && root.inputs.values().any(|upstream| {
+                self.tasks.iter().any(|producer| {
+                    &producer.name == upstream
+                        && producer
+                            .output_codec
+                            .as_ref()
+                            .is_some_and(|codec| codec.id == CodecId::Custom)
+                })
+            });
         if !supported
-            || !root.inputs.is_empty()
+            || (!managed && (!root.inputs.is_empty() || self.has_objects() || self.artifacts))
             || !root.after.is_empty()
             || opted_in.next().is_some()
             || self.has_all_done()
-            || self.has_objects()
-            || self.artifacts
             || self.repair_source.is_some()
             || self
                 .tasks
@@ -1128,6 +1141,50 @@ pub enum AttemptReply {
     Materialized(OutputBytes),
     Failed,
     Retryable,
+    Deferred {
+        delay_ms: u32,
+        bytes: Vec<u8>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeferredReply<'a> {
+    version: u8,
+    status: DeferredStatus,
+    delay_ms: u32,
+    checkpoint_hex: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DeferredStatus {
+    Deferred,
+}
+
+/// Only the first checkpoint segment can return a cooperative end.
+pub(super) fn parse_checkpoint_reply(bytes: &[u8]) -> Result<AttemptReply> {
+    if bytes.len() > MAX_REPLY_BYTES {
+        return Err(Error::Child);
+    }
+    if let Ok(Object(DeferredReply {
+        version: 1,
+        status: DeferredStatus::Deferred,
+        delay_ms,
+        checkpoint_hex,
+    })) = serde_json::from_slice(bytes)
+    {
+        if !(2..=2 * flow_store::native_task::local_preview::MAX_AUTHORED_CHECKPOINT_BYTES)
+            .contains(&checkpoint_hex.len())
+        {
+            return Err(Error::Child);
+        }
+        return Ok(AttemptReply::Deferred {
+            delay_ms,
+            bytes: decode_hex(checkpoint_hex).map_err(|_| Error::Child)?,
+        });
+    }
+    parse_reply(bytes)
 }
 
 /// A well-formed known failure is distinct from an uncertain exchange.
@@ -1589,6 +1646,44 @@ mod tests {
         assert!(Plan::read_linked(pinned.as_bytes()).is_err());
         let crossed = pinned.replace(r#"["pkg.codec","sha256:"#, r#"["pkg.wrong","sha256:"#);
         assert!(Plan::read_ordinary_sqlite(crossed.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn object_checkpoint_wire_requires_a_placed_sqlite_custom_input() {
+        let mut plan = serde_json::json!({
+            "version": 1, "source": "...", "artifacts": true,
+            "codec_origins": [["pkg.codec", blob_digest(b"origin")]],
+            "placement": {"profiles": {"local": {}}},
+            "tasks": [
+                {"name": "producer", "inputs": {}, "output_codec": {
+                    "id": "custom", "module": "pkg.codec", "version": 1, "max_bytes": 1024
+                }},
+                {"name": "consumer", "inputs": {"value": "producer"}, "deferral": "checkpoint_v1"}
+            ],
+        });
+        let bytes = |plan: &serde_json::Value| serde_json::to_vec(plan).unwrap();
+        let frame = bytes(&plan);
+        assert!(Plan::read_ordinary_sqlite(&frame[..]).is_ok());
+        assert!(Plan::read_ordinary_postgres(&frame[..]).is_err());
+        assert!(Plan::read_linked(&frame[..]).is_err());
+        plan["tasks"][1]["retry"] = serde_json::json!({"delay_ms": 10});
+        assert!(Plan::read_ordinary_sqlite(&bytes(&plan)[..]).is_err());
+        plan["tasks"][1].as_object_mut().unwrap().remove("retry");
+        plan.as_object_mut().unwrap().remove("placement");
+        plan.as_object_mut().unwrap().remove("codec_origins");
+        assert!(Plan::read_ordinary_sqlite(&bytes(&plan)[..]).is_err());
+        let reply = br#"{"version":1,"status":"deferred","delay_ms":100,"checkpoint_hex":"7b7d"}"#;
+        assert!(parse_reply(reply).is_err());
+        assert_eq!(
+            parse_checkpoint_reply(reply).unwrap(),
+            AttemptReply::Deferred {
+                delay_ms: 100,
+                bytes: b"{}".to_vec()
+            },
+        );
+        assert!(parse_checkpoint_reply(
+            br#"{"version":1,"status":"deferred","delay_ms":100,"checkpoint_hex":"7b7d","value":42}"#
+        ).is_err());
     }
 
     #[test]

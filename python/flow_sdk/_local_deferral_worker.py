@@ -2,11 +2,8 @@
 
 import json
 
-from ._local_worker import _HEX_DIGITS, _execute, main
-from .local import _Defer, _decode, _plan, _scalar, _task_entries, _version_one
-
-
-CHECKPOINT_LIMIT = 2048  # Hex and the envelope fit the worker reply limit.
+from ._local_worker import _execute, checkpoint_bytes, cooperative_reply, main
+from .local import _decode, _plan, _scalar, _task_entries, _version_one
 
 
 def _declarations(source):
@@ -47,14 +44,7 @@ def _decode_deferral(raw):
         raise ValueError("invalid checkpoint task inputs")
     if "deferral" in options:
         if phase == "continuation":
-            text = message["checkpoint_hex"]
-            if (
-                type(text) is not str
-                or not 2 <= len(text) <= 2 * CHECKPOINT_LIMIT
-                or any(char not in _HEX_DIGITS for char in text)
-            ):
-                raise ValueError("invalid continuation checkpoint")
-            inputs["checkpoint"] = bytes.fromhex(text)
+            inputs["checkpoint"] = checkpoint_bytes(message["checkpoint_hex"])
         elif phase in ("first", "classified_retry"):
             inputs["checkpoint"] = None
         else:
@@ -63,21 +53,7 @@ def _decode_deferral(raw):
         raise ValueError("phase requires authored deferral")
 
     def cooperative_return(value):
-        if type(value) is not _Defer:
-            return None
-        if (
-            phase != "first"
-            or type(value.delay_ms) is not int
-            or not 1 <= value.delay_ms <= 60_000
-            or type(value.checkpoint) is not bytes
-            or not 1 <= len(value.checkpoint) <= CHECKPOINT_LIMIT
-        ):
-            # Invalid cooperative ends are not known failures or retries.
-            raise SystemExit(2)
-        return {
-            "version": 1, "status": "deferred", "delay_ms": value.delay_ms,
-            "checkpoint_hex": value.checkpoint.hex(),
-        }
+        return cooperative_reply(value, first=phase == "first")
 
     return lambda: _execute(
         code, name, inputs, "retry" in options, False, cooperative_return=cooperative_return,

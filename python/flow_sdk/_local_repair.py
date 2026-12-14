@@ -138,6 +138,7 @@ def _verify(raw):
         )
         _, tasks = _plan(
             message["original"], subset_parameter=subset_parameter,
+            allow_deferral=parameter == "codec_origins",
             allow_semantic_yield=semantic_yield,
         )
         if semantic_yield:

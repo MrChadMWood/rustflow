@@ -43,7 +43,7 @@ OBSERVATION_MODULES = (
 DEFERRAL_LIFECYCLE = Path("tools/tests/ordinary_deferral_lifecycle.py")
 PAIRED_RESUME = Path("tools/ordinary_scalar_measurement.py")
 PAIRED_RESUME_ARGS = (
-    "--sqlite-format", "90", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
+    "--sqlite-format", "91", "--json-objects", "--json-width", "4", "--smoke", "--exact-resume",
 )
 
 
@@ -343,6 +343,8 @@ JOURNEYS = (
             journey("ordinary_environment"),
             journey("ordinary_objects"),
             journey("ordinary_objects", "--placed-custom", name="sqlite-placed-custom-codec"),
+            journey("ordinary_objects", "--placed-custom-checkpoint",
+                    name="sqlite-placed-custom-codec-checkpoint"),
             journey("ordinary_linked_json", "--yaml", name="yaml-sqlite-linked-json"),
             journey("ordinary_placed_json_retry"),
             journey("ordinary_placed_upstream", "--retry", name="sqlite-placed-retry-ancestry"),

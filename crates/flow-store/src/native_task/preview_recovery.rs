@@ -269,6 +269,11 @@ pub(super) fn validate_inactive_attested_capture_metadata(
 
 fn validate_preview(conn: &Connection, deployment: &Deployment) -> Result<PreviewEvidence> {
     validate_preview_schema(conn)?;
+    // A configured object-input checkpoint grants no passive-copy authority,
+    // including before the first segment has written its checkpoint.
+    if ordinary_deferral::placed_root(conn)?.is_some() && predecessors::object_graph(conn)? {
+        return Err(CommandError::Format);
+    }
     if campaign_history::present(conn)? {
         let references = campaign_history::validate_history(conn, deployment)?;
         restore::validate_campaign_preview_history(conn)?;

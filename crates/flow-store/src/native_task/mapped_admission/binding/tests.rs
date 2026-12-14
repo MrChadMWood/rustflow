@@ -74,7 +74,7 @@ fn mapped_format_requires_exact_version_and_schema() {
             .unwrap()
     };
     assert_eq!(version(), FORMAT_VERSION);
-    for other in [70, 72, 73, 74, 75, 78]
+    for other in [70, 72, 73, 74, 75, 78, 90]
         .into_iter()
         .filter(|v| *v != FORMAT_VERSION)
     {
