@@ -841,6 +841,52 @@ flow capture fetch ./orders-capture orders --revision "$revision" \
   --commit "$commit" --materialization "$materialization" > retained.batch
 ```
 
+#### Run an owner-issued ordinary orders poll
+
+On local Linux SQLite, an owner can issue a `sample-orders-v1` poll before the
+task reads its source. Use a private capture workspace and an owner-private
+regular JSON plan:
+
+```json
+{
+  "version": 1,
+  "deployment": {"namespace": "<workspace namespace>", "incarnation": "<incarnation>"},
+  "expected_revision": 0,
+  "after": 0,
+  "through": 1,
+  "snapshot_sha256": "sha256:<sealed snapshot digest>",
+  "schema": "sha256:<expected orders schema digest>",
+  "coverage": "batch"
+}
+```
+
+Take `deployment` from `flow capture init`. The stock reader supports the
+declared v1 or v2 orders columns and reads the sealed interval `(after,
+through]`, with the current predecessor revision and cursor. Its schema digest
+is SHA-256 of compact JSON `["fixture-order-columns-v1",columns]`, in the
+snapshot's declared column order. Set coverage to `batch` or `empty` when
+issuing the plan. The installed stock `extract-orders` task must observe that
+coverage and schema; a regular task return is not capture authority.
+
+```sh
+flow capture ordinary-poll ./orders-capture --plan poll.json --snapshot sealed-orders.json
+flow capture ordinary-receipt ./orders-capture --plan poll.json
+```
+
+The snapshot must be an owner-private regular file. The native claim binds
+the issued window and acceptance evidence before the task reads the snapshot
+(up to 4 KiB). Exact acceptance advances the source and retains its original
+receipt plus the landing reference or explicit empty evidence. Select the
+accepted inputs at a fixed cut using `capture pending`; a later empty poll
+does not clear backlog or confirm consumption.
+
+Keep the original plan for stopped inspection. `ordinary-receipt` reads
+native evidence without the snapshot or CAS. An exact repeat of an accepted
+poll returns the same receipt. A held or unsettled attempt has no repeat
+authority; absence of an acknowledgement does not establish rollback.
+This route does not enable arbitrary Python capture declarations, schedule
+admission, or restore/activation of an ordinary capture deployment.
+
 #### Assess one exact capture landing's recency
 
 Use the same revision, commit and materialization pins for a stock Linux SQLite

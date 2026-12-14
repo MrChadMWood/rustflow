@@ -24,6 +24,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "ordinary_capture.rs"]
+mod ordinary;
+
 pub(in crate::runner) fn execute(
     mut args: impl Iterator<Item = OsString>,
     input: impl Read,
@@ -87,6 +90,15 @@ pub(in crate::runner) fn execute(
         return Err(Error::InboxConfig);
     }
     match (operation.to_str(), operands.as_slice()) {
+        (Some("ordinary-poll"), [plan, snapshot]) => ordinary::poll(
+            reader,
+            &db,
+            &artifacts,
+            plan.as_ref(),
+            snapshot.as_ref(),
+            uid,
+        ),
+        (Some("ordinary-receipt"), [plan]) => ordinary::inspect(&reader, plan.as_ref(), uid),
         (Some("checkpoint"), [source]) => {
             let head = reader.checkpoint(source)?;
             write_response(&json!({

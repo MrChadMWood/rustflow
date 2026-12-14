@@ -251,6 +251,8 @@ def main(argv=None):
         ("init", "create a fresh local capture workspace"),
         ("record", "accept a completed batch or explicit empty poll"),
         ("poll", "observe and accept an exact sealed orders snapshot window"),
+        ("ordinary-poll", "run an owner-issued stock orders poll as an ordinary task"),
+        ("ordinary-receipt", "inspect the exact owner-issued poll without reading its source"),
         ("checkpoint", "read the accepted source position"),
         ("pending", "select an exact pending page at a retained source cut"),
         ("fetch", "write one exact accepted batch to stdout after byte verification"),
@@ -259,7 +261,11 @@ def main(argv=None):
     ):
         operation = capture_commands.add_parser(verb, help=help_text, allow_abbrev=False)
         operation.add_argument("directory", metavar="DIRECTORY", help="local capture workspace")
-        if verb != "init":
+        if verb in ("ordinary-poll", "ordinary-receipt"):
+            operation.add_argument("--plan", metavar="FILE", required=True, help="owner-private issued poll plan")
+            if verb == "ordinary-poll":
+                operation.add_argument("--snapshot", metavar="FILE", required=True)
+        elif verb != "init":
             operation.add_argument("source", metavar="SOURCE", help="stable source name")
         if verb == "record":
             operation.add_argument("--expect-revision", type=int, required=True)
@@ -1192,7 +1198,11 @@ def main(argv=None):
                 args.append(os.path.abspath(options.snapshot))
             elif options.operation == "repair-landing":
                 args.append(os.path.abspath(options.file))
-            if options.operation != "init":
+            if options.operation in ("ordinary-poll", "ordinary-receipt"):
+                args.append(os.path.abspath(options.plan))
+                if options.operation == "ordinary-poll":
+                    args.append(os.path.abspath(options.snapshot))
+            elif options.operation != "init":
                 args.append(options.source)
             if options.operation == "record":
                 args.extend((
