@@ -217,9 +217,11 @@ def installed_journey(flow, env, root, count, *, stage_restart=False, restore=Fa
     require(call("recover", 0) == recovered, "original recovery did not replay")
     later = call("apply", 1)
     require(later["confirmation"]["changed_rows"] == 3, "did not apply later updates")
-    require("confirmation" not in call("apply", 2), "empty stage claimed a destination receipt")
+    empty = call("apply", 2)
+    require(empty["status"] == "settled" and "confirmation" not in empty,
+            "empty stage did not settle cleanly without a destination receipt")
     source_offline.rename(source)
-    applied = {0: recovered, 1: later}
+    applied = {0: recovered, 1: later, 2: empty}
     for index in range(3, count):
         if queued == index:
             queued = call("queue")["queued_through"]
@@ -303,14 +305,15 @@ def restore_and_inspect(run, root, options, count, applied):
         stage = evidence["stage_receipt"]["completion"]
         require(stage["commit"] == member["stage_commit"]
                 and stage["fence"]["deployment"]["incarnation"] == active["incarnation"], member)
-        if index == 2:
+        original = applied[index]
+        require(evidence["stage_receipt"] == original["stage_receipt"], evidence)
+        if "confirmation" not in original:
             require(evidence["stage"] == {"coverage": "completed_empty"}
                     and evidence["destination_receipt"] is None and evidence["confirmation"] is None, evidence)
         else:
             require(evidence["stage"]["coverage"] == "artifact"
-                    and evidence["stage_receipt"] == applied[index]["stage_receipt"]
-                    and evidence["destination_receipt"] == applied[index]["receipt"]
-                    and evidence["confirmation"] == applied[index]["confirmation"], evidence)
+                    and evidence["destination_receipt"] == original["receipt"]
+                    and evidence["confirmation"] == original["confirmation"], evidence)
     for operation, operands in [("queue", []), ("stage", [0]), ("apply", [0]), ("recover", [0])]:
         run("backfill", operation, profile, *operands, refused=True)
     # Provision against a real unbound destination to exercise the early
@@ -358,8 +361,8 @@ def interrupt_stage(flow, env, root, profile, db_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
+    parser.add_argument("--large", action="store_true", help="settle one 1,000-day campaign")
     treatment = parser.add_mutually_exclusive_group()
-    treatment.add_argument("--large", action="store_true", help="settle one 1,000-day campaign")
     treatment.add_argument("--stage-restart", action="store_true", help="kill a fetch and wait for its real lease")
     treatment.add_argument("--restore", action="store_true", help="copy and inspect the settled campaign offline")
     args = parser.parse_args()
