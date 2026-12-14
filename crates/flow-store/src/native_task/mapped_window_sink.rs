@@ -1,5 +1,4 @@
-//! Native preparation only: one mapped sink and its exact scalar DATA roots.
-//! No claim or acceptance exception for sliced preview outputs is enabled here.
+//! One exact SQLite civil sink and its inline scalar DATA roots.
 use super::*;
 use flow_model::{
     Limits,
@@ -9,7 +8,10 @@ use flow_model::{
     partition::window::{LocalGrain, LocalWindow},
     protected_admission::{StableKey, WriteSet},
     release::AssetCoordinate,
-    result_bundle::{AssetWriteScope, MaterializedOutputContract, ScopedOutputSlot},
+    result_bundle::{
+        AssetWriteScope, Coverage, MaterializedOutputContract, NativeMaterialization, ResultBundle,
+        ScopedOutputSlot,
+    },
 };
 use local_preview::{MAX_TASKS, NAMESPACE, RUN, input_bindings_digest, require_fresh};
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,22 @@ const LIMITS: Limits = Limits {
     integer_digits: 20,
 };
 const MAX_TZIF: usize = 16 * 1024;
+pub(super) const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
+// Only a newly submitted mapped graph installs this extension, in its pin
+// transaction. Older pin-only graphs remain readable but cannot claim a sink.
+pub(super) const CLAIM_SCHEMA: &str = "
+CREATE TABLE mapped_window_sink_claim (
+    attempt TEXT PRIMARY KEY NOT NULL REFERENCES attempt (id),
+    generation INTEGER NOT NULL UNIQUE REFERENCES write_reservation (generation),
+    commitment TEXT NOT NULL CHECK (length(commitment) = 71)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER mapped_window_sink_claim_no_update BEFORE UPDATE ON mapped_window_sink_claim
+BEGIN SELECT RAISE(ABORT, 'mapped sink claim is immutable'); END;
+CREATE TRIGGER mapped_window_sink_claim_no_delete BEFORE DELETE ON mapped_window_sink_claim
+BEGIN SELECT RAISE(ABORT, 'mapped sink claim is immutable'); END;
+CREATE TRIGGER mapped_window_sink_claim_no_replace BEFORE INSERT ON mapped_window_sink_claim
+WHEN EXISTS (SELECT 1 FROM mapped_window_sink_claim)
+BEGIN SELECT RAISE(ABORT, 'mapped sink claim is immutable'); END;";
 
 /// Trusted mapped planner input. Input mapping is computed by the planner;
 /// the store binds precisely these named edges and resolves the output day.
@@ -59,6 +77,19 @@ pub struct MappedWindowSinkPin {
     pub calendar_contract_id: String,
     pub utc_intervals: Vec<OffsetInterval>,
     pub output_contract: String,
+}
+
+/// Passive native evidence; a request is never used as acceptance evidence.
+#[derive(Debug, PartialEq)]
+pub struct MappedWindowSinkEvidence {
+    pub requested_coverage: MappedWindowSinkPin,
+    pub accepted_coverage: Option<MappedWindowSinkAcceptance>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MappedWindowSinkAcceptance {
+    pub receipt: Receipt,
+    pub materialization: NativeMaterialization,
 }
 
 struct Prepared {
@@ -283,6 +314,7 @@ impl Prepared {
                 AND protected_binding IS NULL AND protected_consumption IS NULL
                 AND once_only = 0 AND gated_dispatch = 0 AND gated_recipe IS NULL
                 AND named_returns IS NULL AND named_only = 0 AND combined_plan IS NULL
+                AND preview_materialization_assets IS NULL
              FROM invocation WHERE (run,revision,task) = (?1,?2,?3)",
             params![id.run, id.revision, id.task],
             |row| row.get::<_, bool>(0),
@@ -301,11 +333,209 @@ impl Prepared {
                 && write_scope::matches_declaration(tx, id, Some(&self.writes))?,
         )
     }
+
+    fn data_receipts(
+        &self,
+        tx: &Connection,
+        deployment: &Deployment,
+    ) -> Result<Option<Vec<Receipt>>> {
+        let mut receipts = Vec::with_capacity(self.roots.len());
+        for root in &self.roots {
+            let id = &root.id;
+            let row = tx.query_row(
+                "SELECT a.commit_id, a.digest, a.bundle, t.id, t.worker
+                 FROM accepted a JOIN invocation i USING (run, revision, task, epoch)
+                 JOIN attempt t USING (run, revision, task, epoch)
+                 JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
+                 WHERE (a.run, a.revision, a.task) = (?1, ?2, ?3)
+                   AND a.epoch = 1 AND i.state = 'accepted' AND t.state = 'accepted'
+                   AND t.deployment = ?4 AND t.placement_revision IS NULL AND t.dispatch_gate IS NULL
+                   AND t.named_input IS NULL AND a.succeeded = 1 AND length(a.bundle) <= 512
+                   AND a.captured = 0 AND a.reconciled = 0 AND a.consumption IS NULL
+                   AND a.named_bundle = 0 AND a.named_input IS NULL",
+                params![id.run, id.revision, id.task, deployment.incarnation],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?,
+                         r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
+            ).optional()?;
+            let Some((commit, outcome, bytes, attempt, worker_incarnation)) = row else {
+                return Ok(None);
+            };
+            let fence = Fence {
+                deployment: deployment.clone(),
+                invocation: id.clone(),
+                epoch: 1,
+                attempt,
+                worker_incarnation,
+            };
+            require(
+                valid_fence(&fence)
+                    && valid_key(&commit)
+                    && bundle::decode_retained_bundle(&bytes, true, &outcome, NAMESPACE)?
+                        .is_inline_ordinary(),
+            )?;
+            receipts.push(Receipt {
+                completion: Completion {
+                    fence,
+                    commit,
+                    outcome,
+                    status: OutcomeStatus::Succeeded,
+                },
+            });
+        }
+        Ok(Some(receipts))
+    }
+
+    fn check_output(&self, bundle: &ResultBundle) -> Result<()> {
+        require(
+            bundle.workspace() == NAMESPACE
+                && self.contract.matches(bundle)
+                && matches!(materialization::local_outputs(bundle), Some([output])
+                    if matches!(&output.coverage, Coverage::Materialized(reference)
+                        if reference.byte_count() <= MAX_OUTPUT_BYTES)),
+        )
+    }
+}
+
+fn retained(tx: &Connection, deployment: &Deployment, revision: Option<&str>) -> Result<Prepared> {
+    require(deployment.namespace == NAMESPACE && present(tx)?)?;
+    require_active(tx, deployment)?;
+    let raw = ordinary_inputs::read_bytes(tx)?.ok_or(CommandError::Format)?;
+    require(raw.len() <= LIMITS.bytes)?;
+    let retained: Retained<MappedWindowSink> =
+        serde_json::from_slice(&raw).map_err(|_| CommandError::Format)?;
+    require(serde_json::to_vec(&retained).map_err(|_| CommandError::Format)? == raw)?;
+    let plan = retained.mapped_window_sink_v1.prepare()?;
+    require(revision.is_none_or(|rev| plan.sink.id.revision == rev))?;
+    plan.verify(tx)?;
+    Ok(plan)
+}
+
+pub(super) fn check_claim(
+    tx: &Connection,
+    deployment: &Deployment,
+    id: &InvocationId,
+    expected: Option<&MappedWindowSinkPin>,
+) -> Result<bool> {
+    if expected.is_none() && (id.run != RUN || !present(tx)?) {
+        return Ok(true);
+    }
+    let plan = retained(tx, deployment, Some(&id.revision))?;
+    if let Some(expected) = expected {
+        require(&plan.pin == expected && &plan.sink.id == id)?;
+        return Ok(plan.data_receipts(tx, deployment)?.is_some());
+    }
+    // The scalar roots remain ordinary; the sink requires the explicit route.
+    Ok(plan.roots.iter().any(|root| &root.id == id))
+}
+
+fn commitment(fence: &Fence, generation: i64, receipts: &[Receipt]) -> Result<String> {
+    let bytes = serde_json::to_vec(&("mapped_window_sink_claim_v1", fence, generation, receipts))
+        .map_err(|_| CommandError::Format)?;
+    Ok(blob_digest(&bytes))
+}
+
+pub(super) fn retain_claim(
+    tx: &Connection,
+    fence: &Fence,
+    generation: i64,
+    evidence: &[PredecessorEvidence],
+) -> Result<()> {
+    require(fence.epoch == 1)?;
+    let plan = retained(tx, &fence.deployment, Some(&fence.invocation.revision))?;
+    let receipts = plan
+        .data_receipts(tx, &fence.deployment)?
+        .ok_or(CommandError::Format)?;
+    require(
+        fence.invocation == plan.sink.id
+            && receipts.len() == evidence.len()
+            && receipts.iter().zip(evidence).all(|(r, e)| {
+                let c = &r.completion;
+                c.fence.invocation.task == e.task && c.commit == e.commit && c.outcome == e.outcome
+            }),
+    )?;
+    tx.execute(
+        "INSERT INTO mapped_window_sink_claim VALUES (?1, ?2, ?3)",
+        params![
+            fence.attempt,
+            generation,
+            commitment(fence, generation, &receipts)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn verify_claim(tx: &Connection, plan: &Prepared, fence: &Fence, released: bool) -> Result<()> {
+    require(fence.epoch == 1 && fence.invocation == plan.sink.id)?;
+    let receipts = plan
+        .data_receipts(tx, &fence.deployment)?
+        .ok_or(CommandError::Format)?;
+    let (generation, retained): (i64, String) = tx
+        .query_row(
+            "SELECT r.generation, c.commitment
+             FROM mapped_window_sink_claim c JOIN write_reservation r USING (generation)
+             JOIN attempt t USING (run,revision,task,epoch)
+             JOIN invocation i USING (run,revision,task,epoch)
+             JOIN worker w ON w.incarnation = t.worker AND w.deployment = t.deployment
+             WHERE c.attempt = ?1 AND t.id = c.attempt AND t.worker = ?2 AND t.deployment = ?3
+                AND (r.run,r.revision,r.task,r.epoch) = (?4,?5,?6,1) AND r.released = ?7
+                AND t.state = ?8 AND i.state = ?9 AND t.placement_revision IS NULL
+                AND t.dispatch_gate IS NULL AND t.named_input IS NULL",
+            params![
+                fence.attempt,
+                fence.worker_incarnation,
+                fence.deployment.incarnation,
+                fence.invocation.run,
+                fence.invocation.revision,
+                fence.invocation.task,
+                released,
+                if released { "accepted" } else { "dispatch" },
+                if released { "accepted" } else { "claimed" },
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or(Rejection::Stale)?;
+    require(retained == commitment(fence, generation, &receipts)?)
+}
+
+/// Called within common fenced completion, including exact replay. No new
+/// output route is admitted by the generic sliced-contract validator.
+pub(super) fn validate_completion(
+    tx: &Connection,
+    deployment: &Deployment,
+    completion: &Completion,
+    bundle: Option<&ResultBundle>,
+    replay: bool,
+) -> Result<bool> {
+    let fence = &completion.fence;
+    if fence.invocation.run != RUN || !present(tx)? {
+        return Ok(false);
+    }
+    let plan = retained(tx, deployment, Some(&fence.invocation.revision))?;
+    if fence.invocation != plan.sink.id {
+        return Ok(false);
+    }
+    if &fence.deployment != deployment {
+        return Err(Rejection::Stale.into());
+    }
+    if !replay {
+        active_deadline(tx, deployment, fence, now(tx)?)?;
+    }
+    match completion.status {
+        OutcomeStatus::Succeeded => plan.check_output(bundle.ok_or(Rejection::Conflict)?)?,
+        OutcomeStatus::Failed => require(bundle.is_none())?,
+    }
+    // Failed completion leaves the exclusion held. Its exact replay publishes
+    // nothing, and is checked by the ordinary full command comparison.
+    if !replay || completion.status == OutcomeStatus::Succeeded {
+        verify_claim(tx, &plan, fence, replay)?;
+    }
+    Ok(true)
 }
 
 impl SqliteTaskStore {
     /// Atomically stage one output authority and its exact same-run edges in a
-    /// fresh ordinary SQLite deployment. Does not enable mapped sink claims.
+    /// fresh ordinary SQLite deployment. Does not grant a live sink fence.
     pub fn submit_mapped_window_sink(
         &mut self,
         request: &MappedWindowSink,
@@ -340,6 +570,7 @@ impl SqliteTaskStore {
                     mapped_window_sink_v1: request,
                 },
             )?;
+            tx.execute_batch(CLAIM_SCHEMA)?;
             plan.verify(tx)
         })?;
         Ok(plan.pin)
@@ -358,17 +589,75 @@ impl SqliteTaskStore {
                 && valid_digest(revision),
         )?;
         let tx = self.conn.unchecked_transaction()?;
-        require_active(&tx, &self.deployment)?;
-        require(present(&tx)?)?;
-        let raw = ordinary_inputs::read_bytes(&tx)?.ok_or(CommandError::Format)?;
-        let retained: Retained<MappedWindowSink> =
-            serde_json::from_slice(&raw).map_err(|_| CommandError::Format)?;
-        require(serde_json::to_vec(&retained).map_err(|_| CommandError::Format)? == raw)?;
-        let plan = retained.mapped_window_sink_v1.prepare()?;
-        require(plan.pin.invocation.revision == revision)?;
-        plan.verify(&tx)?;
+        let plan = retained(&tx, &self.deployment, Some(revision))?;
         tx.commit()?;
         Ok(plan.pin)
+    }
+
+    /// Claim only a previously read exact pin, in the caller's exact
+    /// incarnation. Scalar readiness cannot be used as sink authority.
+    pub fn claim_mapped_window_sink(
+        &mut self,
+        incarnation: &str,
+        expected: &MappedWindowSinkPin,
+        worker: &str,
+        lease_ms: u32,
+    ) -> Result<Option<Admission>> {
+        require(self.deployment.incarnation == incarnation)?;
+        self.claim_inner(
+            &expected.invocation,
+            worker,
+            lease_ms,
+            None,
+            None,
+            protected::ClaimRoute::MappedWindowSink(expected),
+        )
+    }
+
+    /// Resolve request and actual accepted output in the same snapshot. No CAS
+    /// access, task code, or latest-materialization lookup is performed.
+    pub fn read_mapped_window_sink_evidence(
+        &self,
+        incarnation: &str,
+        revision: &str,
+    ) -> Result<MappedWindowSinkEvidence> {
+        require(
+            self.conn.is_readonly(rusqlite::MAIN_DB)? && self.deployment.incarnation == incarnation,
+        )?;
+        let tx = self.conn.unchecked_transaction()?;
+        let plan = retained(&tx, &self.deployment, Some(revision))?;
+        let id = &plan.sink.id;
+        let commit: Option<String> = tx.query_row(
+            "SELECT commit_id FROM accepted WHERE (run,revision,task) = (?1,?2,?3) AND succeeded = 1",
+            params![id.run, id.revision, id.task],
+            |r| r.get(0),
+        ).optional()?;
+        let accepted_coverage = if let Some(commit) = commit {
+            let receipt = lookup(&tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
+            let bundle =
+                Self::read_bundle_at(&tx, NAMESPACE, &commit)?.ok_or(CommandError::Format)?;
+            require(
+                valid_key(&commit)
+                    && receipt.completion.fence.deployment == self.deployment
+                    && receipt.completion.outcome == bundle.outcome_digest(),
+            )?;
+            plan.check_output(&bundle)?;
+            verify_claim(&tx, &plan, &receipt.completion.fence, true)?;
+            let [materialization] = NativeMaterialization::from_accepted_bundle(&commit, &bundle)
+                .try_into()
+                .map_err(|_| CommandError::Format)?;
+            Some(MappedWindowSinkAcceptance {
+                receipt,
+                materialization,
+            })
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(MappedWindowSinkEvidence {
+            requested_coverage: plan.pin,
+            accepted_coverage,
+        })
     }
 }
 

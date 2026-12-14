@@ -1,11 +1,11 @@
 # SQLite mapped-window publication
 
-The native store can retain one mapped sink declaration. There is no installed
+The native store can retain, claim and accept one mapped sink. There is no installed
 publication API yet: the existing mapped-window commands run and inspect scalar
 DATA edges only. `flow materialize` is not a substitute for a civil output
 coordinate.
 
-## Implemented native preparation
+## Implemented native boundary
 
 `SqliteTaskStore::submit_mapped_window_sink` accepts a trusted planner
 declaration in a fresh ordinary Linux SQLite deployment. It builds a closed
@@ -29,14 +29,30 @@ invocation rows, contract and write declaration in one read-only cut for the
 exact incarnation and revision. This returns a **requested slot**, not an
 accepted materialization. It never reads the CAS.
 
-The existing sliced-output gate still denies the sink a fence even after all
-scalar inputs succeed. Generic ordinary plan reading does not consume this
-envelope, and inactive restore and activation refuse it. The next consumer
-must bind the owner profile's actual mapped edges and calendar proof to this
-native declaration, explicitly verify the sealed sink at claim and acceptance,
-then run the bounded bytes sink and project its accepted receipt. Giving an
-unmodified scalar worker this plan, or reporting its requested slot as
-accepted, is not an integration.
+Generic claim still denies the sink a fence, even when it appears ready.
+`claim_mapped_window_sink` requires the exact read-back pin and incarnation.
+The SQLite claim transaction re-resolves the pinned calendar and graph, checks
+every named root's original successful same-incarnation inline scalar receipt,
+and binds those receipts and the civil reservation generation to the original
+sink attempt. This native subset allows at most 512 bytes per scalar result
+bundle. A missing or failed input cannot start the sink.
+
+`complete_local_materializations` verifies at most 64 KiB of managed local
+bytes outside SQLite. Inside the acceptance transaction, the store checks the
+live fence, re-resolves the pin and exact output, then compares the original
+generation and admission commitment to the current DATA receipts. Acceptance,
+scope release and the outbox event commit together. Failed acceptance cannot
+create coverage. An exact successful replay compares the original receipt and
+bundle without reading the CAS. Generic sliced output, protected, restore and
+activation restrictions remain unchanged.
+
+`read_mapped_window_sink_evidence` reads the requested slot and only the actual
+accepted materialization, with its original fence and commit, in one native
+snapshot without CAS access. This is a development library path, not an
+installed `inspect-window` integration. The remaining integration must bind
+the owner profile's mapped edges and calendar proof to the native declaration,
+invoke the authorized bytes sink, and expose its verified history. The public
+mapped publication commands remain disabled.
 
 ## Current limiter
 
@@ -84,16 +100,14 @@ accepted, is not an integration.
    calendars for that asset. Derive the binding from the asset coordinate,
    native plan revision and consumer slot. Bind the requested coordinate and
    calendar proof via the canonical native request, without a digest cycle.
-3. **Consume only the new native admission, not a bypass.** Claim the sink
+3. **Consume only the exact native admission, not a bypass.** Claim the sink
    only after all exact predecessors
    have accepted successfully; verify that one sink's retained publication pin
    and write declaration before acquiring the generation. Use the same
    mapped-pin validation at resume, claim, acceptance, and retained-history
-   reads. In particular, update `coverage::check_pin` for only this retained
-   route and verify the pin is for this exact invocation. Leave existing
-   standalone/protected restrictions closed. Validate the new binding and its
-   original fences on inactive restore, or refuse copying the shape until that
-   validation exists. Do not enable activation.
+   reads. The native mapped-specific checks leave `coverage::check_pin` and
+   its standalone/protected restrictions closed. Inactive copy and activation
+   remain refused.
 4. **Accept on the original attempt.** Let the ordinary worker deliver the
    pinned scalar arguments as today and the sink return one bounded local
    bytes output under the explicitly selected output contract. Stage bytes
