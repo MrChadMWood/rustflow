@@ -143,7 +143,7 @@ class TypedConfig(unittest.TestCase):
              "def later():\n    return None\n", self.snapshot, "output_codec cannot share a plan"),
             (SOURCE + '\n@task(deferral="checkpoint_v1")\n'
              "def poll(*, checkpoint):\n    return 1\n",
-             self.snapshot, "deferral requires unconfigured scalar Python"),
+              self.snapshot, "deferral requires a supported scalar run or resume"),
         )
         with patch.object(local, "_native") as native:
             for source, snapshot, reason in cases:

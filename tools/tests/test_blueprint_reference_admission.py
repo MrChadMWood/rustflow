@@ -28,16 +28,18 @@ class ReferenceAdmission(unittest.TestCase):
                 def build(*args):
                     value = value_task(1)
                     candidate = _active.get()
-                    # 37 preparation + 9 original literal/entry work + 1 group
-                    # handle + 2 argument-map units + 1 task handle = 50.
-                    self.assertEqual(b._budget.get()["work"], 10)
+                    # 39 preparation (including the generated-predecessor
+                    # field and list copy) + 9 admission/literal + 1 group handle
+                    # + 2 argument-map + 1 task handle = 52 of 60 units.
+                    self.assertEqual(b._budget.get()["work"], 8)
                     initial = len(candidate._blueprint_references)
-                    for _ in range(10 if overflow else 9):
+                    selector_count = 8 if overflow else 7
+                    for _ in range(selector_count):
                         value.output("result")  # caller does not retain handles
                     self.assertEqual(
-                        len(candidate._blueprint_references),
-                        initial + (10 if overflow else 9),
+                        len(candidate._blueprint_references), initial + selector_count
                     )
+                    self.assertEqual(b._budget.get()["work"], 8 - selector_count)
                     if overflow:
                         for _ in range(3):
                             with self.assertRaisesRegex(
@@ -45,7 +47,7 @@ class ReferenceAdmission(unittest.TestCase):
                             ):
                                 value.output("result")
                             self.assertEqual(
-                                len(candidate._blueprint_references), initial + 10
+                                len(candidate._blueprint_references), initial + selector_count
                             )
                             self.assertEqual(b._budget.get()["work"], 0)
                     return {"wrong": value}
