@@ -42,6 +42,7 @@ pub struct RetainedRegistration<'a> {
 /// `objects` must be lowered from the checked exact launch bytes by that caller.
 /// This is fresh installation only, not registration against a retained plan.
 /// No error, including an unacknowledged commit, authorizes a repeat or refund.
+#[cfg(feature = "unix-control-test")]
 pub fn register_db_host_once(
     mut allowance: StartupAllowance,
     pins: RegistrationPins<'_>,

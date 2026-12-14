@@ -10,9 +10,11 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 use flow_store::native_artifacts::LocalArtifacts;
+#[cfg(test)]
+use flow_store::native_task::local_preview::RUN;
 use flow_store::native_task::local_preview::{
     MAX_ARTIFACT_BYTES, MAX_TASKS, NAMESPACE, NamedRerunBackend, OrdinaryInputBindings,
-    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError, RUN,
+    PreviewAssetSelection, PreviewEnvironment, PreviewRepair, PreviewRerun, PreviewRerunError,
     TaskSnapshot, TaskState, artifact_output_contract, failed_outcome, output_contract,
     preview_artifact, preview_value_artifact, valid_preview_asset_key,
 };
@@ -38,9 +40,9 @@ use std::{
 mod admission;
 #[path = "child.rs"]
 mod child;
-#[cfg(any(test, feature = "operator-db-host-registration"))]
+#[cfg(test)]
 #[path = "db_host_registration.rs"]
-pub(crate) mod db_host_registration;
+mod db_host_registration;
 #[path = "inbox_delivery.rs"]
 mod inbox_delivery;
 #[path = "lease.rs"]
@@ -61,6 +63,8 @@ pub(crate) mod operator_shared_receipt;
 pub(crate) mod operator_worker;
 #[path = "placement.rs"]
 mod placement;
+#[path = "plan_invocation.rs"]
+mod plan_invocation;
 #[cfg(test)]
 #[path = "port_origin.rs"]
 mod port_origin;
@@ -2481,23 +2485,7 @@ impl<'a> Graph<'a> {
         let mut entries = Vec::new();
         let mut by_name = BTreeMap::new();
         for task in plan.topological()? {
-            // The full plan revision pins control edges; this pin is only for
-            // keyword bindings, with the same encoding for data-only plans.
-            let invocation = Invocation {
-                id: InvocationId {
-                    run: RUN.into(),
-                    revision: revision.clone(),
-                    task: task.name.clone(),
-                },
-                definition: revision.clone(),
-                inputs: flow_store::native_task::local_preview::input_bindings_digest(&task.inputs)
-                    .map_err(|_| Error::Contract)?,
-                output_contract: contract.clone(),
-                loss_policy: match task.loss_policy {
-                    Some(wire::AuthoredLossPolicy::RetrySafe) => LossPolicy::RetrySafe,
-                    None => LossPolicy::Hold,
-                },
-            };
+            let invocation = plan_invocation::lower(task, &revision, &contract)?;
             by_name.insert(task.name.as_str(), entries.len());
             entries.push(Entry {
                 task,

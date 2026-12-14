@@ -408,19 +408,19 @@ registration endpoint.
 Build the private operator on the reviewed source:
 
 ```sh
-cargo install --offline --locked --path crates/flow-cli \
+cargo install --offline --locked --no-default-features --path crates/flow-cli \
   --features operator-db-host-registration --bin flow-db-host-registration \
   --root "$DB_OPERATOR_INSTALL"
 ```
 
-The installed executable is separate from the worker wheel. The local
-operator build currently shares the existing operator feature surface:
-retained registration is exported by `flow-store-postgres` under its
-`unix-control-test` feature. Keep this out of stock artifacts. Before approving
-a production operator build, review a retained-only export with the PostgreSQL
-owner and compile the existing prepared-envelope decoder independently of the
-fixture inventory. This does not require a different native registration
-decision.
+The installed executable is separate from the worker wheel. Its
+`operator-db-host-registration` feature selects PostgreSQL
+`retained-registration` and its bounded Unix peer transport. Fresh
+registration and fixture SQL exports stay under `unix-control-test`. The
+registrar compiles the ordinary plan parser, invocation lowering and prepared
+envelope decoder, without the execution runner, publication inventory or
+remote TLS startup. Deploy only the approved executable under the scoped
+DB-host peer principal.
 
 On the DB host, have the service owner confirm the successor, then use
 `tools.db_host_owner.stage_native_retained_registration` with the existing
@@ -464,6 +464,28 @@ no selection and left the debit unchanged. The installed consumer used that
 worker and fetched the original version. This checks the installed native
 debit-to-registration change on the same-host witness; it adds no
 independent-host evidence.
+
+The retained-only build passed the feature export probe: a separate crate
+could import the retained API, while fresh registration and fixture SQL
+imports failed to compile. Cargo refused to build the registrar without its
+operator feature; the installed binary refused the fresh selector and a
+retained invocation without a directory descriptor, both with empty stdout.
+The focused native importer test above passed on disposable PostgreSQL 16.4
+(4.82 s), including the lost commit ACK and original receipt replay.
+
+The exact retained-only registrar and driver at
+`26ddc73c1809a88eece7b999c9463e70763e57d0` installed offline in 36.57 s.
+The registrar SHA-256 was
+`a676fa41977e8fe8dea1c7a6e6be12503c791a8c4ec7f5b7bb93776430503d3c`.
+The composed run passed in 41.65 s against PostgreSQL 16.4 and the same
+hash-checked `acc5fd90` artifacts. It checked held-lock refusal before debit,
+one successful retained registration, duplicate refusal with the debit
+unchanged, exact original receipt replay, an unresolved miss, stale route
+refusals, and the replacement's version-pinned HTTPS GET. The first
+retained-only install at `45a96089` succeeded in 38.91 s, but its source
+preflight stopped before provisioning (0.15 s): its allowlist did not yet
+include the files moved or gated by the feature split. The passing driver
+lists those files explicitly and keeps the archived artifact pins.
 
 ### Independent deployment input handoff
 

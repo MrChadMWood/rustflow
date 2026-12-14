@@ -1,24 +1,7 @@
 //! One-shot retained registration owned by the DB-host operator.
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "../capture_batch.rs"]
-mod capture_batch;
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "../named_operator.rs"]
-mod named_operator;
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "../private_operator_config.rs"]
-mod private_operator_config;
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "../private_postgres_reader.rs"]
-mod private_postgres_reader;
-#[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "local_preview/runner.rs"]
+#[path = "local_preview/registrar.rs"]
 mod runner;
 
 fn main() -> std::process::ExitCode {

@@ -1,24 +1,21 @@
 //! Local profile configuration. Executable support is derived from the exact
 //! graph; neither user-supplied support digests nor claim-time facts are accepted.
 
-use super::{Error, Graph, Mode, Result, wire::Object};
+use super::{Error, Graph, Mode, Result};
 use flow_core::worker_policy::{
     DefinitionRevision, GroupScope, GroupSelector, HardPolicy, Route, TaskGroup, TaskRequirements,
-    TaskSelection, WorkerEligibility, WorkerFacts,
+    WorkerEligibility, WorkerFacts,
     prebound::{CompatibilityReason, PlacementDenial, PolicySnapshot, TaskPlacement},
 };
 use flow_store::native_task::{
     RetainedPlacementExplanation, RetainedPlacementStatus, RuntimeCompatibility,
 };
-use serde::{
-    Deserialize, Deserializer, Serialize,
-    de::{self, MapAccess, Visitor},
-};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    marker::PhantomData,
-};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "placement/config.rs"]
+mod config;
+pub(super) use config::Config;
 
 #[path = "placement/runtime_requirement.rs"]
 #[allow(
@@ -26,137 +23,6 @@ use std::{
     reason = "private planner seam; native pin writer not enabled"
 )]
 pub(super) mod runtime_requirement;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Config {
-    #[serde(default, deserialize_with = "positive_revision")]
-    expected_revision: Option<i64>,
-    #[serde(default)]
-    retain_offline: bool,
-    #[serde(default, deserialize_with = "object_map")]
-    groups: BTreeMap<String, Group>,
-    #[serde(default, deserialize_with = "unique_map")]
-    group_routes: BTreeMap<String, BTreeSet<String>>,
-    #[serde(default, deserialize_with = "unique_map")]
-    requires: BTreeMap<String, BTreeSet<String>>,
-    #[serde(deserialize_with = "object_map")]
-    profiles: BTreeMap<String, Profile>,
-}
-
-fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> std::result::Result<BTreeMap<String, T>, D::Error> {
-    struct Unique<T>(PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Unique<T> {
-        type Value = BTreeMap<String, T>;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an object with unique keys")
-        }
-        fn visit_map<A: MapAccess<'de>>(
-            self,
-            mut input: A,
-        ) -> std::result::Result<Self::Value, A::Error> {
-            let mut result = BTreeMap::new();
-            while let Some((key, value)) = input.next_entry()? {
-                if result.insert(key, value).is_some() {
-                    return Err(de::Error::custom("duplicate placement key"));
-                }
-            }
-            Ok(result)
-        }
-    }
-    d.deserialize_map(Unique(PhantomData))
-}
-
-fn object_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> std::result::Result<BTreeMap<String, T>, D::Error> {
-    Ok(unique_map::<D, Object<T>>(d)?
-        .into_iter()
-        .map(|(key, Object(value))| (key, value))
-        .collect())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Group {
-    #[serde(default)]
-    tasks: BTreeSet<String>,
-    #[serde(default)]
-    children: BTreeSet<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Profile {
-    #[serde(default)]
-    capabilities: BTreeSet<String>,
-    #[serde(default = "online")]
-    online: bool,
-    #[serde(default, deserialize_with = "allow_selection")]
-    allow: Option<TaskSelection>,
-    #[serde(default, deserialize_with = "selection")]
-    exclude: TaskSelection,
-}
-
-// Authoring uses explicit lower-case scope names. Project only the shape here;
-// the native policy validates references and expands the accepted selectors.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    #[serde(default)]
-    tasks: BTreeSet<String>,
-    #[serde(default)]
-    groups: Vec<Object<Selector>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selector {
-    name: String,
-    #[serde(with = "Scope")]
-    scope: GroupScope,
-}
-
-#[derive(Deserialize)]
-#[serde(remote = "GroupScope", rename_all = "snake_case")]
-enum Scope {
-    Direct,
-    Recursive,
-}
-
-fn selection<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<TaskSelection, D::Error> {
-    let Object(input) = Object::<Selection>::deserialize(d)?;
-    Ok(TaskSelection {
-        tasks: input.tasks,
-        groups: input
-            .groups
-            .into_iter()
-            .map(|Object(Selector { name, scope })| GroupSelector { name, scope })
-            .collect(),
-    })
-}
-
-fn allow_selection<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<TaskSelection>, D::Error> {
-    selection(d).map(Some)
-}
-
-fn online() -> bool {
-    true
-}
-
-fn positive_revision<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<i64>, D::Error> {
-    let revision = i64::deserialize(d)?;
-    if revision <= 0 {
-        return Err(serde::de::Error::custom("expected positive revision"));
-    }
-    Ok(Some(revision))
-}
 
 pub(super) struct Prepared {
     pub expected: Option<i64>,
