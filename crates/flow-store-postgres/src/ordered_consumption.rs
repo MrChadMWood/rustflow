@@ -15,7 +15,13 @@ use flow_model::{
 use flow_store::native_task::capture_order::{CaptureOrderSuffix, MAX_ORIGIN_CUT};
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+mod sensor;
+pub(super) use sensor::{
+    MERGE_SENSOR_TRIGGER_PREFIX, is_merge_sensor_request, is_merge_sensor_trigger,
+};
+pub use sensor::{MergeSensorHandoff, MergeSensorResult, MergeSensorWake};
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 struct Pin(i64, String);
 impl Pin {
     fn get(&self) -> InitialBoundary<'_> {
@@ -121,6 +127,15 @@ pub struct OrderedConsumptionPins<'a> {
     pub boundary: OrderedCaptureBoundary<'a>,
     pub first: InitialBoundary<'a>,
     pub writes: &'a WriteSet,
+}
+
+struct Declaration<'a> {
+    id: InvocationId,
+    definition: String,
+    scope: &'a ConsumptionScope,
+    exact: &'a ExactCaptureRequest,
+    boundary: OrderedCaptureBoundary<'a>,
+    writes: &'a WriteSet,
 }
 
 /// Native status only. A hold says nothing about destination finality.
@@ -257,6 +272,36 @@ impl PostgresTasks {
         boundary: OrderedCaptureBoundary<'_>,
         writes: &WriteSet,
     ) -> Result<(), Error> {
+        self.command(|tx| {
+            Self::submit_ordered_at(
+                tx,
+                &self.deployment.namespace,
+                Declaration {
+                    id,
+                    definition,
+                    scope,
+                    exact,
+                    boundary,
+                    writes,
+                },
+            )?;
+            Ok(())
+        })
+    }
+
+    fn submit_ordered_at(
+        tx: &mut Transaction<'_>,
+        namespace: &str,
+        declaration: Declaration<'_>,
+    ) -> Result<bool, Error> {
+        let Declaration {
+            id,
+            definition,
+            scope,
+            exact,
+            boundary,
+            writes,
+        } = declaration;
         let request = exact.as_request();
         let Some([input]) = request.exact_inputs else {
             return Err(Rejection::Invalid.into());
@@ -274,76 +319,67 @@ impl PostgresTasks {
         }
         validate(
             raw.len() <= ExactCaptureRequest::MAX_BYTES
-                && writes.namespace().as_str() == self.deployment.namespace
+                && writes.namespace().as_str() == namespace
                 && !writes.scopes().is_empty()
                 && id.run != preview_materialization::RUN
                 && !id
                     .run
                     .starts_with(flow_model::native_task::TRIGGER_RUN_PREFIX),
         )?;
-        self.command(|tx| {
-            let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
-            let page = Self::read_capture_batches_for(
-                tx,
-                &self.deployment.namespace,
-                request.source,
-                request.cut,
-                request.after,
-                request.limit,
-                kind.is_some(),
+        let active = binding(tx, scope)?.ok_or(Rejection::Conflict)?;
+        let page = Self::read_capture_batches_for(
+            tx,
+            namespace,
+            request.source,
+            request.cut,
+            request.after,
+            request.limit,
+            kind.is_some(),
+        )?;
+        let selection =
+            CaptureSelection::from_page(namespace, &request, page).map_err(Error::Selection)?;
+        validate(selection.scope() == scope)?;
+        let operation = scope.application_digest(input).map_err(Error::Selection)?;
+        let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
+            .map_err(Error::Selection)?;
+        let admission = protected_admission(&selection, &operation, writes.clone())
+            .map_err(Error::Selection)?;
+        let ready = Self::check_order(tx, namespace, &active, &intent, exact, &recipe)?;
+        let invocation = Invocation {
+            id,
+            definition,
+            inputs: selection.digest().into(),
+            output_contract: intent.contract_digest(),
+            loss_policy: LossPolicy::Hold,
+        };
+        validate(invocation.is_valid())?;
+        let id = &invocation.id;
+        let inserted = placement::submit_bound_in(
+            tx,
+            &invocation,
+            None,
+            &[],
+            Some(writes),
+            None,
+            Some(placement::CompletionPin::ProtectedConsumption {
+                binding: &admission.binding_pin(),
+                consumption: &invocation.output_contract,
+                intent: &intent.canonical_json(),
+                gated_dispatch: true,
+            }),
+        )?;
+        let [run, rev, task] = params(id);
+        if inserted {
+            tx.execute(
+                "INSERT INTO flow_native_v1.ordered_capture_recipe VALUES ($1,$2,$3,$4,$5)",
+                &[run, rev, task, &scope.digest(), &raw],
             )?;
-            let selection = CaptureSelection::from_page(&self.deployment.namespace, &request, page)
-                .map_err(Error::Selection)?;
-            validate(selection.scope() == scope)?;
-            let operation = scope.application_digest(input).map_err(Error::Selection)?;
-            let intent = ProtectedConsumptionIntent::for_selection(&selection, &operation)
-                .map_err(Error::Selection)?;
-            let admission = protected_admission(&selection, &operation, writes.clone())
-                .map_err(Error::Selection)?;
-            Self::check_order(
-                tx,
-                &self.deployment.namespace,
-                &active,
-                &intent,
-                exact,
-                &recipe,
-            )?;
-            let invocation = Invocation {
-                id,
-                definition,
-                inputs: selection.digest().into(),
-                output_contract: intent.contract_digest(),
-                loss_policy: LossPolicy::Hold,
-            };
-            validate(invocation.is_valid())?;
-            let id = &invocation.id;
-            let inserted = placement::submit_bound_in(
-                tx,
-                &invocation,
-                None,
-                &[],
-                Some(writes),
-                None,
-                Some(placement::CompletionPin::ProtectedConsumption {
-                    binding: &admission.binding_pin(),
-                    consumption: &invocation.output_contract,
-                    intent: &intent.canonical_json(),
-                    gated_dispatch: true,
-                }),
-            )?;
-            let [run, rev, task] = params(id);
-            if inserted {
-                tx.execute(
-                    "INSERT INTO flow_native_v1.ordered_capture_recipe VALUES ($1,$2,$3,$4,$5)",
-                    &[run, rev, task, &scope.digest(), &raw],
-                )?;
-            } else if !read_recipe(tx, id)?
-                .is_some_and(|(key, retained)| key == scope.digest() && retained == raw)
-            {
-                return Err(Rejection::Conflict.into());
-            }
-            Ok(())
-        })
+        } else if !read_recipe(tx, id)?
+            .is_some_and(|(key, retained)| key == scope.digest() && retained == raw)
+        {
+            return Err(Rejection::Conflict.into());
+        }
+        Ok(ready)
     }
 
     /// Match the exact retained declaration in one active, read-only snapshot.

@@ -78,6 +78,9 @@ impl PostgresTasks {
     /// Trusted deployment writer only. The published cut and schedule pin are
     /// immutable; this command allows only exact registration replay.
     pub fn register_daily_schedule(&self, schedule: &DailyCivilSchedule<'_>) -> Result<(), Error> {
+        validate(!ordered_consumption::is_merge_sensor_trigger(
+            schedule.trigger(),
+        ))?;
         self.command(|tx| {
             self.require_schedule_store(tx)?;
             let trigger = schedule.trigger();
@@ -507,7 +510,10 @@ pub(super) fn require_generic_delivery(
     trigger: &str,
     request: &TriggerRequest,
 ) -> Result<(), Error> {
-    if reserves_schedule_delivery(request) {
+    if reserves_schedule_delivery(request)
+        || ordered_consumption::is_merge_sensor_trigger(trigger)
+        || ordered_consumption::is_merge_sensor_request(request)
+    {
         return Err(Rejection::Conflict.into());
     }
     // An accepted intent requires a head. KEY SHARE conflicts with first

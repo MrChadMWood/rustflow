@@ -56,6 +56,13 @@ impl PostgresTasks {
         evaluation: &TriggerEvaluation,
         schedule: Option<(&flow_core::schedule::DailyCivilSchedule<'_>, &TriggerCursor)>,
     ) -> Result<(TriggerCursor, bool), Error> {
+        validate(
+            !crate::ordered_consumption::is_merge_sensor_trigger(&evaluation.trigger)
+                && !evaluation
+                    .requests
+                    .iter()
+                    .any(crate::ordered_consumption::is_merge_sensor_request),
+        )?;
         let revision = evaluation
             .validated_next_revision()
             .ok_or(Rejection::Invalid)?;
@@ -102,16 +109,7 @@ impl PostgresTasks {
                         return Err(Rejection::Stale.into());
                     }
                 }
-                tx.execute(
-                    "INSERT INTO flow_native_v1.trigger_evaluation
-                       (trigger_key, evaluation_id, revision, cursor) VALUES ($1, $2, $3, $4)",
-                    &[trigger, &evaluation.id, &revision, &evaluation.next_cursor],
-                )?;
-                record_requests(tx, evaluation)?;
-                tx.execute(
-                    "UPDATE flow_native_v1.trigger_head SET revision = $2 WHERE trigger_key = $1",
-                    &[trigger, &revision],
-                )?;
+                record_evaluation(tx, evaluation, revision)?;
                 true
             };
             Ok((
@@ -173,6 +171,30 @@ impl PostgresTasks {
             .collect()
         })
     }
+}
+
+/// Publish under the caller's trigger-head lock after its typed checks.
+pub(super) fn record_evaluation(
+    tx: &mut Transaction<'_>,
+    evaluation: &TriggerEvaluation,
+    revision: i64,
+) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO flow_native_v1.trigger_evaluation
+           (trigger_key, evaluation_id, revision, cursor) VALUES ($1, $2, $3, $4)",
+        &[
+            &evaluation.trigger,
+            &evaluation.id,
+            &revision,
+            &evaluation.next_cursor,
+        ],
+    )?;
+    record_requests(tx, evaluation)?;
+    tx.execute(
+        "UPDATE flow_native_v1.trigger_head SET revision = $2 WHERE trigger_key = $1",
+        &[&evaluation.trigger, &revision],
+    )?;
+    Ok(())
 }
 
 pub(super) fn read_evaluation(

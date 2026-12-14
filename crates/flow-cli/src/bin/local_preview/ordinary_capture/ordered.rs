@@ -16,7 +16,8 @@ use flow_store::{
     native_task::{OrderedCaptureBoundary, capture_order::CaptureOrderSuffix},
 };
 use flow_store_postgres::{
-    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, OrderedConsumptionPins, OrderedConsumptionStatus,
+    LOCAL_ORDERS_INBOX, LOCAL_ORDERS_MERGE, MergeSensorWake, OrderedConsumptionPins,
+    OrderedConsumptionStatus,
 };
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -77,6 +78,15 @@ pub(super) fn execute(
         }
         _ => (None, "", args),
     };
+    let (sensor, args) = match args {
+        [mode, evaluation, rest @ ..] if mode == "sensor-handoff" => {
+            if target != Some(orders::Target::Merge) {
+                return Err(Error::InboxConfig);
+            }
+            (Some(evaluation.as_str()), rest)
+        }
+        _ => (None, args),
+    };
     let (plan, rest) = args.split_first().ok_or(Error::Usage)?;
     let issued = load(plan.as_ref(), uid)?;
     let deployment = &issued.plan.deployment;
@@ -126,7 +136,7 @@ pub(super) fn execute(
         let [inbox] = rest else {
             return Err(Error::Usage);
         };
-        if !reader_name.is_empty() {
+        if sensor.is_some() || !reader_name.is_empty() {
             return Err(Error::Usage);
         }
         let inbox = Path::new(inbox);
@@ -162,6 +172,34 @@ pub(super) fn execute(
         return Ok(0);
     }
 
+    if let ("ordered-sensor-wake", [incarnation, cut, revision]) = (operation, rest) {
+        if target != Some(orders::Target::Merge)
+            || sensor.is_some()
+            || !valid_incarnation(incarnation)
+        {
+            return Err(Error::InboxConfig);
+        }
+        let columns: &[[_; 2]] = match reader_name {
+            "orders-v1" => &orders_snapshot::V1,
+            "orders-v2" => &orders_snapshot::V2,
+            _ => return Err(Error::InboxConfig),
+        };
+        let schema = orders_snapshot::schema(&columns);
+        let (_, reader) = orders_inbox_reader(&schema).ok_or(Error::InboxConfig)?;
+        let writer = PostgresTasks::attach(endpoint.connect(false)?, deployment.clone())?;
+        let result = writer.wake_local_merge_sensor(&MergeSensorWake {
+            target_incarnation: incarnation,
+            initial: landing.boundary(),
+            policy: &policy,
+            cut: cut.parse().map_err(|_| Error::InboxConfig)?,
+            expected_revision: revision.parse().map_err(|_| Error::InboxConfig)?,
+            schema: &schema,
+            reader: &reader,
+        })?;
+        write_response(&json!({"version": 1, "wake": result}))?;
+        return Ok(0);
+    }
+
     let [incarnation, cut, prior, operands @ ..] = rest else {
         return Err(Error::Usage);
     };
@@ -171,7 +209,7 @@ pub(super) fn execute(
         ("ordered-deliver", [path]) => Some(Path::new(path)),
         _ => return Err(Error::Usage),
     };
-    if incarnation.len() != 32 || !incarnation.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_incarnation(incarnation) {
         return Err(Error::InboxConfig);
     }
     let prior = if prior.is_empty() {
@@ -236,31 +274,37 @@ pub(super) fn execute(
     } else {
         blob_digest(b"rustflow/local-postgres-stock-orders-inbox-definition/v1")
     };
+    let pins = || OrderedConsumptionPins {
+        deployment,
+        id: &id,
+        definition: &definition,
+        scope: &scope,
+        exact: &exact,
+        boundary: boundary(),
+        first,
+        writes: &writes,
+    };
     let status = || -> Result<Option<OrderedConsumptionStatus>> {
         Ok(PostgresTasks::resolve_local_orders_status(
             &mut endpoint.connect(true)?,
-            &OrderedConsumptionPins {
-                deployment,
-                id: &id,
-                definition: &definition,
-                scope: &scope,
-                exact: &exact,
-                boundary: boundary(),
-                first,
-                writes: &writes,
-            },
+            &pins(),
         )?)
     };
-    let submitted = reader.matches_ordered_gated_consumption(
-        deployment,
-        &id,
-        &definition,
-        &scope,
-        &exact,
-        boundary(),
-        first,
-        &writes,
-    )?;
+    let submitted = if let Some(evaluation) = sensor {
+        reader.require_local_merge_sensor(&pins(), evaluation)?;
+        true
+    } else {
+        reader.matches_ordered_gated_consumption(
+            deployment,
+            &id,
+            &definition,
+            &scope,
+            &exact,
+            boundary(),
+            first,
+            &writes,
+        )?
+    };
     if let ("ordered-reconcile", [path, attempt, generation]) = (operation, operands) {
         if !submitted {
             return Err(Error::InboxUnconfirmed);
@@ -315,14 +359,16 @@ pub(super) fn execute(
         Instant::now() + Duration::from_secs(5),
         orders,
         |store, d, admission, intent| {
-            store.submit_ordered_gated_consumption(
-                id.clone(),
-                definition.clone(),
-                &scope,
-                &exact,
-                boundary(),
-                &writes,
-            )?;
+            if sensor.is_none() {
+                store.submit_ordered_gated_consumption(
+                    id.clone(),
+                    definition.clone(),
+                    &scope,
+                    &exact,
+                    boundary(),
+                    &writes,
+                )?;
+            }
             store.reserve_ordered_gated_consumption(d.id, d.worker, d.lease_ms, admission, intent)
         },
     )
@@ -336,6 +382,10 @@ pub(super) fn execute(
         DispatchResult::NotAdmitted => report(&landing.receipt, status()?, "not_admitted"),
         DispatchResult::Uncertain => report(&landing.receipt, status()?, "unconfirmed"),
     }
+}
+
+fn valid_incarnation(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn report(

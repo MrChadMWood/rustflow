@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -22,7 +23,7 @@ DATABASE = "orders_merge"
 COLUMNS_V2 = [*COLUMNS, ["currency", "nullable-string"]]
 
 
-def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False):
+def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=False, sensor=False, sensor_paged=False):
     pg.install(wheel)
     pg.sql("postgres", f"CREATE DATABASE {DATABASE}")
     workspace = root / "capture"
@@ -52,7 +53,7 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
                    (SELECT count(*) FROM flow_native_v1.consumed_input)
         """)
 
-    def poll(sequence, quantity, *, columns=COLUMNS_V2):
+    def poll(sequence, quantity, *, columns=COLUMNS_V2, manual=False):
         coverage = "empty" if quantity is None else "batch"
         changes = [] if quantity is None else [{**ROW, "seq": sequence, "quantity": quantity}]
         if changes and columns == COLUMNS_V2:
@@ -66,10 +67,11 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
             "after": sequence - 1, "through": sequence, "snapshot_sha256": digest(snapshot),
             "schema": digest(canonical(["fixture-order-columns-v1", columns])), "coverage": coverage,
         }
-        if scheduled:
+        use_schedule = scheduled and not manual
+        if use_schedule:
             body["scheduled_day"] = 20_000 + sequence
         plan = private_file(root / f"plan-{sequence}.json", canonical(body))
-        if scheduled:
+        if use_schedule:
             before = progress()
             registration = run("scheduled-register", "--plan", plan)
             wake_args = ("--plan", plan, "--observed-utc", str(body["scheduled_day"] * 86_400))
@@ -111,6 +113,11 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     same, same_capture = poll(3, 2)
     changed, changed_capture = poll(4, 3)
     late = poll(5, 3)[0] if late_trigger else None
+    if sensor_paged:
+        earlier, earlier_capture = poll(5, 4, manual=True)
+        for revision in range(6, 39):
+            poll(revision, None, manual=True)
+        later, later_capture = poll(39, 5, manual=True)
     require(not empty_capture["materializations"]
             and first_capture["materializations"] != same_capture["materializations"]
             and first_capture["schema"] != same_capture["schema"],
@@ -139,13 +146,46 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     def deliver(delivery_pins, path=destination):
         return run("ordered-deliver", *delivery_pins, "--destination", path)
 
-    first_pins = pins(first, 2)
+    def wake(cut, revision, reader, *, target=merge, code=0):
+        result = run("ordered-sensor-wake", "--plan", first, "--cut", str(cut),
+                     "--target-incarnation", target["target_incarnation"],
+                     "--expected-revision", str(revision), "--reader", reader, code=code)
+        return result["wake"] if result else None
+
+    def issued(wake_result, capture, *, revision):
+        request = wake_result["request"]
+        require(request["producer_commit"] == capture["commit"]
+                and request["capture_revision"] == revision
+                and [request["materialization"]] == capture["materializations"],
+                "sensor handed off a different landing")
+        return ("--sensor-evaluation", wake_result["evaluation"])
+
+    first_pins = pins(first, 1 if sensor else 2)
     same_pins = pins(same, 3, first)
     changed_pins = pins(changed, 4, same)
     run("ordered-deliver", *first_pins, "--destination", other, code=2)
     run("ordered-deliver", *pins(first, 2, target=audit), "--destination", destination, code=2)
     require(native("SELECT count(*) FROM flow_native_v1.attempt WHERE task = 'orders-1'") == "0",
             "a crossed audit/merge destination reserved an attempt")
+    if sensor:
+        wake(2, 0, "orders-v2", code=2)
+        wake(2, 0, "orders-v1", target=audit, code=2)
+        wake(40 if sensor_paged else 5, 0, "orders-v1", code=2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            competing = list(pool.map(lambda _: wake(2, 0, "orders-v1"), range(2)))
+        fresh, replay = sorted(competing, key=lambda result: result["replayed"])
+        require(not fresh["replayed"] and replay == {**fresh, "replayed": True},
+                "competing wakes did not retain one original decision")
+        first_handoff = issued(fresh, first_capture, revision=1)
+        require(not merge_snapshot()[1]
+                and native("SELECT count(*) FROM flow_native_v1.consumed_input") == "0",
+                "acknowledged handoff performed destination work")
+        wake(1, 0, "orders-v1", code=2)
+        wake(2, 0, "orders-v2", code=2)
+        run("ordered-deliver", *pins(first, 1, target=second), *first_handoff,
+            "--destination", second_merge, code=2)
+        run("ordered-deliver", *pins(first, 2), *first_handoff, "--destination", destination, code=2)
+        first_pins += first_handoff
     first_result = deliver(first_pins)
     require(first_result["status"] == "accepted"
             and first_result["capture_receipt"] == first_capture["receipt"],
@@ -156,6 +196,15 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
             "initial merge did not write one business row")
     require(deliver(pins(first, 2, target=audit), other)["status"] == "accepted",
             "independent audit consumer could not confirm the same input")
+
+    if sensor:
+        require(wake(2, 0, "orders-v1") == replay and deliver(first_pins) == first_result,
+                "wake or delivery replay substituted the original accepted operation")
+        empty_wake = wake(2, 1, "orders-v1")
+        require(empty_wake["request"] is None and not empty_wake["awaiting_confirmation"],
+                "explicit empty issued its own request after the earlier landing settled")
+        same_wake = wake(3, 2, "orders-v2")
+        same_pins += issued(same_wake, same_capture, revision=3)
 
     new_attempt = interrupt_confirmation(pg, env, args("ordered-deliver", *same_pins, "--destination", destination),
                                          lambda: len(merge_snapshot()[1]) == 2)
@@ -184,8 +233,21 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     held = None
     wait_for(recover, "interrupted no-op did not preserve its original hold", seconds=15)
     require(held["fence"]["attempt"] == new_attempt, "the original dispatch fence changed")
-    require(deliver(changed_pins)["status"] == "not_admitted",
-            "a destination receipt alone released the ordered successor")
+    if sensor:
+        require(wake(3, 2, "orders-v2") == {**same_wake, "replayed": True}
+                and deliver(same_pins) == held, "replayed wake changed the original held operation")
+        blocked = wake(4, 3, "orders-v2")
+        require(blocked["request"] is None and blocked["awaiting_confirmation"],
+                "the sensor skipped an earlier held merge")
+        run("ordered-deliver", *changed_pins, "--sensor-evaluation", same_wake["evaluation"],
+            "--destination", destination, code=2)
+        require(native("""
+            SELECT count(*) FROM flow_native_v1.trigger_request_intent
+            WHERE starts_with(trigger_key, 'ordered-merge-sensor-v1:') AND NOT pending
+        """) == "2", "the held input or its successor gained another request")
+    else:
+        require(deliver(changed_pins)["status"] == "not_admitted",
+                "a destination receipt alone released the ordered successor")
     alias_pins = pins(first, 2, target=second)
     run("ordered-deliver", *alias_pins, "--destination", destination, code=2)
     require(run("ordered-status", *alias_pins)["status"] == "unissued",
@@ -226,6 +288,8 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
             "reconciliation did not advance just the exact held input")
 
     offline_cas.rename(workspace / "cas")
+    if sensor:
+        changed_pins += issued(wake(4, 4, "orders-v2"), changed_capture, revision=4)
     successor = deliver(changed_pins)
     require(successor["status"] == "accepted" and successor["capture_receipt"] == changed_capture["receipt"],
             "the original confirmation did not release the successor")
@@ -236,6 +300,35 @@ def journey(root, wheel, pg, *, late_trigger=False, publish=None, scheduled=Fals
     require(run("ordered-reconcile", *same_pins, *selector, "--destination", destination) == reconciled
             and merge_snapshot() == (successor_rows, successor_terminal),
             "original no-op replay depended on the changed current row")
+    if sensor_paged:
+        old_wake = wake(39, 5, "orders-v2")
+        old_pins = (*pins(earlier, 5, changed), *issued(old_wake, earlier_capture, revision=5))
+        outstanding = wake(39, 6, "orders-v2")
+        require(outstanding["awaiting_confirmation"] and outstanding["request"] is None
+                and outstanding["continuation"] is None,
+                "a wider cut skipped its oldest unresolved landing")
+        require(run("ordered-status", *old_pins)["status"] == "unconfirmed"
+                and deliver(old_pins)["capture_receipt"] == earlier_capture["receipt"],
+                "the oldest retained handoff did not confirm through the existing merge")
+        page = wake(39, 7, "orders-v2")
+        require(page["continuation"] == 36 and not page["awaiting_confirmation"]
+                and page["request"] is None,
+                "a bounded empty page was reported as exhausted or issued a request")
+        wake(38, 8, "orders-v2", code=2)
+        wake(39, 7, "orders-v1", code=2)
+        wake(39, 8, "orders-v2", target=second, code=2)
+        require(wake(39, 7, "orders-v2") == {**page, "replayed": True},
+                "restart or crossed inputs substituted the original continuation")
+        resumed = wake(39, 8, "orders-v2")
+        require(resumed["request"]["prior_commit"] == earlier_capture["commit"]
+                and resumed["continuation"] is None,
+                "the later request lost its exact last nonempty predecessor")
+        later_pins = (*pins(later, 39, earlier), *issued(resumed, later_capture, revision=39))
+        delivered = deliver(later_pins)
+        require(delivered["status"] == "accepted"
+                and delivered["capture_receipt"] == later_capture["receipt"],
+                "the continued wake did not release the exact later landing")
+        require(deliver(later_pins) == delivered, "continuation replay created a new merge outcome")
     if late is not None:
         # This insert used to run after the business effect had been observed.
         with closing(sqlite3.connect(destination)) as conn:
@@ -321,10 +414,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--image", default="postgres:16.4")
-    parser.add_argument("--late-receipt-trigger", action="store_true",
-                        help="also refuse a persistent trigger on the final receipt-side insert")
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument("--late-receipt-trigger", action="store_true",
+                       help="also refuse a persistent trigger on the final receipt-side insert")
+    extra.add_argument("--sensor-paged", action="store_true",
+                       help="also continue past 32 accepted revisions without skipping backlog")
     parser.add_argument("--scheduled", action="store_true",
                         help="capture the stock windows through explicit retained PostgreSQL wakes")
+    parser.add_argument("--sensor", action="store_true",
+                        help="join scheduled capture to the same protected merge through sensor requests")
     options = parser.parse_args()
     wheel = options.wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
@@ -336,13 +434,18 @@ def main():
             require(docker, "Docker with a cached PostgreSQL image is required")
             pg = Journey(root, docker)
             with pg.server(options.image):
+                sensor = options.sensor or options.sensor_paged
                 journey(root, wheel, pg, late_trigger=options.late_receipt_trigger,
-                        scheduled=options.scheduled)
+                        scheduled=options.scheduled or sensor, sensor=sensor, sensor_paged=options.sensor_paged)
     except (AssertionError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         print(f"FAIL installed ordered PostgreSQL orders merge: {error}", file=sys.stderr)
         return 1
     variant = " with late receipt-trigger refusal" if options.late_receipt_trigger else ""
-    if options.scheduled:
+    if options.sensor_paged:
+        variant += " through retained paged sensor handoff"
+    elif options.sensor:
+        variant += " from scheduled capture through retained sensor handoff"
+    elif options.scheduled:
         variant += " from scheduled capture"
     print(f"PASS installed ordered PostgreSQL orders merge{variant}: {wheel}")
     return 0
